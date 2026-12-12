@@ -90,20 +90,39 @@ impl Notes {
     }
 
     /// A new note, its first line `title` when given: its name.
+    /// The name is claimed by making its file new (refused when one is
+    /// there), never by looking first: two sessions making notes at once
+    /// never get the same name, the second write in place of the first.
     pub(crate) fn create(&self, title: &str) -> Result<String, String> {
         let dir = self.dir()?;
-        let mut id = millis(SystemTime::now());
-        while dir.join(format!("{id}.md")).exists() {
-            id += 1;
-        }
-        let id = id.to_string();
         let text = if title.trim().is_empty() {
             String::new()
         } else {
             format!("{}\n\n", title.trim())
         };
-        self.write(&id, &text)?;
-        Ok(id)
+        let mut id = millis(SystemTime::now());
+        loop {
+            let path = dir.join(format!("{id}.md"));
+            match imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New) {
+                Ok(mut file) => {
+                    let written = std::io::Write::write_all(&mut file, text.as_bytes())
+                        .and_then(|()| file.sync_all());
+                    return match written {
+                        Ok(()) => Ok(id.to_string()),
+                        Err(err) => {
+                            let _ = std::fs::remove_file(&path);
+                            Err(format!("{}: {err}", path.display()))
+                        }
+                    };
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    id = id
+                        .checked_add(1)
+                        .ok_or_else(|| format!("{}: no note name left", dir.display()))?;
+                }
+                Err(err) => return Err(format!("{}: {err}", path.display())),
+            }
+        }
     }
 
     /// Note `id` written whole (made when new): its owner's alone.
@@ -328,6 +347,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("imux-notes-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Notes::at(dir.clone()), dir)
+    }
+
+    #[test]
+    fn notes_made_at_once_by_two_sessions_each_get_a_name_of_their_own() {
+        let (n, dir) = notes("race");
+        let _ = n.dir();
+        let made: Vec<String> = std::thread::scope(|scope| {
+            let makers: Vec<_> = (0..8)
+                .map(|maker| {
+                    let n = Notes::at(dir.clone());
+                    scope.spawn(move || {
+                        (0..40)
+                            .map(|i| n.create(&format!("note {maker} {i}")).unwrap_or_default())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            makers
+                .into_iter()
+                .flat_map(|maker| maker.join().unwrap_or_default())
+                .collect()
+        });
+        let names: std::collections::BTreeSet<&String> = made.iter().collect();
+        assert_eq!(names.len(), 320, "each its own name");
+        assert_eq!(n.all().len(), 320, "none written over another");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

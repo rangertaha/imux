@@ -77,7 +77,29 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.run("imux", &["kill", "-t", SESSION]);
+        kill_left(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &std::path::Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
     }
 }
 

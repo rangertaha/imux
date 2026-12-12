@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::database::Database;
+use crate::database::{ASKED_WITHIN, Database};
 
 /// The fields of a span kept, as `perf.spans` carries them: nothing else
 /// a publisher sends is written (never a record's `id`).
@@ -70,57 +70,85 @@ fn duration(params: &Value, key: &str, default: &str) -> Result<u64, String> {
     micros(&imux_kernel::params::text(params, key)?.unwrap_or_else(|| default.to_owned()))
 }
 
-/// The `p`th percentile of `values`, sorted.
-fn percentile(sorted: &[u64], p: usize) -> u64 {
-    if sorted.is_empty() {
-        return 0;
-    }
-    // Nearest rank: the smallest value with `p`% of them at or below it.
-    sorted[(sorted.len() * p)
-        .div_ceil(100)
-        .saturating_sub(1)
-        .min(sorted.len() - 1)]
+/// The most spans a `perf.*` call reads: the newest of its window. Six
+/// hours of instrumentation are millions of spans; each call is answered
+/// from these (`capped` says so), aggregated by the database, never read
+/// whole into the store.
+const MOST_SPANS: usize = 100_000;
+
+/// The spans of a window a `perf.*` call reads: those between `$from` and
+/// `$to` (microseconds since the epoch), of session `$of` if given, the
+/// newest `$most` of them.
+const WINDOW: &str = "SELECT id, node, parent_node, took_us FROM span
+     WHERE at_us >= $from AND at_us < $to AND (!$of OR session = $of)
+     ORDER BY at_us DESC LIMIT $most";
+
+/// A number SurrealDB answered with (an aggregate may be a float), whole.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "microseconds, never negative, far below 2^53"
+)]
+fn whole(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_f64().map(|f| f.max(0.0).round() as u64))
+        .unwrap_or(0)
+}
+
+/// The rows of a query's first statement.
+fn rows(found: Vec<Value>) -> Vec<Value> {
+    found
+        .into_iter()
+        .next()
+        .and_then(|rows| rows.as_array().cloned())
+        .unwrap_or_default()
 }
 
 /// Each node's calls and time between `from` and `to` (microseconds since
-/// the epoch), by node.
+/// the epoch), by node, of the newest `most` spans; and whether there
+/// were more (`true`: capped).
 fn nodes(
     db: &Database,
     from: u64,
     to: u64,
     session: Option<&str>,
-) -> Result<BTreeMap<String, Value>, String> {
-    let found = db.query(
-        "SELECT node, took_us FROM span WHERE at_us >= $from AND at_us < $to AND (!$of OR session = $of)",
-        json!({ "from": from, "to": to, "of": session }),
+    most: usize,
+) -> Result<(BTreeMap<String, Value>, bool), String> {
+    // Aggregated where the spans are: one row a node comes back.
+    // (A field grouped is each row's value, gathered: the percentiles are
+    // of those, a node's at a time.)
+    let found = db.ask(
+        &format!(
+            "SELECT node, calls, total_us, max_us,
+                 math::nearestrank(took, 50) AS p50_us, math::nearestrank(took, 95) AS p95_us
+             FROM (
+                 SELECT node, count() AS calls, math::sum(took_us) AS total_us,
+                     math::max(took_us) AS max_us, took_us AS took
+                 FROM ({WINDOW}) GROUP BY node
+             ) TIMEOUT {ASKED_WITHIN}"
+        ),
+        json!({ "from": from, "to": to, "of": session, "most": most }),
     )?;
-    let mut took: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-    for span in found
+    let mut read = 0;
+    let nodes = rows(found)
         .into_iter()
-        .next()
-        .and_then(|rows| rows.as_array().cloned())
-        .unwrap_or_default()
-    {
-        if let (Some(node), Some(us)) = (span["node"].as_str(), span["took_us"].as_u64()) {
-            took.entry(node.to_owned()).or_default().push(us);
-        }
-    }
-    Ok(took
-        .into_iter()
-        .map(|(node, mut took)| {
-            took.sort_unstable();
-            let total: u64 = took.iter().sum();
+        .filter_map(|row| {
+            let node = row["node"].as_str()?.to_owned();
+            let calls = whole(&row["calls"]);
+            read += calls;
             let summary = json!({
                 "node": node,
-                "calls": took.len(),
-                "total_us": total,
-                "p50_us": percentile(&took, 50),
-                "p95_us": percentile(&took, 95),
-                "max_us": took.last().copied().unwrap_or(0),
+                "calls": calls,
+                "total_us": whole(&row["total_us"]),
+                "p50_us": whole(&row["p50_us"]),
+                "p95_us": whole(&row["p95_us"]),
+                "max_us": whole(&row["max_us"]),
             });
-            (node, summary)
+            Some((node, summary))
         })
-        .collect())
+        .collect();
+    Ok((nodes, read >= most as u64))
 }
 
 impl Perf {
@@ -168,41 +196,54 @@ impl Perf {
         params: &Value,
         limit: usize,
     ) -> Option<Result<Value, String>> {
+        Self::answer(db, method, params, limit, MOST_SPANS)
+    }
+
+    /// [`Perf::call`], each window read to its newest `most` spans.
+    fn answer(
+        db: &Database,
+        method: &str,
+        params: &Value,
+        limit: usize,
+        most: usize,
+    ) -> Option<Result<Value, String>> {
         let session = match imux_kernel::params::text(params, "session") {
             Ok(session) => session,
             Err(why) => return Some(Err(why)),
         };
         let session = session.as_deref();
         let now = now_us();
+        let to = now.saturating_add(1);
         Some(match method {
             "perf.graph" => (|| {
                 let from = now.saturating_sub(duration(params, "since", "10m")?);
-                let nodes: Vec<Value> = nodes(db, from, now.saturating_add(1), session)?
-                    .into_values()
-                    .collect();
-                let edges = db.query(
-                    "SELECT parent_node, node, count() AS calls, math::sum(took_us) AS total_us FROM span
-                     WHERE at_us >= $from AND parent_node AND (!$of OR session = $of)
-                     GROUP BY parent_node, node",
-                    json!({ "from": from, "of": session }),
+                let (nodes, capped) = nodes(db, from, to, session, most)?;
+                let edges = db.ask(
+                    &format!(
+                        "SELECT parent_node, node, count() AS calls, math::sum(took_us) AS total_us
+                         FROM ({WINDOW}) WHERE parent_node
+                         GROUP BY parent_node, node TIMEOUT {ASKED_WITHIN}"
+                    ),
+                    json!({ "from": from, "to": to, "of": session, "most": most }),
                 )?;
-                let edges: Vec<Value> = edges
+                let edges: Vec<Value> = rows(edges)
                     .into_iter()
-                    .next()
-                    .and_then(|rows| rows.as_array().cloned())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|edge| json!({ "from": edge["parent_node"], "to": edge["node"], "calls": edge["calls"], "total_us": edge["total_us"] }))
+                    .map(|edge| json!({ "from": edge["parent_node"], "to": edge["node"], "calls": whole(&edge["calls"]), "total_us": whole(&edge["total_us"]) }))
                     .collect();
-                Ok(json!({ "nodes": nodes, "edges": edges }))
+                let nodes: Vec<Value> = nodes.into_values().collect();
+                Ok(json!({ "nodes": nodes, "edges": edges, "capped": capped }))
             })(),
             "perf.hot" => (|| {
                 let from = now.saturating_sub(duration(params, "since", "10m")?);
-                let found = db.query(
-                    "SELECT sid, parent, node, detail, path, took_us, at_us, thread, session FROM span
-                     WHERE at_us >= $from AND (!$of OR session = $of)
-                     ORDER BY took_us DESC LIMIT $limit",
-                    json!({ "from": from, "of": session, "limit": limit }),
+                // The window's slowest by their ids, then only those read whole.
+                let found = db.ask(
+                    &format!(
+                        "SELECT id.sid AS sid, id.parent AS parent, node, id.detail AS detail,
+                             id.path AS path, took_us, id.at_us AS at_us, id.thread AS thread,
+                             id.session AS session
+                         FROM ({WINDOW}) ORDER BY took_us DESC LIMIT $limit TIMEOUT {ASKED_WITHIN}"
+                    ),
+                    json!({ "from": from, "to": to, "of": session, "most": most, "limit": limit }),
                 )?;
                 Ok(found.into_iter().next().unwrap_or(Value::Null))
             })(),
@@ -210,13 +251,9 @@ impl Perf {
                 let window = duration(params, "window", "10m")?;
                 let before = duration(params, "before", "1h")?;
                 let then_to = now.saturating_sub(before);
-                let earlier = nodes(db, then_to.saturating_sub(window), then_to, session)?;
-                let later = nodes(
-                    db,
-                    now.saturating_sub(window),
-                    now.saturating_add(1),
-                    session,
-                )?;
+                let (earlier, _) =
+                    nodes(db, then_to.saturating_sub(window), then_to, session, most)?;
+                let (later, _) = nodes(db, now.saturating_sub(window), to, session, most)?;
                 let mut changed: Vec<(f64, Value)> = earlier
                     .keys()
                     .chain(later.keys())
@@ -327,10 +364,57 @@ mod tests {
     }
 
     #[test]
-    fn a_percentile_is_taken_from_the_sorted() {
-        assert_eq!(percentile(&[1, 2, 3, 4, 100], 50), 3);
-        assert_eq!(percentile(&[1, 2, 3, 4, 100], 95), 100);
-        assert_eq!(percentile(&[100, 800], 95), 800);
-        assert_eq!(percentile(&[], 95), 0);
+    fn a_window_of_many_spans_is_read_to_its_newest_and_answered_aggregated() {
+        let scratch = crate::scratch::Scratch::new("perf-many");
+        let db = Database::open(scratch.path()).unwrap_or_else(|err| panic!("open: {err}"));
+        let now = now_us();
+        // 3000 spans of two nodes, a millisecond apart: the newest 1000 read.
+        let spans: Vec<Value> = (0..3000u64)
+            .map(|n| {
+                json!({ "sid": n, "node": if n % 2 == 0 { "a" } else { "b" },
+                        "parent_node": "root", "path": "root/a", "at_us": now - (3000 - n) * 1000,
+                        "took_us": if n >= 2000 { 7 } else { 1_000_000 } })
+            })
+            .collect();
+        Perf::keep(&db, &json!({ "session": "s", "spans": spans }));
+        let call = |method: &str, params: Value| {
+            Perf::answer(&db, method, &params, 10, 1000)
+                .unwrap_or_else(|| panic!("{method} is perf's"))
+                .unwrap_or_else(|err| panic!("{method}: {err}"))
+        };
+        let graph = call("perf.graph", json!({ "since": "1h" }));
+        assert_eq!(graph["capped"], true, "{graph}");
+        // One row a node, of the newest thousand only (each took 7µs).
+        assert_eq!(graph["nodes"].as_array().map(Vec::len), Some(2), "{graph}");
+        for node in graph["nodes"].as_array().into_iter().flatten() {
+            assert_eq!(node["calls"], 500, "{graph}");
+            assert_eq!(node["total_us"], 3500, "{graph}");
+            assert_eq!(node["p50_us"], 7, "{graph}");
+            assert_eq!(node["p95_us"], 7, "{graph}");
+            assert_eq!(node["max_us"], 7, "{graph}");
+        }
+        assert_eq!(graph["edges"].as_array().map(Vec::len), Some(2), "{graph}");
+        assert_eq!(graph["edges"][0]["calls"], 500, "{graph}");
+        let hot = call("perf.hot", json!({ "since": "1h" }));
+        assert_eq!(hot.as_array().map(Vec::len), Some(10), "{hot}");
+        assert_eq!(hot[0]["took_us"], 7, "the window's newest only: {hot}");
+        assert_eq!(hot[0]["path"], "root/a", "{hot}");
+        // A percentile by nearest rank, of every call (none dropped as a
+        // repeat).
+        let few = crate::scratch::Scratch::new("perf-rank");
+        let ranked = Database::open(few.path()).unwrap_or_else(|err| panic!("open: {err}"));
+        let spans: Vec<Value> = [1, 1, 1, 2, 3]
+            .iter()
+            .enumerate()
+            .map(|(n, took)| json!({ "sid": n, "node": "x", "at_us": now - 10, "took_us": took }))
+            .collect();
+        Perf::keep(&ranked, &json!({ "session": "s", "spans": spans }));
+        let graph = Perf::call(&ranked, "perf.graph", &json!({}), 10)
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        assert_eq!(graph["nodes"][0]["p50_us"], 1, "{graph}");
+        assert_eq!(graph["nodes"][0]["p95_us"], 3, "{graph}");
+        assert_eq!(graph["capped"], false, "{graph}");
+        drop((db, ranked));
     }
 }

@@ -16,6 +16,8 @@ fn imux_bin() -> PathBuf {
 
 struct Session {
     dir: PathBuf,
+    /// Its name now.
+    name: String,
 }
 
 impl Session {
@@ -32,7 +34,7 @@ impl Session {
     }
 
     fn call(&self, method: &str, params: &str) -> Result<serde_json::Value, String> {
-        let out = self.imux(&["call", "-t", "agents", method, params]);
+        let out = self.imux(&["call", "-t", &self.name, method, params]);
         if out.status.success() {
             Ok(serde_json::from_slice(&out.stdout).unwrap())
         } else {
@@ -63,8 +65,30 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.imux(&["kill", "-t", "agents"]);
+        let _ = self.imux(&["kill", "-t", &self.name]);
+        kill_left(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
     }
 }
 
@@ -133,7 +157,10 @@ fn setup_as(name: &str, settings: &str) -> (Session, PathBuf, String, String) {
     )
     .unwrap();
     std::fs::write(dir.join("config/imux/agents.toml"), settings).unwrap();
-    let session = Session { dir };
+    let session = Session {
+        dir,
+        name: "agents".to_owned(),
+    };
     assert!(
         session
             .imux(&["new", "-s", "agents", "-d"])
@@ -236,4 +263,365 @@ fn an_agent_past_its_budget_that_ignores_ctrl_c_has_its_pane_closed() {
         })
     });
     assert!(gone, "its pane closed");
+}
+
+/// Spawns an agent with `params`, tried until the extension serves.
+fn spawn(session: &Session, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    for _ in 0..100 {
+        match session.call("agent.spawn", &params.to_string()) {
+            Err(err) if err.contains("no method") || err.contains("no agents") => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+    Err("the agents extension never served".to_owned())
+}
+
+#[test]
+fn agents_left_running_by_the_last_extension_are_taken_on_and_counted() {
+    let (session, repo, _, _) = setup_as("adopt", "max_agents = 1\n");
+    let cwd = repo.display().to_string();
+    spawn(
+        &session,
+        &serde_json::json!({
+            "prompt": "stay", "command": ["sleep", "60"], "cwd": cwd,
+            "name": "stay", "worktree": false,
+        }),
+    )
+    .unwrap();
+    // A pane of the person's own, only titled as an agent's.
+    session
+        .call(
+            "pane.open",
+            r#"{"command": ["sleep", "300"], "name": "agent bob"}"#,
+        )
+        .unwrap();
+    // The extension stopped and started again: the agent still runs.
+    assert!(
+        session
+            .imux(&["agents", "stop", "-t", "agents"])
+            .status
+            .success()
+    );
+    assert!(
+        session
+            .imux(&["agents", "start", "-t", "agents"])
+            .status
+            .success()
+    );
+    session.wait_for("stay", "working");
+    // Taken on as it was spawned (its prompt kept); the person's pane is
+    // never taken for an agent, nor stopped as one.
+    let listed = session.call("agent.list", "{}").unwrap();
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|agent| agent["agent"].as_str())
+        .collect();
+    assert_eq!(names, ["stay"], "{listed}");
+    assert_eq!(listed[0]["prompt"], "stay");
+    assert!(
+        session
+            .call("agent.stop", r#"{"agent": "bob"}"#)
+            .unwrap_err()
+            .contains("no agent bob")
+    );
+    let refused = spawn(
+        &session,
+        &serde_json::json!({
+            "prompt": "more", "command": ["sleep", "60"], "cwd": cwd,
+            "name": "more", "worktree": false,
+        }),
+    )
+    .unwrap_err();
+    assert!(refused.contains("max_agents = 1"), "{refused}");
+}
+
+#[test]
+fn agents_are_taken_on_after_the_session_is_renamed() {
+    let (mut session, repo, _, _) = setup_as("renamed", "");
+    let cwd = repo.display().to_string();
+    spawn(
+        &session,
+        &serde_json::json!({
+            "prompt": "stay", "command": ["sleep", "60"], "cwd": cwd,
+            "name": "stay", "worktree": false,
+        }),
+    )
+    .unwrap();
+    let out = session.imux(&["rename", "-t", "agents", "agents.b"]);
+    assert!(out.status.success(), "{out:?}");
+    session.name = "agents.b".to_owned();
+    // The extension goes on, told the new name: an agent spawned now has
+    // its gate opened by it.
+    let marker = repo.join("after-rename");
+    spawn(
+        &session,
+        &serde_json::json!({
+            "prompt": "after", "command": ["touch", marker.display().to_string()],
+            "cwd": cwd, "name": "after", "worktree": false,
+        }),
+    )
+    .unwrap();
+    session.wait_for("after", "done");
+    assert!(marker.exists());
+    // Started again by hand: the agent is still its own, and still is
+    // once more.
+    for _ in 0..2 {
+        assert!(
+            session
+                .imux(&["agents", "stop", "-t", "agents.b"])
+                .status
+                .success()
+        );
+        assert!(
+            session
+                .imux(&["agents", "start", "-t", "agents.b"])
+                .status
+                .success()
+        );
+        session.wait_for("stay", "working");
+    }
+}
+
+#[test]
+fn a_prompt_past_what_one_argument_may_be_is_refused_at_once() {
+    let (session, repo, agent, _) = setup_as("long", "");
+    // Given on stdin: on a command line it is too long for `imux call`.
+    let params = serde_json::json!({
+        "prompt": "x".repeat(200 * 1024), "command": [agent, "{prompt}"],
+        "cwd": repo.display().to_string(), "worktree": false,
+    });
+    let mut refused = String::new();
+    for _ in 0..100 {
+        use std::io::Write as _;
+        let mut child = Command::new(imux_bin())
+            .args(["call", "-t", "agents", "agent.spawn", "-"])
+            .env("IMUX_DIR", session.dir.join("run"))
+            .env("XDG_STATE_HOME", session.dir.join("state"))
+            .env("XDG_CONFIG_HOME", session.dir.join("config"))
+            .env_remove("IMUX")
+            .env_remove("IMUX_SESSION")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(params.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(!out.status.success(), "refused");
+        refused = String::from_utf8_lossy(&out.stderr).into_owned();
+        if !refused.contains("no method") && !refused.contains("no agents") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(refused.contains("the prompt is 204800 bytes"), "{refused}");
+    assert_eq!(
+        session.call("agent.list", "{}").unwrap(),
+        serde_json::json!([]),
+        "nothing started"
+    );
+}
+
+/// The agents records in the session's state folder.
+fn records(session: &Session) -> Vec<PathBuf> {
+    std::fs::read_dir(session.dir.join("state/imux/agents"))
+        .map(|dir| {
+            dir.flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_agents_record_is_kept_only_while_there_are_agents() {
+    let (session, repo, _, _) = setup_as("record", "");
+    for _ in 0..100 {
+        if session.call("agent.list", "{}").is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        records(&session),
+        Vec::<PathBuf>::new(),
+        "none spawned: none"
+    );
+    spawn(
+        &session,
+        &serde_json::json!({
+            "prompt": "stay", "command": ["sleep", "60"], "cwd": repo.display().to_string(),
+            "name": "stay", "worktree": false,
+        }),
+    )
+    .unwrap();
+    assert_eq!(records(&session).len(), 1);
+    session
+        .call("agent.remove", r#"{"agent": "stay"}"#)
+        .unwrap();
+    assert_eq!(
+        records(&session),
+        Vec::<PathBuf>::new(),
+        "the last removed: none"
+    );
+}
+
+#[test]
+fn an_agent_is_taken_on_after_its_session_crashed_and_came_back() {
+    let (session, repo, _, _) = setup_as("crash", "");
+    let ran = repo.join("ran");
+    spawn(
+        &session,
+        &serde_json::json!({
+            "prompt": "stay", "cwd": repo.display().to_string(), "name": "stay",
+            "command": ["sh", "-c", format!("echo ran >> '{}'; sleep 60", ran.display())],
+            "worktree": false,
+        }),
+    )
+    .unwrap();
+    session.wait_for("stay", "working");
+    let saved = session.dir.join("state/imux/agents.json");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("stay")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // The server killed: the parent of its first pane's shell.
+    let panes = session.call("pane.list", "{}").unwrap();
+    let shell = panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pane| pane["pane"] == 1)
+        .and_then(|pane| pane["status"]["pid"].as_u64())
+        .unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{shell}/stat")).unwrap();
+    let server = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+        .unwrap()
+        .to_owned();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &server])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for _ in 0..200 {
+        if session.call("pane.list", "{}").is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Brought back from its layout: the same session to its agents
+    // extension, which takes the agent on and lets its pane run.
+    assert!(
+        session
+            .imux(&["new", "-s", "agents", "-d"])
+            .status
+            .success()
+    );
+    session.wait_for("stay", "working");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&ran).is_ok_and(|text| text == "ran\nran\n") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&ran).unwrap(),
+        "ran\nran\n",
+        "run again, as a pane brought back is"
+    );
+}
+
+/// Kills session `session`'s server, as a crash would (the parent of
+/// its first pane's shell), and waits for it to be gone.
+fn crash(session: &Session) {
+    let panes = session.call("pane.list", "{}").unwrap();
+    let shell = panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pane| pane["pane"] == 1)
+        .and_then(|pane| pane["status"]["pid"].as_u64())
+        .unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{shell}/stat")).unwrap();
+    let server = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+        .unwrap()
+        .to_owned();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &server])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for _ in 0..200 {
+        if session.call("pane.list", "{}").is_err() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_agent_that_ended_is_never_run_again_after_a_crash() {
+    let (session, repo, _, _) = setup_as("ended", "");
+    let log = repo.join("agentlog");
+    spawn(
+        &session,
+        &serde_json::json!({
+            "prompt": "once", "cwd": repo.display().to_string(), "name": "once",
+            "command": ["sh", "-c", format!("date >> '{}'", log.display())],
+            "worktree": false,
+        }),
+    )
+    .unwrap();
+    session.wait_for("once", "done");
+    // Its end recorded, and the layout saved with its pane.
+    let ended = || {
+        records(&session).iter().any(|record| {
+            std::fs::read_to_string(record).is_ok_and(|text| text.contains("\"ended\":true"))
+        })
+    };
+    let saved = session.dir.join("state/imux/agents.json");
+    for _ in 0..200 {
+        if ended() && std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("agent once"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(ended(), "its end recorded");
+    crash(&session);
+    assert!(
+        session
+            .imux(&["new", "-s", "agents", "-d"])
+            .status
+            .success()
+    );
+    session.wait_for("once", "done");
+    // Long enough for a pane let run to have run.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().lines().count(),
+        1,
+        "run once, never again"
+    );
+    session.wait_for("once", "done");
 }

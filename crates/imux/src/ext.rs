@@ -439,6 +439,12 @@ pub(crate) fn logs_of(dir: &Path, session: &str) -> Vec<PathBuf> {
     logs
 }
 
+/// What a session gives an extension's process alone (its name, its
+/// token): taken out of every other's environment, a session's server
+/// and its panes' programs, so none joins as it (or, the token a
+/// viewer's, fails as one) for having been started from it.
+pub(crate) const OWN_ENV: [&str; 2] = ["IMUX_EXTENSION", "IMUX_EXTENSION_TOKEN"];
+
 /// A secret for extension `name` to join with: never guessed.
 pub(crate) fn token(name: &str) -> String {
     use std::fmt::Write as _;

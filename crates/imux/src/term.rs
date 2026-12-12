@@ -138,6 +138,11 @@ pub(crate) struct Spawn {
     /// It waits to start until something is written to its `gate`
     /// stream: what reads its streams connects first.
     pub(crate) gate: bool,
+    /// A gated pane brought back from the session's saved layout waits at
+    /// its gate still: what opened it (dag, agents) keeps a record and
+    /// opens or closes it. Without it, a gated pane brought back runs its
+    /// program at once, nothing being there to open its gate.
+    pub(crate) restore_gated: bool,
     /// Its terminal does not echo what is written to it: input fed by a
     /// program, not typed by a person.
     pub(crate) no_echo: bool,
@@ -203,6 +208,7 @@ impl Spawn {
             name,
             split: flag("split"),
             gate: flag("gate"),
+            restore_gated: flag("restore_gated"),
             no_echo: flag("no_echo"),
             size: saved.get("size").and_then(size_of),
             owns: saved.get("owns").and_then(serde_json::Value::as_u64),
@@ -237,6 +243,9 @@ impl Spawn {
         }
         if self.gate {
             saved.insert("gate".to_owned(), true.into());
+            if self.restore_gated {
+                saved.insert("restore_gated".to_owned(), true.into());
+            }
         }
         if self.no_echo {
             saved.insert("no_echo".to_owned(), true.into());
@@ -246,6 +255,21 @@ impl Spawn {
             saved.insert("size".to_owned(), serde_json::json!([rows, cols]));
         }
         saved.into()
+    }
+
+    /// What a pane brought back from the session's saved layout runs: a
+    /// gated pane opened `restore_gated` waits at its gate still (its
+    /// `gate` kept): its program runs when what opened it says (a dag
+    /// run, its pipes connected), never because the session came back
+    /// without it; what keeps its record (dag, agents) opens or closes
+    /// it. Any other gated pane comes back running its program: nothing
+    /// would ever open its gate.
+    pub(crate) fn to_restore(&self) -> Self {
+        let mut spawn = self.clone();
+        if !spawn.restore_gated {
+            spawn.gate = false;
+        }
+        spawn
     }
 
     /// The name of what it runs: the program's file name.
@@ -371,6 +395,81 @@ impl vt100::Callbacks for Events {
 /// row's column.
 type OutputRows = (Option<u64>, Option<(u64, Option<u16>)>);
 
+/// How many ended commands a pane keeps the records of ([`Ended`]).
+const KEPT_ENDED: usize = 8;
+
+/// A command its shell said ended (OSC 133;D), or that ended unsaid (a
+/// prompt drawn, or the hooked shell replaced, while it ran), kept among
+/// the last [`KEPT_ENDED`] by its number (the `ended` count it made).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ended {
+    /// Its number: the first ended is 1.
+    number: u64,
+    /// Its exit code, when said.
+    code: Option<u32>,
+    /// How long it ran, in milliseconds, when its start was seen.
+    took: Option<u64>,
+    /// Where its output was.
+    output: OutputRows,
+    /// Its prompt's and command line's rows, from up to (not with).
+    line: Option<(u64, u64)>,
+    /// The numbering its rows are counted in ([`MarkedAt`]).
+    numbering: (u64, u64),
+    /// Its shell never said it ended: it was found ended (a prompt
+    /// drawn, the shell replaced by `exec`), its exit code unknown.
+    unsaid: bool,
+    /// It ended on the alternate screen (an editor, a pager, a
+    /// `printf '\e[?1049h'` left open): what it wrote there is no row of
+    /// the main screen's, `output` holds only what it wrote before.
+    alternate: bool,
+}
+
+impl Ended {
+    /// As `pane.list`'s status gives it (`shell.recent`): its rows only
+    /// while they are still counted as they were (`numbering`).
+    fn json(&self, numbering: (u64, u64)) -> serde_json::Value {
+        let same = self.numbering == numbering;
+        serde_json::json!({
+            "ended": self.number,
+            "exit_code": self.code,
+            "ms": self.took,
+            "output_rows": if same { rows_json(self.output) } else { serde_json::Value::Null },
+            "line_rows": self.line.filter(|_| same).map(|(from, to)| [from, to]),
+            "unsaid": self.unsaid,
+            "alternate": self.alternate,
+        })
+    }
+}
+
+/// `ended` kept in `recent`, the oldest let go past [`KEPT_ENDED`].
+fn keep_ended(recent: &mut std::collections::VecDeque<Ended>, ended: Ended) {
+    recent.push_back(ended);
+    while recent.len() > KEPT_ENDED {
+        recent.pop_front();
+    }
+}
+
+/// Output rows as `pane.read`'s `rows` takes them: `[from, to]`, or
+/// `[from, to, columns]` when its last row is the command's only up to a
+/// column; `to` null while it runs.
+fn rows_json((from, to): OutputRows) -> serde_json::Value {
+    match to {
+        Some((to, Some(col))) => serde_json::json!([from, to, col]),
+        Some((to, None)) => serde_json::json!([from, to]),
+        None => serde_json::json!([from, null]),
+    }
+}
+
+/// A command's prompt's and line's rows (from, up to), and the
+/// numbering they are counted in ([`MarkedAt`]).
+type LineRows = ((u64, u64), (u64, u64));
+
+/// How many commands' prompt and line rows a pane keeps ([`LineRows`]):
+/// far more than the records of [`KEPT_ENDED`], rows only, so a wait for
+/// text leaves out lines typed long ago that are still on the screen or
+/// in its scrollback.
+const KEPT_LINES: usize = 256;
+
 /// What the pane and its reader thread share.
 struct Shared {
     /// The screen the program draws.
@@ -417,6 +516,10 @@ struct Shared {
     /// started or ended): a shell hooked to say how its commands end has
     /// written one once it ran one.
     marks: std::sync::atomic::AtomicU64,
+    /// Whether its shell said a command started or ended (133;C, 133;D):
+    /// a shell not given the hooks says how its commands end once it
+    /// has, never for a prompt mark alone (a program's `printf` of one).
+    commands_said: AtomicBool,
     /// Whether imux gave its shell the hooks that say so (zsh, bash, fish
     /// with shell integration on): hooked before it ran anything.
     given_hooks: bool,
@@ -434,6 +537,37 @@ struct Shared {
     /// things: it ran `exec`, or a mark came unsigned (a shell of its
     /// own, not imux's) while no signed one followed.
     hooks_lost: AtomicBool,
+    /// The program image that said something signed first: a digest of
+    /// the environment it was started with (`/proc/PID/environ`), which
+    /// only an `exec` changes ([`replaced`]). None until then, or where
+    /// the system does not tell. Taken again at each folder it says
+    /// (once a prompt) and whenever it speaks after the hooks were lost:
+    /// a shell `exec`ed that took the secret with it is the image then.
+    image: Mutex<Option<u64>>,
+    /// The last look at whether the shell was replaced ([`replaced`]),
+    /// for the command said running since the first instant, taken at
+    /// the second: looked at again only [`REPLACED_EVERY`] after, however
+    /// many marks come meanwhile ([`replaced_lately`]).
+    replaced_seen: Mutex<Option<(std::time::Instant, std::time::Instant, Option<bool>)>>,
+    /// Whether a thread watches the command said running
+    /// ([`watch_running`]).
+    watching: AtomicBool,
+    /// Whether its marks, not signed, said a command they said started
+    /// (133;C) ended with an exit code (133;D with one): an integration
+    /// of its own, a remote's, that says its ends, so a start it says is
+    /// not taken to be stale however quiet the command is
+    /// ([`STALE_START_MS`]). A lone end says nothing of the kind; a
+    /// prompt drawn while a start ran, its end unsaid, takes it back.
+    ends_said: AtomicBool,
+    /// How many commands its shell said started (133;C), as believed: a
+    /// call that typed one knows its own started.
+    started: std::sync::atomic::AtomicU64,
+    /// Where a prompt came that was drawn unsigned while a command the
+    /// hooked shell said started ran, where the system does not tell
+    /// whether the shell was replaced: the hooks taken to be lost only
+    /// once the pane went quiet with its shell idle in front and nothing
+    /// signed followed ([`suspect_prompt`]); a signed mark clears it.
+    suspect: Mutex<Option<MarkedAt>>,
     /// Where the last command's output began (the row after its 133;C's,
     /// or its own when the mark came mid-line) and ended (the row of its
     /// 133;D, not with it; with it up to the mark's column when the
@@ -447,15 +581,31 @@ struct Shared {
     /// while the reader parses: it lets them have it between slices.
     waiting: std::sync::atomic::AtomicU64,
     /// How many commands its shell said ended (OSC 133;D), and the last
-    /// one's exit code and time in milliseconds: what an agent waiting
-    /// for a command reads.
+    /// [`KEPT_ENDED`] of them, each by its number: what an agent waiting
+    /// for a command reads, its own however many end right after it.
     ended: std::sync::atomic::AtomicU64,
-    last: Mutex<Option<(Option<u32>, Option<u64>)>>,
+    recent: Mutex<std::collections::VecDeque<Ended>>,
+    /// The rows of the command started last's prompt and line (from
+    /// where its prompt began up to its output), and the numbering they
+    /// are counted in: text an agent typed, not output.
+    line_rows: Mutex<Option<LineRows>>,
+    /// The last [`KEPT_LINES`] commands' prompt and line rows, oldest
+    /// first: what was typed, never what a wait looks for.
+    typed_lines: Mutex<std::collections::VecDeque<LineRows>>,
+    /// Where the prompt shown began (a command's end, its shell's folder
+    /// said or its prompt mark, whichever came last), and its numbering.
+    prompt_row: Mutex<Option<(u64, (u64, u64))>>,
     /// Its progress, as it says (OSC 9;4).
     progress: Mutex<Option<ctm::Progress>>,
     /// The folder it says it is in (OSC 7): trusted over its process's,
     /// which a remote shell's is not.
     osc_cwd: Mutex<Option<PathBuf>>,
+    /// What caused what it does ([`Causes`]).
+    caused: Mutex<Caused>,
+    /// What was typed while a startup script waits for its shell's line
+    /// editor ([`Terminal::start`]): held, then typed after the script,
+    /// so nothing runs before it. None when no script waits.
+    held: Mutex<Option<Vec<u8>>>,
 }
 
 impl Shared {
@@ -494,18 +644,75 @@ impl Shared {
             matches: std::sync::atomic::AtomicU64::new(0),
             running_since: Mutex::new(None),
             marks: std::sync::atomic::AtomicU64::new(0),
+            commands_said: AtomicBool::new(false),
             given_hooks,
             hook_token,
             hook_file: Mutex::new(hook_file),
             signed_seen: AtomicBool::new(false),
             hooks_lost: AtomicBool::new(false),
+            image: Mutex::new(None),
+            replaced_seen: Mutex::new(None),
+            watching: AtomicBool::new(false),
+            ends_said: AtomicBool::new(false),
+            started: std::sync::atomic::AtomicU64::new(0),
+            suspect: Mutex::new(None),
             output_rows: Mutex::new((None, None)),
             output_began: Mutex::new(((0, 0), false)),
             waiting: std::sync::atomic::AtomicU64::new(0),
             ended: std::sync::atomic::AtomicU64::new(0),
-            last: Mutex::new(None),
+            recent: Mutex::new(std::collections::VecDeque::new()),
+            line_rows: Mutex::new(None),
+            typed_lines: Mutex::new(std::collections::VecDeque::new()),
+            prompt_row: Mutex::new(None),
             progress: Mutex::new(None),
             osc_cwd: Mutex::new(None),
+            caused: Mutex::new(Caused::default()),
+            held: Mutex::new(None),
+        }
+    }
+
+    /// A command its shell said ended at `at` (or found ended there,
+    /// `unsaid`), with `code` after `took` ms: its output's rows found,
+    /// its record kept. Kept before it is counted (`ended`): a reader
+    /// seeing the count go up finds this one's record by its number.
+    fn keep_ended(&self, code: Option<u32>, took: Option<u64>, at: MarkedAt, unsaid: bool) {
+        // What its end makes is heard in its cause ([`Shared::cause`]).
+        lock(&self.caused).ended = Some((
+            std::time::Instant::now(),
+            self.started.load(Ordering::Acquire),
+        ));
+        let began = *lock(&self.output_began);
+        let mut rows = lock(&self.output_rows);
+        *rows = output_ended(*rows, began, at);
+        let output = *rows;
+        drop(rows);
+        // Its line's rows, when they are counted as its end's.
+        let line = lock(&self.line_rows)
+            .filter(|(_, numbering)| *numbering == at.numbering)
+            .map(|(line, _)| line);
+        *lock(&self.prompt_row) = Some((at.row, at.numbering));
+        keep_ended(
+            &mut lock(&self.recent),
+            Ended {
+                number: self.ended.load(Ordering::Acquire) + 1,
+                code,
+                took,
+                output,
+                line,
+                numbering: at.numbering,
+                unsaid,
+                alternate: at.alternate,
+            },
+        );
+    }
+
+    /// A command's prompt and line (`rows`, counted in `numbering`)
+    /// kept among the last [`KEPT_LINES`].
+    fn keep_line(&self, rows: (u64, u64), numbering: (u64, u64)) {
+        let mut lines = lock(&self.typed_lines);
+        lines.push_back((rows, numbering));
+        while lines.len() > KEPT_LINES {
+            lines.pop_front();
         }
     }
 
@@ -536,13 +743,156 @@ impl Shared {
 
     /// Whether its shell says how its commands end, as far as is known
     /// now: given the hooks, it said something signed and is still the
-    /// one saying things; or not given them, it says so of its own.
+    /// one saying things; or not given them, it said of its own that a
+    /// command started or ended (a prompt mark alone says nothing of how
+    /// commands end).
     fn hooked(&self) -> bool {
         if self.given_hooks {
             self.signed_seen.load(Ordering::Acquire) && !self.hooks_lost.load(Ordering::Acquire)
         } else {
-            self.marks.load(Ordering::Acquire) > 0
+            self.commands_said.load(Ordering::Acquire)
         }
+    }
+}
+
+impl Shared {
+    /// Something reached its input ([`Terminal::send`]) in `cause`. A
+    /// command its shell said started since what came before it began
+    /// with that: kept as the command's cause, so what is typed while it
+    /// runs (an answer to its question) leaves it the command's.
+    fn reached(&self, cause: Option<Chain>) {
+        let started = self.started.load(Ordering::Acquire);
+        let mut caused = lock(&self.caused);
+        if let Some((before, _, then)) = caused.last
+            && then < started
+        {
+            caused.command = Some((started, before));
+        }
+        caused.last = Some((cause, std::time::Instant::now(), started));
+        // Answers to the command now running: counted while a script
+        // types them, the count started over by each command and by a
+        // person's typing.
+        let (command, answers) = caused.answers;
+        caused.answers = match cause {
+            Some(_) if command == started => (started, answers.saturating_add(1)),
+            Some(_) => (started, 1),
+            None => (started, 0),
+        };
+    }
+
+    /// The chain what it does now is caused in, if a script caused it.
+    /// While its shell says a command runs: what started the command
+    /// (an answer typed to it is no new cause: a watcher answering each
+    /// question of one program is not a chain going deeper), for its
+    /// first [`ANSWERS_KEPT`] answers a script typed (since it began or a
+    /// person last typed to it): past those, each answer is its own
+    /// cause, a chain one deeper, so a watcher typing what it watches for
+    /// into a shell or REPL the command runs (`bash`, `ssh`, `python3`)
+    /// stops at the depth limit as anywhere else. So it stays for
+    /// [`crate::script::TOLD_FOR`] after the command ended, nothing typed
+    /// since: what its end makes (`pane.failed`, its history entry) is
+    /// heard in its chain, however long it ran. Else what
+    /// last reached its input within [`crate::script::TOLD_FOR`], as a
+    /// shell not hooked says nothing of its commands. Failing those, the
+    /// chain it was opened in.
+    fn cause(&self) -> Option<Chain> {
+        let started = self.started.load(Ordering::Acquire);
+        let hooked = self.hooked();
+        let running = hooked && lock(&self.running_since).is_some();
+        let caused = lock(&self.caused);
+        let typed = caused.last.and_then(|(cause, at, then)| {
+            // Its command ended a moment ago, nothing typed since.
+            let ending = hooked
+                && caused.ended.is_some_and(|(end, number)| {
+                    number == started && at <= end && end.elapsed() < crate::script::TOLD_FOR
+                });
+            if !running && !ending {
+                (at.elapsed() < crate::script::TOLD_FOR)
+                    .then_some(cause)
+                    .flatten()
+            } else if then < started
+                || caused.answers.0 == started && caused.answers.1 > ANSWERS_KEPT
+            {
+                cause
+            } else {
+                caused
+                    .command
+                    .filter(|(number, _)| *number == started)
+                    .and_then(|(_, cause)| cause)
+            }
+        });
+        typed.or(caused.opened)
+    }
+}
+
+/// A chain of what the scripts do ([`crate::script::Chain`]).
+type Chain = crate::script::Chain;
+
+/// What caused what a terminal does: what last reached its input and
+/// what started the command its shell runs, each with the cause in
+/// effect then ([`crate::script::cause_now`]: a script's chain; none, a
+/// person's or the session's own), and the chain it was opened in.
+#[derive(Debug, Default)]
+struct Caused {
+    /// The chain a script opened it in, if one did.
+    opened: Option<Chain>,
+    /// What last reached its input: its cause, when, and how many
+    /// commands its shell had said started by then.
+    last: Option<(Option<Chain>, std::time::Instant, u64)>,
+    /// The command its shell runs (its number: `started` once it began)
+    /// and the cause of what reached its input last before it began.
+    command: Option<(u64, Option<Chain>)>,
+    /// The command number its shell had said started when a script last
+    /// typed into it, and how many times a script typed since that
+    /// command began or a person last typed ([`ANSWERS_KEPT`]).
+    answers: (u64, u32),
+    /// When the command its shell runs last ended (said or found), and
+    /// its number ([`Shared::keep_ended`]).
+    ended: Option<(std::time::Instant, u64)>,
+}
+
+/// How many answers a script types to one command (since it began or a
+/// person last typed to it) are heard in the command's own chain, no
+/// deeper ([`Shared::cause`]): enough for a program asking many
+/// questions; past it, each answer goes one deeper, so a loop through
+/// a shell or REPL the command runs stops at the depth limit.
+const ANSWERS_KEPT: u32 = 64;
+
+/// The session's terminals by number, for what they do to be heard in
+/// what caused it ([`Causes::of`]): the one place a terminal's cause is
+/// kept. Its input's side is kept by the one way into it
+/// ([`Terminal::send`]), whatever typed (a person's key, `pane send`,
+/// `pane.type`, `imux::send`, a startup script), so no way of typing
+/// can forget it.
+#[derive(Default)]
+pub(crate) struct Causes(Mutex<std::collections::HashMap<u64, Arc<Shared>>>);
+
+impl Causes {
+    /// Terminal `id` opened: kept till its end is heard ([`Self::forget`]).
+    /// Those whose pane and reader are gone with no end heard go now.
+    fn keep(&self, id: u64, shared: &Arc<Shared>) {
+        let mut kept = lock(&self.0);
+        kept.retain(|_, shared| Arc::strong_count(shared) > 1);
+        kept.insert(id, Arc::clone(shared));
+    }
+
+    /// The chain what terminal `id` does now is caused in, if a script
+    /// caused it ([`Shared::cause`]).
+    pub(crate) fn of(&self, id: u64) -> Option<Chain> {
+        let shared = lock(&self.0).get(&id).map(Arc::clone)?;
+        shared.cause()
+    }
+
+    /// Terminal `id` was opened by a script, in `chain`.
+    pub(crate) fn opened(&self, id: u64, chain: Chain) {
+        if let Some(shared) = lock(&self.0).get(&id) {
+            lock(&shared.caused).opened = Some(chain);
+        }
+    }
+
+    /// Terminal `id`'s end was heard: nothing it does is left to hear.
+    pub(crate) fn forget(&self, id: u64) {
+        lock(&self.0).remove(&id);
     }
 }
 
@@ -584,8 +934,9 @@ pub(crate) struct Terminal {
     /// how far output has moved the lines since.
     scrolled: u64,
     /// The screen's numberings, when last looked at: its resets
-    /// ([`Events::resets`]) and its epoch (scrollback cleared, `ESC c`).
-    resets: (u64, u64),
+    /// ([`Events::resets`]), its epoch (scrollback cleared, `ESC c`) and
+    /// whether the alternate screen showed (each numbers its own lines).
+    resets: (u64, u64, bool),
     /// Copy mode's cursor, selection and search.
     copy: Copy,
     /// Where the mouse last went down in it, a cell of its inside (the
@@ -658,12 +1009,7 @@ impl Terminal {
     /// `[from, to, columns]` when its last row is the command's only up
     /// to a column; `to` null while it runs (`pane.read`'s `rows`).
     fn output_rows(&self) -> serde_json::Value {
-        let (from, to) = *lock(&self.shared.output_rows);
-        match to {
-            Some((to, Some(col))) => serde_json::json!([from, to, col]),
-            Some((to, None)) => serde_json::json!([from, to]),
-            None => serde_json::json!([from, null]),
-        }
+        rows_json(*lock(&self.shared.output_rows))
     }
 
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
@@ -716,6 +1062,7 @@ impl Terminal {
             child,
             hook_token.zip(hook_file),
         ));
+        shell.causes.keep(id, &shared);
         read_output(
             Reader {
                 id,
@@ -739,7 +1086,7 @@ impl Terminal {
             scrolling: false,
             offset: 0,
             scrolled: 0,
-            resets: (0, 0),
+            resets: (0, 0, false),
             copy: Copy::default(),
             press: None,
             gutter: 0,
@@ -805,7 +1152,13 @@ impl Terminal {
             pixel_width: 0,
             pixel_height: 0,
         });
-        let after = parser.screen().scrolled();
+        // The count is the main screen's: rows it pulled back moved none
+        // of the alternate screen's, which copy mode reads while shown.
+        let after = if parser.screen().alternate_screen() {
+            before
+        } else {
+            parser.screen().scrolled()
+        };
         drop(parser);
         // Reading back: the screen went to its live end as any terminal's
         // does when resized; the view back on the lines it showed, the
@@ -825,11 +1178,22 @@ impl Terminal {
         }
     }
 
-    /// Writes `bytes` to the program, back at the live screen.
+    /// Writes `bytes` to the program, back at the live screen: the one
+    /// way anything typed reaches it (a test holds it so), kept with the
+    /// cause in effect ([`Shared::reached`]), so what it does next is
+    /// heard in that cause, however it was typed.
     fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if self.offset > 0 {
             self.offset = 0;
             self.shared.parser().screen_mut().set_scrollback(0);
+        }
+        self.shared.reached(crate::script::cause_now());
+        // A startup script still waits to be typed: this comes after it.
+        if let Some(held) = lock(&self.shared.held).as_mut()
+            && held.len() + bytes.len() <= MOST_HELD
+        {
+            held.extend_from_slice(bytes);
+            return Ok(());
         }
         write_all(&self.writer, bytes)
     }
@@ -919,7 +1283,13 @@ impl Terminal {
         if self.copy.anchor.is_none() {
             self.copy.lines = false;
             self.copy.anchor = Some(match how {
-                Pick::Drag => self.at_cell(from),
+                // Down on a wide character's right half: from its start,
+                // as every place copy mode keeps is, or it is left out.
+                Pick::Drag => {
+                    let at = self.at_cell(from);
+                    let col = self.line(at.line).char_start(at.col);
+                    At { col, ..at }
+                }
                 Pick::Extend | Pick::Toggle => self.copy.cursor,
             });
         }
@@ -954,15 +1324,16 @@ impl Terminal {
             let reset = parser.callbacks().resets;
             let screen = parser.screen();
             let (now, scrolled) = (screen.scrollback(), screen.scrolled());
-            let resets = (reset, screen.epoch());
+            let resets = (reset, screen.epoch(), screen.alternate_screen());
             let lines = Lines::new(&mut parser);
             (now, scrolled, (lines.first(), lines.last()), resets)
         };
         // The screen made anew (a parser fault, the scrollback cleared,
-        // `ESC c`): its numbering started again, so places
-        // kept in the old one mean nothing in it. The selection is
-        // dropped and the cursor put on the screen, never moved by a
-        // count compared across the two numberings.
+        // `ESC c`) or the other screen shown: its numbering started
+        // again, so places kept in the old one mean nothing in it. The
+        // selection is dropped and the cursor put on the screen, never
+        // moved by a count compared across the two numberings.
+        let alternate = resets.2;
         if resets != self.resets {
             self.resets = resets;
             self.scrolled = scrolled;
@@ -971,9 +1342,14 @@ impl Terminal {
             return (first, last);
         }
         // Up by the rows pushed, down by the rows a taller screen pulled
-        // back out of the scrollback.
+        // back out of the scrollback. The count is the main screen's:
+        // the alternate screen's lines, read while it shows, moved none.
         #[allow(clippy::cast_possible_wrap, reason = "a count's change, either way")]
-        let moved = scrolled.wrapping_sub(self.scrolled) as i64;
+        let moved = if alternate {
+            0
+        } else {
+            scrolled.wrapping_sub(self.scrolled) as i64
+        };
         self.scrolled = scrolled;
         self.offset = now;
         if !self.scrolling || moved == 0 {
@@ -1129,20 +1505,29 @@ impl Terminal {
         found.is_some()
     }
 
-    /// Goes to the newest line holding `text`, as the search for it.
+    /// Goes to the newest line that is `text` (a line the finder read,
+    /// wrapped over rows or not), its first row the search for it.
     fn go_to_last(&mut self, text: &str) {
-        let last = Lines::new(&mut self.shared.parser()).last();
-        let from = At {
-            line: last,
-            col: u16::MAX,
+        let found = {
+            let mut parser = self.shared.parser();
+            let mut lines = Lines::new(&mut parser);
+            newest_line(&mut lines, text).or_else(|| {
+                // Rows written wider than the pane is now were cut to its
+                // width: the line's first row is all there is to find.
+                let head = first_row(text, self.size.1);
+                let whole = head.len() == text.len();
+                let from = At {
+                    line: lines.last(),
+                    col: u16::MAX,
+                };
+                let at = lines.search(&Pattern::row(head, whole)?, from, true)?;
+                Some((at, head.to_owned(), whole))
+            })
         };
-        let head = first_row(text, self.size.1);
-        let Some(pattern) = Pattern::row(head, head.len() == text.len()) else {
-            return;
-        };
-        self.copy.search = Some(LastSearch::new(pattern.clone(), true));
-        let found = Lines::new(&mut self.shared.parser()).search(&pattern, from, true);
-        if let Some(at) = found {
+        if let Some((at, head, whole)) = found {
+            if let Some(pattern) = Pattern::row(&head, whole) {
+                self.copy.search = Some(LastSearch::new(pattern, true));
+            }
             self.move_to(at);
             // The line in the middle of the view, where there is room.
             let half = isize::from(self.size.0.cast_signed()) / 2;
@@ -1520,6 +1905,7 @@ impl Drop for Terminal {
 }
 
 /// What a pane's reader thread holds.
+#[derive(Clone)]
 struct Reader {
     id: u64,
     program: String,
@@ -1698,9 +2084,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Whether `osc`, signed with `token` or not, is taken: none for a
 /// shell's mark not signed where the shell was given a secret (its word
-/// not taken, the hooks lost meanwhile), else whether it was signed.
-fn signed(shared: &Shared, osc: &crate::osc::Osc, token: Option<&str>) -> Option<bool> {
+/// not taken, the hooks lost meanwhile: what ran then ended unsaid), else
+/// whether it was signed. `at`: where the mark came.
+fn signed(
+    reading: &Reader,
+    osc: &crate::osc::Osc,
+    token: Option<&str>,
+    at: MarkedAt,
+) -> Option<bool> {
     use crate::osc::Osc;
+    let shared = &reading.shared;
     let shell_mark = matches!(
         osc,
         Osc::Prompt | Osc::Started(_) | Osc::Ended(..) | Osc::Cwd(_)
@@ -1712,37 +2105,438 @@ fn signed(shared: &Shared, osc: &crate::osc::Osc, token: Option<&str>) -> Option
     if shell_mark && shared.hook_token.is_some() && !signed {
         // A shell's mark, not signed: its word is not taken. It may say
         // the hooked shell is no longer the one saying things (what it
-        // said running then not waited on, until it says something
-        // signed again), or be a program's output.
-        if unsigned_loses_hooks(osc, shared.signed_seen.load(Ordering::Acquire)) {
+        // said running then ended, unsaid: bash's `exec bash`, its start
+        // said by PS0 with no command line), or be output: a program's,
+        // or the hooked shell's own (`printf` of one), its command going
+        // on to end signed.
+        if matches!(osc, Osc::Prompt) {
+            if !shared.hooks_lost.load(Ordering::Acquire) {
+                suspect_prompt(reading, at);
+            }
+        } else if unsigned_loses_hooks(osc, shared.signed_seen.load(Ordering::Acquire)) {
             shared.hooks_lost.store(true, Ordering::Release);
-            *lock(&shared.running_since) = None;
+            ended_unsaid(reading, at);
         }
         return None;
     }
     if signed {
+        // The hooked shell said it: a prompt drawn unsigned before was
+        // output, not another shell's.
+        lock(&shared.suspect).take();
         shared.signed_seen.store(true, Ordering::Release);
-        shared.hooks_lost.store(false, Ordering::Release);
+        let was_lost = shared.hooks_lost.swap(false, Ordering::AcqRel);
         // It read its secret: its file goes.
         lock(&shared.hook_file).take();
+        // The image the hooked shell runs as, to tell an `exec` by: the
+        // one speaking now, taken again once a prompt (its folder said)
+        // and after the hooks were lost (a shell `exec`ed with the
+        // secret is the one speaking since).
+        let mut image = lock(&shared.image);
+        if image.is_none() || was_lost || matches!(osc, Osc::Cwd(_)) {
+            *image = lock(&shared.child).process_id().and_then(image_of);
+            drop(image);
+            lock(&shared.replaced_seen).take();
+        }
     }
     Some(signed)
 }
 
-/// Whether a shell's mark not signed, where the shell was given a
-/// secret, says the hooks are lost. A prompt (133;A) does: a shell of
-/// its own draws prompts now (an `exec`ed one, a child that kept the
-/// hook but not the secret). A command's start or end (133;C, 133;D)
-/// does only while nothing signed was seen yet: once the hooked shell
-/// has said something signed, they are a program's output (`cat` of a
-/// file holding one), as a folder (OSC 7) always is.
+/// Whether a command's start or end (133;C, 133;D) not signed, where
+/// the shell was given a secret, says the hooks are lost: only while
+/// nothing signed was seen yet. Once the hooked shell has said something
+/// signed, they are a program's output, as a folder (OSC 7) always is.
+/// A prompt (133;A) not signed says nothing at once ([`suspect_prompt`]).
 fn unsigned_loses_hooks(osc: &crate::osc::Osc, signed_seen: bool) -> bool {
     use crate::osc::Osc;
     match osc {
-        Osc::Prompt => true,
         Osc::Started(_) | Osc::Ended(..) => !signed_seen,
         _ => false,
     }
+}
+
+/// How long a pane stays quiet, its shell idle in front, after a prompt
+/// drawn unsigned with nothing signed since, before its hooks are taken
+/// to be lost: a hooked shell whose command printed it (a builtin's
+/// `printf`) says its end, signed, as soon as the command ends.
+const SUSPECT_QUIET_MS: u64 = 700;
+/// How often a prompt drawn unsigned is looked at again.
+const SUSPECT_LOOK: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// A prompt drawn unsigned at `at` while the hooked shell was the one
+/// saying things. With no command running it is the hooked shell's own
+/// prompt (the person's integration, p10k's or a `PROMPT_COMMAND`'s,
+/// marking it after imux's hook): passed over. With one running, the
+/// hooks are lost only where the shell was replaced (`exec bash`, whose
+/// start bash's PS0 says with no command line): the image it runs as is
+/// no longer the one that said things signed ([`replaced`]); still that
+/// one, the mark is output (the shell's `printf`, a remote's prompt) and
+/// the command goes on, however long it waits (`read`). Where the system
+/// does not tell, it is looked at again on a thread of its own until a
+/// signed mark clears it, or the pane has been quiet for
+/// [`SUSPECT_QUIET_MS`] with the shell in front and idle (no CPU time
+/// used: not a loop of its own), when the hooks are lost and what ran
+/// then ended unsaid.
+fn suspect_prompt(reading: &Reader, at: MarkedAt) {
+    let shared = &reading.shared;
+    if lock(&shared.running_since).is_none() {
+        return;
+    }
+    let replaced = replaced_lately(shared);
+    if replaced == Some(false) {
+        return;
+    }
+    let mut suspect = lock(&shared.suspect);
+    if suspect.is_some() {
+        return;
+    }
+    *suspect = Some(at);
+    drop(suspect);
+    if replaced == Some(true) {
+        lose_hooks(reading);
+        return;
+    }
+    let looking = reading.clone();
+    let looked = std::thread::Builder::new()
+        .name("imux-prompt".to_owned())
+        .spawn(move || settle_suspect(&looking));
+    if looked.is_err() {
+        // No thread to look with: the shell in front now decides.
+        let pid = lock(&reading.shared.child).process_id();
+        if shell_in_front(pid) {
+            lose_hooks(reading);
+        } else {
+            lock(&reading.shared.suspect).take();
+        }
+    }
+}
+
+/// Looks at the prompt drawn unsigned ([`suspect_prompt`]) until a
+/// signed mark clears it, the pane ends, or the hooks are taken to be
+/// lost.
+fn settle_suspect(reading: &Reader) {
+    let shared = &reading.shared;
+    let pid = lock(&shared.child).process_id();
+    let mut since = now_ms();
+    let mut used = pid.and_then(cpu_of);
+    loop {
+        std::thread::sleep(SUSPECT_LOOK);
+        if lock(&shared.suspect).is_none() {
+            return;
+        }
+        if shared.exited.load(Ordering::Acquire) {
+            lock(&shared.suspect).take();
+            return;
+        }
+        let now = now_ms();
+        // The shell busy (a loop of its own, no output): not idle.
+        let using = pid.and_then(cpu_of);
+        if using != used {
+            used = using;
+            since = now;
+        }
+        let quiet = now.saturating_sub(since.max(shared.wrote.load(Ordering::Relaxed)));
+        if quiet >= SUSPECT_QUIET_MS && shell_in_front(pid) {
+            lose_hooks(reading);
+            return;
+        }
+    }
+}
+
+/// The hooks lost, a prompt drawn unsigned ([`suspect_prompt`]) and
+/// nothing signed since: what was said running ended there, unsaid.
+/// Held while it is done, so a signed mark read meanwhile comes after.
+fn lose_hooks(reading: &Reader) {
+    let shared = &reading.shared;
+    let mut suspect = lock(&shared.suspect);
+    let Some(at) = suspect.take() else {
+        return;
+    };
+    shared.hooks_lost.store(true, Ordering::Release);
+    ended_unsaid(reading, at);
+    drop(suspect);
+}
+
+/// Whether the pane's program is no longer the image that said
+/// something signed first: it ran `exec` (the environment it was started
+/// with differs: a shell's `SHLVL` always does, the hooks' secret's file
+/// is gone from it). None where the system does not tell.
+fn replaced(shared: &Shared) -> Option<bool> {
+    let was = (*lock(&shared.image))?;
+    let now = lock(&shared.child).process_id().and_then(image_of)?;
+    Some(now != was)
+}
+
+/// A digest of the environment process `pid` was started with, where
+/// the system tells (`/proc`): it changes only with an `exec`.
+fn image_of(pid: u32) -> Option<u64> {
+    use std::hash::{Hash as _, Hasher as _};
+    #[cfg(test)]
+    tests::IMAGE_READS.with(|reads| reads.set(reads.get() + 1));
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    environ.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// How often, at most, whether the shell was replaced is looked at for
+/// one command said running: its environment read and hashed, which a
+/// flood of marks (a prompt printed in a loop) must not do each time.
+const REPLACED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// [`replaced`], looked at no more than once each [`REPLACED_EVERY`] for
+/// the command said running: the last look's answer meanwhile.
+fn replaced_lately(shared: &Shared) -> Option<bool> {
+    let running = *lock(&shared.running_since);
+    let mut seen = lock(&shared.replaced_seen);
+    if let Some((of, at, said)) = *seen
+        && Some(of) == running
+        && at.elapsed() < REPLACED_EVERY
+    {
+        return said;
+    }
+    let said = replaced(shared);
+    *seen = running.map(|of| (of, std::time::Instant::now(), said));
+    said
+}
+
+/// How often a command said running is looked at ([`watch_running`]).
+const RUNNING_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How long a pane whose marks are not signed (a shell imux did not
+/// hook: its own integration, or none and a file shown holding a mark)
+/// stays quiet, its program idle in front, after a command it said
+/// started, before that start is taken to be stale: what was said
+/// running ends there, unsaid. Only while its marks have never said an
+/// end with a code ([`Shared::ends_said`]): once they have, its starts
+/// are its integration's, ended when it says so or at its next prompt.
+const STALE_START_MS: u64 = 2000;
+
+/// Watches the command said running on a thread of its own, one a pane,
+/// until none is: in a pane whose shell imux hooked, whether the shell
+/// was replaced ([`replaced_lately`]: `exec zsh`, `eval exec bash`, a
+/// function running `exec`), which nothing signed ever follows, so what
+/// ran ends there, unsaid, and the hooks are lost; in a pane whose marks
+/// are not signed, whether its start is stale ([`STALE_START_MS`]: a
+/// `cat` of a file holding one, a shell that never says an end).
+fn watch_running(reading: &Reader) {
+    let shared = &reading.shared;
+    if shared.hook_token.is_some() && lock(&shared.image).is_none() {
+        // The system does not tell what image runs: nothing to look at.
+        return;
+    }
+    if shared.watching.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let looking = reading.clone();
+    let made = std::thread::Builder::new()
+        .name("imux-running".to_owned())
+        .spawn(move || running_watched(&looking));
+    if made.is_err() {
+        shared.watching.store(false, Ordering::Release);
+    }
+}
+
+/// The watch [`watch_running`] keeps, until no command is said running
+/// (or the pane ends).
+fn running_watched(reading: &Reader) {
+    let shared = &reading.shared;
+    let pid = lock(&shared.child).process_id();
+    let mut watched = None;
+    let mut since = now_ms();
+    let mut used = None;
+    loop {
+        std::thread::sleep(RUNNING_LOOK);
+        let running = *lock(&shared.running_since);
+        let Some(running) = running.filter(|_| !shared.exited.load(Ordering::Acquire)) else {
+            shared.watching.store(false, Ordering::Release);
+            // One said started after the look and before the watch
+            // ended, its watch not started: watched on here.
+            let again = lock(&shared.running_since).is_some()
+                && !shared.exited.load(Ordering::Acquire)
+                && !shared.watching.swap(true, Ordering::AcqRel);
+            if again {
+                continue;
+            }
+            return;
+        };
+        if watched != Some(running) {
+            watched = Some(running);
+            since = now_ms();
+            used = pid.and_then(cpu_of);
+        }
+        if shared.hook_token.is_some() {
+            if replaced_lately(shared) == Some(true) {
+                replaced_while_running(reading);
+            }
+            continue;
+        }
+        // Not signed: stale once quiet with its program idle in front,
+        // unless its marks have said an end with a code: they say this
+        // one's too, however long it is quiet (`ssh`, always idle in
+        // front, its remote command `sleep`ing).
+        if shared.ends_said.load(Ordering::Acquire) {
+            continue;
+        }
+        let now = now_ms();
+        let using = pid.and_then(cpu_of);
+        if using != used {
+            used = using;
+            since = now;
+        }
+        let quiet = now.saturating_sub(since.max(shared.wrote.load(Ordering::Relaxed)));
+        if quiet >= STALE_START_MS && shell_in_front(pid) {
+            ended_unsaid(reading, marked_now(shared));
+        }
+    }
+}
+
+/// The hooked shell replaced while a command it said started ran: the
+/// hooks lost, what ran ended where the cursor is (or where a prompt
+/// drawn unsigned was, [`suspect_prompt`]), unsaid. A signed mark read
+/// meanwhile clears it first: the shell still speaks.
+fn replaced_while_running(reading: &Reader) {
+    let at = marked_now(&reading.shared);
+    lock(&reading.shared.suspect).get_or_insert(at);
+    lose_hooks(reading);
+}
+
+/// Where the cursor is now, as a mark coming now would be
+/// ([`MarkedAt`]).
+fn marked_now(shared: &Shared) -> MarkedAt {
+    let parser = shared.parser();
+    let screen = parser.screen();
+    MarkedAt {
+        row: row_of(screen),
+        col: screen.main_cursor_position().1,
+        top: screen.scrolled(),
+        numbering: (parser.callbacks().resets, screen.epoch()),
+        alternate: screen.alternate_screen(),
+    }
+}
+
+/// Whether command line `line` runs `exec` of a program, putting it in
+/// the shell's place: a word after `exec` and its options that is not a
+/// redirection, before the line's first `;`, `&`, `|` or end of line
+/// (`exec 3>/dev/null; echo` replaces nothing). Only a guess, made where
+/// the system does not tell the image the shell runs as ([`replaced`]).
+fn execs_program(line: &str) -> bool {
+    let mut words = first_command(line).split_whitespace();
+    if words.next() != Some("exec") {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return words.next().is_some_and(|word| !redirection(word).0);
+        }
+        if word == "-a" {
+            // The name the program is given: a word of its own.
+            words.next();
+            continue;
+        }
+        if word.starts_with('-') && word.len() > 1 {
+            continue;
+        }
+        match redirection(word) {
+            // `3> /dev/null`: its target the next word.
+            (true, true) => {
+                words.next();
+            }
+            (true, false) => {}
+            (false, _) => return true,
+        }
+    }
+    false
+}
+
+/// The first command of command line `line`: up to its first `;`, `|`,
+/// `(`, line's end, or `&` that is not part of a redirection (`2>&1`,
+/// `&>file`).
+fn first_command(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let end = bytes
+        .iter()
+        .enumerate()
+        .find(|&(at, &byte)| match byte {
+            b';' | b'|' | b'(' | b'\n' => true,
+            b'&' => {
+                let before = at.checked_sub(1).map(|at| bytes[at]);
+                let after = bytes.get(at + 1).copied();
+                !matches!(before, Some(b'<' | b'>')) && after != Some(b'>')
+            }
+            _ => false,
+        })
+        .map_or(line.len(), |(at, _)| at);
+    &line[..end]
+}
+
+/// Whether `word` is a redirection (`3>/dev/null`, `>`, `2>&1`,
+/// `{fd}<file`), and whether its target is the next word (the operator
+/// alone).
+fn redirection(word: &str) -> (bool, bool) {
+    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = match rest.strip_prefix('{') {
+        Some(named) => named.split_once('}').map_or(rest, |(_, after)| after),
+        None => rest,
+    };
+    if !rest.starts_with(['<', '>']) && !rest.starts_with("&>") {
+        return (false, false);
+    }
+    (
+        true,
+        rest.trim_start_matches(['<', '>', '&', '|']).is_empty(),
+    )
+}
+
+/// Whether process `pid` (a pane's program, the leader of its own
+/// process group) is its terminal's foreground: no program it started
+/// is. Taken to be when the system does not tell.
+fn shell_in_front(pid: Option<u32>) -> bool {
+    let Some(pid) = pid else {
+        return true;
+    };
+    foreground_group(pid).is_none_or(|group| group == pid)
+}
+
+/// The foreground process group of process `pid`'s terminal, where the
+/// system tells.
+fn foreground_group(pid: u32) -> Option<u32> {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        return tpgid_of(&stat);
+    }
+    if cfg!(any(windows, target_os = "linux")) {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "tpgid=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// The terminal's foreground process group in a line of
+/// `/proc/PID/stat`: its eighth field, the fifth after the program's
+/// name (in parentheses, which may hold spaces and parentheses itself).
+fn tpgid_of(stat: &str) -> Option<u32> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(5)?.parse().ok()
+}
+
+/// The CPU time process `pid` has used, in clock ticks, where the
+/// system tells (`/proc`).
+fn cpu_of(pid: u32) -> Option<u64> {
+    cpu_in(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The CPU time in a line of `/proc/PID/stat`: its 14th and 15th fields
+/// (user and system), the 12th and 13th after the program's name.
+fn cpu_in(stat: &str) -> Option<u64> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace().skip(11);
+    let user: u64 = fields.next()?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some(user + system)
 }
 
 /// Where a command's output is, its 133;C come at `at`: from the row
@@ -1755,23 +2549,62 @@ fn output_started(at: MarkedAt) -> (OutputRows, ((u64, u64), bool)) {
     )
 }
 
+/// The rows of a command's prompt and line, its 133;C come at `at`:
+/// from where its prompt began (`prompt`, when in the same numbering and
+/// not below the mark), else the row above its output's first, up to its
+/// output's first ([`output_started`]).
+fn line_started(prompt: Option<(u64, (u64, u64))>, at: MarkedAt) -> (u64, u64) {
+    let output = at.row + u64::from(at.col > 0);
+    let from = prompt
+        .filter(|(row, numbering)| *numbering == at.numbering && *row < output)
+        .map_or(output.saturating_sub(1), |(row, _)| row);
+    (from, output)
+}
+
 /// Where a command's output is, its 133;D come at `at` (`began`: the
 /// numbering and screen at its 133;C). It ends before the mark's row,
 /// or with it up to the mark's column when it came mid-row. It begins
 /// where it began while that is still a row of the screen as it is now;
 /// else at the screen's top: where the screen was numbered anew since
-/// (`clear`, `ESC c`) or another screen shown, or the end is above the
-/// start (the cursor sent up, `tput cup`), what it wrote is on the
-/// screen as it is.
+/// (`clear`, `ESC c`), or the end is above the start (the cursor sent
+/// up, `tput cup`), what it wrote is on the screen as it is. The rows
+/// are the main screen's whichever screen showed at either mark (the
+/// main screen's cursor is kept while another shows, and output goes on
+/// from it once it is back): another screen shown never makes them the
+/// whole screen's, rows from before the command's start. What it wrote
+/// on the alternate screen is in no row: its record says it ended there.
 fn output_ended((from, _): OutputRows, began: ((u64, u64), bool), at: MarkedAt) -> OutputRows {
     let to = if at.col > 0 {
         (at.row + 1, Some(at.col))
     } else {
         (at.row, None)
     };
-    let moved = began != (at.numbering, at.alternate);
+    let moved = began.0 != at.numbering;
     let from = from.map(|from| if moved || to.0 < from { at.top } else { from });
     (from, Some(to))
+}
+
+/// The command its shell said started, still running, ended at `at`
+/// with its end unsaid: a prompt drawn, or the hooked shell no longer the
+/// one saying things (`exec bash`, whose start bash's PS0 says with no
+/// command line). Kept as ended, its exit code unknown (`unsaid`), so
+/// the pane is not taken for running it for good and a wait on it ends.
+/// Whether one was running to end.
+fn ended_unsaid(reading: &Reader, at: MarkedAt) -> bool {
+    let shared = &reading.shared;
+    // The command's cause, read while it still runs.
+    let cause = shared.cause();
+    let Some(began) = lock(&shared.running_since).take() else {
+        return false;
+    };
+    let took = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    reading
+        .shell
+        .typed()
+        .finished(reading.id, None, None, Some(took), now_ms(), cause);
+    shared.keep_ended(None, Some(took), at, true);
+    shared.ended.fetch_add(1, Ordering::AcqRel);
+    true
 }
 
 /// What one of the program's escapes said, signed with `token`, acted
@@ -1782,7 +2615,7 @@ fn output_ended((from, _): OutputRows, began: ((u64, u64), bool), at: MarkedAt) 
 fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedAt) {
     use crate::osc::Osc;
     let shared = &reading.shared;
-    let Some(signed) = signed(shared, &osc, token) else {
+    let Some(signed) = signed(reading, &osc, token, at) else {
         return;
     };
     let osc = match osc {
@@ -1792,74 +2625,60 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
     };
     match osc {
         Osc::Prompt => {
-            *lock(&shared.running_since) = None;
+            // A prompt drawn: what was said running is over, its end
+            // unsaid (a shell of its own integration, a command cut
+            // short). Its marks no longer vouch that they say each end
+            // ([`Shared::ends_said`]): a shell that does not now speaks.
+            if ended_unsaid(reading, at) {
+                shared.ends_said.store(false, Ordering::Release);
+            }
             // A program's progress ends with it, whether it said so or not.
             *lock(&shared.progress) = None;
+            *lock(&shared.prompt_row) = Some((at.row, at.numbering));
             shared.marks.fetch_add(1, Ordering::AcqRel);
         }
         Osc::Started(cmdline) => {
             let (rows, began) = output_started(at);
             *lock(&shared.output_rows) = rows;
             *lock(&shared.output_began) = began;
+            let prompt = lock(&shared.prompt_row).take();
+            let line = line_started(prompt, at);
+            *lock(&shared.line_rows) = Some((line, at.numbering));
+            shared.keep_line(line, at.numbering);
+            *lock(&shared.running_since) = Some(std::time::Instant::now());
+            shared.marks.fetch_add(1, Ordering::AcqRel);
+            shared.started.fetch_add(1, Ordering::AcqRel);
+            shared.commands_said.store(true, Ordering::Release);
+            let cause = shared.cause();
+            reading
+                .shell
+                .typed()
+                .started(reading.id, cmdline.as_deref(), now_ms(), cause);
             // `exec` puts another program in the shell's place: nothing
-            // signed follows unless it fails, so it is not waited on.
-            let replaced = cmdline
-                .as_deref()
-                .is_some_and(|line| line.trim_start().starts_with("exec "));
-            if replaced && signed {
+            // signed follows unless it fails. Where the system tells the
+            // image the shell runs as, the watch sees it replaced, however
+            // the `exec` was written (`eval exec bash`, a function's);
+            // where it does not, a line that `exec`s a program is ended
+            // at once, unsaid.
+            let execs = signed
+                && lock(&shared.image).is_none()
+                && cmdline.as_deref().is_some_and(execs_program);
+            if execs {
                 shared.hooks_lost.store(true, Ordering::Release);
+                ended_unsaid(reading, at);
             } else {
-                *lock(&shared.running_since) = Some(std::time::Instant::now());
-            }
-            shared.marks.fetch_add(1, Ordering::AcqRel);
-            reading
-                .shell
-                .typed()
-                .started(reading.id, cmdline.as_deref(), now_ms());
-        }
-        Osc::Ended(code, cmdline) => {
-            let mut rows = lock(&shared.output_rows);
-            *rows = output_ended(*rows, *lock(&shared.output_began), at);
-            drop(rows);
-            let began = lock(&shared.running_since).take();
-            let took =
-                began.map(|began| u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
-            reading
-                .shell
-                .typed()
-                .finished(reading.id, cmdline.as_deref(), code, took, now_ms());
-            // The last kept before it is counted: a reader seeing the
-            // count go up reads this one's code.
-            *lock(&shared.last) = Some((code, took));
-            *lock(&shared.progress) = None;
-            shared.marks.fetch_add(1, Ordering::AcqRel);
-            shared.ended.fetch_add(1, Ordering::AcqRel);
-            if let Some(code) = code.filter(|code| *code != 0) {
-                failed(reading, code, "shell");
-            }
-            if let Some(took) = began.map(|began| began.elapsed())
-                && took >= LONG_COMMAND
-            {
-                let level = if code.is_some_and(|code| code != 0) {
-                    ctm::Level::Error
-                } else {
-                    ctm::Level::Info
-                };
-                let text = match code {
-                    Some(0) => format!("done after {}", took_text(took)),
-                    Some(code) => format!("failed ({code}) after {}", took_text(took)),
-                    None => format!("ended after {}", took_text(took)),
-                };
-                reading.shell.push(TermEvent::Notice {
-                    id: reading.id,
-                    level,
-                    title: None,
-                    text,
-                    from: "shell".to_owned(),
-                });
+                watch_running(reading);
             }
         }
-        Osc::Cwd(path) => *lock(&shared.osc_cwd) = Some(path),
+        Osc::Ended(code, cmdline) => ended_said(reading, code, cmdline.as_deref(), at),
+        Osc::Cwd(path) => {
+            *lock(&shared.osc_cwd) = Some(path);
+            // Said as a prompt is drawn: where it begins (after the end
+            // said, and the mark of a line left unended).
+            if lock(&shared.running_since).is_none() {
+                *lock(&shared.prompt_row) = Some((at.row, at.numbering));
+            }
+        }
         Osc::Progress(progress) => *lock(&shared.progress) = progress,
         Osc::Notify { title, text } => reading.shell.push(TermEvent::Notice {
             id: reading.id,
@@ -1868,6 +2687,67 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
             text,
             from: "osc".to_owned(),
         }),
+    }
+}
+
+/// A command's end said (133;D), with `code` and `cmdline`, the mark at
+/// `at`: the command said running ended, recorded (once), its failure
+/// and a long one's notice told. An end with a code of a start said
+/// (133;C then 133;D) says the marks are an integration's that says its
+/// ends ([`Shared::ends_said`]); a lone end (a file shown holding one)
+/// says nothing of the kind. Where no start was ever said (an
+/// integration that says only ends and prompts), each end is a command's,
+/// recorded with no time.
+fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: MarkedAt) {
+    let shared = &reading.shared;
+    // The command's cause, read while it still runs: its entry is told
+    // in it, not in what the terminal's is once it ended.
+    let cause = shared.cause();
+    let began = lock(&shared.running_since).take();
+    *lock(&shared.progress) = None;
+    shared.marks.fetch_add(1, Ordering::AcqRel);
+    shared.commands_said.store(true, Ordering::Release);
+    let took = match began {
+        Some(began) => {
+            if code.is_some() {
+                shared.ends_said.store(true, Ordering::Release);
+            }
+            Some(began.elapsed())
+        }
+        // Starts said: nothing runs, so no command ended here (one
+        // ended unsaid already, an integration's end said at every
+        // prompt), so no second record of one, nor a failure.
+        None if shared.started.load(Ordering::Acquire) > 0 => return,
+        None => None,
+    };
+    let took_ms = took.map(|took| u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
+    reading
+        .shell
+        .typed()
+        .finished(reading.id, cmdline, code, took_ms, now_ms(), cause);
+    shared.keep_ended(code, took_ms, at, false);
+    shared.ended.fetch_add(1, Ordering::AcqRel);
+    if let Some(code) = code.filter(|code| *code != 0) {
+        failed(reading, code, "shell");
+    }
+    if let Some(took) = took.filter(|took| *took >= LONG_COMMAND) {
+        let level = if code.is_some_and(|code| code != 0) {
+            ctm::Level::Error
+        } else {
+            ctm::Level::Info
+        };
+        let text = match code {
+            Some(0) => format!("done after {}", took_text(took)),
+            Some(code) => format!("failed ({code}) after {}", took_text(took)),
+            None => format!("ended after {}", took_text(took)),
+        };
+        reading.shell.push(TermEvent::Notice {
+            id: reading.id,
+            level,
+            title: None,
+            text,
+            from: "shell".to_owned(),
+        });
     }
 }
 
@@ -1902,7 +2782,7 @@ fn failed(reading: &Reader, code: u32, from: &str) {
 /// and the end of its output sent, the session woken.
 fn pane_ended(reading: Reader) {
     // How it ended: its output may end a moment before it does.
-    let mut code = None;
+    let (mut code, mut signal) = (None, None);
     for _ in 0..500 {
         let waited = reading
             .shared
@@ -1912,7 +2792,15 @@ fn pane_ended(reading: Reader) {
             .try_wait();
         match waited {
             Ok(Some(status)) => {
-                code = Some(status.exit_code());
+                signal = status.signal().map(str::to_owned);
+                // Ended by a signal: 128 and its number, as a shell says
+                // it (and as `imux task-wrap` would), where it is known.
+                code = Some(
+                    signal
+                        .as_deref()
+                        .and_then(signal_number)
+                        .map_or(status.exit_code(), |n| 128 + n),
+                );
                 break;
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
@@ -1927,7 +2815,7 @@ fn pane_ended(reading: Reader) {
     // The exit is the events' last: a reader joining later hears it.
     reading.shell.streams.last_event(
         reading.id,
-        &serde_json::json!({ "event": "exit", "code": code }),
+        &serde_json::json!({ "event": "exit", "code": code, "signal": signal }),
     );
     // What it wrote ends with it, though a held pane stays (its
     // stdout and stderr, when apart, end as their writer does).
@@ -1946,6 +2834,7 @@ fn pane_ended(reading: Reader) {
         id: reading.id,
         program: reading.program,
         code,
+        signal,
     });
     reading.shared.dirty.store(true, Ordering::Release);
     reading.shared.exited.store(true, Ordering::Release);
@@ -1963,6 +2852,11 @@ fn environment(
     shell: &Shell,
     id: u64,
 ) -> Option<(String, crate::hooks::Secret)> {
+    // An extension's name and token are its own process's, never a
+    // pane's (one started from its environment, the server's).
+    for key in crate::ext::OWN_ENV {
+        command.env_remove(key);
+    }
     command.env("IMUX_TERMINAL", id.to_string());
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
@@ -2251,6 +3145,62 @@ fn first_row(line: &str, cols: u16) -> &str {
         }
     }
     line
+}
+
+/// The newest line of `lines` that is `text`, its blanks aside: a line
+/// the terminal wrapped is its rows one after another, as the finder
+/// read them, whatever width the pane has now. Rows are never wrapped
+/// again to a new width, and a resize forgets which rows ran on, so a
+/// line is rows from one that starts a line whose text makes it up
+/// (where a row still says it runs on, the line goes on past it). Where
+/// it starts (its first column with text), its first row's text, and
+/// whether that row is all of it.
+fn newest_line<C: vt100::Callbacks>(
+    lines: &mut Lines<'_, C>,
+    text: &str,
+) -> Option<(At, String, bool)> {
+    let unblank = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<Vec<_>>()
+    };
+    let wanted = unblank(text);
+    if wanted.is_empty() {
+        return None;
+    }
+    let (first, last) = (lines.first(), lines.last());
+    let mut n = last;
+    let mut row = lines.line(n);
+    while n >= first {
+        let above = (n > first).then(|| lines.line(n - 1));
+        // A row the one above runs on into starts no line.
+        if above.as_ref().is_none_or(|above| !above.wrapped) {
+            let mut got = unblank(row.text().0);
+            let (mut end, mut wrapped) = (n, row.wrapped);
+            // Rows taken while their text is the line's so far (a blank
+            // row starts none).
+            while !got.is_empty()
+                && wanted.starts_with(&got)
+                && got.len() < wanted.len()
+                && end < last
+            {
+                end += 1;
+                let next = lines.line(end);
+                got.extend(unblank(next.text().0));
+                wrapped = next.wrapped;
+            }
+            if got == wanted && !wrapped {
+                let at = At {
+                    line: n,
+                    col: row.first_col(),
+                };
+                return Some((at, row.text().0.trim().to_owned(), end == n));
+            }
+        }
+        row = above.unwrap_or_default();
+        n -= 1;
+    }
+    None
 }
 
 /// Draws `screen` into `area` of `buf`.
@@ -3037,7 +3987,37 @@ impl Component for Terminal {
         let foreground: Option<String> = None;
         let wrote = self.shared.wrote.load(Ordering::Relaxed);
         let bell = self.shared.bell.load(Ordering::Acquire);
-        let lines = self.shared.parser().screen().scrollback_len();
+        // The screen as it is now: its rows counted as the marks' were
+        // while its numbering is the same.
+        let (lines, top_row, cursor_row, alternate, numbering) = {
+            let parser = self.shared.parser();
+            let screen = parser.screen();
+            (
+                screen.scrollback_len(),
+                screen.scrolled(),
+                row_of(screen),
+                screen.alternate_screen(),
+                (parser.callbacks().resets, screen.epoch()),
+            )
+        };
+        let running = lock(&self.shared.running_since).is_some();
+        // Counted first: a record is kept before its count goes up.
+        let ended = self.shared.ended.load(Ordering::Acquire);
+        let recent = lock(&self.shared.recent).clone();
+        let last = recent.iter().rev().find(|last| last.number <= ended);
+        let line_rows = lock(&self.shared.line_rows)
+            .filter(|(_, at)| *at == numbering)
+            .map(|((from, to), _)| [from, to]);
+        let prompt_row = lock(&self.shared.prompt_row)
+            .filter(|(_, at)| !running && *at == numbering)
+            .map(|(row, _)| row);
+        // Lines typed still on the screen or in its scrollback.
+        let kept_from = top_row.saturating_sub(u64::try_from(lines).unwrap_or(u64::MAX));
+        let typed_rows: Vec<[u64; 2]> = lock(&self.shared.typed_lines)
+            .iter()
+            .filter(|((_, to), at)| *at == numbering && *to > kept_from)
+            .map(|((from, to), _)| [*from, *to])
+            .collect();
         Some(serde_json::json!({
             "terminal": self.id,
             "program": self.spawn.program(),
@@ -3049,22 +4029,44 @@ impl Component for Terminal {
             "exit_code": *self.shared.code.lock().unwrap_or_else(PoisonError::into_inner),
             "hold": self.spawn.hold,
             "copy_mode": self.scrolling,
+            // Whether its program asked for bracketed paste: text put
+            // back is put whole only then (a line's end in it unbracketed
+            // is Enter).
+            "bracketed_paste": self.shared.parser().screen().bracketed_paste(),
             "cwd": self.program_cwd().map(|cwd| cwd.display().to_string()),
             "scrollback": lines,
             // What its shell said of its commands (OSC 133): hooked, one
             // running, how many ended, how the last did.
             "shell": {
                 "hooked": self.shared.hooked(),
+                // Whether its marks are taken only signed by imux's
+                // hooks: not, any program's output may write one.
+                "signed": self.shared.hook_token.is_some(),
                 "marks": self.shared.marks.load(Ordering::Acquire),
-                "running": lock(&self.shared.running_since).is_some(),
-                "ended": self.shared.ended.load(Ordering::Acquire),
-                "last_exit": lock(&self.shared.last).map(|(code, _)| code),
-                "last_ms": lock(&self.shared.last).and_then(|(_, took)| took),
+                // How many commands it said started.
+                "started": self.shared.started.load(Ordering::Acquire),
+                "running": running,
+                "ended": ended,
+                "last_exit": last.and_then(|last| last.code),
+                "last_ms": last.and_then(|last| last.took),
                 // Where the last command's output began and ended, and
-                // where the screen's top is now, each a row counted from
-                // the first ever written: `pane.read`'s `rows`.
+                // where the screen's top and the cursor are now, each a
+                // row counted from the first ever written: `pane.read`'s
+                // `rows`.
                 "output_rows": self.output_rows(),
-                "top_row": self.shared.parser().screen().scrolled(),
+                "top_row": top_row,
+                "cursor_row": cursor_row,
+                "alternate": alternate,
+                // The last commands ended, each by its number (`ended` as
+                // it ended): its code, time, output's and line's rows.
+                "recent": recent.iter().map(|ended| ended.json(numbering)).collect::<Vec<_>>(),
+                // The command started last's prompt and line, and where
+                // the prompt shown began (none while one runs).
+                "line_rows": line_rows,
+                "prompt_row": prompt_row,
+                // The prompts and lines of the last commands started (as
+                // many as are still kept): what was typed, not output.
+                "typed_rows": typed_rows,
             },
         }))
     }
@@ -3106,17 +4108,66 @@ impl Component for Terminal {
     /// What it runs, in the directory its program is in now (a shell
     /// that changed directory comes back there).
     /// Typed into its program as a person would type it: a script's
-    /// path run by bash, else the lines as they are, each with Enter.
+    /// path run by bash, else its lines, each with Enter, its tabs kept
+    /// where the program's line editor takes them quoted ([`startup_keys`]).
     fn start(&mut self, script: &str) -> bool {
         let base = self.spawn.cwd.clone().or_else(|| self.cwd());
-        self.send(startup_keys(script, base.as_deref()).as_bytes())
-            .is_ok()
+        let quote_tabs = quotes_tabs(&self.spawn.program());
+        let keys = startup_keys(script, base.as_deref(), quote_tabs);
+        // A tab quoted (Ctrl+V) before the shell's line editor reads is
+        // the terminal's to quote: the editor would get it bare and
+        // complete. Such a script waits for the editor, on a thread of
+        // its own, however long the shell's files take; what is typed
+        // meanwhile is held and typed after it. A shell with no editor
+        // (dash) reads lines as the terminal cooks them, its Ctrl+V the
+        // terminal's: typed at once.
+        if quote_tabs
+            && keys.contains('\t')
+            && has_line_editor(&self.spawn.program())
+            && let Some(tty) = tty_of(self.master.as_ref())
+        {
+            self.shared.reached(crate::script::cause_now());
+            *lock(&self.shared.held) = Some(Vec::new());
+            let writer = Arc::clone(&self.writer);
+            let shared = Arc::clone(&self.shared);
+            let typed = keys.clone();
+            let made = std::thread::Builder::new()
+                .name("imux-startup".to_owned())
+                .spawn(move || {
+                    let since = std::time::Instant::now();
+                    let mut prompted: Option<std::time::Instant> = None;
+                    while since.elapsed() < EDITOR_WAIT
+                        && !shared.exited.load(Ordering::Acquire)
+                        && !editor_reading(&tty)
+                    {
+                        // A prompt drawn with no editor reading after it
+                        // (editing turned off): its shell reads lines.
+                        if prompted.is_some_and(|at| at.elapsed() >= EDITOR_AFTER_PROMPT) {
+                            break;
+                        }
+                        let prompt = shared.marks.load(Ordering::Acquire) > 0
+                            || lock(&shared.osc_cwd).is_some();
+                        if prompt && prompted.is_none() {
+                            prompted = Some(std::time::Instant::now());
+                        }
+                        std::thread::sleep(EDITOR_LOOK);
+                    }
+                    let mut held = lock(&shared.held);
+                    let _ = write_all(&writer, typed.as_bytes());
+                    if let Some(after) = held.take().filter(|after| !after.is_empty()) {
+                        let _ = write_all(&writer, &after);
+                    }
+                });
+            if made.is_ok() {
+                return true;
+            }
+            *lock(&self.shared.held) = None;
+        }
+        self.send(keys.as_bytes()).is_ok()
     }
 
     fn save(&self) -> serde_json::Value {
-        let mut spawn = self.spawn.clone();
-        // A pane brought back from a saved layout starts at once.
-        spawn.gate = false;
+        let mut spawn = self.spawn.to_restore();
         if let Some(cwd) = self.program_cwd() {
             spawn.cwd = Some(cwd);
         }
@@ -3214,32 +4265,288 @@ fn text_key_of(bytes: u64, screen: &vt100::Screen) -> u64 {
     std::hash::Hasher::finish(&key)
 }
 
+/// The most a startup script with tabs to quote waits for its shell's
+/// line editor to read ([`editor_reading`]): its files may take long
+/// (conda, nvm). Typed then anyway, its tabs quoted for the terminal.
+const EDITOR_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long, once its shell drew a prompt (a mark or its folder said),
+/// it waits for the editor still: a shell with editing turned off reads
+/// lines as the terminal cooks them, and gets the script then.
+const EDITOR_AFTER_PROMPT: std::time::Duration = std::time::Duration::from_secs(1);
+/// The most typed while a startup script waits that is held for after
+/// it ([`Shared::held`]); more goes in as it comes.
+const MOST_HELD: usize = 1 << 20;
+/// How often it looks.
+const EDITOR_LOOK: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The path of the terminal `master` is the master of, where the system
+/// tells.
+fn tty_of(master: &(dyn MasterPty + Send)) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        master.tty_name()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = master;
+        None
+    }
+}
+
+/// Whether a line editor reads terminal `tty` (bash's readline, zsh's
+/// zle): it is not canonical, so a key reaches the editor as it is sent,
+/// a Ctrl+V the editor's to quote the next with. Opened only to look,
+/// never made anyone's controlling terminal.
+fn editor_reading(tty: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        rustix::fs::open(tty, flags, Mode::empty())
+            .and_then(|fd| rustix::termios::tcgetattr(&fd))
+            .is_ok_and(|modes| {
+                !modes
+                    .local_modes
+                    .contains(rustix::termios::LocalModes::ICANON)
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tty;
+        true
+    }
+}
+
+/// Whether `program` (a file name) is a shell whose line editor takes
+/// Ctrl+V then Tab as a tab put in, not a completion: bash's readline,
+/// zsh's zle, and sh or dash reading lines as the terminal cooks them
+/// (its Ctrl+V quotes the next key). Not ssh, a container's shell, fish
+/// (whose Ctrl+V pastes), ksh (whose Ctrl+V tells its version) or
+/// another program: they are sent the tab as it is.
+fn quotes_tabs(program: &str) -> bool {
+    matches!(
+        program.trim_start_matches('-'),
+        "sh" | "bash" | "zsh" | "dash"
+    )
+}
+
+/// Whether `program` (a file name) is a shell that starts a line editor
+/// of its own once its files are read (bash's readline, zsh's zle): a
+/// startup script with tabs waits for it ([`Terminal::start`]). `sh` is
+/// one where it is bash or zsh by another name; dash is not.
+fn has_line_editor(program: &str) -> bool {
+    match program.trim_start_matches('-') {
+        "bash" | "zsh" => true,
+        "sh" => std::fs::canonicalize("/bin/sh").map_or(true, |real| {
+            real.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("bash") || name.starts_with("zsh"))
+        }),
+        _ => false,
+    }
+}
+
 /// What a terminal is sent to run startup script `script`: `bash 'PATH'`
 /// when it names a file (`~` its owner's home, a relative path in `base`,
-/// the pane's folder, sent whole), else its lines, each with Enter (a
-/// carriage return, as the key sends). Typed as text put in is
-/// ([`pasted`]): no control character but Enter and Tab reaches the
-/// program (an Esc, a Ctrl+C or Ctrl+D in a layout file stays out).
-fn startup_keys(script: &str, base: Option<&Path>) -> String {
-    let script = script.trim();
-    let path = imux_kernel::dirs::path_in(script, base).filter(|path| path.is_file());
+/// the pane's folder, sent whole). Else its lines, as a person would type
+/// them, each with Enter (a carriage return, as the key sends), in order:
+/// each reaches whatever program is in front by then (`ssh prod` and the
+/// lines after it the remote shell's). Spaces are kept as they are
+/// (blank lines first and last left out); a tab is sent after Ctrl+V
+/// where the program takes that as a tab put in (`quote_tabs`,
+/// [`quotes_tabs`]), so a here-doc's tabs are kept, not completed. Typed
+/// as text put in is ([`pasted`]): no other control character reaches
+/// the program (an Esc, a Ctrl+C or Ctrl+D in a layout file stays out).
+fn startup_keys(script: &str, base: Option<&Path>, quote_tabs: bool) -> String {
+    let path = imux_kernel::dirs::path_in(script.trim(), base).filter(|path| path.is_file());
     let text = if let Some(path) = path {
-        let quoted = path.display().to_string().replace('\'', "'\\''");
-        format!("bash '{quoted}'\n")
+        format!(
+            "bash '{}'\n",
+            path.display().to_string().replace('\'', "'\\''")
+        )
     } else {
+        let lines: Vec<&str> = script.lines().collect();
+        let blank = |line: &&str| line.trim().is_empty();
+        let first = lines.iter().position(|line| !blank(line)).unwrap_or(0);
+        let last = lines
+            .iter()
+            .rposition(|line| !blank(line))
+            .map_or(0, |at| at + 1);
         let mut text = String::new();
-        for line in script.lines() {
-            text.push_str(line.trim_end());
+        for line in lines.get(first..last).unwrap_or_default() {
+            text.push_str(line);
             text.push('\n');
         }
         text
     };
-    String::from_utf8_lossy(&pasted(&text, false)).into_owned()
+    let keys = String::from_utf8_lossy(&pasted(&text, false)).into_owned();
+    if quote_tabs {
+        keys.replace('\t', "\x16\t")
+    } else {
+        keys
+    }
+}
+
+/// The number of the signal the system names `name` (as `strsignal`
+/// does): "Signal 9" and "Unknown signal 32" anywhere, "Killed: 9" on the
+/// BSDs and macOS, and on Linux the glibc and musl names of signals 1 to
+/// 31 and glibc's "Real-time signal N" (`SIGRTMIN`, 34, and `N`). A
+/// number is taken only from those forms, never from the last word of
+/// any name. `None` when unknown.
+fn signal_number(name: &str) -> Option<u32> {
+    let number = |n: &str| n.parse::<u32>().ok().filter(|n| (1..128).contains(n));
+    if let Some(n) = name
+        .strip_prefix("Signal ")
+        .or_else(|| name.strip_prefix("Unknown signal "))
+    {
+        return number(n);
+    }
+    // glibc's: SIGRTMIN is 34 there (it keeps two for itself); musl's
+    // is 35, and others' are not known here.
+    if let Some(n) = name.strip_prefix("Real-time signal ") {
+        return if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            n.parse::<u32>()
+                .ok()
+                .and_then(|n| n.checked_add(34))
+                .filter(|n| *n < 128)
+        } else {
+            None
+        };
+    }
+    if let Some((_, n)) = name.rsplit_once(": ") {
+        return number(n);
+    }
+    // Linux's numbers, but for the architectures whose numbers differ.
+    if !cfg!(target_os = "linux")
+        || cfg!(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    {
+        return None;
+    }
+    Some(match name {
+        "Hangup" => 1,
+        "Interrupt" => 2,
+        "Quit" => 3,
+        "Illegal instruction" => 4,
+        "Trace/breakpoint trap" => 5,
+        "Aborted" => 6,
+        "Bus error" => 7,
+        "Floating point exception" | "Arithmetic exception" => 8,
+        "Killed" => 9,
+        "User defined signal 1" => 10,
+        "Segmentation fault" => 11,
+        "User defined signal 2" => 12,
+        "Broken pipe" => 13,
+        "Alarm clock" => 14,
+        "Terminated" => 15,
+        "Stack fault" => 16,
+        "Child exited" | "Child process status" => 17,
+        "Continued" => 18,
+        "Stopped (signal)" => 19,
+        "Stopped" => 20,
+        "Stopped (tty input)" => 21,
+        "Stopped (tty output)" => 22,
+        "Urgent I/O condition" => 23,
+        "CPU time limit exceeded" => 24,
+        "File size limit exceeded" => 25,
+        "Virtual timer expired" => 26,
+        "Profiling timer expired" => 27,
+        "Window changed" => 28,
+        "I/O possible" => 29,
+        "Power failure" => 30,
+        "Bad system call" => 31,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_signal_s_name_gives_its_number() {
+        assert_eq!(signal_number("Signal 9"), Some(9));
+        assert_eq!(signal_number("Killed: 9"), Some(9));
+        assert_eq!(signal_number("Unknown signal 32"), Some(32));
+        assert_eq!(signal_number("Signal 300"), None);
+        assert_eq!(signal_number("Something new"), None);
+        // A number at the end of another name is not the signal's.
+        assert_eq!(signal_number("Something new 9"), None);
+        assert_eq!(signal_number("User defined signal 3"), None);
+        if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            assert_eq!(signal_number("Real-time signal 0"), Some(34));
+            assert_eq!(signal_number("Real-time signal 9"), Some(43));
+            assert_eq!(signal_number("Real-time signal 30"), Some(64));
+        } else {
+            assert_eq!(signal_number("Real-time signal 9"), None);
+        }
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            // As glibc's strsignal names them.
+            let names = [
+                "Hangup",
+                "Interrupt",
+                "Quit",
+                "Illegal instruction",
+                "Trace/breakpoint trap",
+                "Aborted",
+                "Bus error",
+                "Floating point exception",
+                "Killed",
+                "User defined signal 1",
+                "Segmentation fault",
+                "User defined signal 2",
+                "Broken pipe",
+                "Alarm clock",
+                "Terminated",
+                "Stack fault",
+                "Child exited",
+                "Continued",
+                "Stopped (signal)",
+                "Stopped",
+                "Stopped (tty input)",
+                "Stopped (tty output)",
+                "Urgent I/O condition",
+                "CPU time limit exceeded",
+                "File size limit exceeded",
+                "Virtual timer expired",
+                "Profiling timer expired",
+                "Window changed",
+                "I/O possible",
+                "Power failure",
+                "Bad system call",
+            ];
+            for (n, name) in (1..).zip(names) {
+                assert_eq!(signal_number(name), Some(n), "{name}");
+            }
+            assert_eq!(signal_number("Arithmetic exception"), Some(8));
+            assert_eq!(signal_number("Child process status"), Some(17));
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn a_gated_pane_comes_back_gated_only_when_opened_restore_gated() {
+        let gated = Spawn {
+            command: vec!["make".to_owned()],
+            gate: true,
+            ..Spawn::default()
+        };
+        // Opened as it asked (pane.open): gated.
+        assert_eq!(Spawn::from_saved(Some(&gated.to_saved())), gated);
+        // Brought back: nothing would open its gate, so it runs.
+        let back = Spawn::from_saved(Some(&gated.to_restore().to_saved()));
+        assert!(!back.gate && back.command == ["make"], "{back:?}");
+        // dag's and agents': waits still, for what keeps its record.
+        let kept = Spawn {
+            restore_gated: true,
+            ..gated
+        };
+        let back = Spawn::from_saved(Some(&kept.to_restore().to_saved()));
+        assert!(back.gate && back.restore_gated, "{back:?}");
+    }
 
     #[test]
     fn a_startup_script_s_path_runs_by_bash_and_lines_are_typed() {
@@ -3249,29 +4556,183 @@ mod tests {
         let _ = std::fs::write(&file, "echo hi\n");
         let path = file.display().to_string();
         assert_eq!(
-            startup_keys(&path, None),
+            startup_keys(&path, None, false),
             format!("bash '{}'\r", path.replace('\'', "'\\''"))
         );
         assert_eq!(
-            startup_keys("cd ~/src\nmake dev  ", None),
-            "cd ~/src\rmake dev\r"
+            startup_keys("cd ~/src\nmake dev  ", None, false),
+            "cd ~/src\rmake dev  \r"
         );
         assert_eq!(
-            startup_keys("/no/such/script.sh", None),
+            startup_keys("/no/such/script.sh", None, false),
             "/no/such/script.sh\r"
         );
         // A relative path is the pane's folder's, sent whole.
         assert_eq!(
-            startup_keys("it's.sh", Some(&dir)),
+            startup_keys("it's.sh", Some(&dir), false),
             format!("bash '{}'\r", path.replace('\'', "'\\''"))
         );
-        assert_eq!(startup_keys("it's.sh", None), "it's.sh\r");
+        assert_eq!(startup_keys("it's.sh", None, false), "it's.sh\r");
         // No control character but Enter reaches the program.
         assert_eq!(
-            startup_keys("make\x1b[201~ dev\x03", None),
+            startup_keys("make\x1b[201~ dev\x03", None, false),
             "make[201~ dev\r"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A startup script of lines is typed line by line, in order, never
+    /// sourced: what follows an interactive program (`ssh prod`) reaches
+    /// it as typeahead. Spaces are kept; a tab goes after Ctrl+V where
+    /// the program's line editor takes that as a tab put in.
+    #[test]
+    fn a_script_of_lines_is_typed_in_order_its_tabs_and_spaces_kept() {
+        assert_eq!(
+            startup_keys("ssh prod\nsudo systemctl restart app\n", None, true),
+            "ssh prod\rsudo systemctl restart app\r"
+        );
+        assert_eq!(
+            startup_keys("\n  \ncat <<EOF\n\tkept  \nEOF\n\n", None, true),
+            "cat <<EOF\r\x16\tkept  \rEOF\r"
+        );
+        assert_eq!(startup_keys("make\tdev", None, false), "make\tdev\r");
+        assert_eq!(startup_keys("a\r\nb", None, false), "a\rb\r");
+        assert!(quotes_tabs("bash") && quotes_tabs("-zsh") && quotes_tabs("dash"));
+        assert!(!quotes_tabs("ssh") && !quotes_tabs("fish") && !quotes_tabs("ksh"));
+    }
+
+    /// Typed into a real bash: a here-doc's tabs and spaces are kept (no
+    /// completion, the line editor reading before the script is typed),
+    /// and its lines run in order.
+    #[test]
+    fn a_startup_script_typed_into_bash_keeps_tabs_and_order() {
+        let Ok(bash) = which_bash() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("imux-startup-typed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec![bash, "--norc".to_owned(), "--noprofile".to_owned()],
+            cwd: Some(dir.clone()),
+            ..Spawn::default()
+        };
+        let Ok(mut pane) = Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        let script = "cat > here <<'EOF'\n\tkept  \na\tb\nEOF\necho first > order\necho second >> order\ntouch done";
+        assert!(pane.start(script));
+        let done = within(std::time::Duration::from_secs(10), || {
+            dir.join("done").exists()
+        });
+        let here = std::fs::read_to_string(dir.join("here")).unwrap_or_default();
+        let order = std::fs::read_to_string(dir.join("order")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        let screen = pane.shared.parser().screen().contents();
+        assert!(done, "the script ran to its end: {screen:?}");
+        assert_eq!(here, "\tkept  \na\tb\n");
+        assert_eq!(order, "first\nsecond\n");
+    }
+
+    /// A startup script typed into `command` (its files a while long, it
+    /// may be) in a folder of its own named `name`, with a line typed
+    /// `typed_after` ms after it was asked for: the here-doc it wrote,
+    /// the order its lines and the typed one ran in, how long it took.
+    fn typed_startup(
+        name: &str,
+        command: impl FnOnce(&Path) -> Vec<String>,
+        typed_after: u64,
+    ) -> Option<(String, String, std::time::Duration)> {
+        let dir = std::env::temp_dir().join(format!("imux-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).ok()?;
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: command(&dir),
+            cwd: Some(dir.clone()),
+            ..Spawn::default()
+        };
+        let mut pane = Terminal::spawn(spawn, &shell).ok()?;
+        let since = std::time::Instant::now();
+        let script = "cat > here <<'EOF'\n\tkept\nEOF\necho script >> order\ntouch done";
+        assert!(pane.start(script));
+        std::thread::sleep(std::time::Duration::from_millis(typed_after));
+        assert!(pane.send(b"echo person >> order\r").is_ok());
+        let done = within(std::time::Duration::from_secs(20), || {
+            std::fs::read_to_string(dir.join("order")).is_ok_and(|order| order.lines().count() == 2)
+        });
+        let took = since.elapsed();
+        let here = std::fs::read_to_string(dir.join("here")).unwrap_or_default();
+        let order = std::fs::read_to_string(dir.join("order")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            done,
+            "{name}: ran: {:?}",
+            pane.shared.parser().screen().contents()
+        );
+        Some((here, order, took))
+    }
+
+    /// Dash has no line editor: a script with tabs is typed at once, its
+    /// tabs quoted for the terminal, and kept.
+    #[test]
+    fn a_startup_script_typed_into_dash_goes_at_once_its_tabs_kept() {
+        let Some(dash) = ["/bin/dash", "/usr/bin/dash"]
+            .into_iter()
+            .find(|path| Path::new(path).is_file())
+        else {
+            return;
+        };
+        let Some((here, order, took)) =
+            typed_startup("startup-dash", |_| vec![dash.to_owned()], 300)
+        else {
+            return;
+        };
+        assert_eq!(here, "\tkept\n");
+        assert_eq!(order, "script\nperson\n");
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    }
+
+    /// Bash whose files take longer than a moment (conda, nvm): the
+    /// script waits for its line editor, its tabs kept, and what is
+    /// typed meanwhile runs after it.
+    #[test]
+    fn a_startup_script_waits_for_a_slow_bash_and_what_is_typed_meanwhile_follows() {
+        let Ok(bash) = which_bash() else {
+            return;
+        };
+        let Some((here, order, _)) = typed_startup(
+            "startup-slow",
+            |dir| {
+                let rc = dir.join("slow.rc");
+                let _ = std::fs::write(&rc, "sleep 4\n");
+                vec![bash, "--rcfile".to_owned(), rc.display().to_string()]
+            },
+            500,
+        ) else {
+            return;
+        };
+        assert_eq!(here, "\tkept\n");
+        assert_eq!(order, "script\nperson\n");
+    }
+
+    fn which_bash() -> Result<String, ()> {
+        ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"]
+            .into_iter()
+            .find(|path| Path::new(path).is_file())
+            .map(str::to_owned)
+            .ok_or(())
     }
 
     #[test]
@@ -3642,6 +5103,26 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_from_a_wide_character_s_right_half_takes_it() {
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        pane.resize(3, 20);
+        pane.shared
+            .parser()
+            .process("\x1b[2J\x1b[Hab日本cd".as_bytes());
+        pane.sync();
+        pane.scrolling = true;
+        let cell = |x, y| ratatui::layout::Position::new(x, y);
+        // Down on 日's right half (column 3), dragged right to `c`.
+        pane.select_cells(cell(3, 0), cell(6, 0), Pick::Drag);
+        let (from, to) = (pane.copy.anchor.unwrap_or_default(), pane.copy.cursor);
+        assert_eq!(from.col, 2, "the anchor at 日's start");
+        let text = Lines::new(&mut pane.shared.parser()).between(from, to, false);
+        assert_eq!(text, "日本c");
+    }
+
+    #[test]
     fn copy_mode_s_places_never_outlive_a_cleared_scrollback_or_a_reset() {
         let shell = Arc::new(Shell::new(
             ctm_data::waker::Waker::default(),
@@ -3689,6 +5170,56 @@ mod tests {
         pane.copy.anchor = Some(there);
         pane.swap_ends();
         assert_eq!((pane.copy.anchor, pane.copy.cursor), (Some(here), there));
+    }
+
+    /// The selection's text, whole lines, as `y` with `V` copies it.
+    fn selected(pane: &mut Terminal) -> String {
+        let to = pane.copy.cursor;
+        let from = pane.copy.anchor.unwrap_or(to);
+        Lines::new(&mut pane.shared.parser()).between(from, to, true)
+    }
+
+    #[test]
+    fn a_selection_on_the_alternate_screen_stays_on_its_text_through_a_resize() {
+        // Grown, the main screen pulled rows back out of its scrollback
+        // and the alternate screen's selection moved by their count.
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        pane.resize(10, 20);
+        let mut parser = pane.shared.parser();
+        for n in 0..50 {
+            parser.process(format!("{n}\r\n").as_bytes());
+        }
+        parser.process(b"\x1b[?1049h\x1b[2J\x1b[Ha\r\nb\r\nc");
+        drop(parser);
+        pane.sync();
+        pane.scrolling = true;
+        pane.copy.anchor = Some(At { line: 1, col: 0 });
+        pane.copy.cursor = At { line: 2, col: 0 };
+        assert_eq!(selected(&mut pane), "b\nc\n");
+        pane.resize(20, 20);
+        assert_eq!(selected(&mut pane), "b\nc\n", "grown");
+        pane.resize(5, 20);
+        assert_eq!(selected(&mut pane), "b\nc\n", "shrunk");
+    }
+
+    #[test]
+    fn showing_the_other_screen_drops_the_selection() {
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        pane.resize(3, 10);
+        pane.shared.parser().process(b"one\r\ntwo\r\nthree");
+        pane.sync();
+        pane.scrolling = true;
+        for switch in [&b"\x1b[?1049h"[..], b"\x1b[?1049l"] {
+            pane.copy.anchor = Some(At { line: 0, col: 0 });
+            pane.copy.cursor = At { line: 1, col: 0 };
+            pane.shared.parser().process(switch);
+            pane.sync();
+            assert_eq!(pane.copy.anchor, None, "{switch:?}");
+        }
     }
 
     #[test]
@@ -3754,6 +5285,77 @@ mod tests {
         (text, rows, screen.screen().scrolled())
     }
 
+    /// Two commands ended in one read (one typed ahead while the first
+    /// ran): each kept by its number, the first's code and rows still
+    /// there once the second has ended; and only the last eight kept.
+    #[test]
+    fn each_command_ended_is_kept_by_its_number() {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut screen =
+            vt100::Parser::new_with_callbacks(size(10), size(30), 100, Events::default());
+        screen.process(
+            "\x1b]7;file:///x\x07$ sleep 1; echo MINE\r\n\x1b]133;C\x07MINE\r\n\x1b]133;D;5\x07\x1b]7;file:///x\x07$ echo typed\r\n\x1b]133;C\x07typed\r\n\x1b]133;D;0\x07\x1b]7;file:///x\x07$ "
+                .as_bytes(),
+        );
+        let mut recent = std::collections::VecDeque::new();
+        let (mut rows, mut began, mut prompt, mut line) =
+            ((None, None), ((0, 0), false), None, None);
+        for (osc, _, at) in std::mem::take(&mut screen.callbacks_mut().oscs) {
+            match osc {
+                crate::osc::Osc::Cwd(_) => prompt = Some((at.row, at.numbering)),
+                crate::osc::Osc::Started(_) => {
+                    (rows, began) = output_started(at);
+                    line = Some(line_started(prompt.take(), at));
+                }
+                crate::osc::Osc::Ended(code, _) => {
+                    rows = output_ended(rows, began, at);
+                    let number = recent.len() as u64 + 1;
+                    keep_ended(
+                        &mut recent,
+                        Ended {
+                            number,
+                            code,
+                            took: None,
+                            output: rows,
+                            line,
+                            numbering: at.numbering,
+                            unsaid: false,
+                            alternate: at.alternate,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        let first = recent.iter().find(|ended| ended.number == 1).copied();
+        let Some(Ended {
+            code,
+            output: (Some(from), Some((to, cols))),
+            line: Some((lf, lt)),
+            ..
+        }) = first
+        else {
+            panic!("the first command is kept: {recent:?}");
+        };
+        assert_eq!(code, Some(5));
+        assert_eq!(rows_of(screen.screen(), from, to, cols).0, "MINE\n");
+        // Its line: the prompt and what was typed, not its output.
+        assert_eq!(
+            rows_of(screen.screen(), lf, lt, None).0,
+            "$ sleep 1; echo MINE\n"
+        );
+        assert_eq!(
+            recent.back().map(|last| (last.number, last.code)),
+            Some((2, Some(0)))
+        );
+        let kept = recent[0];
+        for number in 3..=12 {
+            keep_ended(&mut recent, Ended { number, ..kept });
+        }
+        assert_eq!(recent.len(), KEPT_ENDED);
+        assert_eq!(recent.front().map(|first| first.number), Some(5));
+    }
+
     /// Output is found where the cursor ends above where it began: the
     /// screen cleared or reset, the cursor sent up, the alternate screen
     /// left open; and none where none was written.
@@ -3769,25 +5371,628 @@ mod tests {
         assert!(text.ends_with("moved\n"), "{text:?}");
         // An editor opened and closed wrote nothing on the main screen.
         assert_eq!(output_of(filled, "\x1b[?1049hEDIT\x1b[?1049l").0, "");
-        // Left open: read from the screen's top.
-        let (_, (from, _), top) = output_of(filled, "\x1b[?1049hfull");
-        assert_eq!(from, Some(top));
+        // Left open: none of the main screen's rows (it wrote on the
+        // alternate one; never the rows from before its start).
+        let (text, (from, _), top) = output_of(filled, "\x1b[?1049hfull");
+        assert_eq!(text, "");
+        assert_ne!(from, Some(top));
+        // Begun on the alternate screen, ended on the main one: what it
+        // wrote there once back, from where the main screen's cursor was.
+        let alternate = format!("{filled}\x1b[?1049h");
+        assert_eq!(output_of(&alternate, "\x1b[?1049lx\r\n").0, "x\n");
+        // Begun and ended on the alternate screen: no main rows either.
+        assert_eq!(output_of(&alternate, "INALT\r\n").0, "");
+    }
+
+    /// The record of a command ended on the alternate screen says so.
+    #[test]
+    fn a_command_ended_on_the_alternate_screen_is_said_to_have() {
+        let ended = Ended {
+            number: 1,
+            code: Some(2),
+            took: None,
+            output: (Some(3), Some((3, None))),
+            line: None,
+            numbering: (0, 0),
+            unsaid: false,
+            alternate: true,
+        };
+        assert_eq!(ended.json((0, 0))["alternate"], true);
+        let main = Ended {
+            alternate: false,
+            ..ended
+        };
+        assert_eq!(main.json((0, 0))["alternate"], false);
     }
 
     /// Once its shell said something signed, a command's start or end
     /// not signed is a program's output (`cat` of a file holding one),
-    /// not a sign the hooks are lost; a prompt not signed still is.
+    /// not a sign the hooks are lost; a prompt not signed is no sign at
+    /// once ([`suspect_prompt`]).
     #[test]
-    fn unsigned_marks_after_a_signed_one_are_output_but_a_prompt() {
+    fn unsigned_marks_after_a_signed_one_are_output() {
         use crate::osc::Osc;
-        assert!(unsigned_loses_hooks(&Osc::Prompt, true));
-        assert!(unsigned_loses_hooks(&Osc::Prompt, false));
+        assert!(!unsigned_loses_hooks(&Osc::Prompt, true));
+        assert!(!unsigned_loses_hooks(&Osc::Prompt, false));
         for mark in [Osc::Started(None), Osc::Ended(Some(0), None)] {
             assert!(!unsigned_loses_hooks(&mark, true), "{mark:?}");
             assert!(unsigned_loses_hooks(&mark, false), "{mark:?}");
         }
         assert!(!unsigned_loses_hooks(&Osc::Cwd("/tmp".into()), true));
         assert!(!unsigned_loses_hooks(&Osc::Cwd("/tmp".into()), false));
+    }
+
+    /// A program of no process (none the system can be asked about).
+    #[derive(Debug)]
+    struct NoChild;
+
+    impl portable_pty::ChildKiller for NoChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(NoChild)
+        }
+    }
+
+    impl portable_pty::Child for NoChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            Ok(portable_pty::ExitStatus::with_exit_code(0))
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+
+        #[cfg(windows)]
+        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+            None
+        }
+    }
+
+    /// A reader of a pane whose shell imux hooked, its marks signed
+    /// with `tok`, its program one the system tells nothing of.
+    fn hooked_reader() -> Reader {
+        reader_of(Box::new(NoChild), Some("tok"))
+    }
+
+    #[test]
+    fn what_a_terminal_does_is_heard_in_what_typed_into_it_an_answer_no_deeper() {
+        let shared = Shared::new(PaneSize::default(), 100, Box::new(NoChild), None);
+        let typed = |cause: Option<Chain>| match cause {
+            Some(chain) => {
+                crate::script::causing(chain, || shared.reached(crate::script::cause_now()));
+            }
+            None => shared.reached(crate::script::cause_now()),
+        };
+        let (opened, a, b) = (Chain::deep(1), Chain::deep(2), Chain::deep(3));
+        // Nothing typed, nothing opened it: no one's.
+        assert_eq!(shared.cause(), None);
+        lock(&shared.caused).opened = Some(opened);
+        assert_eq!(shared.cause(), Some(opened), "as it was opened");
+        // A shell that says nothing of its commands: what typed last,
+        // for a while.
+        typed(Some(a));
+        assert_eq!(shared.cause(), Some(a));
+        // A hooked one: the command what was typed started runs in it.
+        shared.commands_said.store(true, Ordering::Release);
+        shared.started.store(1, Ordering::Release);
+        *lock(&shared.running_since) = Some(std::time::Instant::now());
+        assert_eq!(shared.cause(), Some(a));
+        // An answer to it (a watcher's `y`) leaves it the command's, and
+        // so would a person's.
+        typed(Some(b));
+        assert_eq!(shared.cause(), Some(a), "an answer is no deeper");
+        typed(None);
+        assert_eq!(shared.cause(), Some(a));
+        // So are its first answers a script types, however many it
+        // asks, up to the allowance; past it each answer is its own
+        // cause (a loop through a shell the command runs stops).
+        for _ in 0..ANSWERS_KEPT {
+            typed(Some(b));
+        }
+        assert_eq!(shared.cause(), Some(a), "answers within the allowance");
+        typed(Some(b));
+        assert_eq!(shared.cause(), Some(b), "an answer past the allowance");
+        // A person's typing starts the count over.
+        typed(None);
+        typed(Some(b));
+        assert_eq!(shared.cause(), Some(a), "counted anew after a person's");
+        // Its end, nothing typed since: what the end makes is the
+        // command's, however long ago the last answer came.
+        *lock(&shared.running_since) = None;
+        lock(&shared.caused).ended = Some((std::time::Instant::now(), 1));
+        assert_eq!(shared.cause(), Some(a), "its end is the command's");
+        // Typed after its end: what typed last, for a while.
+        typed(Some(b));
+        assert_eq!(shared.cause(), Some(b));
+        // The next command began with that: in its chain, deeper.
+        shared.started.store(2, Ordering::Release);
+        *lock(&shared.running_since) = Some(std::time::Instant::now());
+        assert_eq!(shared.cause(), Some(b), "a new command goes deeper");
+        // A person's command: none of a script's, as it was opened.
+        *lock(&shared.running_since) = None;
+        typed(None);
+        shared.started.store(3, Ordering::Release);
+        *lock(&shared.running_since) = Some(std::time::Instant::now());
+        assert_eq!(shared.cause(), Some(opened));
+    }
+
+    /// Every write into a terminal's program, found in this file's own
+    /// code: the function it is in. Each must keep the cause of what it
+    /// types ([`Shared::reached`]) or be none's typing.
+    #[test]
+    fn everything_typed_into_a_terminal_goes_one_way_and_keeps_its_cause() {
+        let source = include_str!("term.rs");
+        let code = source
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or_default();
+        let mut writers = std::collections::BTreeSet::new();
+        let mut within = "";
+        for line in code.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed
+                .strip_prefix("fn ")
+                .or_else(|| trimmed.strip_prefix("pub(crate) fn "))
+            {
+                within = rest.split(['(', '<']).next().unwrap_or_default();
+            }
+            let calls = line.match_indices("write_all(").any(|(at, _)| {
+                !line[..at].ends_with('.')
+                    && !line[..at].ends_with("::")
+                    && !trimmed.starts_with("fn ")
+            });
+            if calls {
+                writers.insert(within);
+            }
+        }
+        // `send`: everything typed (keys, pastes, `pane send` and `pane
+        // key` however called, a feed's keys aside), its cause kept.
+        // `read_chunks`: the terminal's answers to its program's queries,
+        // no one's typing. `start`: a startup script typed as its pane
+        // opens, in the cause it was opened in.
+        assert_eq!(
+            writers,
+            ["read_chunks", "send", "start"].into_iter().collect(),
+            "a new way into a terminal: keep its cause as `send` does"
+        );
+        let send = code
+            .split("fn send(&mut self, bytes: &[u8])")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .unwrap_or_default();
+        assert!(
+            send.contains("self.shared.reached(crate::script::cause_now())"),
+            "{send}"
+        );
+    }
+
+    /// A reader of a pane whose program is `child`, its shell given the
+    /// hooks signed with `token` (none: not given them).
+    fn reader_of(child: Box<dyn portable_pty::Child + Send + Sync>, token: Option<&str>) -> Reader {
+        let mut shared = Shared::new(PaneSize::default(), 100, child, None);
+        shared.given_hooks = token.is_some();
+        shared.hook_token = token.map(str::to_owned);
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let writer: Writer = Arc::new(Mutex::new(Box::new(std::io::sink())));
+        Reader {
+            id: 1,
+            program: "bash".to_owned(),
+            counts_exit: false,
+            shared: Arc::new(shared),
+            writer,
+            shell,
+        }
+    }
+
+    const AT: MarkedAt = MarkedAt {
+        row: 0,
+        col: 0,
+        top: 0,
+        numbering: (0, 0),
+        alternate: false,
+    };
+
+    /// A prompt the hooked shell printed itself (`printf` of one, a
+    /// builtin, its command going on): its command's end, signed, is
+    /// still its own, its exit code with it; the hooks kept.
+    #[test]
+    fn a_prompt_printed_mid_command_leaves_its_signed_end_its_own() {
+        use crate::osc::Osc;
+        let reading = hooked_reader();
+        let shared = &reading.shared;
+        told(&reading, Osc::Prompt, Some("tok"), AT);
+        told(&reading, Osc::Started(None), Some("tok"), AT);
+        told(&reading, Osc::Prompt, None, AT);
+        assert!(shared.hooked(), "not lost at once");
+        assert_eq!(shared.ended.load(Ordering::Acquire), 0, "still running");
+        told(&reading, Osc::Ended(Some(7), None), Some("tok"), AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 1);
+        let last = lock(&shared.recent).back().copied();
+        assert_eq!(last.as_ref().and_then(|last| last.code), Some(7));
+        assert_eq!(last.map(|last| last.unsaid), Some(false));
+        assert!(lock(&shared.suspect).is_none(), "the suspicion cleared");
+        // Looked at after the quiet: nothing to lose.
+        std::thread::sleep(std::time::Duration::from_millis(SUSPECT_QUIET_MS + 400));
+        assert!(shared.hooked(), "the hooks kept");
+    }
+
+    /// A prompt drawn unsigned with nothing signed after it, the pane
+    /// quiet (a shell of its own, `exec`ed): the hooks are lost, and
+    /// what ran ended there, unsaid.
+    #[test]
+    fn a_prompt_unsigned_with_nothing_signed_after_loses_the_hooks() {
+        use crate::osc::Osc;
+        let reading = hooked_reader();
+        let shared = &reading.shared;
+        told(&reading, Osc::Started(None), Some("tok"), AT);
+        told(&reading, Osc::Prompt, None, AT);
+        let since = std::time::Instant::now();
+        while shared.ended.load(Ordering::Acquire) == 0
+            && since.elapsed() < std::time::Duration::from_secs(5)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(shared.ended.load(Ordering::Acquire), 1);
+        let last = lock(&shared.recent).back().copied();
+        assert_eq!(last.map(|last| last.unsaid), Some(true));
+        assert!(!shared.hooked(), "the hooks lost");
+    }
+
+    thread_local! {
+        /// How many times this thread read a program's image
+        /// ([`image_of`]).
+        pub(super) static IMAGE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A program that is process `pid` as it is now: changed, the pane's
+    /// program was replaced (an `exec`, as the system tells it).
+    #[derive(Debug, Clone)]
+    struct PidChild(Arc<std::sync::atomic::AtomicU32>);
+
+    impl portable_pty::ChildKiller for PidChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+
+    impl portable_pty::Child for PidChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            Ok(portable_pty::ExitStatus::with_exit_code(0))
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            Some(self.0.load(Ordering::Acquire))
+        }
+
+        #[cfg(windows)]
+        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+            None
+        }
+    }
+
+    /// Two programs sleeping, each with an environment of its own: two
+    /// images a pane's program can be.
+    #[cfg(target_os = "linux")]
+    fn two_images() -> Option<(std::process::Child, std::process::Child)> {
+        let sleeping = |n: &str| {
+            std::process::Command::new("sleep")
+                .arg("30")
+                .env("IMUX_TEST_IMAGE", n)
+                .spawn()
+                .ok()
+        };
+        Some((sleeping("1")?, sleeping("2")?))
+    }
+
+    /// Waits up to `most` for `done`.
+    fn within(most: std::time::Duration, done: impl Fn() -> bool) -> bool {
+        let since = std::time::Instant::now();
+        while !done() {
+            if since.elapsed() >= most {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        true
+    }
+
+    /// The hooked shell replaced however the `exec` was written (`eval
+    /// exec zsh`, a function's): its command ends, unsaid, and the hooks
+    /// are lost; the shell that took its place speaking signed (the
+    /// secret taken with it), its image is the one watched since, so its
+    /// commands run on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shell_replaced_by_any_exec_ends_its_command_and_the_next_shell_is_watched() {
+        use crate::osc::Osc;
+        let Some((mut first, mut second)) = two_images() else {
+            return;
+        };
+        let pid = Arc::new(std::sync::atomic::AtomicU32::new(first.id()));
+        let reading = reader_of(Box::new(PidChild(Arc::clone(&pid))), Some("tok"));
+        let shared = Arc::clone(&reading.shared);
+        told(&reading, Osc::Cwd("/".into()), Some("tok"), AT);
+        told(
+            &reading,
+            Osc::Started(Some("eval exec zsh".to_owned())),
+            Some("tok"),
+            AT,
+        );
+        std::thread::sleep(RUNNING_LOOK * 2);
+        assert_eq!(
+            shared.ended.load(Ordering::Acquire),
+            0,
+            "not ended unreplaced"
+        );
+        pid.store(second.id(), Ordering::Release);
+        let ended = within(std::time::Duration::from_secs(5), || {
+            shared.ended.load(Ordering::Acquire) == 1
+        });
+        assert!(ended, "the command ended once its shell was replaced");
+        let last = lock(&shared.recent).back().copied();
+        assert_eq!(last.map(|last| last.unsaid), Some(true));
+        assert!(!shared.hooked(), "the hooks lost");
+        // The new shell speaks signed: watched as itself from then on.
+        told(&reading, Osc::Cwd("/".into()), Some("tok"), AT);
+        assert!(shared.hooked());
+        told(
+            &reading,
+            Osc::Started(Some("sleep 5".to_owned())),
+            Some("tok"),
+            AT,
+        );
+        std::thread::sleep(REPLACED_EVERY + RUNNING_LOOK * 3);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 1, "still running");
+        told(&reading, Osc::Ended(Some(0), None), Some("tok"), AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 2);
+        for child in [&mut first, &mut second] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// `exec` that only redirects (`exec 3>/dev/null; …`) replaces
+    /// nothing: its command runs on to its signed end, where the system
+    /// tells and where it does not (the line guessed at).
+    #[test]
+    fn exec_of_a_redirection_alone_is_no_replaced_shell() {
+        use crate::osc::Osc;
+        let reading = hooked_reader();
+        let shared = &reading.shared;
+        told(&reading, Osc::Cwd("/".into()), Some("tok"), AT);
+        let line = "exec 3>/dev/null; echo still here; false";
+        told(
+            &reading,
+            Osc::Started(Some(line.to_owned())),
+            Some("tok"),
+            AT,
+        );
+        assert_eq!(shared.ended.load(Ordering::Acquire), 0, "not ended at once");
+        told(&reading, Osc::Ended(Some(1), None), Some("tok"), AT);
+        let last = lock(&shared.recent).back().copied();
+        assert_eq!(last.and_then(|last| last.code), Some(1));
+        assert!(shared.hooked());
+        // Where the system does not tell, `exec bash` is still guessed.
+        told(
+            &reading,
+            Osc::Started(Some("exec bash".to_owned())),
+            Some("tok"),
+            AT,
+        );
+        assert_eq!(shared.ended.load(Ordering::Acquire), 2, "ended at once");
+        assert!(!shared.hooked());
+        for (line, execs) in [
+            ("exec bash", true),
+            ("  exec -l zsh", true),
+            ("exec -a name bash -i", true),
+            ("exec env -i bash", true),
+            ("exec 2>&1 bash", true),
+            ("exec >log bash", true),
+            ("exec -- bash", true),
+            ("exec 3>/dev/null; echo still here", false),
+            ("exec 3> /dev/null", false),
+            ("exec 2>&1", false),
+            ("exec &>log", false),
+            ("exec {fd}<file && cat <&$fd", false),
+            ("exec", false),
+            ("execute bash", false),
+            ("echo exec bash", false),
+        ] {
+            assert_eq!(execs_program(line), execs, "{line}");
+        }
+    }
+
+    /// A flood of prompts drawn unsigned while a command runs (a loop
+    /// printing one) reads the program's image once a while, not once a
+    /// mark: a large environment never stalls the pane.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_flood_of_unsigned_prompts_reads_the_image_once_a_while() {
+        use crate::osc::Osc;
+        let Some((mut first, mut second)) = two_images() else {
+            return;
+        };
+        let pid = Arc::new(std::sync::atomic::AtomicU32::new(first.id()));
+        let reading = reader_of(Box::new(PidChild(Arc::clone(&pid))), Some("tok"));
+        told(&reading, Osc::Cwd("/".into()), Some("tok"), AT);
+        told(&reading, Osc::Started(None), Some("tok"), AT);
+        let before = IMAGE_READS.with(std::cell::Cell::get);
+        for _ in 0..2000 {
+            told(&reading, Osc::Prompt, None, AT);
+        }
+        let reads = IMAGE_READS.with(std::cell::Cell::get) - before;
+        assert!(reads <= 2, "{reads} reads");
+        assert_eq!(reading.shared.ended.load(Ordering::Acquire), 0);
+        for child in [&mut first, &mut second] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// In a pane imux did not hook, a command's start a program printed
+    /// (`cat` of a file holding one) is not taken as running for good:
+    /// quiet with the program idle in front, it is stale and ends there,
+    /// unsaid.
+    #[test]
+    fn a_stray_start_in_a_pane_not_hooked_goes_stale() {
+        use crate::osc::Osc;
+        let reading = reader_of(Box::new(NoChild), None);
+        let shared = Arc::clone(&reading.shared);
+        told(&reading, Osc::Started(None), None, AT);
+        assert!(lock(&shared.running_since).is_some());
+        assert_eq!(shared.started.load(Ordering::Acquire), 1);
+        let stale = within(
+            std::time::Duration::from_millis(STALE_START_MS + 2000),
+            || lock(&shared.running_since).is_none(),
+        );
+        assert!(stale, "the stray start went stale");
+        let last = lock(&shared.recent).back().copied();
+        assert_eq!(last.map(|last| last.unsaid), Some(true));
+        // Its stray marks never said an end: a later stray start goes
+        // stale as well, and an end said then is no second record.
+        told(&reading, Osc::Ended(None, None), None, AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 1);
+        told(&reading, Osc::Started(None), None, AT);
+        let stale = within(
+            std::time::Duration::from_millis(STALE_START_MS + 2000),
+            || lock(&shared.running_since).is_none(),
+        );
+        assert!(stale, "the second stray start went stale");
+        assert_eq!(shared.ended.load(Ordering::Acquire), 2);
+    }
+
+    /// In a pane imux did not hook whose marks have said an end with a
+    /// code (`ssh` to a host with an integration, always idle in front),
+    /// a quiet command is not taken to be stale: it runs until its end is
+    /// said, recorded once. An end said with nothing running (one ended
+    /// unsaid already) adds no second record.
+    #[test]
+    fn a_start_in_a_pane_that_said_ends_does_not_go_stale() {
+        use crate::osc::Osc;
+        let reading = reader_of(Box::new(NoChild), None);
+        let shared = Arc::clone(&reading.shared);
+        told(&reading, Osc::Started(None), None, AT);
+        told(&reading, Osc::Ended(Some(0), None), None, AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 1);
+        told(&reading, Osc::Started(None), None, AT);
+        std::thread::sleep(std::time::Duration::from_millis(STALE_START_MS + 1000));
+        assert!(lock(&shared.running_since).is_some(), "still running");
+        assert_eq!(
+            shared.ended.load(Ordering::Acquire),
+            1,
+            "a quiet remote command still runs"
+        );
+        told(&reading, Osc::Ended(Some(0), None), None, AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 2, "ended once");
+        told(&reading, Osc::Ended(Some(1), None), None, AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 2, "no second record");
+        assert_eq!(shared.failures.load(Ordering::Acquire), 0);
+        let last = lock(&shared.recent).back().copied();
+        assert_eq!(
+            last.map(|last| (last.code, last.unsaid)),
+            Some((Some(0), false))
+        );
+    }
+
+    /// A lone end with a code (a file shown holding one, no start said
+    /// before it) is no integration that says its ends: a start after it
+    /// still goes stale. Where no start was ever said (an integration
+    /// saying only ends and prompts), that end is recorded, failure and
+    /// all, with no time.
+    #[test]
+    fn a_lone_end_is_recorded_and_vouches_for_no_start() {
+        use crate::osc::Osc;
+        let reading = reader_of(Box::new(NoChild), None);
+        let shared = Arc::clone(&reading.shared);
+        told(&reading, Osc::Ended(Some(3), None), None, AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 1, "recorded");
+        assert_eq!(shared.failures.load(Ordering::Acquire), 1, "its failure");
+        let last = lock(&shared.recent).back().copied();
+        assert_eq!(
+            last.map(|last| (last.code, last.took, last.unsaid)),
+            Some((Some(3), None, false))
+        );
+        assert!(!shared.ends_said.load(Ordering::Acquire));
+        told(&reading, Osc::Started(None), None, AT);
+        let stale = within(
+            std::time::Duration::from_millis(STALE_START_MS + 2000),
+            || lock(&shared.running_since).is_none(),
+        );
+        assert!(stale, "the start after a lone end went stale");
+    }
+
+    /// Marks that said a start's end, then a prompt drawn while a start
+    /// ran with its end unsaid (a shell that does not say ends took
+    /// over): its starts are taken to be stale again.
+    #[test]
+    fn a_prompt_ending_a_start_unsaid_takes_back_that_ends_are_said() {
+        use crate::osc::Osc;
+        let reading = reader_of(Box::new(NoChild), None);
+        let shared = Arc::clone(&reading.shared);
+        told(&reading, Osc::Started(None), None, AT);
+        told(&reading, Osc::Ended(Some(0), None), None, AT);
+        assert!(shared.ends_said.load(Ordering::Acquire));
+        // A prompt with nothing running takes nothing back.
+        told(&reading, Osc::Prompt, None, AT);
+        assert!(shared.ends_said.load(Ordering::Acquire));
+        told(&reading, Osc::Started(None), None, AT);
+        told(&reading, Osc::Prompt, None, AT);
+        assert!(!shared.ends_said.load(Ordering::Acquire));
+        told(&reading, Osc::Started(None), None, AT);
+        let stale = within(
+            std::time::Duration::from_millis(STALE_START_MS + 2000),
+            || lock(&shared.running_since).is_none(),
+        );
+        assert!(stale, "a start goes stale again");
+    }
+
+    #[test]
+    fn cpu_time_is_read_past_the_program_s_name() {
+        let stat = "4242 (a b) c) S 1 4242 4242 34816 5150 4194560 0 0 0 0 17 5 0 0";
+        assert_eq!(cpu_in(stat), Some(22));
+        assert_eq!(cpu_in("4242 (sh) S 1"), None);
+    }
+
+    /// The terminal's foreground group read from `/proc/PID/stat`, a
+    /// program's name with spaces and parentheses and all; this test's
+    /// own process, run with no terminal or in one, tells some answer.
+    #[test]
+    fn the_foreground_group_is_read_past_the_program_s_name() {
+        let stat = "4242 (a b) c) S 1 4242 4242 34816 5150 4194560 0 0";
+        assert_eq!(tpgid_of(stat), Some(5150));
+        assert_eq!(tpgid_of("4242 (sh) S 1"), None);
+        assert!(shell_in_front(None));
+        // A process its terminal's foreground is not: a child sleeping
+        // in a group of its own, never in front.
+        #[cfg(target_os = "linux")]
+        if let Ok(mut child) = std::process::Command::new("sleep").arg("5").spawn() {
+            let ours = foreground_group(std::process::id());
+            let pid = child.id();
+            if let Some(group) = ours {
+                assert_eq!(shell_in_front(Some(pid)), group == pid);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -3820,11 +6025,45 @@ mod edge_tests {
         };
         let whole = Pattern::literal(long).map(|p| lines.search(&p, from, true));
         assert_eq!(whole, Some(None), "rows are searched one by one");
+        let found = newest_line(&mut lines, long);
+        let head = "0123456789abcdefghij".to_owned();
+        assert_eq!(found, Some((At { line: 1, col: 0 }, head, false)));
+        assert_eq!(
+            newest_line(&mut lines, "short"),
+            Some((At { line: 0, col: 0 }, "short".to_owned(), true))
+        );
+        // A row of a line is not the line.
+        assert_eq!(newest_line(&mut lines, "0123456789abcdefghij"), None);
+        // Rows cut by a narrower pane: their first row is found.
         assert_eq!(first_row(long, 20), "0123456789abcdefghij");
         assert_eq!(first_row("日本語", 5), "日本");
         assert_eq!(first_row("ab", 5), "ab");
-        let head = Pattern::literal(first_row(long, 20)).map(|p| lines.search(&p, from, true));
-        assert_eq!(head, Some(Some(At { line: 1, col: 0 })));
+    }
+
+    #[test]
+    fn a_wrapped_line_is_found_whatever_width_the_pane_has_now() {
+        // Written 20 wide, shown floating 30 wide: the rows keep their
+        // wrap (vt100 wraps nothing again), so the line's first 30
+        // columns are on no row.
+        let mut parser = tests::parser(6, 20, 0);
+        let long = "  0123456789abcdefghijKLMNOPQRSTUVWXYZ!?";
+        parser.process(format!("{long}\r\nnext\r\n{long}\r\n").as_bytes());
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        parser.screen_mut().set_size(size(6), size(30));
+        let mut lines = Lines::new(&mut parser);
+        let Some((at, head, whole)) = newest_line(&mut lines, long.trim()) else {
+            panic!("the wrapped line is found");
+        };
+        assert_eq!(at, At { line: 3, col: 2 }, "the newest of the two");
+        assert_eq!((head.as_str(), whole), ("0123456789abcdefgh", false));
+        // Its first 30 columns, as the pane is wide now, are on no row.
+        let cut = first_row(long.trim(), 30);
+        let from = At {
+            line: lines.last(),
+            col: u16::MAX,
+        };
+        let by_cut = Pattern::row(cut, false).map(|p| lines.search(&p, from, true));
+        assert_eq!(by_cut, Some(None));
     }
 
     #[test]

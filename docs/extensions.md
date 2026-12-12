@@ -59,7 +59,8 @@ state).
 A session runs its extensions with the very `imux` binary it runs
 (`/proc/self/exe` on Linux): one started after `imux` is upgraded under
 a running session is still the session's own build. One stopped (`stop`,
-`disable`, its manifest changed, the session renamed or ending) is asked
+`disable`, its manifest changed, the session ending, or renamed when it
+does not subscribe to `session.renamed`) is asked
 to end first (`SIGTERM`, to its whole process group) and given two
 seconds, then stopped whole (two seconds for all of the group, not its
 first program alone: a wrapper script that ends at once leaves what it
@@ -183,7 +184,15 @@ match = "FAIL"              # only lines holding this
 ```
 
 A task's name is letters, digits, `-` and `_` (a `.` ends it in a
-pipe's end). A task tried again after the tasks feeding it have ended is
+pipe's end). No word of a plan that is shown (`approve`, `cwd`, an
+`env` name, a pipe's end or `match`…) may hold a control character, an
+escape sequence that would act on the terminal it is shown in: a tab
+may. `run` is a script, shown only escaped: its lines (`\r\n` too) and
+escapes (`printf "\e[32mok"`) are fine. An `env` value is never shown,
+only given to the task: it may hold lines (a certificate, JSON). Only
+NUL, which no program can be given, is refused in either. A cycle is
+told by the tasks on it only. The run's summary says why each task failed (`exit 2`, `killed (Killed)`,
+`refused`, `not started: …`). A task tried again after the tasks feeding it have ended is
 given what their pipes carried (up to 16 MiB a pipe), then its input's
 end. Tasks joined by pipes start together: each opens at a gate,
 the pipes connect, and the gates open once every reader listens, so
@@ -208,7 +217,57 @@ same to another orchestrator or an agent.
 `approve.toml`).
 
 As an extension, `imux dag --serve` runs plans from imux's own command
-line: `:dag ~/plans/release.toml`, its outcome on the bar.
+line: `:dag ~/plans/release.toml`, its outcome on the bar. Run either
+way, a relative `cwd` and a pipe's relative `file:PATH` are taken from
+the plan file's folder (a link's own folder, not its target's), and `~`
+is the home folder in both. A plan that is no file (`imux dag
+/dev/stdin`, `<(gen-plan)`) takes them from the current folder. While a
+served plan runs, its record is kept in
+`$XDG_STATE_HOME/imux/dag/runs/ID/` (made as the session's first run
+begins), `ID` the session's own (random, given as it starts, kept
+through `imux rename` and saved with its layout, so the session brought
+back after a crash is the same one; `session_id` of `session.metrics`):
+a dag extension of the same session started after one that was killed
+mid-run, or after the session itself was, closes the panes of the tasks
+it left running and publishes those tasks and the run `failed`, `why`:
+"the dag extension ended mid-run". A served task's pane brought back
+from the saved layout waits at its gate, its program never run again
+with no run behind it, until that extension closes it (or you do); a
+pane of a plan run from a terminal, which keeps no record, comes back
+running its task, as any pane does. Another session, or a later one of
+the same name started afresh, never takes that record for its own. Nor
+does a layout copied under another name: a live session holds its id
+(a lock, `$XDG_STATE_HOME/imux/ids/ID.lock`), and one started from the
+copy while it lives is given an id of its own, so ending it forgets
+nothing of the first's. A session brought back under an id that is not
+its layout's (the copy's), or whose layout `imux forget` took as it
+started, has no record behind its panes: they come back running their
+programs, as an imported layout's do, never waiting at a gate for ever.
+A finished task's kept pane is in the record too, kept (as over) after
+the run while such a pane is there: brought back from the layout, it
+is closed by the next dag extension (its output is not saved, and its
+task never runs again); the record goes once its kept panes are closed.
+A served task's program waits at its pane's gate until the
+record names its pane, so a kill at any moment leaves no task running
+that the record does not lead to. Each run's id (`PLAN-MILLISECONDS`,
+`-2` and on when two begin together) is its own. A rename cuts off no
+run: the extension is told the new name (`session.renamed`) and runs on.
+(A plan run by `imux dag PLAN` in a terminal keeps no record: killed,
+its tasks run on; the lock it claimed its id with is removed by the
+next dag extension.) The folder goes when the session is ended on
+purpose (once the runs in it have ended with it), or its saved layout is
+forgotten (`imux forget NAME`), but never while a run in it still runs,
+a live session holds its id, or another saved layout (a copy) names
+it; another session's, untouched for seven days with no run in it
+still running, is removed as a dag extension starts.
+
+When the session has no room for a task's pane (the default `keep =
+true` keeps every finished task's pane), the tasks' container becomes
+tabs, which hold any number (no room for the first task's pane: it and
+the focused pane share that pane's place, as tabs; the session does
+this for any extension that asks, `pane.open`'s `"room": "tabs"`);
+failing that, the oldest finished task's
+kept pane is closed, and the next, until the new one opens.
 
 ```sh
 imux dag enable      # with every session from now (imux dag start: this one)
@@ -256,16 +315,37 @@ imux fleet enable      # with every session from now (imux fleet start: this one
 ```
 
 ```console
-:fleet run tag:web uptime           # a pane a web node, as cards; bar: fleet run1: 3/3 ok
+:fleet run tag:web uptime           # a pane a web node, as cards; bar: fleet run: 3/3 ok
 :fleet run web1,db1 df -h
 :fleet open db1                     # a shell there
 :fleet attach web1 work             # web1's imux session work, in a pane
-$ imux call fleet.result '{"run":"run1"}'
+$ imux call fleet.result '{"run":"run-1765432100000"}'   # the name fleet.run answered
 ```
+
+A run is named by when it began (`run-` and the milliseconds), so a name
+never comes twice, the extension restarted or not. Every node's pane
+opens first, its command waiting at a gate; only once all are open does
+any command start: a pane the session will not open closes the rest, and
+the command runs on no node. Past what cards hold on the screen, the
+run's panes become tabs, which hold any number; with no room on the
+screen even for the first, the run and the focused pane share that
+pane's place, as tabs. `fleet.result`'s `seconds` is how long the run
+took, from its start to its last node's end (to now while one runs). A
+node's result is `ok`,
+`failed` with its `exit_code`, or `killed` with the `signal` when the
+session says a signal ended it. (A gated pane runs its command through
+imux's wrapper, which dies of the signal its command died of: a node's
+program killed by `kill -9` is `killed`, never exit 137.)
 
 Selectors: names (`web1,db1`), tags (`tag:web`, `tag:web+prod` for
 every tag), `all`: `:fleet run tag:kube+prod env | grep VERSION` asks
-every API pod at once. A command source makes any inventory a fleet, a
+every API pod at once. Typed after `:fleet run`, the selector goes on
+past a space after a comma or a `+` (`:fleet run web1, db1 uptime` runs
+`uptime` on both), and a name with a space in it is written in double
+quotes (`:fleet open "my host"`, `:fleet run "my host",web1 uptime`); a
+name with a comma or a double quote in it is no name. A source that has
+not answered in 20 seconds is stopped, well inside the minute a call
+(`imux call fleet.reload`) waits. A command source makes any inventory a fleet, a
 cloud's for one:
 
 ```sh
@@ -281,7 +361,9 @@ A line a source prints gives a node's `node`, one of `ssh`, `kube`,
 `docker` or `mesh`, and `tags`, and nothing else: what a source prints
 is data, so it cannot give `options` (an `-oProxyCommand=...` there
 would run a program on this machine), a key it does not know is
-refused, and a name that starts with `-` is not a name. Options are the
+refused, and a name that starts with `-` is not a name; a name or tag
+with a control character (a terminal's escape sequence, shown in a
+pane's name) is refused, from a source or the inventory. Options are the
 inventory's own (`[node.NAME] options = [...]`). A name the inventory
 has keeps the inventory's node; a name two sources find keeps the
 first's, and says so. `fleet.reload` finds the pods and containers
@@ -529,6 +611,34 @@ when = "kubectl apply"
 A prompt whose screen holds an `escalate` phrase anywhere waits for a
 person, and `agent.answer` weighs the screen again as it answers.
 
+A prompt is one argument of the agent CLI's command, and the system
+takes one of 128 KiB at most: a longer one is refused as it is given
+(write it to a file and give a prompt naming it). Started again (`imux
+agents stop`, then `start`, or killed), the extension takes on the
+agents still in their panes: listed, watched and counted against
+`max_agents` as before, with their profile, prompt and worktree, their
+output kept from then on. A rename does not start it again: told the
+new name (`session.renamed`), it runs on. It knows them by its record,
+`$XDG_STATE_HOME/imux/agents/ID.json`, `ID` the session's own (as
+dag's: kept through a rename and with the saved layout, never another
+session's), each agent's pane, title, profile, state and, once it
+ended, its exit code, written as agents are spawned, change state, end
+and are removed (none while there are none): a pane is taken on only
+when it is the pane recorded, of the same number and title. A session
+brought back after a crash brings its agents' panes back waiting at
+their gates: the extension takes them on and lets those still running
+run, their transcripts reading from the first byte; an agent recorded
+as ended is never run again: its pane brought back is closed, and it is
+listed as it ended (`done`, `failed`, its exit code). A record that does not
+read is set aside as `ID.json.unreadable` (`-2`, `-3` and on when one
+is there already), and the extension says so (in its log), never
+written over. The record goes when the session is ended on purpose or
+its saved layout is forgotten (`imux forget NAME`), unless a live
+session holds its id or another saved layout (a copy) names it; another session's,
+and those set aside, not written for seven days,
+are removed as an agents extension starts. A pane only titled `agent
+NAME` is never taken for an agent.
+
 Token budgets are the agent CLI's own (`spawn_agent`'s `args`:
 `["--max-turns", "20"]`); imux enforces time.
 
@@ -584,10 +694,19 @@ answers with this session's, or another's when it names one
 (`{"session":"work"}`), a pane's number being its session's own. The
 input history (`store.typed`) is every session's unless one is named.
 
-A search finds the chunks holding every word of it, in any order, and
-shows the lines with the most of them. Output is archived a line at a
+A search finds the chunks holding every word of it (its first 64
+words), in any order, and shows the lines with the most of them. Output is archived a line at a
 time: a chunk ends at a line's end, and an escape sequence or a
 character cut between two reads is put back together.
+
+What is dropped (the archive past its cap, rows past their days) is
+freed on disk too: the database is compacted when the store starts and
+then at most once an hour after rows were taken away, so its folder
+holds about what is kept. A call (`store.*`, `perf.*`, `store.query`
+too) is stopped after ten seconds with an error, rather than holding
+the store, and every other call, while it runs; `perf.*` reads at most
+the newest 100,000 spans of its window (`perf.graph` says `"capped":
+true` when there were more).
 
 `store.query` (SurrealQL) needs an admin. SurrealDB is licensed under the
 Business Source License 1.1: an imux built with the store (the default)
@@ -608,8 +727,13 @@ twice, by meaning and by the words (BM25), and fuses the two by
 reciprocal rank: the very words come up even where the model ranks them
 low, and a chunk with none of them must be near in meaning to be found
 at all. Each hit says its `score`, whether it holds the `words`, and how
-`near` it is, with its lines as the pane shows them now. Output gone from a pane's scrollback, or a pane closed,
-is gone from the index. Only panes that wrote since are read again, every
+`near` it is, with its lines as the pane shows them now. A query is
+read up to its first 4 KB and 64 distinct words; past them, each hit
+says `"query_cut": true` (and `:like` says so). Output gone from a pane's scrollback, or a pane closed,
+is gone from the index. A pane whose program has the alternate screen
+(vim, less, htop) keeps its scrollback in the index, and what that
+screen shows is found too while it shows it (`pane.read` says
+`"alternate": true`). Only panes that wrote since are read again, every
 three seconds.
 
 Embeddings come from a small Model2Vec model run on the CPU

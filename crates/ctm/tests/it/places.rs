@@ -191,3 +191,62 @@ fn a_yanked_place_closed_since_still_puts_its_pane() {
     press(&mut m, "$mod+g p Return");
     assert_eq!(m.tree().panes().len(), 2, "{:?}", m.tree().panes());
 }
+
+#[test]
+fn a_pane_another_view_shows_runs_on_when_its_places_here_close() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    // Another view brings the pane in, by its own id.
+    let mut bob = m.new_view();
+    m.swap_view(&mut bob);
+    ok(m.bring_into_view(pane), "brought into bob's view");
+    m.swap_view(&mut bob);
+    m.shown_elsewhere(&[&bob]);
+    // Here its own place, then its other place, closed.
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), Vec::new());
+    assert!(m.all_panes().contains(&pane), "bob still shows it");
+    m.swap_view(&mut bob);
+    assert_eq!(m.tree().panes(), [pane], "still in bob's view");
+    // Closed there, the last that shows it, it ends.
+    m.shown_elsewhere(&[&bob]);
+    assert!(m.focus_pane(pane), "focus it in bob's view");
+    press(&mut m, "Shift+q");
+    assert!(!m.all_panes().contains(&pane), "it ended");
+}
+
+#[test]
+fn a_place_another_view_shows_stays_when_closed_here() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    // Another view arranged as this one: the place there too.
+    let theirs = m.arrangement();
+    let mut bob = m.new_view();
+    m.swap_view(&mut bob);
+    m.take_arrangement(theirs);
+    m.swap_view(&mut bob);
+    m.shown_elsewhere(&[&bob]);
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), [pane]);
+    assert_eq!(m.state().places.get(&place), Some(&pane), "kept for bob");
+    m.swap_view(&mut bob);
+    assert!(m.tree().panes().contains(&place), "bob still shows it");
+}
+
+#[test]
+fn a_pane_whose_last_place_is_hidden_is_closed_when_killed() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    assert!(m.hide_pane(place));
+    assert_eq!(m.unshown(&[]), [pane]);
+    assert!(m.kill_pane(pane));
+    assert!(!m.all_panes().contains(&pane), "it ended");
+    assert_eq!(m.unshown(&[]), Vec::<PaneId>::new());
+    assert!(m.state().places.is_empty(), "no place left over");
+}

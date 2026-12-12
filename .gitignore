@@ -25,3 +25,4 @@ __pycache__/
 
 # The vendored crates own lock files, made when their tests run.
 vendor/*/Cargo.lock
+vendor/*/target/

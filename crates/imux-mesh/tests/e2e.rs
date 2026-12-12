@@ -123,7 +123,29 @@ impl Node {
 impl Drop for Node {
     fn drop(&mut self) {
         let _ = self.imux(&["kill", "-t", self.name]);
+        kill_left(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &std::path::Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
     }
 }
 
@@ -660,4 +682,217 @@ fn a_run_over_tcp_is_byte_exact_and_ends_when_its_node_does() {
 /// The first pane of `node`'s session.
 fn pane_b(node: &Node) -> String {
     node.call("pane.list", "{}").unwrap()[0]["pane"].to_string()
+}
+
+/// The `imux` processes `node`'s mesh node started whose words include
+/// all of `words` (`["channel"]`: channels' session sides).
+fn children_of(node: &Node, words: &[&str]) -> usize {
+    let parent = node_pid(node).to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            // The parent: the fourth field, after the name in brackets.
+            let ppid = stat
+                .rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').nth(1));
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let cmdline: Vec<String> = cmdline
+                .split(|byte| *byte == 0)
+                .map(|word| String::from_utf8_lossy(word).into_owned())
+                .collect();
+            ppid == Some(parent.as_str())
+                && words.iter().all(|word| cmdline.iter().any(|it| it == word))
+                && !stat.contains(") Z ")
+        })
+        .count()
+}
+
+#[test]
+fn a_viewer_starts_no_more_than_its_most_of_imux_processes_on_a_node() {
+    let (a, b) = (Node::new("meshcapa"), Node::new("meshcapb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let (a_port, b_port) = (port(), port());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/udp/{port}/quic-v1");
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.b]\nid = \"{b_id}\"\naddr = [\"{}\"]\n",
+            addr(a_port),
+            addr(b_port)
+        ),
+    )
+    .unwrap();
+    // a is a viewer on b.
+    std::fs::write(
+        b.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.a]\nid = \"{a_id}\"\naddr = [\"{}\"]\n",
+            addr(b_port),
+            addr(a_port)
+        ),
+    )
+    .unwrap();
+    for node in [&a, &b] {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        })
+        .unwrap();
+    }
+    let _ = a.until(
+        "mesh.call",
+        r#"{"node":"b","method":"pane.list"}"#,
+        Result::is_ok,
+    );
+    let spawn = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        a.env(&mut command);
+        command.spawn().unwrap()
+    };
+    // Forty commands each holding a channel (or a stream) open: those
+    // past the most refused, every one held open counted.
+    let held = |opened: &mut Vec<std::process::Child>, most: usize, words: &[&str]| {
+        let mut refused = Vec::new();
+        for _ in 0..300 {
+            for child in opened.iter_mut() {
+                if child.stderr.is_some() && child.try_wait().unwrap().is_some() {
+                    let mut why = String::new();
+                    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut why)
+                        .unwrap();
+                    refused.push(why);
+                }
+            }
+            if refused.len() >= opened.len() - most && children_of(&b, words) >= most {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(refused.len(), opened.len() - most, "{refused:?}");
+        assert!(
+            refused.iter().all(|why| why.contains("busy")),
+            "{refused:?}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(children_of(&b, words), most);
+        for mut child in opened.drain(..) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    };
+    let mut opened: Vec<_> = (0..40)
+        .map(|n| spawn(&["channel", "b", &format!("t{n}")]))
+        .collect();
+    held(&mut opened, 16, &["channel"]);
+    let mut opened: Vec<_> = (0..40).map(|_| spawn(&["stream", "b", "output"])).collect();
+    held(&mut opened, 32, &["stream", "output"]);
+    // The streams' given back as they close: one more opens.
+    let mut more = spawn(&["stream", "b", "output"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(more.try_wait().unwrap().is_none(), "refused once closed");
+    let _ = more.kill();
+    let _ = more.wait();
+}
+
+#[test]
+fn an_operator_has_no_more_than_its_most_of_runs_going_on_a_node() {
+    let (a, b) = (Node::new("meshruna"), Node::new("meshrunb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let (a_port, b_port) = (port(), port());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/udp/{port}/quic-v1");
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.b]\nid = \"{b_id}\"\naddr = [\"{}\"]\n",
+            addr(a_port),
+            addr(b_port)
+        ),
+    )
+    .unwrap();
+    // a is an operator on b.
+    std::fs::write(
+        b.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"operator\"\naddr = [\"{}\"]\n",
+            addr(b_port),
+            addr(a_port)
+        ),
+    )
+    .unwrap();
+    for node in [&a, &b] {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        })
+        .unwrap();
+    }
+    let _ = a.until(
+        "mesh.call",
+        r#"{"node":"b","method":"pane.list"}"#,
+        Result::is_ok,
+    );
+    let count = |answer: &Result<Value, String>| {
+        answer
+            .as_ref()
+            .map_or(0, |panes| panes.as_array().map_or(0, Vec::len))
+    };
+    // Twenty-four runs at once, each a pane there while it runs: those
+    // past the most refused as busy, within its rate of calls.
+    let mut runs: Vec<std::process::Child> = (0..24)
+        .map(|_| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+            command
+                .args(["run", "b", "--", "sleep", "60"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped());
+            a.env(&mut command);
+            command.spawn().unwrap()
+        })
+        .collect();
+    let mut refused = Vec::new();
+    for _ in 0..300 {
+        for run in &mut runs {
+            if run.stderr.is_some() && run.try_wait().unwrap().is_some() {
+                let mut why = String::new();
+                std::io::Read::read_to_string(&mut run.stderr.take().unwrap(), &mut why).unwrap();
+                refused.push(why);
+            }
+        }
+        if refused.len() >= 8 && count(&b.call("pane.list", "{}")) > 16 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let panes = count(&b.call("pane.list", "{}"));
+    for mut run in runs {
+        let _ = run.kill();
+        let _ = run.wait();
+    }
+    assert_eq!(refused.len(), 8, "{refused:?}");
+    assert!(
+        refused.iter().all(|why| why.contains("busy")),
+        "{refused:?}"
+    );
+    assert_eq!(panes, 1 + 16);
 }

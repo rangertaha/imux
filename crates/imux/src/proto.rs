@@ -70,6 +70,26 @@ pub(crate) enum Request {
     /// Drive the session as a program would: answered with
     /// [`Reply::Control`], then closed.
     Control(Control),
+    /// [`Request::Control`] from an extension's own program (its
+    /// `IMUX_EXTENSION_TOKEN` set): held to the role its manifest gives
+    /// it, never the owner's. A guardrail, not a wall: any program of the
+    /// owner's reaches the socket.
+    ControlAs {
+        /// What it asks.
+        control: Control,
+        /// The extension's token.
+        token: String,
+    },
+    /// Any other request from an extension's own program (a stream, an
+    /// attach, a kill), held to its role as [`Request::ControlAs`] is: a
+    /// stream written to takes an operator, an attach below admin only
+    /// watches, a kill takes an admin.
+    As {
+        /// The extension's token.
+        token: String,
+        /// What it asks.
+        request: Box<Request>,
+    },
     /// Join the session's kernel as service `name`, in a process of its
     /// own: from then on the connection carries the kernel's messages,
     /// a JSON object a line each way (`imux_kernel::wire`).
@@ -170,6 +190,11 @@ pub(crate) enum Control {
         /// It starts once its `gate` stream is written to.
         #[serde(default)]
         gate: bool,
+        /// Gated, it waits at its gate still when the session is brought
+        /// back from its saved layout (what opened it keeps a record and
+        /// opens or closes it); else it comes back running its program.
+        #[serde(default)]
+        restore_gated: bool,
         /// Its terminal does not echo its input (fed by a program).
         #[serde(default)]
         no_echo: bool,
@@ -181,6 +206,11 @@ pub(crate) enum Control {
         /// by whoever writes to its `feed` stream.
         #[serde(default)]
         kind: Option<String>,
+        /// With no room for it, room made as tabs: `beside`'s container
+        /// laid out as tabs (beside none, the focused pane and it share
+        /// one place as tabs), never refused for want of room alone.
+        #[serde(default)]
+        room_as_tabs: bool,
     },
     /// The panes whose programs failed since they were last cleared,
     /// and each one's errors: pane `pane`'s alone, when given.
@@ -361,6 +391,24 @@ impl Control {
     /// changes, so no client is drawn again. Every request is named here,
     /// none by default, and a call reads only when its method is a
     /// viewer's ([`crate::api::METHODS`]), as `imux capture` reads.
+    /// The least role that may ask it: a viewer what only reads, an
+    /// admin what renames, reloads or starts and stops extensions, an
+    /// operator the rest; a call as its method says (a service's own,
+    /// an operator's, its provider checking it further).
+    pub(crate) fn least_role(&self) -> imux_kernel::Role {
+        use imux_kernel::Role;
+        match self {
+            // A service's method: the kernel holds the call to the role its
+            // provider names (a viewer's, many are).
+            Self::Call { method, .. } => {
+                crate::api::find(method).map_or(Role::Viewer, |found| found.role)
+            }
+            Self::Reload | Self::Run { .. } | Self::Rename(_) => Role::Admin,
+            control if control.reads_only() => Role::Viewer,
+            _ => Role::Operator,
+        }
+    }
+
     pub(crate) fn reads_only(&self) -> bool {
         match self {
             Self::Panes
@@ -420,6 +468,17 @@ pub(crate) struct Info {
     pub(crate) size: Option<(u16, u16)>,
     /// When it started, Unix seconds.
     pub(crate) started: u64,
+    /// Its server's process (0 from a build that did not say): how the
+    /// `imux new` that started it knows the session answering is the one
+    /// it started.
+    #[serde(default)]
+    pub(crate) pid: u32,
+    /// Its id, random, given as it started and kept through renames
+    /// (empty from a build that did not say): what a session's records
+    /// (dag runs, agents) are kept by, never its name, which another
+    /// session may have had, nor its pid, which a later one may.
+    #[serde(default)]
+    pub(crate) id: String,
 }
 
 /// What the server sends.
@@ -435,6 +494,12 @@ pub(crate) enum Reply {
     Control(Result<serde_json::Value, String>),
     /// The client is let go to attach to session `name` instead.
     Switch(String),
+    /// The server turned the connection away before it read or did
+    /// anything it asked (too many connections waiting, no thread for
+    /// one): why. Asked again shortly, it may be let in; any other
+    /// answer, an error too, is never asked again ([`Reply::Control`]'s
+    /// came from what ran).
+    Refused(String),
 }
 
 const REQUEST: u8 = 1;
@@ -443,6 +508,7 @@ const EXIT: u8 = 3;
 const INFO: u8 = 4;
 const CONTROL: u8 = 5;
 const SWITCH: u8 = 6;
+const REFUSED: u8 = 7;
 
 /// Writes one frame.
 fn write_frame(out: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
@@ -506,6 +572,7 @@ pub(crate) fn send_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> 
             write_frame(out, CONTROL, &payload)
         }
         Reply::Switch(name) => write_frame(out, SWITCH, name.as_bytes()),
+        Reply::Refused(why) => write_frame(out, REFUSED, why.as_bytes()),
     }
 }
 
@@ -522,6 +589,9 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Option<Reply>> {
             serde_json::from_slice(&payload).map_err(io::Error::other)?,
         )),
         Some((SWITCH, payload)) => Some(Reply::Switch(
+            String::from_utf8_lossy(&payload).into_owned(),
+        )),
+        Some((REFUSED, payload)) => Some(Reply::Refused(
             String::from_utf8_lossy(&payload).into_owned(),
         )),
         Some((tag, _)) => return Err(io::Error::other(format!("no reply is tagged {tag}"))),
@@ -577,9 +647,12 @@ mod tests {
                 clients: 1,
                 size: Some((80, 24)),
                 started: 1,
+                pid: 7,
+                id: "0123abcd".to_owned(),
             }),
             Reply::Control(Ok(serde_json::json!({"pane": 3}))),
             Reply::Control(Err("no pane 9".to_owned())),
+            Reply::Refused("too many: try again shortly".to_owned()),
         ];
         let mut wire = Vec::new();
         for reply in &replies {

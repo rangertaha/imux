@@ -20,6 +20,12 @@
 //! where its characters first appear: more for runs and word starts,
 //! less for gaps (dynamic programming over its characters and the
 //! text's); the characters matched are given, to colour.
+//!
+//! The work a keystroke costs is bounded: a fuzzy term is placed in the
+//! text's first [`TEXT_MOST`] characters only, and the fuzzy terms read
+//! are [`QUERY_MOST`] characters at most, those past it matched as typed
+//! (as `'word`), never left out. The other terms (`'x`, `^x`, `x$`,
+//! `!x`), a plain search, are matched against the whole text.
 
 /// How well a text matches a query, and where.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +43,14 @@ const RUN: i64 = 15;
 const WORD_START: i64 = 8;
 /// A gap's cost, at most.
 const GAP_MOST: usize = 20;
+/// The most characters of a text a fuzzy term is placed in: a line
+/// longer (one of a program's megabyte lines, a pasted file in the
+/// history) has it placed in its start, shown whole. A fuzzy term costs
+/// its length times this at most.
+pub const TEXT_MOST: usize = 1024;
+/// The most characters of a query's fuzzy terms, together; a word past
+/// them is matched as typed (a run, as `'word`), never left out.
+pub const QUERY_MOST: usize = 64;
 /// What a term matched as typed (`'x`, `^x`, `x$`) is worth over a
 /// fuzzy one of the same length.
 const EXACT: i64 = 10;
@@ -102,11 +116,12 @@ impl Term {
         })
     }
 
-    /// This term against `text` (as is) and `lower` (lower case).
+    /// This term against `text` (as is) and `lower` (lower case): a
+    /// fuzzy one against their first [`TEXT_MOST`] characters only.
     fn against(&self, text: &[char], lower: &[char]) -> Option<(i64, Vec<usize>)> {
         let text = if self.case { text } else { lower };
         let found = match self.how {
-            How::Fuzzy => align(&self.chars, text),
+            How::Fuzzy => align(&self.chars, &text[..text.len().min(TEXT_MOST)]),
             How::Exact => run_at(&self.chars, text),
             How::Prefix => text
                 .starts_with(&self.chars)
@@ -139,19 +154,27 @@ pub struct Query {
 }
 
 impl Query {
-    /// `text` read as fzf's extended search reads it.
+    /// `text` read as fzf's extended search reads it: a fuzzy term past
+    /// [`QUERY_MOST`] characters of them matched as typed.
     #[must_use]
     pub fn new(text: &str) -> Self {
         let mut groups: Vec<Vec<Term>> = Vec::new();
         let mut joined = false;
+        let mut fuzzy_left = QUERY_MOST;
         for word in text.split_whitespace() {
             if word == "|" {
                 joined = !groups.is_empty();
                 continue;
             }
-            let Some(term) = Term::read(word) else {
+            let Some(mut term) = Term::read(word) else {
                 continue;
             };
+            if term.how == How::Fuzzy {
+                match fuzzy_left.checked_sub(term.chars.len()) {
+                    Some(left) => fuzzy_left = left,
+                    None => term.how = How::Exact,
+                }
+            }
             match groups.last_mut() {
                 Some(group) if joined => group.push(term),
                 _ => groups.push(vec![term]),
@@ -170,9 +193,26 @@ impl Query {
         self.groups.is_empty()
     }
 
-    /// `text` against it: none when a group of it does not match.
+    /// `text` against it: none when a group of it does not match. A
+    /// fuzzy term is placed in its first [`TEXT_MOST`] characters only
+    /// (a keystroke's work bounded whatever the lines' length); the
+    /// others, a plain search, read it whole.
     #[must_use]
     pub fn matches(&self, text: &str) -> Option<Match> {
+        // The whole text read only when a term other than a fuzzy one
+        // asks for it.
+        let whole = self
+            .groups
+            .iter()
+            .flatten()
+            .any(|term| term.how != How::Fuzzy);
+        let text = if whole {
+            text
+        } else {
+            text.char_indices()
+                .nth(TEXT_MOST)
+                .map_or(text, |(end, _)| &text[..end])
+        };
         let chars: Vec<char> = text.chars().collect();
         let low = lower(text);
         let mut score = 0;
@@ -414,6 +454,48 @@ mod tests {
             .into_iter()
             .map(|(item, _)| item)
             .collect()
+    }
+
+    #[test]
+    fn a_fuzzy_term_reads_a_long_text_s_start_and_a_long_query_s_rest_as_typed() {
+        // Past the most read, a text's characters are never matched.
+        let long = format!("{}needle", "x".repeat(TEXT_MOST));
+        assert_eq!(fuzzy("needle", &long), None);
+        let near = format!("{}needle{}", "x".repeat(TEXT_MOST - 6), "y".repeat(300_000));
+        assert!(fuzzy("needle", &near).is_some());
+        // Fuzzy terms past their most: the rest matched as typed, never
+        // left out.
+        let query = format!("{} zzz", "a".repeat(QUERY_MOST));
+        assert!(fuzzy(&query, &"a".repeat(QUERY_MOST)).is_none());
+        assert!(fuzzy(&query, &format!("{} zzz", "a".repeat(QUERY_MOST))).is_some());
+        assert!(fuzzy(&query, &format!("{} z_z_z", "a".repeat(QUERY_MOST))).is_none());
+        // One huge line against a long query: bounded work, not the
+        // seconds a whole line's table took.
+        let huge = "ab".repeat(150_000);
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(fuzzy("abababababababababab", &huge).is_some());
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn anchored_and_excluded_terms_read_a_long_text_whole() {
+        // Its first TEXT_MOST characters end in "foo": the text does not.
+        let long = format!("{}foo{}", "x".repeat(TEXT_MOST - 3), "y".repeat(5000));
+        assert_eq!(fuzzy("foo$", &long), None);
+        assert!(fuzzy("y$", &long).is_some());
+        // A word past the first TEXT_MOST characters is still excluded.
+        let secret = format!("{}secret", "x".repeat(TEXT_MOST * 4));
+        assert_eq!(fuzzy("!secret", &secret), None);
+        assert!(fuzzy("!other", &secret).is_some());
+        assert!(fuzzy("'secret", &secret).is_some());
+        // A fuzzy term is still placed in the start only.
+        assert_eq!(fuzzy("secret", &secret), None);
     }
 
     #[test]

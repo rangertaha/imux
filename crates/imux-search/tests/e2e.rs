@@ -66,7 +66,29 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.imux(&["kill", "-t", "search"]);
+        kill_left(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &std::path::Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
     }
 }
 
@@ -99,6 +121,11 @@ fn panes_are_found_by_what_they_show() {
             .unwrap()
     };
     let db = open("echo 'FATAL: connection to postgres refused on port 5432'; sleep 60");
+    // Its scrollback written, then the alternate screen taken (as vim
+    // takes it) once a line is typed.
+    let editor = open(
+        "echo 'zebra crossing checksum mismatch'; read go; printf '\\033[?1049h'; echo 'inside the editor'; sleep 60",
+    );
     let web = open("echo 'GET /index.html 200 OK'; echo 'GET /api/users 200 OK'; sleep 60");
     session.until("search.status", "{}", |status| status["model"] == "hash");
 
@@ -116,6 +143,31 @@ fn panes_are_found_by_what_they_show() {
         .call("search.semantic", r#"{"text":"GET users api","limit":1}"#)
         .unwrap();
     assert_eq!(hits[0]["pane"], web, "{hits}");
+
+    // On the alternate screen, the scrollback is still found.
+    session.until(
+        "search.semantic",
+        r#"{"text":"zebra crossing checksum","limit":1}"#,
+        |hits| hits[0]["pane"] == editor,
+    );
+    session
+        .call(
+            "pane.type",
+            &format!("{{\"pane\":{editor},\"text\":\"go\\n\"}}"),
+        )
+        .unwrap();
+    session.until(
+        "search.semantic",
+        r#"{"text":"inside the editor","limit":1}"#,
+        |hits| hits[0]["pane"] == editor,
+    );
+    let hits = session
+        .call(
+            "search.semantic",
+            r#"{"text":"zebra crossing checksum","limit":1}"#,
+        )
+        .unwrap();
+    assert_eq!(hits[0]["pane"], editor, "the scrollback dropped: {hits}");
 
     // Closed, its pane's chunks are gone: never found again.
     session

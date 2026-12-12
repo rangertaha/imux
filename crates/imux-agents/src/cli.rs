@@ -32,6 +32,9 @@ const LOOK: Duration = Duration::from_millis(500);
 const TRANSCRIPT_MOST: usize = 256 * 1024;
 /// How long an agent's pane may take to have its transcript listening.
 const CONNECT: Duration = Duration::from_secs(10);
+/// How long the panes a session brought back are looked at for their
+/// programs waiting at their gates ([`Agents::restored`]).
+const AT_GATE: Duration = Duration::from_secs(3);
 /// How long Ctrl+c has to end a program past its budget before its pane
 /// closes, as imux dag gives a task past its timeout.
 const GRACE: Duration = Duration::from_secs(5);
@@ -53,6 +56,8 @@ struct Cli {
 
 /// An agent.
 struct Agent {
+    /// Its pane's title: `agent NAME`, `agent NAME on NODE`.
+    title: String,
     /// The CLI's profile.
     cli: String,
     profile: Profile,
@@ -78,11 +83,35 @@ struct Agent {
 /// The extension.
 struct Agents {
     session: Session,
+    /// The imux program, and the session's name as it is now: what the
+    /// panes' streams are reached with.
+    imux: PathBuf,
+    target: Option<String>,
     streams: Streams,
     settings: Settings,
     known: BTreeMap<String, Agent>,
     next: u32,
+    /// The record of the agents this extension spawned (see
+    /// [`Agents::write_record`]), if there is a state folder and the
+    /// session said its id: kept by that id, never by the session's
+    /// name, which it may change and a session before it may have had
+    /// (its pane numbers given again since).
+    record: Option<PathBuf>,
 }
+
+/// The session renamed: `{"name"}`, its new name. Heard, the extension
+/// goes on (its agents with it), its streams reached by the new name.
+const RENAMED: &str = "session.renamed";
+
+/// How long an agents record is kept untouched before an agents
+/// extension of another session removes it: the session it was kept
+/// for is gone. A session's own is written again each [`REFRESH`] while
+/// it has agents, so it is never that old.
+const KEPT_FOR: Duration = Duration::from_hours(7 * 24);
+
+/// How often the record of the agents running is written again, so it
+/// is never taken for one long left ([`KEPT_FOR`]).
+const REFRESH: Duration = Duration::from_hours(1);
 
 /// Why an agent stopped by its time budget failed.
 const OVER_BUDGET: &str = "over its time budget";
@@ -207,6 +236,7 @@ impl Agents {
         if run.is_empty() {
             return Err("nothing to run".to_owned());
         }
+        crate::check_words(&run, &prompt)?;
         let named = params::text(params, "name")?;
         if let Some(name) = &named {
             check_name(name)?;
@@ -223,6 +253,7 @@ impl Agents {
         if let Some(node) = &node {
             let fleet = imux_fleet::load_default()?;
             run = fleet.remote(node, &run, given_cwd.as_deref())?;
+            crate::check_words(&run, &prompt)?;
         }
         let cwd = given_cwd.filter(|_| !remote).map_or_else(
             || std::env::current_dir().unwrap_or_default(),
@@ -281,6 +312,7 @@ impl Agents {
             return Err(format!("there is an agent {name} already"));
         };
         vacant.insert(Agent {
+            title: label,
             cli,
             profile,
             prompt,
@@ -294,6 +326,7 @@ impl Agents {
             answered: None,
             transcript,
         });
+        self.write_record();
         let _ = self
             .session
             .publish("agent.spawned", json!({ "agent": name, "pane": pane }));
@@ -367,6 +400,9 @@ impl Agents {
                 "name": label,
                 "hold": true,
                 "gate": true,
+                // Brought back by its session, it waits at its gate still:
+                // this extension opens it, or closes it (the agent ended).
+                "restore_gated": true,
                 "env": { "IMUX_AGENT": name },
             }),
         )?;
@@ -375,15 +411,46 @@ impl Agents {
             .and_then(|pane| u32::try_from(pane).ok())
             .ok_or("pane.open gave no pane")?;
         let transcript = Arc::new(Mutex::new(Plain::default()));
-        let started = self.transcribe(pane, &transcript).and_then(|()| {
-            Streams::wait_for(&mut self.session, pane, &["output", "gate"], CONNECT)?;
-            self.streams.open_gate(pane)
-        });
+        let mut started = self.start_reading(pane, &transcript);
+        // The session renamed as it opened, before this heard so: again,
+        // by its name now.
+        if started.is_err() && self.follow_name() {
+            started = self.start_reading(pane, &transcript);
+        }
         if let Err(err) = started {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
             return Err(err);
         }
         Ok((pane, transcript))
+    }
+
+    /// Pane `pane`'s transcript reading, then its gate opened.
+    fn start_reading(&mut self, pane: u32, transcript: &Arc<Mutex<Plain>>) -> Result<(), String> {
+        self.transcribe(pane, transcript)?;
+        Streams::wait_for(&mut self.session, pane, &["output", "gate"], CONNECT)?;
+        self.streams.open_gate(pane)
+    }
+
+    /// The streams reached by the session's name now (`session` of
+    /// `session.metrics`): whether it changed.
+    fn follow_name(&mut self) -> bool {
+        let Ok(metrics) = self.session.call("session.metrics", json!({})) else {
+            return false;
+        };
+        let Some(name) = metrics["session"].as_str().filter(|name| !name.is_empty()) else {
+            return false;
+        };
+        if self.target.as_deref() == Some(name) {
+            return false;
+        }
+        self.renamed(name.to_owned());
+        true
+    }
+
+    /// The session is named `name` now: its streams reached by it.
+    fn renamed(&mut self, name: String) {
+        self.streams = Streams::new(&self.imux, Some(&name));
+        self.target = Some(name);
     }
 
     /// Keeps what pane `pane` writes in `transcript`, as text, on a
@@ -520,6 +587,7 @@ impl Agents {
                 // already (deleted by hand) is told, never an agent left
                 // that cannot be removed.
                 self.known.remove(&name);
+                self.write_record();
                 self.bar();
                 let mut warning = None;
                 if delete && let Some((path, repo, _)) = &worktree {
@@ -606,6 +674,7 @@ impl Agents {
                 continue;
             };
             let seen = look(&self.settings, &agent.profile, &screen, quiet, exit);
+            changed |= exit.is_some();
             agent.exit = exit;
             // Past its budget: a failure, told once, and stopped: Ctrl+c
             // each look until its program ends (some CLIs want two), its
@@ -658,7 +727,10 @@ impl Agents {
                 );
             }
         }
+        // Recorded as it changes: an agent that ended is never run again
+        // by the session brought back after a crash.
         if changed {
+            self.write_record();
             self.bar();
         }
     }
@@ -686,6 +758,176 @@ impl Agents {
             .call("bar.set", json!({ "segment": "agents", "text": text }));
     }
 
+    /// Keeps the record of the agents this extension spawned (each one's
+    /// pane, title, profile, prompt, worktree, state and, once it ended,
+    /// how), written whole each time one is spawned, removed, changes
+    /// state or ends: what a later agents extension takes on
+    /// ([`Agents::adopt`]), and nothing else.
+    fn write_record(&self) {
+        let Some(path) = &self.record else {
+            return;
+        };
+        // No agents: no record (a session that never spawns one leaves
+        // none).
+        if self.known.is_empty() {
+            if let Err(err) = std::fs::remove_file(path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("imux agents: {}: {err}", path.display());
+            }
+            return;
+        }
+        let agents: Vec<Value> = self
+            .known
+            .iter()
+            .map(|(name, agent)| {
+                json!({
+                    "agent": name,
+                    "pane": agent.pane,
+                    "title": agent.title,
+                    "cli": agent.cli,
+                    "command": agent.profile.command,
+                    "waiting": agent.profile.waiting,
+                    "prompt": agent.prompt,
+                    "worktree": agent.worktree.as_ref().map(|(path, repo, base)| {
+                        json!([path.display().to_string(), repo.display().to_string(), base])
+                    }),
+                    "state": agent.state.name(),
+                    "because": agent.because,
+                    "ended": agent.exit.is_some(),
+                    "exit_code": agent.exit.and_then(|Exit(code)| code),
+                })
+            })
+            .collect();
+        let text = json!({ "agents": agents }).to_string();
+        if let Err(err) = imux_kernel::dirs::write_whole(path, text.as_bytes()) {
+            eprintln!("imux agents: {}: {err}", path.display());
+        }
+    }
+
+    /// Takes on the agents an earlier agents extension of this session
+    /// left (stopped, killed): those its record names whose pane is
+    /// still there, the same pane (its number and its title as
+    /// recorded, a terminal). A pane only titled as an agent's is never
+    /// taken. Each is listed, watched and counted against `max_agents`
+    /// as it was, with its profile, prompt and worktree; its transcript
+    /// holds what it writes from now.
+    fn adopt(&mut self) {
+        let record = match self.record.as_deref().map(read_record) {
+            Some(Some(record)) => record,
+            // One that could not be set aside is never written over:
+            // these agents are kept by no record.
+            Some(None) => {
+                self.record = None;
+                Value::Null
+            }
+            None => Value::Null,
+        };
+        let panes = self
+            .session
+            .call("pane.list", json!({}))
+            .unwrap_or_default();
+        let listed: Vec<Value> = panes.as_array().cloned().unwrap_or_default();
+        let mut gated = Vec::new();
+        for left in recorded(&record, &listed) {
+            if self.known.contains_key(&left.name) {
+                continue;
+            }
+            // Named `CLI-N`: its numbers not given again.
+            if let Some(number) = left
+                .name
+                .rsplit_once('-')
+                .and_then(|(_, n)| n.parse::<u32>().ok())
+            {
+                self.next = self.next.max(number);
+            }
+            let transcript = Arc::new(Mutex::new(Plain::default()));
+            if left.ended {
+                // Ended before: a pane of it brought back is never let run.
+                if left.here {
+                    gated.push((left.pane, false));
+                }
+            } else if left.exit.is_none() && self.transcribe(left.pane, &transcript).is_ok() {
+                gated.push((left.pane, true));
+            }
+            let state = left.state.unwrap_or(match left.exit {
+                None => State::Working,
+                Some(Exit(Some(0))) => State::Done,
+                Some(_) => State::Failed,
+            });
+            self.known.insert(
+                left.name,
+                Agent {
+                    title: left.title,
+                    cli: left.cli,
+                    profile: left.profile,
+                    prompt: left.prompt,
+                    pane: left.pane,
+                    worktree: left.worktree,
+                    started: Instant::now(),
+                    state,
+                    because: left.because,
+                    exit: left.exit,
+                    answered: None,
+                    over_at: None,
+                    transcript,
+                },
+            );
+        }
+        self.restored(gated);
+        // What was not taken (its pane gone) is forgotten.
+        self.write_record();
+        self.bar();
+    }
+
+    /// The agents' panes taken on that the session brought back from its
+    /// saved layout, each `(pane, run)`: a pane brought back waits at its
+    /// gate, as it was opened (its program runs only when what opened it
+    /// says). One whose agent still runs (`run`) is let run, its
+    /// transcript reading already, as [`Agents::open`] does; one whose
+    /// agent ended is closed, never run again. A pane not at its gate
+    /// within [`AT_GATE`] (its program let run before: this extension
+    /// started again in a live session) is left as it is.
+    fn restored(&mut self, mut gated: Vec<(u32, bool)>) {
+        let since = Instant::now();
+        while !gated.is_empty() {
+            let mut waiting = Vec::new();
+            for (pane, run) in gated {
+                let wanted: &[&str] = if run { &["output", "gate"] } else { &["gate"] };
+                if !self.reading(pane, wanted) {
+                    waiting.push((pane, run));
+                } else if run {
+                    let _ = self.streams.open_gate(pane);
+                } else {
+                    let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                }
+            }
+            if since.elapsed() >= AT_GATE {
+                return;
+            }
+            gated = waiting;
+            if !gated.is_empty() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    /// Whether every stream in `wanted` of pane `pane` has a reader: its
+    /// gate one only while its program waits there.
+    fn reading(&mut self, pane: u32, wanted: &[&str]) -> bool {
+        self.session
+            .call("pane.streams", json!({ "pane": pane }))
+            .is_ok_and(|open| {
+                let reading: Vec<&str> = open["open"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|stream| stream["stream"].as_str())
+                    .collect();
+                wanted.iter().all(|stream| reading.contains(stream))
+            })
+    }
+
     /// Serves calls and watches the agents until the session ends.
     fn serve(&mut self) -> Result<(), String> {
         let methods = [
@@ -711,7 +953,9 @@ impl Agents {
             "command.register",
             json!({ "name": "agent", "help": "starts an AI agent on a prompt: agent PROMPT" }),
         )?;
+        self.adopt();
         let mut looked = Instant::now();
+        let mut refreshed = Instant::now();
         loop {
             match self.session.next(LOOK) {
                 Some(FromKernel::Call {
@@ -719,6 +963,11 @@ impl Agents {
                 }) => {
                     let result = self.call(&method, &params);
                     self.session.send(&ToKernel::Reply { id, result })?;
+                }
+                Some(FromKernel::Event { topic, data }) if topic == RENAMED => {
+                    if let Some(name) = data["name"].as_str().filter(|name| !name.is_empty()) {
+                        self.renamed(name.to_owned());
+                    }
                 }
                 Some(_) => {}
                 None => {
@@ -731,8 +980,227 @@ impl Agents {
                 looked = Instant::now();
                 self.watch();
             }
+            if refreshed.elapsed() >= REFRESH {
+                refreshed = Instant::now();
+                self.write_record();
+            }
         }
     }
+}
+
+/// Where the agents spawned in the session of id `id` ([`session_id`])
+/// are recorded: `$XDG_STATE_HOME/imux/agents/ID.json`, private.
+fn record_path(id: &str) -> Option<PathBuf> {
+    let dir = imux_kernel::dirs::state_home()?.join("imux/agents");
+    imux_kernel::dirs::private_dir(&dir).ok()?;
+    Some(dir.join(format!("{id}.json")))
+}
+
+/// Removes the records beside `own` (other sessions' agents, and those
+/// set aside unreadable) not written in [`KEPT_FOR`]: the sessions they
+/// were kept for are gone.
+fn sweep_records(own: &Path) {
+    let Some(dir) = own.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path == own {
+            continue;
+        }
+        // A file of this user's, never a link followed.
+        let old = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= KEPT_FOR))
+        });
+        if old {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The session's id (`session_id` of `session.metrics`): random, given
+/// as it started, kept through renames. None from a build that does not
+/// say (its agents then kept by no record), or one not plainly an id.
+fn session_id(session: &mut Session) -> Option<String> {
+    let metrics = session.call("session.metrics", json!({})).ok()?;
+    let id = metrics["session_id"].as_str()?;
+    (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| id.to_owned())
+}
+
+/// The agents' record at `path`: nothing when there is none. One that
+/// does not read (or is not a record) is set aside ([`set_aside`]),
+/// and said so, never written over: none when it could not be set
+/// aside.
+fn read_record(path: &Path) -> Option<Value> {
+    let read = match imux_kernel::dirs::read_kept(path) {
+        // None yet.
+        Ok(text) if text.is_empty() => return Some(Value::Null),
+        Ok(text) => serde_json::from_str::<Value>(&text)
+            .map_err(|err| err.to_string())
+            .and_then(|record| {
+                if record["agents"].is_array() {
+                    Ok(record)
+                } else {
+                    Err("not a record of agents".to_owned())
+                }
+            }),
+        Err(err) => Err(err.to_string()),
+    };
+    read.map_or_else(
+        |err| match set_aside(path) {
+            Ok(aside) => {
+                eprintln!(
+                    "imux agents: {}: {err}: set aside as {}",
+                    path.display(),
+                    aside.display()
+                );
+                Some(Value::Null)
+            }
+            Err(moved) => {
+                eprintln!(
+                    "imux agents: {}: {err}; not set aside ({moved}): not written over",
+                    path.display()
+                );
+                None
+            }
+        },
+        Some,
+    )
+}
+
+/// Record `path` moved aside, to `PATH.unreadable`, else the first of
+/// `PATH.unreadable-2`, `-3`, … not there: one set aside before is never
+/// written over. Where it went.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    for n in 1..=1000_u32 {
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(".unreadable");
+        if n > 1 {
+            aside.push(format!("-{n}"));
+        }
+        let aside = PathBuf::from(aside);
+        // Linked under the new name only if none is there, then let go
+        // of under the old: never a rename over one there.
+        match std::fs::hard_link(path, &aside) {
+            Ok(()) => {
+                std::fs::remove_file(path)?;
+                return Ok(aside);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "1000 records set aside already",
+    ))
+}
+
+/// An agent a record names, its pane found as it was left.
+#[derive(Debug, PartialEq, Eq)]
+struct Recorded {
+    name: String,
+    pane: u32,
+    title: String,
+    cli: String,
+    profile: Profile,
+    prompt: String,
+    worktree: Option<(PathBuf, PathBuf, String)>,
+    /// How its program ended, if it has: as the record says, else as
+    /// its pane shows.
+    exit: Option<Exit>,
+    /// The record says it ended: never run again.
+    ended: bool,
+    /// Its state and why, as recorded when it ended.
+    state: Option<State>,
+    because: Option<String>,
+    /// Its pane is there still (one that ended may have had it closed).
+    here: bool,
+}
+
+/// The agents `record` names whose panes `listed` (`pane.list`) still
+/// holds as they were: the pane of the number recorded, a terminal, of
+/// the title recorded. The record is this session's own: it is kept by
+/// the session's id ([`record_path`]).
+fn recorded(record: &Value, listed: &[Value]) -> Vec<Recorded> {
+    let words = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut found = Vec::new();
+    for agent in record["agents"].as_array().into_iter().flatten() {
+        let (Some(name), Some(pane), Some(title), Some(cli)) = (
+            agent["agent"].as_str(),
+            agent["pane"]
+                .as_u64()
+                .and_then(|pane| u32::try_from(pane).ok()),
+            agent["title"].as_str(),
+            agent["cli"].as_str(),
+        ) else {
+            continue;
+        };
+        if check_name(name).is_err() {
+            continue;
+        }
+        let listed = listed.iter().find(|listed| {
+            listed["pane"].as_u64() == Some(u64::from(pane))
+                && listed["kind"] == "terminal"
+                && listed["title"].as_str() == Some(title)
+        });
+        // One that ended is kept, its pane there or not: its end is the
+        // record's, never a pane's brought back that has not run it.
+        let ended = agent["ended"] == true;
+        if listed.is_none() && !ended {
+            continue;
+        }
+        let code = |value: &Value| value.as_u64().and_then(|code| u32::try_from(code).ok());
+        let exit = if ended {
+            Some(Exit(code(&agent["exit_code"])))
+        } else {
+            listed
+                .map(|listed| &listed["status"])
+                .filter(|status| status["exited"] == true)
+                .map(|status| Exit(code(&status["exit_code"])))
+        };
+        let state = ended.then(|| match agent["state"].as_str() {
+            Some("done") => State::Done,
+            _ => State::Failed,
+        });
+        let worktree = match words(&agent["worktree"])[..] {
+            [ref path, ref repo, ref base] => {
+                Some((PathBuf::from(path), PathBuf::from(repo), base.clone()))
+            }
+            _ => None,
+        };
+        found.push(Recorded {
+            name: name.to_owned(),
+            pane,
+            title: title.to_owned(),
+            cli: cli.to_owned(),
+            profile: Profile {
+                command: words(&agent["command"]),
+                waiting: words(&agent["waiting"]),
+            },
+            prompt: agent["prompt"].as_str().unwrap_or_default().to_owned(),
+            worktree,
+            exit,
+            ended,
+            state,
+            because: agent["because"].as_str().map(str::to_owned),
+            here: listed.is_some(),
+        });
+    }
+    found
 }
 
 /// `text`, at most `most` bytes of it, cut at a character.
@@ -756,18 +1224,21 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             .session
             .clone()
             .or_else(|| std::env::var("IMUX_SESSION").ok());
-        let session = Session::join(
-            &imux_program(cli.imux.clone()),
-            target.as_deref(),
-            "agents",
-            &[],
-        )?;
+        let imux = imux_program(cli.imux.clone());
+        let mut session = Session::join(&imux, target.as_deref(), "agents", &[RENAMED])?;
+        let record = session_id(&mut session).and_then(|id| record_path(&id));
+        if let Some(record) = &record {
+            sweep_records(record);
+        }
         let mut agents = Agents {
             session,
-            streams: Streams::new(&imux_program(cli.imux.clone()), target.as_deref()),
+            streams: Streams::new(&imux, target.as_deref()),
+            imux,
+            target,
             settings,
             known: BTreeMap::new(),
             next: 0,
+            record,
         };
         agents.serve()
     };
@@ -824,6 +1295,111 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_recorded_as_ended_stays_ended_whatever_its_pane_shows() {
+        let record = json!({
+            "agents": [{
+                "agent": "done1", "pane": 4, "title": "agent done1", "cli": "command",
+                "command": [], "waiting": [], "prompt": "p",
+                "state": "done", "ended": true, "exit_code": 0,
+            }, {
+                "agent": "closed", "pane": 5, "title": "agent closed", "cli": "command",
+                "command": [], "waiting": [], "prompt": "p",
+                "state": "failed", "because": "over its time budget", "ended": true,
+                "exit_code": null,
+            }, {
+                "agent": "runs", "pane": 6, "title": "agent runs", "cli": "command",
+                "command": [], "waiting": [], "prompt": "p",
+                "state": "working", "ended": false, "exit_code": null,
+            }],
+        });
+        // Brought back: its pane a wrapper at its gate, not exited.
+        let pane = |pane: u32, title: &str| json!({ "pane": pane, "kind": "terminal", "title": title, "status": { "exited": false } });
+        let listed = [pane(4, "agent done1"), pane(6, "agent runs")];
+        let found = recorded(&record, &listed);
+        assert_eq!(found.len(), 3, "{found:?}");
+        let done = &found[0];
+        assert!(done.ended && done.here);
+        assert_eq!(
+            done.exit,
+            Some(Exit(Some(0))),
+            "the record's, not the pane's"
+        );
+        assert_eq!(done.state, Some(State::Done));
+        let closed = &found[1];
+        assert!(closed.ended && !closed.here, "kept, its pane gone");
+        assert_eq!(closed.state, Some(State::Failed));
+        assert_eq!(closed.because.as_deref(), Some("over its time budget"));
+        let runs = &found[2];
+        assert!(!runs.ended && runs.exit.is_none() && runs.state.is_none());
+    }
+
+    #[test]
+    fn only_the_panes_an_agents_record_names_are_taken_on() {
+        let record = json!({
+            "agents": [{
+                "agent": "bob", "pane": 4, "title": "agent bob", "cli": "command",
+                "command": ["mytool", "{prompt}"], "waiting": ["Proceed?"],
+                "prompt": "fix it", "worktree": ["/w/bob", "/repo", "abc"],
+            }, {
+                "agent": "gone", "pane": 5, "title": "agent gone", "cli": "claude",
+                "command": [], "waiting": [], "prompt": "",
+            }],
+        });
+        let pane = |pane: u32, title: &str| json!({ "pane": pane, "kind": "terminal", "title": title, "status": {} });
+        // A pane only titled as an agent's, never recorded: not taken.
+        let listed = [pane(4, "agent bob"), pane(7, "agent eve")];
+        let found = recorded(&record, &listed);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].name, "bob");
+        assert_eq!(found[0].pane, 4);
+        assert_eq!(found[0].profile.waiting, ["Proceed?"], "its profile kept");
+        assert_eq!(found[0].profile.command, ["mytool", "{prompt}"]);
+        assert_eq!(found[0].prompt, "fix it");
+        assert_eq!(
+            found[0].worktree,
+            Some(("/w/bob".into(), "/repo".into(), "abc".to_owned()))
+        );
+        // Its pane's number given to another pane, or renamed: not taken.
+        assert_eq!(recorded(&record, &[pane(4, "agent bobby")]), []);
+        assert_eq!(recorded(&record, &[pane(9, "agent bob")]), []);
+        // No record: none.
+        assert_eq!(recorded(&Value::Null, &listed), []);
+    }
+
+    #[test]
+    fn a_record_that_does_not_read_is_set_aside_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("imux-agents-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let path = dir.join("abc.json");
+        // None yet: nothing, nothing set aside.
+        assert_eq!(read_record(&path), Some(Value::Null));
+        // Each set aside under a name of its own: a second never
+        // written over the first.
+        let bads = [
+            ("{not json", "abc.json.unreadable"),
+            (r#"{"something": "else"}"#, "abc.json.unreadable-2"),
+            ("[]", "abc.json.unreadable-3"),
+        ];
+        for (bad, _) in bads {
+            assert!(std::fs::write(&path, bad).is_ok());
+            assert_eq!(read_record(&path), Some(Value::Null), "{bad}");
+            assert!(!path.exists(), "{bad}: moved away");
+        }
+        for (bad, aside) in bads {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(aside)).ok().as_deref(),
+                Some(bad),
+                "kept as it was"
+            );
+        }
+        let good = json!({ "agents": [] });
+        assert!(std::fs::write(&path, good.to_string()).is_ok());
+        assert_eq!(read_record(&path), Some(good));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn command_agent_says_the_name_bare() {
         let spawned = Spawned {
             agent: "claude-1".to_owned(),
@@ -835,5 +1411,25 @@ mod tests {
             spawned.to_value(),
             json!({ "agent": "claude-1", "pane": 3, "worktree": null })
         );
+    }
+    #[test]
+    fn other_sessions_records_long_left_are_removed() {
+        let dir = std::env::temp_dir().join(format!("imux-agents-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let week = std::time::SystemTime::now() - Duration::from_hours(8 * 24);
+        for name in ["own.json", "old.json", "old.json.unreadable", "new.json"] {
+            assert!(std::fs::write(dir.join(name), "{}").is_ok());
+            if name != "new.json" {
+                let file = std::fs::File::options().write(true).open(dir.join(name));
+                assert!(file.and_then(|file| file.set_modified(week)).is_ok());
+            }
+        }
+        sweep_records(&dir.join("own.json"));
+        assert!(dir.join("own.json").exists(), "this session's");
+        assert!(dir.join("new.json").exists(), "written lately");
+        assert!(!dir.join("old.json").exists());
+        assert!(!dir.join("old.json.unreadable").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

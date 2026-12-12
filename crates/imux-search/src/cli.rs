@@ -47,6 +47,12 @@ const SCROLLBACK: usize = 5000;
 /// The most lines a chunk holds; it ends sooner where its content says.
 const MOST: usize = 12;
 
+/// The most of a query read, in bytes, and the most distinct words of
+/// it ranked by: a search's work is the words times the chunks, so a
+/// megabyte asked for never holds the index (and every other call).
+const QUERY_BYTES: usize = 4096;
+const QUERY_WORDS: usize = 64;
+
 /// How near in meaning a chunk with none of the query's words must be
 /// to be found at all (the cosine of their vectors).
 const NEAR: f32 = 0.25;
@@ -210,6 +216,31 @@ fn terms(text: &str) -> HashMap<u64, u32> {
     counts
 }
 
+/// What of query `text` is searched for: its first [`QUERY_BYTES`],
+/// and of those its first [`QUERY_WORDS`] distinct words, hashed and
+/// counted; and whether any was left out.
+fn query_of(text: &str) -> (&str, HashMap<u64, u32>, bool) {
+    let mut end = text.len().min(QUERY_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = &text[..end];
+    let mut cut = end < text.len();
+    let mut counts: HashMap<u64, u32> = HashMap::new();
+    for word in kept
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        let hash = hash_of(&word.to_lowercase());
+        if counts.len() == QUERY_WORDS && !counts.contains_key(&hash) {
+            cut = true;
+            continue;
+        }
+        *counts.entry(hash).or_insert(0) += 1;
+    }
+    (kept, counts, cut)
+}
+
 /// A chunk as kept: its text, its vector, and its words hashed with
 /// their counts.
 struct Kept {
@@ -220,6 +251,9 @@ struct Kept {
     terms: HashMap<u64, u32>,
     /// Its words, counted.
     length: u32,
+    /// Read off the alternate screen (vim, less): gone once that screen
+    /// no longer shows it, never kept for the scrollback's sake.
+    alternate: bool,
 }
 
 impl Kept {
@@ -231,6 +265,7 @@ impl Kept {
             vector,
             terms,
             length,
+            alternate: false,
         }
     }
 }
@@ -333,6 +368,46 @@ struct Indexed {
     chunks: HashMap<u64, Kept>,
 }
 
+impl Indexed {
+    /// The pane as read now (`now`, its chunks; `alternate`, read off
+    /// the alternate screen): its new chunks embedded by `embed` and
+    /// kept, those gone forgotten. While a program has the alternate
+    /// screen (vim, less, htop) the read holds that screen alone, not
+    /// the scrollback, which is still there: what was read off the main
+    /// screen stays, and only the alternate screen's own chunks come and
+    /// go with it.
+    fn update(
+        &mut self,
+        now: &[Chunk],
+        alternate: bool,
+        embed: impl FnOnce(&[String]) -> Vec<Vec<f32>>,
+    ) {
+        // Each new chunk once, though the pane shows it twice.
+        let mut seen = HashSet::new();
+        let new: Vec<&Chunk> = now
+            .iter()
+            .filter(|chunk| !self.chunks.contains_key(&chunk.hash) && seen.insert(chunk.hash))
+            .collect();
+        let texts: Vec<String> = new.iter().map(|chunk| chunk.text.clone()).collect();
+        let vectors = embed(&texts);
+        let keep: HashSet<u64> = now.iter().map(|chunk| chunk.hash).collect();
+        self.chunks
+            .retain(|hash, kept| (alternate && !kept.alternate) || keep.contains(hash));
+        if !alternate {
+            // Read off the main screen: its own now, whatever showed it
+            // first.
+            for kept in self.chunks.values_mut() {
+                kept.alternate = false;
+            }
+        }
+        for (chunk, vector) in new.into_iter().zip(vectors) {
+            let mut kept = Kept::new(&chunk.text, vector);
+            kept.alternate = alternate;
+            self.chunks.insert(chunk.hash, kept);
+        }
+    }
+}
+
 /// The extension.
 struct Search {
     session: Session,
@@ -380,25 +455,11 @@ impl Search {
                 continue;
             };
             let now = chunks(text);
+            let alternate = read["alternate"].as_bool().unwrap_or(false);
             let indexed = self.panes.entry(number).or_default();
             indexed.bytes = bytes;
-            // Each new chunk once, though the pane shows it twice.
-            let mut seen = HashSet::new();
-            let new: Vec<&Chunk> = now
-                .iter()
-                .filter(|chunk| {
-                    !indexed.chunks.contains_key(&chunk.hash) && seen.insert(chunk.hash)
-                })
-                .collect();
-            let texts: Vec<String> = new.iter().map(|chunk| chunk.text.clone()).collect();
-            let vectors = self.embedder.embed(&texts);
-            let keep: HashSet<u64> = now.iter().map(|chunk| chunk.hash).collect();
-            indexed.chunks.retain(|hash, _| keep.contains(hash));
-            for (chunk, vector) in new.into_iter().zip(vectors) {
-                indexed
-                    .chunks
-                    .insert(chunk.hash, Kept::new(&chunk.text, vector));
-            }
+            let embedder = &self.embedder;
+            indexed.update(&now, alternate, |texts| embedder.embed(texts));
         }
         self.panes.retain(|pane, _| alive.contains(pane));
         Ok(())
@@ -412,6 +473,7 @@ impl Search {
             return Err("search what?".to_owned());
         }
         self.index()?;
+        let (text, words, cut) = query_of(text);
         let query = self
             .embedder
             .embed(&[text.to_owned()])
@@ -434,7 +496,7 @@ impl Search {
         // Ranked among every pane's chunks, as an all-pane search ranks
         // them (rarity and length are the whole index's), then those of
         // the one pane asked for kept.
-        let mut found = rank(&query, &terms(text), &kept);
+        let mut found = rank(&query, &words, &kept);
         found.retain(|ranked| only.is_none_or(|only| only == ranked.key.0));
         // The titles only name the hits: without them, the search goes on.
         let titles: HashMap<u64, Value> = self
@@ -459,14 +521,19 @@ impl Search {
                  }| {
                     let text = &self.panes.get(&pane)?.chunks.get(&hash)?.text;
                     let round = |x: f32| (f64::from(x) * 1000.0).round() / 1000.0;
-                    Some(json!({
+                    let mut hit = json!({
                         "pane": pane,
                         "title": titles.get(&u64::from(pane)).cloned().unwrap_or(Value::Null),
                         "score": round(score),
                         "words": words,
                         "near": round(near),
                         "lines": text.lines().collect::<Vec<_>>(),
-                    }))
+                    });
+                    // Searched for less than asked: said on each hit.
+                    if cut {
+                        hit["query_cut"] = Value::Bool(true);
+                    }
+                    Some(hit)
                 },
             )
             .take(limit)
@@ -507,10 +574,15 @@ impl Search {
                         )
                     })
                     .collect();
-                Ok(Value::from(if said.is_empty() {
-                    format!("nothing shown is like {text:?}")
+                let cut = if query_of(&text).2 {
+                    format!(" (searched by its first {QUERY_WORDS} words, {QUERY_BYTES} bytes)")
                 } else {
-                    said.join("  |  ")
+                    String::new()
+                };
+                Ok(Value::from(if said.is_empty() {
+                    format!("nothing shown is like {:?}{cut}", query_of(&text).0)
+                } else {
+                    format!("{}{cut}", said.join("  |  "))
                 }))
             }
             _ => Err(format!("no method {method}")),
@@ -629,6 +701,47 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_on_the_alternate_screen_keeps_its_scrollback_indexed() {
+        let embed = |texts: &[String]| Embedder::Hash.embed(texts);
+        let hashes = |indexed: &Indexed| {
+            let mut kept: Vec<u64> = indexed.chunks.keys().copied().collect();
+            kept.sort_unstable();
+            kept
+        };
+        let main = chunks("zebra crossing at noon\nthe build finished\n");
+        let editor = chunks("fn main() {}\n~\n~\n");
+        let other = chunks("pager page two\n");
+        let mut indexed = Indexed::default();
+        indexed.update(&main, false, embed);
+        let before = hashes(&indexed);
+        assert_ne!(before.len(), 0);
+        // vim: the read holds its screen alone; the scrollback stays.
+        indexed.update(&editor, true, embed);
+        for hash in &before {
+            assert!(indexed.chunks.contains_key(hash), "the scrollback dropped");
+        }
+        assert!(
+            editor
+                .iter()
+                .all(|chunk| indexed.chunks.contains_key(&chunk.hash))
+        );
+        // Its screen changed: what it showed before goes, the main
+        // screen's stays.
+        indexed.update(&other, true, embed);
+        assert!(
+            editor
+                .iter()
+                .all(|chunk| !indexed.chunks.contains_key(&chunk.hash))
+        );
+        for hash in &before {
+            assert!(indexed.chunks.contains_key(hash));
+        }
+        // Back on the main screen: what it reads now, alone.
+        indexed.update(&main, false, embed);
+        assert_eq!(hashes(&indexed), before);
+    }
+
+    #[test]
     fn the_very_words_and_the_meaning_both_rank_and_far_chunks_are_left_out() {
         let embedder = Embedder::Hash;
         let texts = [
@@ -664,6 +777,27 @@ mod tests {
             rank(&[], &HashMap::new(), &Vec::<(usize, &Kept)>::new()),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn a_huge_query_is_searched_by_its_first_words_and_says_so() {
+        let huge = (0..300_000)
+            .map(|n| format!("w{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (kept, words, cut) = query_of(&huge);
+        assert!(cut);
+        assert!(kept.len() <= QUERY_BYTES);
+        assert_eq!(words.len(), QUERY_WORDS);
+        assert_eq!(words.get(&hash_of("w0")), Some(&1));
+        // A long query of few words: cut in bytes only, its words kept.
+        let (_, words, cut) = query_of(&"a b ".repeat(2000));
+        assert!(cut);
+        assert_eq!(words.len(), 2);
+        let (kept, words, cut) = query_of("Disk full, disk");
+        assert_eq!((kept, cut), ("Disk full, disk", false));
+        assert_eq!(words.get(&hash_of("disk")), Some(&2));
+        assert_eq!(words, terms("Disk full, disk"));
     }
 
     #[test]

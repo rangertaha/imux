@@ -107,7 +107,9 @@ impl<A: App> Manager<A> {
                 | Command::Nop
                 | Command::Chain(_)
         ) {
-            self.model.ran(&command.to_string());
+            // The chain of commands is the person's, as the operator's
+            // is: an event of theirs ran it.
+            self.model.ran(&command.to_string(), self.via.is_some());
             self.operator_ran(command);
         }
     }
@@ -116,12 +118,19 @@ impl<A: App> Manager<A> {
     /// action is the step's unless one was named already.
     pub(crate) fn run(&mut self, command: &Command) {
         // The one gate on nesting: a command that puts containers deeper
-        // than they may go is put back and refused, whatever made them.
-        let (before, nesting) = (self.tree.clone(), self.tree.nesting());
+        // than they may go is put back whole and refused, whatever made
+        // them: the tree with every pane, place and register it changed,
+        // never the tree alone.
+        let outer = std::mem::take(&mut self.replaced);
+        let (before, nesting) = (Before::of(self), self.tree.nesting());
         self.run_command(command);
+        let replaced = std::mem::replace(&mut self.replaced, outer);
+        // A session restored is as stored, checked then: a chain it ran in
+        // is not put back over it either.
+        self.replaced |= replaced;
         let now = self.tree.nesting();
-        if now > crate::tree::MAX_NESTING && now > nesting {
-            self.tree = before;
+        if !replaced && now > crate::tree::MAX_NESTING && now > nesting {
+            before.put_back(self);
             self.fail(format!(
                 "containers nest {} deep at most",
                 crate::tree::MAX_NESTING
@@ -131,7 +140,9 @@ impl<A: App> Manager<A> {
 
     /// Runs `command`, its nesting not yet checked ([`Self::run`]).
     fn run_command(&mut self, command: &Command) {
-        let _span = crate::trace::span_with("ctm.command", || command.to_string());
+        // Its action, never its text: arguments are a person's (`pane
+        // send …`, a name), and spans are kept ([`crate::trace::span_with`]).
+        let _span = crate::trace::span_with("ctm.command", || command.action().to_owned());
         if self.action.is_none() {
             self.action = Some(command.action());
         }
@@ -324,10 +335,24 @@ impl<A: App> Manager<A> {
 
     /// `startup [SCRIPT]`: the focused pane's startup script set, or
     /// taken away; run when it loads, not now.
+    /// A relative path naming a file in the pane's folder is kept whole,
+    /// so it still names that file once the shell has changed folder.
     fn set_startup(&mut self, script: Option<&str>) {
         let script = script.map(str::trim).filter(|script| !script.is_empty());
-        let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) else {
+        let Some(id) = self.tree.focused().filter(|id| self.panes.contains_key(id)) else {
             self.fail("no pane to give a startup script");
+            return;
+        };
+        let whole = script
+            .filter(|script| !script.contains('\n') && !script.starts_with('~'))
+            .map(std::path::Path::new)
+            .filter(|path| path.is_relative())
+            .filter(|_| self.pane_host(id).is_none())
+            .and_then(|path| Some(self.pane_cwd(id)?.join(path)))
+            .filter(|path| path.is_file())
+            .map(|path| path.display().to_string());
+        let script = whole.as_deref().or(script);
+        let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
         pane.startup = script.map(str::to_owned);
@@ -1171,11 +1196,12 @@ impl<A: App> Manager<A> {
         let note = close(&mut self.tree)?;
         if let Note::Killed(panes, container) = &note {
             // A place's pane that ends with its last place closes too: an
-            // undo makes it again, its places pointing at it.
+            // undo makes it again, its places pointing at it. What another
+            // view still shows lives on there.
             let mut closed = panes.clone();
             for pane in panes {
                 let of = self.panes.pane_of(*pane);
-                if self.panes.remove(pane).is_some() && of != *pane && !closed.contains(&of) {
+                if self.panes.close(pane).is_some() && of != *pane && !closed.contains(&of) {
                     closed.push(of);
                 }
             }
@@ -1391,6 +1417,48 @@ impl<A: App> Manager<A> {
         } else if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
             pane.label = label;
         }
+    }
+}
+
+/// What a command may change of the session, kept before it runs: put
+/// back whole when the nesting gate refuses it ([`Manager::run`]).
+/// A pane it made ends; one it ended (none that nests deeper does) stays
+/// ended.
+struct Before {
+    tree: crate::tree::Tree,
+    panes: super::panes::Kept,
+    register: Option<super::register::Register>,
+    jumps: super::Jumps,
+    mode: String,
+    mode_pane: Option<PaneId>,
+    visual_from: Option<String>,
+}
+
+impl Before {
+    fn of<A: App>(manager: &Manager<A>) -> Self {
+        Self {
+            tree: manager.tree.clone(),
+            panes: manager.panes.keep(),
+            register: manager.register.clone(),
+            jumps: manager.jumps.clone(),
+            mode: manager.mode.clone(),
+            mode_pane: manager.mode_pane,
+            visual_from: manager.visual_from.clone(),
+        }
+    }
+
+    fn put_back<A: App>(self, manager: &mut Manager<A>) {
+        manager.tree = self.tree;
+        manager.panes.put_back(self.panes);
+        // What is kept of a pane that ended goes with it.
+        let panes = &manager.panes;
+        manager.kept.retain(|id, _| panes.contains_key(id));
+        manager.beside.retain(|id, _| panes.contains_key(id));
+        manager.register = self.register;
+        manager.jumps = self.jumps;
+        manager.mode = self.mode;
+        manager.mode_pane = self.mode_pane;
+        manager.visual_from = self.visual_from;
     }
 }
 

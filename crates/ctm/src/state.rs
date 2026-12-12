@@ -92,6 +92,11 @@ pub struct State {
         deserialize_with = "one_or_many"
     )]
     pub deleted: Vec<crate::ops::Shape>,
+    /// The host's own id for the session stored, where it keeps one (a
+    /// session brought back is the same session to what keeps records
+    /// by it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// Shapes stored as a list, or one alone (as an older build stored what
@@ -186,6 +191,12 @@ impl State {
                 line: stopped.line(),
                 column: stopped.column(),
             })?;
+        // Small enough to walk before anything walks it (the upgrade, the
+        // check): a tree nested thousands deep is refused, not followed.
+        // serde_json's own depth limit kept the reading itself shallow.
+        for tree in std::iter::once(&state.tree).chain(state.views.values()) {
+            tree.check_size().map_err(StateError::Tree)?;
+        }
         // What an older build stored is made what this one would store
         // first: a rule added to the tree's check never strands a file.
         state.tree.upgrade();
@@ -198,6 +209,19 @@ impl State {
         state.deleted = keeping_shapes(std::mem::take(&mut state.deleted), &mut |pane| {
             unshown.contains(&pane)
         });
+        // A place nothing reaches (no view shows it, nor was it deleted),
+        // as an older build could leave one, is left out.
+        let placed: BTreeSet<PaneId> = std::iter::once(&state.tree)
+            .chain(state.views.values())
+            .flat_map(Tree::panes)
+            .collect();
+        let reached: BTreeSet<PaneId> = state
+            .places
+            .keys()
+            .copied()
+            .filter(|place| state.reaches(&placed, *place))
+            .collect();
+        state.places.retain(|place, _| reached.contains(place));
         state.check()?;
         Ok(state)
     }
@@ -254,6 +278,25 @@ impl State {
         }) {
             return Err(StateError::Panes);
         }
+        // A place is somewhere: a view shows it, or it was deleted, to be
+        // put. One nowhere is a place nothing can reach.
+        if !self
+            .places
+            .keys()
+            .all(|place| self.reaches(&placed, *place))
+        {
+            return Err(StateError::Panes);
+        }
         Ok(())
+    }
+
+    /// Whether place `place` is shown by a view (one of `placed`) or
+    /// held by what was deleted.
+    fn reaches(&self, placed: &BTreeSet<PaneId>, place: PaneId) -> bool {
+        placed.contains(&place)
+            || self
+                .deleted
+                .iter()
+                .any(|shape| shape.panes().contains(&place))
     }
 }

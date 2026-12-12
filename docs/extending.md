@@ -121,11 +121,11 @@ segment is an extension's own, so only an extension makes one).
 | method | role | parameters | answer | does |
 |---|---|---|---|---|
 | `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "description", "kind", "focused", "shown", "views", "status"}]` | every pane of the session's pool, its description (describe, never shown), the views showing it, its status (a terminal's program, whether it runs a command, exit code) |
-| `pane.read` | viewer | `{"pane"?, "scrollback"?}` | `{"pane", "text"}` | what a pane shows, as text, with scrollback lines before it |
+| `pane.read` | viewer | `{"pane"?, "scrollback"?}` | `{"pane", "text", "alternate"}` | what a pane shows, as text, with scrollback lines before it; `alternate`: its program has the alternate screen (vim, less), whose text it is, with no scrollback |
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
-| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "owned"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `"owned": false, "existing": true` |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "restore_gated"?, "no_echo"?, "owned"?, "beside"?, "size"?, "room"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `gate`: its program waits until its `gate` stream is written to; `restore_gated`: a gated pane brought back from the session's saved layout waits at its gate still (for a caller that keeps a record and opens or closes it), else it comes back running its program, and a layout exported never keeps a gate; `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `"owned": false, "existing": true`; `"room": "tabs"`: with no room for it, `beside`'s container becomes tabs (beside none, the focused pane and the new one share its place as tabs) and it opens there, never refused for want of room alone |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
 | `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "notices", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), those a warning or error told about weighs on (its weight in notices, until seen), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
 | `usage.read` | viewer | `{}` | `{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}` | how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first |
@@ -153,7 +153,7 @@ segment is an extension's own, so only an extension makes one).
 | `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
 | `session.rename` | admin | `{"name"}` | `{"session", "said"}` | renames the session; `said` is what it says of it |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
-| `session.metrics` | viewer | `{}` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}]}` | what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters |
+| `session.metrics` | viewer | `{}` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}], "session_id", "session"}` | what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters; `session_id`, the session's random id, kept through renames and restores; `session`, its name now |
 | `action.list` | viewer | `{}` | `{"actions": [{"name", "description", "params": {"NAME": "string|number|bool|any, ? after one that may be left out"}, "script"}]}` | the actions the Rune scripts registered (imux::action), each with its parameters' types and the script that registered it |
 | `action.trigger` | operator | `{"name", "params"?}` | `{"action", "listeners"}` | triggers a script's action: its parameters checked (each required one given, of its type), action.NAME published with them, the scripts' listeners run; how many listened |
 | `progress.list` | viewer | `{}` | `{"tasks": [{"script", "name", "value", "text", "age_ms"}]}` | what the Rune scripts and their programs say is in progress (imux::progress), as the monitor shows it: value 0 to 100, null while busy with no measure |
@@ -162,6 +162,7 @@ segment is an extension's own, so only an extension makes one).
 | event | data | when |
 |---|---|---|
 | `session.ending` | `{"why"}` | the session is ending |
+| `session.renamed` | `{"name"}` | the session is renamed: its new name, what `imux -t` reaches it by now; an extension that subscribes to it goes on running, one that does not is started again under the new name |
 | `client.attached` | `{"clients"}` | a terminal attached; how many are now |
 | `client.detached` | `{"clients"}` | a terminal let go |
 | `pane.opened` | `{"pane", "title", "kind"}` | a pane opened |
@@ -170,7 +171,7 @@ segment is an extension's own, so only an extension makes one).
 | `pane.title` | `{"pane", "title"}` | a pane's title changed |
 | `pane.key` | `{"pane", "key"}` | a key was pressed in a feed pane |
 | `metrics.sample` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "rss_kb", "cpu_ms", "panes", ...}` | every ten seconds: what session.metrics answers |
-| `pane.exited` | `{"pane", "terminal", "program", "code", "title"}` | a terminal's program ended, with its exit code |
+| `pane.exited` | `{"pane", "terminal", "program", "code", "signal", "title"}` | a terminal's program ended, with its exit code; ended by a signal, `signal` names it (`Killed`) and `code` is 128 and its number (137), as a shell says it |
 | `usage.panes` | `{"panes", "keys", "commands"}` | every ten seconds, while heard: what usage.read answers |
 | `operator.events` | `{"events": [{"at_ms", "kind", "what", "how", "mode", "ms"}], "next", "accuracy"}` | every ten seconds, while heard and something happened: the person's actions since (kind action, miss, slip, mouse or wait; never what is typed into a program), with the next action predicted; off with operator off |
 | `pane.failed` | `{"pane", "terminal", "program", "code", "from", "errors", "workspace"}` | something a pane runs failed: a command its hooked shell said ended non-zero (from shell), or the program it was opened on (from exit); errors is the pane's weight now |
@@ -292,7 +293,9 @@ extension's `command.greet` (or the `method` it registered) with
 error said as one. imux's own commands (`reload`, `kill`, `split`, …) cannot be taken. A key bound to a
 line of the command line runs it as a key in the config would. A bar
 segment shows at the bar's right end, before the clock, until it is set
-to empty text. What an extension registered and set goes when it does.
+to empty text. What an extension registered and set goes when it does,
+but for the keys it bound: those stay (read again at each reload) until
+bound again or the session ends.
 
 ## Extensions: manifests and lifecycle
 
@@ -308,14 +311,46 @@ autostart = true         # the default
 ```
 
 Each is started with `IMUX` (the session's socket), `IMUX_SESSION`,
-`IMUX_EXTENSION` (its name) and `IMUX_EXTENSION_TOKEN`; joining with the
+`IMUX_EXTENSION` (its name) and `IMUX_EXTENSION_TOKEN` (its alone: a
+session started from its environment, and every pane's program, gets
+neither); joining with the
 token (`imux service` sends it) gives it its manifest's role; a token no
 extension holds (stale, or made up) gives only a viewer's; any other
-program on the owner's socket joins as an admin. Roles keep extensions
-to what their manifests say; they are guardrails, not a wall between
-programs of the same user, any of which can reach the socket. Only the
-provider a call went to can answer it, and a method one service
-provides is not taken over by another (an admin's excepted). Its stdout and
+program on the owner's socket joins as an admin. The `imux` commands an
+extension runs itself (`imux call`, `imux run`, with its token in their
+environment) are held to its role too: a viewer's `imux run split v` is
+refused ("needs the operator role"), and renaming, reloading or
+starting and stopping extensions take an admin. The same holds for its
+streams and attaching: below an operator it may read a pane's
+`output`, `events`, `stdout` and `stderr` but write none of them, nor
+read one waiting (`output:wait`, which holds the pane back), nor use a
+channel (a channel's reader writes it too); below an admin it never ends
+the session by a command (`imux kill` is refused, said; `pane.close` of
+the last pane too, and a line that would close the last panes: `imux
+run kill` or `close workspace` when the panes it takes are every pane
+the session has; a pane hidden, or shown only in another view, keeps
+the session, so that kill is let through as it is for the owner; a
+`kill`, `close workspace` or `delete` after other steps of a chain is
+refused unless some pane this view shows is out of its reach, as what
+it would close is not known before: run the steps as calls of their
+own), and it attaches read-only. This guard holds command lines and
+calls, not what a shell does: an operator may type into a pane, and a
+shell runs whatever it is sent as the owner, so an operator typing
+`exit` into the last shell ends the session as the owner typing it
+would. Only a viewer, which types into nothing, is truly held. A key it binds below admin
+(`keys.bind`) may run a tiling command, not one of imux's own lines
+(`:new`, `:run`, a service's start, a `timer` with a line to run, a
+pane's own command). So do `set` and
+`setting`, which keep a value in the owner's config; and `setting`
+writes only a setting, and a value it reads, never another config line.
+Roles keep extensions to what their manifests say; they are guardrails,
+not a wall between programs of the same user, any of which can reach
+the socket. Only the provider a call went to can answer it, and a method
+one service provides is not taken over by another (an admin's excepted).
+The methods and topics under `store.`, `perf.`, `fleet.`, `agent.`,
+`dag.` and `search.` are kept for their own extension: none other below admin provides or
+publishes one, so none answers `store.mesh.config` in the store's stead
+while it is away. Its stdout and
 stderr go to `SESSION+NAME.log` beside the session's socket (moved to
 `.log.1` past 4 MiB). One that ends is started again after a wait that
 doubles each time (from half a second to a minute), counting afresh once
@@ -340,9 +375,11 @@ on or off.
 
 ## Reserved interfaces
 
-Four method namespaces are kept for the extensions that serve them, so
+Six method namespaces are kept for the extensions that serve them, so
 another can slot in without changes to imux: whoever provides them is the
-session's store, fleet or agents (providing them needs an `operator`). Calling one while
+session's store, fleet, agents, DAG runner or search (providing them
+needs an `operator`, and below admin only the extension of that name
+may). Calling one while
 none is running answers `METHOD: no store extension is running`.
 
 | namespace | for | e.g. |
@@ -351,6 +388,8 @@ none is running answers `METHOD: no store extension is running`.
 | `perf.*` | the store's instrumentation graph | `perf.graph`, `perf.hot`, `perf.compare` |
 | `fleet.*` | other machines: nodes, their sessions and panes | `fleet.nodes`, `fleet.run`, `fleet.attach` |
 | `agent.*` | AI agents in panes: spawn, watch, answer, collect | `agent.spawn`, `agent.list`, `agent.result` |
+| `dag.*` | plans of tasks run in panes, in order | `dag.run`, `dag.task` |
+| `search.*` | searching panes' output and history | `search.semantic`, `search.status` |
 
 ## Writing one in Python
 

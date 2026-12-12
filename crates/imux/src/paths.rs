@@ -53,10 +53,49 @@ pub(crate) fn socket(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.sock"))
 }
 
+/// The most bytes a Unix socket's path may hold: it is kept in a field
+/// of a fixed size (108 bytes on Linux, 104 on macOS and the BSDs), its
+/// last byte the NUL that ends it.
+#[cfg(unix)]
+const SOCKET_PATH_MOST: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    107
+} else {
+    103
+};
+
+/// Whether session `name`'s socket, `socket`, can be made: a path too
+/// long for a Unix socket cannot be bound or reached (no limit where
+/// the socket is a file, on Windows). Checked before a session is
+/// started or renamed to the name, never found out after.
+pub(crate) fn socket_fits(socket: &Path, name: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let len = socket.as_os_str().as_bytes().len();
+        if len > SOCKET_PATH_MOST {
+            return Err(format!(
+                "session {name}'s socket, {}, is {len} bytes, past the {SOCKET_PATH_MOST} a socket's path may be: a shorter name, or a shorter IMUX_DIR",
+                socket.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (socket, name);
+    Ok(())
+}
+
 /// The log of session `name`'s server: what it says once it has no
 /// terminal.
 pub(crate) fn log(dir: &Path, name: &str) -> PathBuf {
     log_of(&socket(dir, name))
+}
+
+/// The log of one attempt to start session `name`, by the program with
+/// process `starter`: what the server says until it is the session's
+/// (then moved to [`log`]), so a start that loses a race to another
+/// never writes in, or empties, the winner's log.
+pub(crate) fn starting_log(dir: &Path, name: &str, starter: u32) -> PathBuf {
+    dir.join(format!("{name}.log.{starter}"))
 }
 
 /// The log of the session whose socket is `socket`: the one way a log's
@@ -175,5 +214,31 @@ mod tests {
         assert!(!valid_name(".hidden"));
         assert!(!valid_name("a/b"));
         assert!(!valid_name("a b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_path_too_long_to_bind_does_not_fit() {
+        let dir = Path::new("/tmp/imux-someone");
+        assert!(socket_fits(&socket(dir, "work"), "work").is_ok());
+        let long = "a".repeat(64);
+        let deep = Path::new("/tmp").join("d".repeat(40));
+        let too_long = socket(&deep, &long);
+        let why = socket_fits(&too_long, &long);
+        assert!(why.is_err_and(|why| why.contains("shorter name")));
+        // The limit is the one binding has: one byte under it binds.
+        let at = |len: usize| {
+            let base = Path::new("/tmp");
+            let room = len - "/tmp/.sock".len();
+            socket(base, &"b".repeat(room))
+        };
+        let fits = at(SOCKET_PATH_MOST);
+        assert!(socket_fits(&fits, "b").is_ok());
+        let bound = std::os::unix::net::UnixListener::bind(&fits);
+        let _ = std::fs::remove_file(&fits);
+        assert!(bound.is_ok(), "{bound:?}");
+        let past = at(SOCKET_PATH_MOST + 1);
+        assert!(socket_fits(&past, "b").is_err());
+        assert!(std::os::unix::net::UnixListener::bind(&past).is_err());
     }
 }

@@ -46,6 +46,14 @@ mod imp {
         pub(crate) fn admit(self) -> io::Result<Stream> {
             Ok(self.0)
         }
+
+        /// Closed, told only `said` (a refusal's frame), written without
+        /// waiting on a client that reads nothing.
+        pub(crate) fn refuse(self, said: &[u8]) {
+            use std::io::Write as _;
+            let _ = self.0.set_nonblocking(true);
+            let _ = (&self.0).write_all(said);
+        }
     }
 }
 
@@ -141,6 +149,14 @@ mod imp {
             stream.set_read_timeout(None)?;
             stream.set_nodelay(true)?;
             Ok(stream)
+        }
+
+        /// Closed, told only `said` (a refusal's frame, nothing of the
+        /// session's), written without waiting on a client that reads
+        /// nothing.
+        pub(crate) fn refuse(self, said: &[u8]) {
+            let _ = self.stream.set_nonblocking(true);
+            let _ = (&self.stream).write_all(said);
         }
     }
 }

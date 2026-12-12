@@ -122,6 +122,16 @@ fn env_set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
+/// The colours a person asked for: `IMUX_COLORS`, else none when
+/// `NO_COLOR` is set and not empty (no-color.org), else nothing said.
+fn colors_said<'a>(imux_colors: &'a str, no_color: &str) -> &'a str {
+    if imux_colors.is_empty() && !no_color.is_empty() {
+        "none"
+    } else {
+        imux_colors
+    }
+}
+
 /// Whether this is Linux under WSL, typed on from Windows: its
 /// distribution named (`WSL_DISTRO_NAME`), or Windows Terminal's
 /// session (`WT_SESSION`) on Linux.
@@ -161,7 +171,7 @@ impl Caps {
             &var("TERM"),
             &var("COLORTERM"),
             &var("TERM_PROGRAM"),
-            &var("IMUX_COLORS"),
+            colors_said(&var("IMUX_COLORS"), &var("NO_COLOR")),
             &var("IMUX_ASCII"),
         )
         .with_glyphs(&var("IMUX_GLYPHS"), Self::console_host(env_set))
@@ -557,6 +567,23 @@ fn ascii(symbol: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_color_means_none_unless_imux_colors_says() {
+        let caps = |colors, no_color| {
+            Caps::of(
+                "xterm-256color",
+                "truecolor",
+                "",
+                colors_said(colors, no_color),
+                "",
+            )
+            .colors
+        };
+        assert_eq!(caps("", "1"), Colors::None);
+        assert_eq!(caps("", ""), Colors::True, "an empty NO_COLOR is unset");
+        assert_eq!(caps("256", "1"), Colors::Indexed, "IMUX_COLORS says first");
+    }
 
     #[test]
     fn terminals_are_read_from_their_environment() {

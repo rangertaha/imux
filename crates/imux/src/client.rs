@@ -83,21 +83,117 @@ pub(crate) fn connect(socket: &Path) -> io::Result<crate::transport::Stream> {
     crate::transport::connect(socket)
 }
 
+/// How long a connection the server turned away before it did anything
+/// ([`Reply::Refused`]: its connections waiting all taken, no thread for
+/// one) is tried again for.
+const AGAIN_FOR: Duration = Duration::from_secs(5);
+
+/// The pause before try `tried` (from 1) again: doubled each time from
+/// 20ms to at most 640ms, a part of it left to chance so that clients
+/// refused together do not come back together.
+fn backoff(tried: u32) -> Duration {
+    use std::hash::{BuildHasher, Hasher};
+    let most = 20u64 << tried.saturating_sub(1).min(5);
+    let mut chance = std::collections::hash_map::RandomState::new().build_hasher();
+    chance.write_u32(tried);
+    Duration::from_millis(most / 2 + chance.finish() % (most / 2 + 1))
+}
+
+/// Sends `request` on a connection `connect` makes and reads the first
+/// reply: the connection, and that reply as read. A send that failed
+/// (the server closed the connection first) still has its reply read,
+/// so a refusal waiting there is told, never a broken pipe. Turned away
+/// before anything ran ([`Reply::Refused`]), it is tried again on a new
+/// connection, the pauses growing, for [`AGAIN_FOR`] at most, then told
+/// as an error answer ([`Reply::Control`]). Any other answer, an error
+/// whatever it says (a service's own "try again"), is the request's: it
+/// ran, and is never asked again.
+fn ask_with(
+    mut connect: impl FnMut() -> io::Result<crate::transport::Stream>,
+    request: &Request,
+    wait: Option<Duration>,
+) -> io::Result<(crate::transport::Stream, io::Result<Option<Reply>>)> {
+    let began = std::time::Instant::now();
+    let mut tried = 0;
+    loop {
+        let mut stream = connect()?;
+        stream.set_read_timeout(wait)?;
+        let sent = proto::send_request(&mut stream, request);
+        let reply = proto::read_reply(&mut stream);
+        match reply {
+            Ok(Some(Reply::Refused(_))) if began.elapsed() < AGAIN_FOR => {
+                tried += 1;
+                std::thread::sleep(backoff(tried));
+            }
+            // Turned away for good: why, as any refusal is told.
+            Ok(Some(Reply::Refused(why))) => {
+                return Ok((stream, Ok(Some(Reply::Control(Err(why))))));
+            }
+            // A reply read: told, whatever the send said.
+            Ok(Some(_)) => return Ok((stream, reply)),
+            _ => return sent.map(|()| (stream, reply)),
+        }
+    }
+}
+
+/// [`ask_with`] the session at `socket`.
+fn ask(
+    socket: &Path,
+    request: &Request,
+    wait: Option<Duration>,
+) -> io::Result<(crate::transport::Stream, io::Result<Option<Reply>>)> {
+    ask_with(|| connect(socket), request, wait)
+}
+
 /// Asks the session at `socket` what it is.
 pub(crate) fn info(socket: &Path) -> io::Result<Info> {
-    let mut stream = connect(socket)?;
     // A session that hangs is not waited on for ever.
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    proto::send_request(&mut stream, &Request::Info)?;
-    match proto::read_reply(&mut stream)? {
+    let (_, reply) = ask(socket, &Request::Info, Some(Duration::from_secs(2)))?;
+    match reply? {
         Some(Reply::Info(info)) => Ok(info),
+        // Refused (too many connections waiting): why.
+        Some(Reply::Control(Err(why))) => Err(io::Error::other(why)),
         _ => Err(io::Error::other("the session did not answer")),
     }
 }
 
+/// This program's extension token, if an extension started it (or its
+/// parent): what its requests are held to.
+fn extension_token() -> Option<String> {
+    std::env::var("IMUX_EXTENSION_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty())
+}
+
+/// `request`, from an extension's program, held to its role
+/// ([`Request::As`]); as it is from anyone else.
+fn held(request: Request) -> Request {
+    match extension_token() {
+        Some(token) => Request::As {
+            token,
+            request: Box::new(request),
+        },
+        None => request,
+    }
+}
+
 /// Asks the session at `socket` to do `control`: its answer, or why not.
+/// Waited for as long as it may take ([`wait_for`]).
 pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Value, String> {
-    control_waiting(socket, control, Duration::from_secs(10))
+    let wait = wait_for(&control);
+    control_waiting(socket, control, wait)
+}
+
+/// How long the answer to `control` is waited for: a call (`imux call`),
+/// which the session may route to a service, as long as the session
+/// waits on that service and a little more, so its own answer (or its
+/// `no answer`) arrives; anything else, ten seconds.
+pub(crate) fn wait_for(control: &Control) -> Duration {
+    if matches!(control, Control::Call { .. }) {
+        imux_kernel::CALL_WAIT + Duration::from_secs(5)
+    } else {
+        Duration::from_secs(10)
+    }
 }
 
 /// [`control`], its answer waited for `wait` (a call through the session
@@ -107,12 +203,13 @@ pub(crate) fn control_waiting(
     control: Control,
     wait: Duration,
 ) -> Result<serde_json::Value, String> {
-    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
-    stream
-        .set_read_timeout(Some(wait))
-        .map_err(|err| err.to_string())?;
-    proto::send_request(&mut stream, &Request::Control(control)).map_err(|err| err.to_string())?;
-    match proto::read_reply(&mut stream) {
+    // From an extension's program: held to its role, as its own link is.
+    let request = match extension_token() {
+        Some(token) => Request::ControlAs { control, token },
+        None => Request::Control(control),
+    };
+    let (_, reply) = ask(socket, &request, Some(wait)).map_err(|err| absent(socket, &err))?;
+    match reply {
         Ok(Some(Reply::Control(answer))) => answer,
         Ok(_) => Err("the session gave no answer".to_owned()),
         Err(err) => Err(format!("the session gave no answer: {err}")),
@@ -129,18 +226,18 @@ pub(crate) fn stream(
     name: &str,
     send: bool,
 ) -> Result<(), String> {
-    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
-    proto::send_request(
-        &mut stream,
-        &Request::Stream {
+    let (mut stream, reply) = ask(
+        socket,
+        &held(Request::Stream {
             pane,
             name: name.to_owned(),
             terminal: None,
             send,
-        },
+        }),
+        None,
     )
-    .map_err(|err| err.to_string())?;
-    match proto::read_reply(&mut stream) {
+    .map_err(|err| absent(socket, &err))?;
+    match reply {
         Ok(Some(Reply::Control(Ok(_)))) => {}
         Ok(Some(Reply::Control(Err(why)))) => return Err(why),
         _ => return Err("the session gave no answer".to_owned()),
@@ -173,18 +270,18 @@ pub(crate) fn terminal_stream(
     name: &str,
     send: bool,
 ) -> Result<crate::transport::Stream, String> {
-    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
-    proto::send_request(
-        &mut stream,
-        &Request::Stream {
+    let (stream, reply) = ask(
+        socket,
+        &held(Request::Stream {
             pane: None,
             name: name.to_owned(),
             terminal: Some(terminal),
             send,
-        },
+        }),
+        None,
     )
-    .map_err(|err| err.to_string())?;
-    match proto::read_reply(&mut stream) {
+    .map_err(|err| absent(socket, &err))?;
+    match reply {
         Ok(Some(Reply::Control(Ok(_)))) => Ok(stream),
         Ok(Some(Reply::Control(Err(why)))) => Err(why),
         _ => Err("the session gave no answer".to_owned()),
@@ -486,12 +583,17 @@ fn pass_through(stream: &mut impl io::Read) {
 /// Asks the session at `socket` to end: its layout forgotten, or kept
 /// for `imux new` to bring back (`keep`).
 pub(crate) fn kill(socket: &Path, layout: crate::server::KillLayout) -> io::Result<()> {
-    let mut stream = connect(socket)?;
     let request = match layout {
         crate::server::KillLayout::Keep => Request::KillKeeping,
         crate::server::KillLayout::Forget => Request::Kill,
     };
-    proto::send_request(&mut stream, &request)
+    // A kill taken is answered by nothing (the connection closed); one
+    // refused (an extension below admin) says why.
+    let (_, reply) = ask(socket, &held(request), Some(Duration::from_secs(10)))?;
+    match reply {
+        Ok(Some(Reply::Control(Err(why)))) => Err(io::Error::other(why)),
+        _ => Ok(()),
+    }
 }
 
 /// Why a client was let go.
@@ -530,20 +632,23 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
     let raw = Raw::on()?;
     proto::send_request(
         &mut stream,
-        &Request::Attach {
+        &held(Request::Attach {
             cols,
             rows,
             read_only,
             caps: crate::caps::Caps::detect(),
             view: view.map(str::to_owned),
-        },
+        }),
     )?;
 
     let done = Arc::new(AtomicBool::new(false));
     let input = {
-        let mut stream = stream.try_clone()?;
+        let stream = stream.try_clone()?;
         let done = Arc::clone(&done);
         std::thread::spawn(move || {
+            // Made first: however the thread ends, the attach ends with it.
+            let mut end = InputEnd(stream);
+            let stream = &mut end.0;
             while !done.load(Ordering::Relaxed) {
                 if stop.load(Ordering::Relaxed) {
                     // Asked to end: the connection closed both ways, so
@@ -569,13 +674,10 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
                     Event::Paste(text) => proto::paste_request(&text),
                     read => Request::Event(read),
                 };
-                if proto::send_request(&mut stream, &request).is_err() {
+                if proto::send_request(stream, &request).is_err() {
                     break;
                 }
             }
-            // The terminal is gone, or the client ends: the server is told
-            // by the socket closing.
-            let _ = stream.shutdown(std::net::Shutdown::Write);
         })
     };
 
@@ -586,7 +688,11 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
                 out.write_all(&bytes)?;
                 out.flush()?;
             }
-            Ok(Some(Reply::Exit(why))) => break Left::Because(why),
+            // Ended, or the attach refused (too many connections
+            // waiting, no thread for it): why, never "the server went".
+            Ok(Some(Reply::Exit(why) | Reply::Control(Err(why)) | Reply::Refused(why))) => {
+                break Left::Because(why);
+            }
             Ok(Some(Reply::Switch(name))) => break Left::Switch(name),
             Ok(Some(Reply::Info(_) | Reply::Control(_))) => {}
             Ok(None) => break Left::Because("the server went".to_owned()),
@@ -595,10 +701,153 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
     };
     drop(out);
     done.store(true, Ordering::Relaxed);
-    let _ = input.join();
+    let faulted = input.join().is_err();
     drop(raw);
     if stop.load(Ordering::Relaxed) {
         return Ok(Left::Because("the client was stopped".to_owned()));
     }
+    if faulted {
+        return Ok(Left::Because(
+            "the client could not read its terminal's input".to_owned(),
+        ));
+    }
     Ok(why)
+}
+
+/// The attach's input thread's hold on the connection; let go however
+/// the thread ends. Its loop left (the terminal gone, the server gone):
+/// the server is told by the socket closing for writes, and answers by
+/// closing, which ends the replies' read. A panic (a report from the
+/// terminal its reader could not take): closed both ways, so the
+/// replies' read ends at once, never left waiting on a server that
+/// waits on input no thread will send, nor on a stop no thread checks
+/// any more.
+struct InputEnd(crate::transport::Stream);
+
+impl Drop for InputEnd {
+    fn drop(&mut self) {
+        let how = if std::thread::panicking() {
+            std::net::Shutdown::Both
+        } else {
+            std::net::Shutdown::Write
+        };
+        let _ = self.0.shutdown(how);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn a_call_is_waited_for_as_long_as_the_session_waits_on_its_service() {
+        let call = Control::Call {
+            method: "fleet.reload".to_owned(),
+            params: serde_json::json!({}),
+        };
+        // Past the session's own wait: its answer, or its `no answer`,
+        // reaches the caller, never a caller's earlier give-up.
+        assert!(wait_for(&call) > imux_kernel::CALL_WAIT);
+        assert_eq!(wait_for(&Control::Panes), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_input_thread_that_panics_ends_the_replies_read() {
+        // A bad mouse report panicked the input thread; the main thread
+        // read replies for ever, and a stop went unchecked.
+        let Ok((mut ours, mut server)) = UnixStream::pair() else {
+            return;
+        };
+        let Ok(theirs) = ours.try_clone() else {
+            return;
+        };
+        let input = std::thread::spawn(move || {
+            let _end = InputEnd(theirs);
+            panic!("a report the reader could not take");
+        });
+        assert!(input.join().is_err());
+        let mut read = [0; 1];
+        assert_eq!(ours.read(&mut read).ok(), Some(0), "the replies' read ends");
+        assert_eq!(server.read(&mut read).ok(), Some(0), "the server is told");
+    }
+
+    #[test]
+    fn an_input_thread_that_ends_tells_the_server_and_waits_for_its_word() {
+        let Ok((mut ours, mut server)) = UnixStream::pair() else {
+            return;
+        };
+        let Ok(theirs) = ours.try_clone() else {
+            return;
+        };
+        drop(InputEnd(theirs));
+        let mut read = [0; 1];
+        assert_eq!(server.read(&mut read).ok(), Some(0), "the server is told");
+        assert!(server.write_all(b"x").is_ok());
+        assert_eq!(ours.read(&mut read).ok(), Some(1), "its last word read");
+    }
+
+    /// A connection whose server side has said `reply` and closed.
+    fn answered(reply: &Reply) -> io::Result<UnixStream> {
+        let (ours, mut server) = UnixStream::pair()?;
+        proto::send_reply(&mut server, reply)?;
+        drop(server);
+        Ok(ours)
+    }
+
+    #[test]
+    fn a_refusal_waiting_is_told_never_a_broken_pipe() {
+        let refused = Reply::Control(Err("pane 9: no such pane".to_owned()));
+        // The server closed first: the send's pipe is broken.
+        let asked = ask_with(
+            || answered(&refused),
+            &Request::Control(Control::Panes),
+            Some(Duration::from_secs(2)),
+        );
+        assert!(matches!(asked, Ok((_, Ok(Some(Reply::Control(Err(why))))))
+                if why == "pane 9: no such pane"));
+    }
+
+    #[test]
+    fn a_refusal_for_now_is_tried_again() {
+        let mut replies = vec![
+            Reply::Control(Ok(serde_json::json!("ran"))),
+            Reply::Refused("too many at once: try again shortly".to_owned()),
+            Reply::Refused("too many at once: try again shortly".to_owned()),
+        ];
+        let asked = ask_with(
+            || {
+                answered(
+                    &replies
+                        .pop()
+                        .ok_or_else(|| io::Error::other("asked too often"))?,
+                )
+            },
+            &Request::Control(Control::Panes),
+            Some(Duration::from_secs(2)),
+        );
+        assert!(replies.is_empty(), "tried until answered");
+        assert!(matches!(asked, Ok((_, Ok(Some(Reply::Control(Ok(said)))))) if said == "ran"));
+    }
+
+    /// A service method's own error, however it ends ("try again
+    /// shortly"), is the answer of what ran: asked once, never again.
+    #[test]
+    fn an_answer_saying_try_again_is_asked_once() {
+        let mut asked = 0;
+        let answer = ask_with(
+            || {
+                asked += 1;
+                answered(&Reply::Control(Err(
+                    "demo.charge: the card service is busy: try again shortly".to_owned(),
+                )))
+            },
+            &Request::Control(Control::Panes),
+            Some(Duration::from_secs(2)),
+        );
+        assert_eq!(asked, 1, "asked once");
+        assert!(matches!(answer, Ok((_, Ok(Some(Reply::Control(Err(why))))))
+                if why.ends_with("try again shortly")));
+    }
 }

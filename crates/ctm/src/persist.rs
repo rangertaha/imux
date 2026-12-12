@@ -109,6 +109,17 @@ pub fn save(path: &Path, state: &State) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     let part = path.with_file_name(name);
+    let written = write_part(&part, &text).and_then(|()| fs::rename(&part, path));
+    if written.is_err() {
+        // A disk that filled, or a rename refused: no half-written file
+        // left beside the state.
+        let _ = fs::remove_file(&part);
+    }
+    written
+}
+
+/// `text` written to `part`, private and whole on the disk.
+fn write_part(part: &Path, text: &str) -> io::Result<()> {
     // Private (a layout holds panes' environments, folders and command
     // lines), whole on the disk before it takes the name.
     #[expect(
@@ -123,11 +134,9 @@ pub fn save(path: &Path, state: &State) -> io::Result<()> {
         reason = "ctm takes no kernel: 0600, the mode dirs::private_file picks"
     )]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&part)?;
+    let mut file = options.open(part)?;
     #[cfg(unix)]
     file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     io::Write::write_all(&mut file, text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&part, path)
+    file.sync_all()
 }

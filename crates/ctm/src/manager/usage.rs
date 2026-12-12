@@ -148,6 +148,11 @@ impl<A: App> Manager<A> {
             Some((was_session, ranking, at))
                 if *was_session == session
                     && at.elapsed() < WALK
+                    // A pane closed since: the ranking is stale, never a
+                    // step to a pane that is gone.
+                    && ranking
+                        .iter()
+                        .all(|id| self.panes.contains_key(id) && self.tree.leaf(*id).is_some())
                     && self
                         .tree
                         .focused()
@@ -176,7 +181,11 @@ impl<A: App> Manager<A> {
             (at + 1) % count
         };
         let id = ranking[to];
-        self.focus_pane(id);
+        if !self.focus_pane(id) {
+            self.walk = None;
+            self.fail(format!("pane {id} is gone"));
+            return;
+        }
         self.message = Some(format!(
             "{}: #{} of {} most used{}",
             self.pane_caption(id),

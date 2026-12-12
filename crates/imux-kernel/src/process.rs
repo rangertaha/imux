@@ -191,6 +191,22 @@ pub fn hang_up_group(leader: u32) {
     let _ = leader;
 }
 
+/// Makes this process leave no core file, whatever signal ends it: for
+/// one that dies of its program's signal (`imux task-wrap`), its core no
+/// one's. Whether it was done.
+#[must_use]
+pub fn no_core_dump() -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+        let mut limit = getrlimit(Resource::Core);
+        limit.current = Some(0);
+        setrlimit(Resource::Core, limit).is_ok()
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

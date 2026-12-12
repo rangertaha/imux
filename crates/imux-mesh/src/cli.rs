@@ -36,8 +36,9 @@ use tokio::sync::{mpsc, oneshot};
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
-    /// The session [default: the one this runs in, else 0]
-    #[arg(short = 't', long = "target")]
+    /// The session [default: the one this runs in, else 0]; before or
+    /// after the command's name alike
+    #[arg(short = 't', long = "target", global = true)]
     session: Option<String>,
     /// The mesh's configuration [default: ~/.config/imux/mesh.toml]
     #[arg(long)]
@@ -141,8 +142,9 @@ enum Command {
     Run {
         /// The node: a peer's name in mesh.toml
         node: String,
-        /// Stdin to it too, the terminal raw meanwhile
-        #[arg(short, long)]
+        /// Stdin to it too, the terminal raw meanwhile (`-T`: `-t` is
+        /// the session, as everywhere)
+        #[arg(short = 'T', long)]
         tty: bool,
         /// The folder to run it in, there
         #[arg(long)]
@@ -1588,6 +1590,34 @@ mod tests {
         drop(asked);
         let stopped = give(&node, Trust::default());
         assert!(matches!(stopped, Given::Failed(_)) && stopped.done());
+    }
+
+    #[test]
+    fn t_names_the_session_wherever_it_is_and_t_capital_the_tty() {
+        let run = |args: &[&str]| {
+            let cli = Cli::try_parse_from(args).map_err(|err| err.to_string())?;
+            match cli.command {
+                Some(Command::Run { node, tty, .. }) => Ok((cli.session, node, tty)),
+                other => Err(format!("{other:?}")),
+            }
+        };
+        let session = |name: &str| Ok((Some(name.to_owned()), "web1".to_owned(), false));
+        assert_eq!(
+            run(&["imux-mesh", "run", "-t", "build", "web1", "--", "make"]),
+            session("build")
+        );
+        assert_eq!(
+            run(&["imux-mesh", "-t", "build", "run", "web1", "--", "make"]),
+            session("build")
+        );
+        assert_eq!(
+            run(&["imux-mesh", "run", "-T", "web1", "--", "htop"]),
+            Ok((None, "web1".to_owned(), true))
+        );
+        assert_eq!(
+            run(&["imux-mesh", "run", "--tty", "-t", "b", "web1", "--", "htop"]),
+            Ok((Some("b".to_owned()), "web1".to_owned(), true))
+        );
     }
 
     #[test]

@@ -153,7 +153,7 @@ fn answer(text: String, error: bool, newest_first: bool) -> Value {
 }
 
 /// How many characters `c` is written in, in a JSON string.
-const fn written(c: char) -> usize {
+pub(super) const fn written(c: char) -> usize {
     match c {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
         c if (c as u32) < 0x20 => 6,

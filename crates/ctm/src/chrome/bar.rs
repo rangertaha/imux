@@ -108,7 +108,10 @@ pub(crate) fn draw<A: App>(
     }
     // The time, left of it; the chips stop short of it.
     let clock = clock_text(manager);
-    let clock_wide = cells(width(&clock)).min(area.width.saturating_sub(mark_wide + mode_wide));
+    // Whole or not at all: a time cut to ` 1` reads as a workspace's chip.
+    let clock_wide = Some(cells(width(&clock)))
+        .filter(|wide| *wide <= area.width.saturating_sub(mark_wide + mode_wide))
+        .unwrap_or(0);
     // The notices just left of the time: each drawn in its own cells,
     // where its target is.
     let notices_wide = notices_chip(

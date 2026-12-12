@@ -10,75 +10,168 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-#[test]
-fn a_command_runs_across_tagged_nodes_and_their_exit_codes_are_summed_up() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("imux-fleet-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
-    std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
-    let ssh = dir.join("bin/ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -t) shift;; -p) shift 2;; --) shift; break;; *) break;; esac; done\nhost=\"$1\"; shift\ncase \"$host\" in *broken*) sh -c \"$*\"; exit 3;; *) exec sh -c \"$*\";; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(
-        dir.join("config/imux/fleet.toml"),
-        "[node.web1]\nssh = \"web1\"\ntags = [\"web\"]\n[node.web2]\nssh = \"broken-web2\"\ntags = [\"web\"]\n[node.db1]\nssh = \"db1\"\ntags = [\"db\"]\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("config/imux/extensions/fleet.toml"),
-        format!(
-            "command = [{}]\n",
-            serde_json::Value::from(env!("CARGO_BIN_EXE_imux-fleet"))
-        ),
-    )
-    .unwrap();
-    let imux = PathBuf::from(env!("CARGO_BIN_EXE_imux-fleet")).with_file_name("imux");
-    let path = format!(
-        "{}:{}",
-        dir.join("bin").display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let run = |args: &[&str]| {
-        Command::new(&imux)
+/// A session of its own, its fleet's ssh a stand-in that runs the
+/// command here (a host named `*broken*` ends 3).
+struct Fixture {
+    dir: PathBuf,
+    imux: PathBuf,
+    path: String,
+}
+
+impl Fixture {
+    fn new(name: &str, inventory: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-fleet-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
+        let ssh = dir.join("bin/ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -t) shift;; -p) shift 2;; --) shift; break;; *) break;; esac; done\nhost=\"$1\"; shift\ncase \"$host\" in *broken*) sh -c \"$*\"; exit 3;; *) exec sh -c \"$*\";; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("config/imux/fleet.toml"), inventory).unwrap();
+        std::fs::write(
+            dir.join("config/imux/extensions/fleet.toml"),
+            format!(
+                "command = [{}]\n",
+                serde_json::Value::from(env!("CARGO_BIN_EXE_imux-fleet"))
+            ),
+        )
+        .unwrap();
+        let imux = PathBuf::from(env!("CARGO_BIN_EXE_imux-fleet")).with_file_name("imux");
+        let path = format!(
+            "{}:{}",
+            dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let fixture = Self { dir, imux, path };
+        assert!(fixture.run(&["new", "-s", "fleet", "-d"]).status.success());
+        fixture
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        Command::new(&self.imux)
             .args(args)
-            .env("PATH", &path)
-            .env("IMUX_DIR", dir.join("run"))
-            .env("XDG_STATE_HOME", dir.join("state"))
-            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("PATH", &self.path)
+            .env("IMUX_DIR", self.dir.join("run"))
+            .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env_remove("IMUX")
             .env_remove("IMUX_SESSION")
             .output()
             .unwrap()
-    };
-    assert!(run(&["new", "-s", "fleet", "-d"]).status.success());
-    let call = |method: &str, params: &str| -> Option<serde_json::Value> {
-        let out = run(&["call", "-t", "fleet", method, params]);
+    }
+
+    fn call(&self, method: &str, params: &serde_json::Value) -> Option<serde_json::Value> {
+        let out = self.run(&["call", "-t", "fleet", method, &params.to_string()]);
         out.status
             .success()
             .then(|| serde_json::from_slice(&out.stdout).unwrap())
-    };
-    let mut started = None;
-    for _ in 0..100 {
-        started = call("fleet.run", r#"{"nodes":"tag:web","command":"echo hello"}"#);
-        if started.is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let started = started.unwrap();
+
+    /// A client attached at 100 by 30, as a terminal would: the tiling
+    /// sized, so a pane may find no room. What it is sent is read and
+    /// let go of, for as long as the test runs.
+    fn attach(&self) {
+        self.attach_sized(100, 30);
+    }
+
+    /// [`Self::attach`], `cols` by `rows`.
+    fn attach_sized(&self, cols: u16, rows: u16) {
+        use std::io::{Read as _, Write as _};
+        let mut client =
+            std::os::unix::net::UnixStream::connect(self.dir.join("run/fleet.sock")).unwrap();
+        let attach = format!(r#"{{"Attach":{{"cols":{cols},"rows":{rows}}}}}"#);
+        let attach = attach.as_bytes();
+        let mut frame = vec![1];
+        frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+        frame.extend_from_slice(attach);
+        client.write_all(&frame).unwrap();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while matches!(client.read(&mut buffer), Ok(read) if read > 0) {}
+        });
+        for _ in 0..100 {
+            let views = self.run(&["views", "-t", "fleet"]);
+            if String::from_utf8_lossy(&views.stdout).contains("1 attached") {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the client never attached");
+    }
+
+    /// `fleet.run`, tried until the extension serves it: any other
+    /// refusal fails the test.
+    fn fleet_run(&self, nodes: &str, command: &str) -> serde_json::Value {
+        let params = serde_json::json!({ "nodes": nodes, "command": command }).to_string();
+        for _ in 0..100 {
+            let out = self.run(&["call", "-t", "fleet", "fleet.run", &params]);
+            if out.status.success() {
+                return serde_json::from_slice(&out.stdout).unwrap();
+            }
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                said.contains("no method") || said.contains("no fleet"),
+                "refused: {said}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("fleet.run never answered");
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.run(&["kill", "-t", "fleet"]);
+        kill_left(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &std::path::Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
+    }
+}
+
+#[test]
+fn a_command_runs_across_tagged_nodes_and_their_exit_codes_are_summed_up() {
+    let fixture = Fixture::new(
+        "e2e",
+        "[node.web1]\nssh = \"web1\"\ntags = [\"web\"]\n[node.web2]\nssh = \"broken-web2\"\ntags = [\"web\"]\n[node.db1]\nssh = \"db1\"\ntags = [\"db\"]\n",
+    );
+    let started = fixture.fleet_run("tag:web", "echo hello");
     assert_eq!(
         started["panes"].as_object().unwrap().len(),
         2,
         "web1 and web2 only"
     );
+    let name = started["run"].as_str().unwrap().to_owned();
+    assert!(name.starts_with("run-"), "named by when it began: {name}");
     let mut result = serde_json::Value::Null;
     for _ in 0..100 {
-        result = call("fleet.result", r#"{"run":"run1"}"#).unwrap();
+        result = fixture
+            .call("fleet.result", &serde_json::json!({ "run": name }))
+            .unwrap();
         if result["nodes"]["web2"]["state"] != "running"
             && result["nodes"]["web1"]["state"] != "running"
         {
@@ -88,6 +181,135 @@ fn a_command_runs_across_tagged_nodes_and_their_exit_codes_are_summed_up() {
     }
     assert_eq!(result["nodes"]["web1"]["exit_code"], 0, "{result}");
     assert_eq!(result["nodes"]["web2"]["exit_code"], 3, "{result}");
-    let _ = run(&["kill", "-t", "fleet"]);
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn more_nodes_than_cards_fit_all_open_and_all_run_once() {
+    use std::fmt::Write as _;
+    let mut inventory = String::new();
+    for n in 0..60 {
+        let _ = write!(
+            inventory,
+            "[node.big{n}]\nssh = \"big{n}\"\ntags = [\"big\"]\n"
+        );
+    }
+    let fixture = Fixture::new("big", &inventory);
+    fixture.attach();
+    let marks = fixture.dir.join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    // Every node opens (as tabs, past what cards hold) and runs, its
+    // result kept: never some run and the run forgotten.
+    let started = fixture.fleet_run("tag:big", &format!("touch {}/$$", marks.display()));
+    assert_eq!(started["panes"].as_object().unwrap().len(), 60, "{started}");
+    let name = started["run"].as_str().unwrap().to_owned();
+    let mut ok = 0;
+    for _ in 0..200 {
+        let result = fixture
+            .call("fleet.result", &serde_json::json!({ "run": name }))
+            .unwrap();
+        let nodes = result["nodes"].as_object().unwrap();
+        assert_eq!(nodes.len(), 60);
+        ok = nodes.values().filter(|node| node["state"] == "ok").count();
+        if ok == 60 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(ok, 60);
+    assert_eq!(
+        std::fs::read_dir(&marks).unwrap().count(),
+        60,
+        "each ran once"
+    );
+}
+
+#[test]
+fn a_node_whose_program_is_killed_is_said_killed_not_exit_137() {
+    let fixture = Fixture::new("killed", "[node.web1]\nssh = \"web1\"\n");
+    // Its pane gated (as every fleet node's is): run through imux's
+    // wrapper, which dies of the signal its program died of.
+    let started = fixture.fleet_run("web1", "kill -9 $$");
+    let name = started["run"].as_str().unwrap().to_owned();
+    let mut result = serde_json::Value::Null;
+    for _ in 0..100 {
+        result = fixture
+            .call("fleet.result", &serde_json::json!({ "run": name }))
+            .unwrap();
+        if result["nodes"]["web1"]["state"] != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(result["nodes"]["web1"]["state"], "killed", "{result}");
+    assert_eq!(
+        result["nodes"]["web1"]["exit_code"],
+        serde_json::Value::Null,
+        "{result}"
+    );
+}
+
+#[test]
+fn a_selector_typed_with_a_space_after_its_comma_runs_on_every_node_it_names() {
+    let fixture = Fixture::new("comma", "[node.a]\nssh = \"a\"\n[node.b]\nssh = \"b\"\n");
+    // Served first: the command line goes through the same extension.
+    fixture.fleet_run("a", "true");
+    let out = fixture.run(&[
+        "call",
+        "-t",
+        "fleet",
+        "command.fleet",
+        r#"{"args":"run a, b echo hi"}"#,
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut titles = String::new();
+    for _ in 0..100 {
+        titles = String::from_utf8_lossy(
+            &fixture
+                .run(&["call", "-t", "fleet", "pane.list", "{}"])
+                .stdout,
+        )
+        .into_owned();
+        if titles.contains("a: echo hi") && titles.contains("b: echo hi") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(titles.contains("a: echo hi"), "{titles}");
+    assert!(titles.contains("b: echo hi"), "{titles}");
+    assert!(!titles.contains("b echo hi"), "{titles}");
+}
+
+#[test]
+fn a_run_on_a_screen_with_no_room_opens_as_tabs() {
+    let fixture = Fixture::new("full", "[node.a]\nssh = \"a\"\n[node.b]\nssh = \"b\"\n");
+    fixture.attach_sized(40, 12);
+    // The screen filled: opened till one more finds no room.
+    let mut refused = String::new();
+    for _ in 0..40 {
+        let out = fixture.run(&["open", "-t", "fleet", "--", "sleep", "60"]);
+        if !out.status.success() {
+            refused = String::from_utf8_lossy(&out.stderr).into_owned();
+            break;
+        }
+    }
+    assert!(refused.contains("no room"), "never full: {refused}");
+    let started = fixture.fleet_run("a,b", "echo tabbed");
+    assert_eq!(started["panes"].as_object().unwrap().len(), 2, "{started}");
+    let name = started["run"].as_str().unwrap().to_owned();
+    let mut result = serde_json::Value::Null;
+    for _ in 0..100 {
+        result = fixture
+            .call("fleet.result", &serde_json::json!({ "run": name }))
+            .unwrap();
+        if result["nodes"]["a"]["state"] == "ok" && result["nodes"]["b"]["state"] == "ok" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(result["nodes"]["a"]["state"], "ok", "{result}");
+    assert_eq!(result["nodes"]["b"]["state"], "ok", "{result}");
 }

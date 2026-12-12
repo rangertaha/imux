@@ -72,29 +72,66 @@ follows whom.
 A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
 or `$IMUX_DIR`): its programs run on while no terminal is attached.
 Several terminals may attach at once; the session takes the smallest
-one's size. Programs inside see `IMUX` (the socket) and `IMUX_SESSION`.
+one's size (a terminal past 1000 columns or 500 rows is drawn at that
+much). Programs inside see `IMUX` (the socket) and `IMUX_SESSION`.
+A socket's path has a most it may be (107 bytes on Linux, 103 on
+macOS): `imux new` and `imux rename` refuse a name whose socket would
+be longer, and say so. A connection has 10 seconds, all told, to send
+its first request (what it is for), and 128 may be waiting to at once:
+one past them is told "too many connections" and closed. Once it has
+said what it is for, a connection (an attached client, a stream, a
+service, a gated pane's gate) is not counted against anything, however
+many there are and however long they last, so `imux panes`, `imux run`
+and `imux kill` are answered with hundreds of them open.
 
 A session's layout is saved as it changes, in `$XDG_STATE_HOME/imux/`
 (each terminal's program and directory). A session that was *stopped*
 (a signal, the machine going down, a crash), *killed* (`imux kill`,
 `:kill-session`) or *quit* (`exit`, Space s q) keeps it: `imux ls` lists
 it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it;
-`imux forget NAME` deletes it without starting one).
+`imux forget NAME` deletes it without starting one, and what its
+extensions kept for it: dag's runs, agents' record, unless a live
+session or another saved layout, a copy of it, still has them).
 A session whose last pane closed forgets it: there is nothing to bring
-back.
+back. A layout that cannot be written (the folder not writable, a full
+disk) is said on the bar; `imux kill --keep` then leaves the session
+running, why on the bar, and fails rather than end it with its layout
+lost (`imux kill` alone ends it). A saved layout that does not read, or
+nests containers more than 64 deep or holds more than 4096 nodes, is
+set aside as `NAME.json.unreadable`, never brought back.
 
 **Startup scripts.** `startup SCRIPT` gives the focused pane a startup
 script, run in it each time it loads: when its session brings it back
 (`imux new -s NAME`) or a layout file does (below). SCRIPT is a bash
-script's path (`~` your home), run as `bash PATH`, or a line of commands
-(`startup cd ~/src/app; npm run dev`), typed into the pane's program as
-you would type it. Setting it runs nothing; `startup` alone takes it
-away.
+script's path (`~` your home; a relative one is the pane's folder's,
+kept whole when set), run as `bash PATH`, or a line of commands
+(`startup cd ~/src/app; npm run dev`, `;` and all), typed into the
+pane's program as you would type it. A script of several lines (a
+layout file's, a Rune script's) is typed line by line, in order, each
+with Enter: each line reaches whatever program is in front by then, so
+after `ssh prod` the next lines are the remote shell's. Spaces are kept
+as they are; in bash, zsh, sh or dash a tab is typed after Ctrl+V,
+so a here-doc keeps its tabs instead of completing (other programs get
+the tab as it is). In bash or zsh such a script waits for the line
+editor to read, however long your shell's files take (a minute at
+most), or for a prompt drawn with editing off; what you type meanwhile
+is held and typed after the script, so it never runs first. dash reads
+lines as the terminal cooks them: its script is typed at once. Setting
+it runs nothing; `startup` alone takes it away. `label` and `describe`
+take the rest of the line too.
 
 **Layout files.** `export-layout FILE` writes this view's layout to a
 file: every workspace, its splits, tabs and floating panes, and each
 pane's program, directory, name (`label`), description (`describe`) and
-startup script, none of what using it learned (usage, histories).
+startup script, none of what using it learned (usage, histories), and
+none of the environment variables a pane was opened with (`pane.open`'s
+`env`: tokens, keys): a layout file is meant to be passed on. (The
+session's own saved layout, private to you, keeps them.) Nor a pane's
+gate (`pane.open`'s `gate`): a pane imported runs its program at once. A new file is
+yours alone (0600); a file there already is written over only when it
+is a layout, never a file of another kind a mistyped path names.
+Either command reads only a regular file of at most 4 MiB, and refuses a
+layout more than 64 containers deep.
 `import-layout FILE` (i3's `append_layout FILE`) adds a layout file's
 workspaces to the free ones and shows the first, each pane started again
 and its startup script run; what is open stays as it is. A pane the
@@ -267,7 +304,8 @@ pane), typed into from any of them, and named as itself. Its program
 takes the size of the biggest place showing it; a smaller place shows
 its last rows, cut at the right, and the wheel sideways (or with Shift)
 pans along. Closing a place (`Q`, `$mod+Shift+q`) closes that place
-alone; the terminal ends with the last place showing it. A delete takes
+alone; the terminal ends with the last place showing it, in any view
+(one another view shows runs on there). A delete takes
 the panes themselves: the first put moves them (`d`, then `G` to a node
 of workspace 3 and `p`), and leaves them yanked for the next. Deleted
 panes never put run on, hidden, as `Space t -` hides them.
@@ -382,8 +420,10 @@ The tree behaves as i3's does, rule for rule:
 * **Resize** gives a node ten points of its container from its
   siblings (`10 ppt`).
 * **Nesting** is bounded, as i3's is not: containers go ten deep in
-  containers below the workspace at most, and a split, layout or move
-  that would go deeper is refused, the tree as it was.
+  containers below the workspace at most, and a split, layout, move or
+  put that would go deeper is refused, everything as it was: the tree,
+  the register, no pane or place left over. A session restored is as it
+  was saved, however deep (an older build's, say).
 
 ## Scrollback, finding and the panes list
 
@@ -401,7 +441,10 @@ whose program does not read the mouse selects from where it went down
 (into copy mode if it was not there, the pane scrolled past its edges),
 Shift+click takes the selection to where it is clicked, a click moves
 the cursor; `y` (or Return) copies the selection, `Y` the
-line, to every attached terminal's clipboard and a new paste buffer; `s`
+line, to the clipboard of every terminal attached to that view (never one
+that only watches; a copy over 1 MiB goes on no clipboard, and the bar
+says so) and a new paste buffer, kept whole; the selection is dropped when
+the program switches screens (a full-screen program starts or ends); `s`
 keeps the selection (several lines and all) in the input history as a
 snippet, copied too, for `:input` to paste again; `p` pastes the last; `E` opens the whole scrollback in your editor (the config's `editor`, else `$VISUAL`, `$EDITOR`); `q` or
 Escape goes back up to VISUAL (or to the mode it was entered from). A session keeps 50 paste buffers (`:pane buffers`).
@@ -423,7 +466,11 @@ first), the letters matched coloured. `'word` matches it as typed,
 `^word` at the start, `word$` at the end, `^word$` the whole text,
 `!word` only what lacks it (`!^word`, `!word$` too), and `a | b`
 either. Smart case, a word at a time: a word with a capital matches
-case.
+case. On a line longer than 1024 characters a fuzzy word is placed in
+its first 1024 (the line shown whole), and the fuzzy words typed are 64
+characters at most together: a word past them is matched as typed, as
+`'word` is, never left out. `'word`, `^word`, `word$` and `!word` read
+the whole line. So a huge line never slows a keystroke.
 
 `/` in COMMAND pulls up the pane search over whatever is on screen, as
 Telescope's find_files does for files: every pane of the session, on any
@@ -447,7 +494,8 @@ Output, History: Tab and Shift+Tab), and beside them a preview of the
 row (a line highlighted among the lines around it, a pane by its last
 lines). Help (`?`, `$mod+o ?`) floats in the middle too. A pane picked takes the
 focus; a line of output floats its pane in the middle of the screen, in
-copy mode on that line, highlighted (Escape puts it back in the tiling); a
+copy mode on that line, highlighted, a line the terminal wrapped over
+several rows too, at any width the float has (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
 
 ## Errors and watches: the tree weighed by signals
@@ -535,7 +583,14 @@ when no one is looking.
   pane. A warning or an error about a pane weighs it on the tree as a
   failure does (a warning one, an error four) until it is seen: that
   pane focused, `Space e c` there, or `:notices clear`. A notice about the
-  focused pane is seen as it comes. The last 200 are kept.
+  focused pane is seen as it comes. The last 200 are kept, each cut to
+  4 KB of text and a 256-character title. A program printing notices
+  faster than the session takes them (a loop of OSC 9s) has at most 16
+  waiting at a time; the rest are counted and told as one notice,
+  "(and N more notices from this pane, not kept)", at the most urgent
+  level of those left out. A warning or an error past the 16 takes the
+  place of an info one waiting, so its text is kept. The session's own
+  notices ("failed (2) after 3m 05s") are never left out.
 - **The desktop.** When no client is attached, or no attached
   terminal has the focus (imux asks the terminal to report it), each
   notice goes to the desktop too: `notify-send` (warnings and errors
@@ -581,7 +636,9 @@ it again, paste it again, and see how you type. On by default;
 `input-history off` in the config keeps nothing.
 
 - **What is kept.** The lines you enter (what you typed up to Enter,
-  your backspaces and Ctrl+U applied), your pastes whole, the commands
+  your backspaces and Ctrl+U applied), your pastes whole (their line
+  ends kept as `\n`, however your terminal sent them; what you type
+  after a paste of several lines is a line of its own), the commands
   your shell ran in its own words (OSC 133;C's `cmdline_url`, as kitty
   reads it: a line recalled with Up and edited is kept as it ran) with
   how each ended and how long it took, and the snippets you keep. A
@@ -599,13 +656,18 @@ it again, paste it again, and see how you type. On by default;
   a paste or snippet) with when, in which pane and how it ended. A fuzzy
   search, as the finder's; Tab goes between All, Commands, Lines, Pastes
   and Snippets. Enter pastes it into the focused terminal and goes to
-  INPUT: it is not run until you press Enter there.
+  INPUT: it is not run until you press Enter there. Several lines go in
+  whole only where the program asked for bracketed paste (bash, zsh,
+  fish and most editors do); elsewhere (`sh`, a plain `read`) a line's
+  end would be Enter, so only the first line is put back and the bar
+  says how many were not.
 - **Snippets.** In a terminal's scrollback (Enter from VISUAL), select
   with `v` or `V` and press `s`: the selection, several lines and all,
   is kept as a snippet (and copied), for `:input` to paste again.
 - **From the shell.** `imux history [-k command] [WORDS]` prints the
   newest entries holding every word, each text once, the newest last
-  as a shell's `history` does (`--json` for times, panes and exit
+  as a shell's `history` does, control characters written as escapes
+  (`\u{1b}`), never sent to your terminal (`--json` for times, panes and exit
   codes); `imux call input.history '{"text":"docker","kind":"paste"}'`;
   an agent's `input_history` tool. `input.replay` pastes an entry into
   a pane again (as a paste: not run until Enter).
@@ -664,7 +726,9 @@ nodes of a mesh.
   been heard from in the last five minutes, with their status), `:me
   TEXT`, `:msg NAME TEXT`, and `:chat TEXT` to say something without
   opening the pane. Your name and status are kept in
-  `$XDG_STATE_HOME/imux/chat/me.json`.
+  `$XDG_STATE_HOME/imux/chat/me.json`, each session changing only what
+  it set; a file there that does not read is set aside as
+  `me.json.unreadable` (the chat says so) and a new key made.
 - **Mentions.** A message naming you (`@james123`), or one for you
   alone (`:msg`), posts a notice: the bar's ⚑ chip, and the desktop when
   no client has the focus.
@@ -724,7 +788,9 @@ What it does:
 In a debug build (or `IMUX_PROFILE=1`, `:instrument on`) every command
 run (`ctm.command`), a pane's action (`ctm.act`) and imux's host
 commands (`imux.host`) are timed spans with the rest
-([performance](performance.md)): `perf.hot` names the slow ones.
+([performance](performance.md)): `perf.hot` names the slow ones. A span
+says a command's action, never its text, and a key's span no key: what
+you type, in INPUT a password too, is never in them.
 
 ## The operator: what you do, learned
 
@@ -987,7 +1053,9 @@ go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`
 make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
 `:ls` the panes. `:!make test` (or `exec make test`) runs a line where
 the focused pane runs: on its host over `ssh -t` when it is on another,
-else in its directory, in a pane of its own. The leader's panel (Space in COMMAND)
+else in its directory, in a pane of its own. As in vim, all of a `:!`
+line is the shell's, `;`s and all: `:!make; exit` runs `make; exit` in
+that pane, never imux's `exit` after it. The leader's panel (Space in COMMAND)
 slides up from the foot, the same on every pane.
 
 The `M` at the bar's left end opens the menu, the one there is
@@ -1012,7 +1080,8 @@ move the focus, go to a workspace, INPUT.
 The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
-reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
+reaches the clipboard of every terminal attached to the copier's view,
+never a read-only watcher's. A pane closes when its program exits; the session ends with the last.
 
 ## Modes, timers and chained commands
 
@@ -1063,11 +1132,16 @@ timer {
 }
 ```
 
-Commands chain with `;`, as in i3 (a `;` in double quotes is the
-command's own). A command that takes text takes the rest of the line,
+Commands chain with `;`, as in i3. A `;` in double quotes is the
+command's own, and in them `\"` is a quote of the string's, as i3 reads
+it: `exec "sh -c \"echo a; echo b\""` is one command. A `\` outside
+quotes takes the character after it too (`exec find . -exec rm {} \;`
+is one command). Single quotes keep no `;`, as in i3:
+`exec sh -c 'a; b'` is cut after `a`; write `exec sh -c "a; b"`.
+A command that takes text takes the rest of the line,
 `;`s and all: `msg`, `me`, `status`, `uname`, `note`, `rename-session`
 and ctm's `notify`, `/` and `bind` (`msg bob ok; q` sends all of it), so
-one goes last in a chain. `exec LINE` runs the line in a pane of its own, as i3's
+one goes last in a chain (so does a `:!` line). `exec LINE` runs the line in a pane of its own, as i3's
 opens a window. An extension binds keys in a mode of its own with
 `keys.bind {keys, command, mode}`, the mode made when there is none.
 
@@ -1087,15 +1161,21 @@ names: a workspace renamed while the session runs keeps its name until
 its own `workspace N NAME` line changes.
 
 `:set NAME VALUE` changes a setting at once and keeps it in that file:
-its own line there (unindented) changed in place, or one added at the
-end. `:set NAME` says its value now and what it takes; `:set` alone
+its own line at the top level (outside every `os`, `mode`, `bar`,
+`timer` and `pane` block, indented or not) changed in place, or one
+added at the end; the file's byte-order mark and CRLF line ends, if
+it has them, are kept. A file over 4 MiB, or one that is no file (a
+device, a FIFO), is refused and left alone. A line read after it that
+sets the same name (in an `os` block, or a file included) is named:
+`kept in …, but read over by FILE line N`. `:set NAME` says its value now and what it takes; `:set` alone
 opens the command line on `set `, whose completions list every setting
 with its value now (`set hints   off · on|off`), and once a name is
 typed, each value it takes (`now` beside the one it has). The settings:
 `theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`, `mode_chip`, `os`, `glyphs`, `option_as_alt`,
 `compact`, `numbers`, `node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
 `input-history`, `timeoutlen` and `editor`. A value the config would
-refuse is refused, and nothing is written.
+refuse is refused, and nothing is written; so is one holding a newline
+or another control character (a value is one line).
 
 `include PATH` reads another file in its place, as i3's does: its lines
 where the `include` line is, so a `$variable` set before it is known in
@@ -1105,7 +1185,9 @@ every file that fits, in name order (`include conf.d/*.conf`), none
 fitting said, nothing read. A file is read once, so files that include
 each other end; an error in one names that file and its line. A session
 reads its config again when the file itself changes or on `:reload`;
-after changing only an included file, `:reload`.
+after changing only an included file, `:reload`. A config is at most
+4 MiB, the files it includes counted in: a bigger one is an error, and
+nothing of it read.
 
 The first time imux starts it makes `themes/` beside the config, a file
 a theme: `tron`, `amber`, `mono` and `light` (the built-in palettes, to
@@ -1125,8 +1207,17 @@ folder is made once: a theme changed or taken away stays as you left it.
 A `#` starts a comment at a line's start, or standing alone as a word
 after one (`statusbars focused  # all, focused or off`), outside quotes:
 a colour (`#00e5ff`) or a `#` in quotes (`exec sh -c 'echo # hi'`,
-`A="x # y"`) is the line's. Lines a call or a script binds (`keys.bind`,
+`A="x # y"`, `A='x # y'`) is the line's. Quotes are read as the shell
+reads them: in `"`, `\"` does not end it (`"a \" # b"`); `'it''s # x'`
+is two strings side by side; a `'` in a word (`don't`) is an
+apostrophe. Double quotes and `\` are read here as a chain's `;` is
+(above). Lines a call or a script binds (`keys.bind`,
 `imux::config`) are read whole: their `#` is the command's.
+
+A `set $name value` line makes a variable, put in where `$name` is
+written after it. A line with its variables put in is at most 64 KiB
+(`set $a $a$a` over and over stops there, an error); an error quotes at
+most 200 characters of its line.
 
 A `bindsym` can bind a sequence of keys, as Neovim maps them: the keys
 are the words before the first that begins a command (`bindsym

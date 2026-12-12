@@ -19,7 +19,7 @@ imux-kernel.workspace = true
 # The store: SurrealDB embedded, on SurrealKV (pure Rust). BSL-1.1: an
 # imux built with its `store` feature (the default) carries its terms.
 surrealdb = { version = "4", default-features = false, features = ["kv-surrealkv"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 # Asked to end (SIGTERM, its session stopping it) as a flag its loop
 # reads: what it holds is written before it goes.
 signal-hook.workspace = true

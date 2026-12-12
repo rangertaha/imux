@@ -55,22 +55,23 @@ impl ScriptService {
         }
     }
 
-    /// Runs `f` as the service: what it publishes meanwhile is the
-    /// service's, sent after the messages `told`.
-    fn serving(f: impl FnOnce() -> Vec<ToKernel>) -> Vec<ToKernel> {
+    /// Runs `f` as service `name`: what it publishes meanwhile is the
+    /// service's, sent after the messages `told`, and kept with the chain
+    /// it was published in for the scripts' that hear it.
+    fn serving(name: &str, f: impl FnOnce() -> Vec<ToKernel>) -> Vec<ToKernel> {
         /// Serving ends however `f` does: a panic in it unwinds past
         /// here, and a script's publish after it must not go out as a
         /// service's (nor what it published so far with the next one's).
         struct Served;
         impl Drop for Served {
             fn drop(&mut self) {
-                script::serving(false);
+                script::serving(None);
                 if std::thread::panicking() {
                     drop(script::take_published());
                 }
             }
         }
-        script::serving(true);
+        script::serving(Some(name));
         let served = Served;
         let mut told = f();
         drop(served);
@@ -127,14 +128,25 @@ impl imux_kernel::Service for ScriptService {
                 let Some(f) = self.def.event.clone() else {
                     return Vec::new();
                 };
+                // As a listener: one deeper than the chain a script's
+                // publish of it was in, so a service and a listener
+                // answering each other stop.
+                let Some(chain) = script::service_hears(&self.def.name, &topic) else {
+                    return Vec::new();
+                };
                 let what = format!("service {} event {topic}", self.def.name);
-                Self::serving(|| {
-                    script::acting(Some(self.role), || {
-                        if let Err(why) = script::try_call(&what, &f, (topic, rune_of(data))) {
-                            script::fail(why);
-                        }
-                    });
-                    Vec::new()
+                if !script::may_run(&f, &what) {
+                    return Vec::new();
+                }
+                script::in_chain(chain, || {
+                    Self::serving(&self.def.name, || {
+                        script::acting(Some(self.role), || {
+                            if let Err(why) = script::try_call(&what, &f, (topic, rune_of(data))) {
+                                script::fail(why);
+                            }
+                        });
+                        Vec::new()
+                    })
                 })
             }
             FromKernel::Call {
@@ -150,7 +162,7 @@ impl imux_kernel::Service for ScriptService {
                     .find(|(name, _)| *name == method)
                     .map(|(_, f)| f.clone());
                 let what = format!("service {} {method}", self.def.name);
-                Self::serving(|| {
+                Self::serving(&self.def.name, || {
                     let result = found
                         .ok_or_else(|| format!("{method}: not this service's"))
                         // A call with no parameters: an empty object,
@@ -171,6 +183,14 @@ impl imux_kernel::Service for ScriptService {
                         });
                     vec![ToKernel::Reply { id, result }]
                 })
+            }
+            // A publish of its refused (a topic kept for another
+            // extension): never heard, so never kept as heard deeper.
+            FromKernel::Refused {
+                topic: Some(topic), ..
+            } => {
+                script::publish_refused(&self.def.name, &topic);
+                Vec::new()
             }
             _ => Vec::new(),
         }

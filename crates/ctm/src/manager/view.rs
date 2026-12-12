@@ -294,6 +294,13 @@ impl<A: App> Manager<A> {
         self.panes.keys().copied().collect()
     }
 
+    /// The pane in the pool that `id` shows: its own id, or a place's
+    /// pane (a place points at a pane, never a copy).
+    #[must_use]
+    pub fn shown_pane(&self, id: PaneId) -> PaneId {
+        self.panes.pane_of(id)
+    }
+
     /// Shows pane `id` here if it is not already, then focuses it: a pane
     /// from the pool brought into this view.
     ///
@@ -340,11 +347,27 @@ impl<A: App> Manager<A> {
 
     /// Closes pane `id` for good: its component dropped (its program
     /// ended), whichever views showed it (they lose it when swapped in).
+    /// Every place showing it goes too, here and (when swapped in) in
+    /// the other views.
     pub fn kill_pane(&mut self, id: PaneId) -> bool {
-        self.tree.forget_pane(id);
-        self.kept.remove(&id);
-        self.beside.remove(&id);
-        self.panes.remove(&id).is_some()
+        let id = self.panes.pane_of(id);
+        let mut places = self.panes.places_of(id);
+        places.push(id);
+        for place in places {
+            self.tree.forget_pane(place);
+            self.kept.remove(&place);
+            self.beside.remove(&place);
+        }
+        self.panes.end(id).is_some()
+    }
+
+    /// The host's word of what the other views show (`views`, every one
+    /// but this): a `kill` here never ends a pane, nor drops a place,
+    /// that one of them still shows. Said again whenever another view
+    /// may have changed (one swapped in, one gone).
+    pub fn shown_elsewhere(&mut self, views: &[&View<A>]) {
+        let shown = views.iter().flat_map(|view| view.tree.panes()).collect();
+        self.panes.set_elsewhere(shown);
     }
 }
 

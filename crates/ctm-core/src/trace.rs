@@ -104,6 +104,12 @@ pub fn span(node: &'static str) -> Span {
 
 /// A span over node `node`, saying what it is about: `detail` is called
 /// only while recording.
+///
+/// A detail is published (`perf.spans`), kept by the store for hours and
+/// read back by `perf.hot`, so it never carries free text a person typed
+/// or sent: no key, no command's arguments, no pane's given name, no
+/// line of a script's. Only names fixed in the code (an action's, a
+/// component's), numbers and sizes.
 pub fn span_with(node: &'static str, detail: impl FnOnce() -> String) -> Span {
     if !on() {
         return Span(None);

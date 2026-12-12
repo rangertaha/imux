@@ -186,10 +186,15 @@ class Kernel:
             pass
 
     def stream(self, pane=None, name="output", send=False, terminal=None):
-        """A connection to a pane's stream: raw bytes each way."""
+        """A connection to a pane's stream: raw bytes each way, held to
+        the extension's role when it is one (IMUX_EXTENSION_TOKEN)."""
         conn = connect(self.path)
-        send_frame(conn, {"Stream": {"pane": pane, "name": name,
-                                     "terminal": terminal, "send": send}})
+        request = {"Stream": {"pane": pane, "name": name,
+                              "terminal": terminal, "send": send}}
+        token = os.environ.get("IMUX_EXTENSION_TOKEN")
+        if token:
+            request = {"As": {"token": token, "request": request}}
+        send_frame(conn, request)
         tag, answer = read_frame(conn)
         if tag != CONTROL or "Err" in answer:
             conn.close()

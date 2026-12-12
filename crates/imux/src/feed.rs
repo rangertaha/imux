@@ -152,9 +152,12 @@ impl Component for Feed {
     fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
         let key = chord.to_string();
         self.tell(&serde_json::json!({ "event": "key", "key": key }));
+        // In the cause of what typed it: a script's `pane send` heard
+        // one deeper in its chain, so a listener answering keys stops.
         self.shell.push(TermEvent::Key {
             pane: pane.id.get(),
             key,
+            cause: crate::script::cause_now(),
         });
         Outcome::Handled
     }

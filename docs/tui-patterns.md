@@ -139,6 +139,9 @@ keymaps and the config as they are, so it is never out of date.
 **Likeliest first.** The completions with nothing typed, the which-key
 panel's keys and the status line's hints are ordered by what usually
 follows (the model's chain of commands and keys), each with how likely.
+The chain of commands is the person's alone (a key, the mouse, the
+command line; never a script's or a client's) and holds the 256 most
+counted, the least counted forgotten.
 
 **A first run greets.** With `hints on` (off by default), the command
 line names the keys to begin with (`i types into the pane · ? help ·

@@ -230,7 +230,10 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    (`/imux/mesh/stream/0`, the older one shared by all, still taken): a header (a request, checked by the
    guard as reading the pane, or as typing into it for `input`), then
    bytes as they are, piped to the pane's own stream on the node that
-   owns it; `input` is held to the peer's typing rate. The command
+   owns it; `input` is held to the peer's typing rate. Each stream is
+   an `imux stream` on the node that owns the pane while it is open, so
+   a peer has at most 32 open there at once; past that one is refused
+   (`busy: 32 streams open here already`). The command
    (`stream`, `run`, `channel`) reaches the mesh through its session's
    node, at its door: a socket beside the session's (`NAME.mesh`, in the
    sockets' folder only its owner can open), where the node does what it
@@ -262,7 +265,9 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    the bar (`mesh.say`). `share` sends a session's events out.
    `mesh.revoke` revokes a peer here (closed at once, kept across
    restarts, in the state folder's `revoked` and in imux store's
-   database too, over whatever the configuration says) and gossips `revoke`,
+   database too, over whatever the configuration says: as a peer, a
+   bootstrap node or a relay; out of the routing table, never handed to
+   a lookup) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
    `mesh.reload` takes the configuration again: peers gone are
    disconnected (T5).
@@ -272,7 +277,9 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    a pane opened watched here (`imux mesh stream`). And a node with `mesh = "PEER"` is reached by
    `imux mesh run PEER -- CMD`: one stream, `/imux/mesh/run/1`, its
    header the command (`{"command", "cwd"?, "size"?, "tty"?, "start"?}`),
-   checked by the guard as the `pane.open` it makes. The node there does
+   checked by the guard as the `pane.open` it makes; a peer has at most
+   16 runs going there at once (past that: `busy: 16 runs open here
+   already`). The node there does
    every step with its own session: opens a gated, held pane, reads its
    `output` (all of it: `output:wait`, the program held back while the
    command here reads slowly, as a pipe holds back its writer, never a
@@ -287,7 +294,9 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    with the code. A node that has sent the empty frame and then says
    nothing for 15 seconds (stopped, or its link lost with nothing to say
    so, as TCP and relays can) is taken for gone: the command fails, `no
-   word from the node in 15 s`. `--tty`: stdin sent as frames typed into
+   word from the node in 15 s`. `--tty` (`-T`; `-t` names the session,
+   before or after `run` alike: `imux mesh run -t build web1 -- make`):
+   stdin sent as frames typed into
    the pane, at the peer's typing rate, the terminal raw; its size sent
    only when known, within what a pane takes. Without `--tty` the pane
    still is a terminal, but its output comes out as the program wrote
@@ -300,7 +309,10 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    --cwd`'s are, never run in the home folder instead. The pane is
    closed at its exit, or as soon as the command goes: its side closed,
    or any frame to it failing (the empty ones find it gone however
-   quiet the program is). It is the node's own (`pane.open`'s `owned`):
+   quiet the program is). A command whose machine vanishes without a
+   word (powered off, its link cut) is not seen to go at once: the
+   frames to it fail once the connection is given up for silent, so the
+   program there ends within about 40 seconds. It is the node's own (`pane.open`'s `owned`):
    if the node ends first (killed, or stopped), its session closes it,
    so no program run for a peer outlives the run. Interrupted (Ctrl+C, a
    hangup, a kill but `-9`), the command closes its side and exits with
@@ -407,7 +419,12 @@ The stream's header names the topics; then JSON lines go both ways
 it checks a call (its role, the request fresh and not replayed, its
 rate), sends what its session publishes under those topics, and
 publishes what the peer sends only where that peer's `publish` allows:
-the rest is dropped, the channel kept. Locally each end is `imux
+the rest is dropped, the channel kept. A peer has at most 16 channels
+(lists of topics) on a node at once: the one it has open, and each it
+closed for the minute its session side waits for it to come back (a
+channel closed within a second of opening, never in use, is let go at
+once); past that a new one is refused (`busy: 16 channels open here
+already`), one it has opened again never. Locally each end is `imux
 channel TOPICS`, a session connection both ways that is never sent its
 own messages, so a bridge does not echo. Bridges must form a tree (a
 star around a hub, as `make cluster` makes): a cycle of them would pass

@@ -283,6 +283,27 @@ pub struct Plan {
     pub pipes: Vec<Pipe>,
 }
 
+/// A plan's pipe groups (tasks joined by pipes start together, as
+/// one): each group once, in order, and each task's group by number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Groups {
+    /// The groups, each its tasks in order.
+    pub list: Vec<Vec<String>>,
+    /// Each task's group: its place in `list`.
+    pub of: BTreeMap<String, usize>,
+}
+
+impl Groups {
+    /// Task `name`'s group (itself too); none, no task by that name.
+    #[must_use]
+    pub fn of(&self, name: &str) -> &[String] {
+        self.of
+            .get(name)
+            .and_then(|&n| self.list.get(n))
+            .map_or(&[][..], Vec::as_slice)
+    }
+}
+
 impl Plan {
     /// Reads and checks a plan written in TOML.
     pub fn load(text: &str) -> Result<Self, String> {
@@ -300,6 +321,7 @@ impl Plan {
         if self.settings.parallel == 0 {
             return Err("settings.parallel must be at least 1".to_owned());
         }
+        self.check_plain()?;
         self.settings.layout_line()?;
         self.settings.workspace_line()?;
         for (name, task) in &self.tasks {
@@ -361,58 +383,173 @@ impl Plan {
         self.group_levels().map(drop)
     }
 
+    /// Refuses a control character (an escape, a bell, a carriage
+    /// return…) in any of the plan's words that is printed as it is or
+    /// sent on: one would act on the terminal that shows it (clear it,
+    /// set its clipboard) rather than be read. A tab is fine where words
+    /// are. A `run` is a script, never printed but escaped (`say`): any
+    /// control character but NUL (which no program's arguments can
+    /// hold) is its own, lines (`\r\n` too) and `printf "\e[32m"`. An
+    /// env value is never printed, only given to its program: it may be
+    /// anything but NUL (lines of a certificate, of JSON).
+    fn check_plain(&self) -> Result<(), String> {
+        fn plain(what: &str, text: &str, script: bool) -> Result<(), String> {
+            let fine = |c: char| !c.is_control() || c == '\t' || (script && c != '\0');
+            if text.chars().all(fine) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{what} {text:?}: holds a control character (escape them, or leave them out)"
+                ))
+            }
+        }
+        plain("settings.layout", &self.settings.layout, false)?;
+        for (name, task) in &self.tasks {
+            let what = |field: &str| format!("task {name:?}: {field}");
+            plain(&what("run"), &task.run, true)?;
+            for need in &task.needs {
+                plain(&what("needs"), need, false)?;
+            }
+            for (field, text) in [
+                ("cwd", &task.cwd),
+                ("timeout", &task.timeout),
+                ("approve", &task.approve),
+                ("node", &task.node),
+            ] {
+                if let Some(text) = text {
+                    plain(&what(field), text, false)?;
+                }
+            }
+            for (key, value) in &task.env {
+                plain(&what("env"), key, false)?;
+                plain(&what(&format!("env {key:?}")), value, true)?;
+            }
+        }
+        for pipe in &self.pipes {
+            for end in [&pipe.from, &pipe.to] {
+                match end {
+                    End::Task { stream, .. } => plain("pipe end", stream, false)?,
+                    End::File(path) => plain("pipe end", path, false)?,
+                    End::Print => {}
+                }
+            }
+            if let Some(filter) = &pipe.filter {
+                plain("pipe match", filter, false)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The pipe groups (tasks joined by pipes start together, as one) in
     /// levels: each level's groups need only earlier levels'. The graph
     /// the scheduler runs, checked as it runs it, and the one the dry run
-    /// shows. A task needing one of its own group (it would start with
-    /// it, its need unmet), or groups needing each other round a circle,
-    /// is an error.
+    /// shows. A task needing itself, or one of its own group (it would
+    /// start with it, its need unmet), or groups needing each other round
+    /// a circle, is an error. Each group and need is looked at once (a
+    /// group's level is one past its latest need's), however long the
+    /// plan's chains.
     fn group_levels(&self) -> Result<Vec<Vec<Vec<String>>>, String> {
-        let group_of: BTreeMap<&str, Vec<String>> = self
-            .tasks
-            .keys()
-            .map(|name| (name.as_str(), self.group(name)))
-            .collect();
-        let mut needs: BTreeMap<&Vec<String>, BTreeSet<&Vec<String>>> = BTreeMap::new();
+        // The groups in order, each a number.
+        let Groups { list: groups, of } = self.groups();
+        let number: BTreeMap<&str, usize> =
+            of.iter().map(|(name, &n)| (name.as_str(), n)).collect();
+        let mut needed_by: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+        let mut waits = vec![0_usize; groups.len()];
         for (name, task) in &self.tasks {
-            let group = &group_of[name.as_str()];
-            let entry = needs.entry(group).or_default();
+            let at = number[name.as_str()];
             for need in &task.needs {
-                if group.contains(need) {
+                if need == name {
+                    return Err(format!("task {name} needs itself"));
+                }
+                let Some(&from) = number.get(need.as_str()) else {
+                    return Err(format!("task {name} needs {need}, which is no task"));
+                };
+                if from == at {
                     return Err(format!(
                         "task {name} needs {need}, but a pipe joins them: tasks joined by \
                          pipes start together, so one cannot wait for the other"
                     ));
                 }
-                entry.insert(&group_of[need.as_str()]);
+                needed_by[from].push(at);
+                waits[at] += 1;
             }
         }
-        let mut done: BTreeSet<&Vec<String>> = BTreeSet::new();
-        let mut levels = Vec::new();
-        while done.len() < needs.len() {
-            let level: Vec<&Vec<String>> = needs
-                .iter()
-                .filter(|(group, wants)| !done.contains(*group) && wants.is_subset(&done))
-                .map(|(group, _)| *group)
-                .collect();
-            if level.is_empty() {
-                let stuck: Vec<&Vec<String>> = needs
-                    .keys()
-                    .copied()
-                    .filter(|group| !done.contains(*group))
-                    .collect();
-                let joined = if stuck.iter().any(|group| group.len() > 1) {
-                    " (tasks joined by + are joined by pipes, and start together)"
-                } else {
-                    ""
-                };
-                let stuck: Vec<String> = stuck.iter().map(|group| group.join("+")).collect();
-                return Err(format!("a cycle among: {}{joined}", stuck.join(", ")));
+        // Kahn's: a group is levelled once all it waits on are.
+        let mut level = vec![0_usize; groups.len()];
+        let mut free: Vec<usize> = (0..groups.len()).filter(|&n| waits[n] == 0).collect();
+        let mut levelled = 0;
+        while let Some(at) = free.pop() {
+            levelled += 1;
+            for &next in &needed_by[at] {
+                level[next] = level[next].max(level[at] + 1);
+                waits[next] -= 1;
+                if waits[next] == 0 {
+                    free.push(next);
+                }
             }
-            done.extend(level.iter().copied());
-            levels.push(level.into_iter().cloned().collect());
+        }
+        if levelled < groups.len() {
+            let stuck: Vec<bool> = waits.iter().map(|&waits| waits > 0).collect();
+            let stuck: Vec<&Vec<String>> = on_cycles(&needed_by, &stuck)
+                .into_iter()
+                .map(|n| &groups[n])
+                .collect();
+            let joined = if stuck.iter().any(|group| group.len() > 1) {
+                " (tasks joined by + are joined by pipes, and start together)"
+            } else {
+                ""
+            };
+            let stuck: Vec<String> = stuck.iter().map(|group| group.join("+")).collect();
+            return Err(format!("a cycle among: {}{joined}", stuck.join(", ")));
+        }
+        let mut levels: Vec<Vec<Vec<String>>> =
+            vec![Vec::new(); level.iter().max().map_or(0, |most| most + 1)];
+        for (n, group) in groups.into_iter().enumerate() {
+            levels[level[n]].push(group);
         }
         Ok(levels)
+    }
+
+    /// Every task's group (see [`Plan::group`]), found in one pass over
+    /// the pipes: each pipe joins its ends' groups. Each group is kept
+    /// once, its members pointing at it, so a long chain of pipes costs
+    /// its length, not its square.
+    #[must_use]
+    pub fn groups(&self) -> Groups {
+        let names: Vec<&String> = self.tasks.keys().collect();
+        let number: BTreeMap<&str, usize> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| (name.as_str(), n))
+            .collect();
+        // Each task's group's head, found by following heads to the top.
+        let mut head: Vec<usize> = (0..names.len()).collect();
+        for pipe in &self.pipes {
+            let ends: Vec<usize> = [pipe.from.task(), pipe.to.task()]
+                .into_iter()
+                .flatten()
+                .filter_map(|task| number.get(task).copied())
+                .collect();
+            if let [from, to] = ends[..] {
+                let (from, to) = (top(&mut head, from), top(&mut head, to));
+                head[from.max(to)] = from.min(to);
+            }
+        }
+        // A group's head is its first member: the groups come in the
+        // order of their first members, each member's in order.
+        let mut at_head: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut groups = Groups::default();
+        for (n, name) in names.iter().enumerate() {
+            let at = top(&mut head, n);
+            let next = groups.list.len();
+            let group = *at_head.entry(at).or_insert(next);
+            if group == next {
+                groups.list.push(Vec::new());
+            }
+            groups.list[group].push((*name).clone());
+            groups.of.insert((*name).clone(), group);
+        }
+        groups
     }
 
     /// Whether task `name`'s stdout and stderr are streams apart: it says
@@ -430,20 +567,12 @@ impl Plan {
     /// pipes, itself included, in order.
     #[must_use]
     pub fn group(&self, name: &str) -> Vec<String> {
-        let mut group = BTreeSet::from([name.to_owned()]);
-        loop {
-            let before = group.len();
-            for pipe in &self.pipes {
-                let (from, to) = (pipe.from.task(), pipe.to.task());
-                let joined = |end: Option<&str>| end.is_some_and(|task| group.contains(task));
-                if joined(from) || joined(to) {
-                    group.extend(from.map(str::to_owned));
-                    group.extend(to.map(str::to_owned));
-                }
-            }
-            if group.len() == before {
-                return group.into_iter().collect();
-            }
+        let groups = self.groups();
+        let group = groups.of(name);
+        if group.is_empty() {
+            vec![name.to_owned()]
+        } else {
+            group.to_vec()
         }
     }
 
@@ -459,20 +588,219 @@ impl Plan {
             .collect())
     }
 
+    /// The tasks that need each task, directly, by name: every need
+    /// looked at once.
+    fn needed_by(&self) -> BTreeMap<&str, BTreeSet<&str>> {
+        let mut needed_by: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (name, task) in &self.tasks {
+            for need in &task.needs {
+                needed_by
+                    .entry(need.as_str())
+                    .or_default()
+                    .insert(name.as_str());
+            }
+        }
+        needed_by
+    }
+
     /// The tasks that need `name`, directly or through others.
     #[must_use]
     pub fn dependents(&self, name: &str) -> BTreeSet<String> {
+        let needed_by = self.needed_by();
         let mut found = BTreeSet::new();
-        let mut look = vec![name.to_owned()];
+        let mut look = vec![name];
         while let Some(at) = look.pop() {
-            for (other, task) in &self.tasks {
-                if task.needs.contains(&at) && found.insert(other.clone()) {
-                    look.push(other.clone());
+            for &other in needed_by.get(at).into_iter().flatten() {
+                if found.insert(other.to_owned()) {
+                    look.push(other);
                 }
             }
         }
         found
     }
+
+    /// How many tasks need each task, directly or through others: what
+    /// [`Plan::dependents`] counts, for every task in one pass. Each
+    /// task's dependents are a set of bits made from those of the tasks
+    /// that need it, latest first (each let go once every task it needs
+    /// has taken it), so a long chain costs its length, not its square.
+    /// A task on a cycle (a plan not checked) counts none.
+    #[must_use]
+    pub fn dependent_counts(&self) -> BTreeMap<String, usize> {
+        let names: Vec<&String> = self.tasks.keys().collect();
+        let number: BTreeMap<&str, usize> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| (name.as_str(), n))
+            .collect();
+        let n = names.len();
+        // Each task's needs, and the tasks that need it, by number, once.
+        let needs: Vec<BTreeSet<usize>> = names
+            .iter()
+            .map(|name| {
+                self.tasks[*name]
+                    .needs
+                    .iter()
+                    .filter_map(|need| number.get(need.as_str()).copied())
+                    .collect()
+            })
+            .collect();
+        let mut needed_by: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (at, wants) in needs.iter().enumerate() {
+            for &need in wants {
+                needed_by[need].push(at);
+            }
+        }
+        // Latest first: a task once every task that needs it is done.
+        let mut waits: Vec<usize> = needed_by.iter().map(Vec::len).collect();
+        let mut free: Vec<usize> = (0..n).filter(|&at| waits[at] == 0).collect();
+        // A task's dependents' bits, kept until each task it needs took them.
+        let mut bits: Vec<Option<Vec<u64>>> = vec![None; n];
+        let mut left: Vec<usize> = needs.iter().map(BTreeSet::len).collect();
+        let mut counts = vec![0_usize; n];
+        let words = n.div_ceil(64);
+        while let Some(at) = free.pop() {
+            let mut mine: Option<Vec<u64>> = None;
+            for &by in &needed_by[at] {
+                let set = mine.get_or_insert_with(|| vec![0; words]);
+                set[by / 64] |= 1 << (by % 64);
+                if let Some(theirs) = &bits[by] {
+                    for (word, their) in set.iter_mut().zip(theirs) {
+                        *word |= their;
+                    }
+                }
+                left[by] -= 1;
+                if left[by] == 0 {
+                    bits[by] = None;
+                }
+            }
+            counts[at] = mine.as_ref().map_or(0, |set| {
+                set.iter()
+                    .map(|word| usize::try_from(word.count_ones()).unwrap_or(0))
+                    .sum()
+            });
+            if left[at] > 0 {
+                bits[at] = mine;
+            }
+            for &need in &needs[at] {
+                waits[need] -= 1;
+                if waits[need] == 0 {
+                    free.push(need);
+                }
+            }
+        }
+        names
+            .into_iter()
+            .zip(counts)
+            .map(|(name, count)| (name.clone(), count))
+            .collect()
+    }
+
+    /// Its relative paths taken from `dir` (the plan file's folder), and
+    /// `~` its owner's home: a task's `cwd` here (one on a node is the
+    /// node's), and a pipe's `file:PATH`. Wherever the plan is run from
+    /// (`imux dag`, `:dag` in any pane), they name the same folder and
+    /// file. A path that needs a home there is not is left, to fail as
+    /// it would.
+    pub fn resolve_paths(&mut self, dir: &std::path::Path) {
+        let resolve = |path: &str| -> Option<String> {
+            let path = imux_kernel::dirs::expand_home(path)?;
+            let path = if path.is_relative() {
+                dir.join(path)
+            } else {
+                path
+            };
+            path.to_str().map(str::to_owned)
+        };
+        for task in self.tasks.values_mut() {
+            if task.node.is_none()
+                && let Some(cwd) = task.cwd.as_deref().and_then(resolve)
+            {
+                task.cwd = Some(cwd);
+            }
+        }
+        for pipe in &mut self.pipes {
+            if let End::File(path) = &pipe.to
+                && let Some(path) = resolve(path)
+            {
+                pipe.to = End::File(path);
+            }
+        }
+    }
+}
+
+/// Of the groups `stuck` (left by Kahn's: on a cycle, or waiting on
+/// one), those on a cycle: in a strongly connected part of more than
+/// one (a group needing itself is refused before). `next` is each
+/// group's dependents. Kosaraju's, without recursion, so a long cycle
+/// costs its length.
+fn on_cycles(next: &[Vec<usize>], stuck: &[bool]) -> Vec<usize> {
+    let count = next.len();
+    let mut back: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (from, tos) in next.iter().enumerate() {
+        for &to in tos {
+            if stuck[from] && stuck[to] {
+                back[to].push(from);
+            }
+        }
+    }
+    // Each stuck group in the order its search finished.
+    let mut seen = vec![false; count];
+    let mut finished = Vec::new();
+    for start in (0..count).filter(|&n| stuck[n]) {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut path = vec![(start, 0_usize)];
+        while let Some((at, edge)) = path.last_mut() {
+            let at = *at;
+            if let Some(&to) = next[at].get(*edge) {
+                *edge += 1;
+                if stuck[to] && !seen[to] {
+                    seen[to] = true;
+                    path.push((to, 0));
+                }
+            } else {
+                finished.push(at);
+                path.pop();
+            }
+        }
+    }
+    // Backwards from the last finished: each search one part.
+    let mut part = vec![usize::MAX; count];
+    let mut size = Vec::new();
+    for &start in finished.iter().rev() {
+        if part[start] != usize::MAX {
+            continue;
+        }
+        let this = size.len();
+        size.push(0_usize);
+        part[start] = this;
+        let mut look = vec![start];
+        while let Some(at) = look.pop() {
+            size[this] += 1;
+            for &from in &back[at] {
+                if part[from] == usize::MAX {
+                    part[from] = this;
+                    look.push(from);
+                }
+            }
+        }
+    }
+    (0..count)
+        .filter(|&n| stuck[n] && size[part[n]] > 1)
+        .collect()
+}
+
+/// The head of `at`'s group: its heads followed to the top, the way
+/// halved for the next look.
+fn top(head: &mut [usize], mut at: usize) -> usize {
+    while head[at] != at {
+        head[at] = head[head[at]];
+        at = head[at];
+    }
+    at
 }
 
 /// Where a task is.
@@ -559,10 +887,13 @@ pub struct Scheduler {
     approved: BTreeSet<String>,
     /// Each task's group (the tasks pipes join to it, itself too), found
     /// once from the plan, not again each time the scheduler looks.
-    groups: BTreeMap<String, Vec<String>>,
+    groups: Groups,
     /// How many tasks wait on each, directly or through others: the
     /// most waited on start first.
     waited_on: BTreeMap<String, usize>,
+    /// Why each task that failed for good failed, as its run said it
+    /// (`exit 2`, `killed (Killed)`, `refused`): for the run's summary.
+    why: BTreeMap<String, String>,
 }
 
 impl Scheduler {
@@ -574,16 +905,8 @@ impl Scheduler {
             .keys()
             .map(|name| (name.clone(), State::Waiting))
             .collect();
-        let groups = plan
-            .tasks
-            .keys()
-            .map(|name| (name.clone(), plan.group(name)))
-            .collect();
-        let waited_on = plan
-            .tasks
-            .keys()
-            .map(|name| (name.clone(), plan.dependents(name).len()))
-            .collect();
+        let groups = plan.groups();
+        let waited_on = plan.dependent_counts();
         Self {
             plan,
             states,
@@ -592,7 +915,22 @@ impl Scheduler {
             approved: BTreeSet::new(),
             groups,
             waited_on,
+            why: BTreeMap::new(),
         }
+    }
+
+    /// Task `name`, failed for good, failed for `why` (as its FAIL line
+    /// said it): kept for the run's end. A task not failed is left.
+    pub fn failed_for(&mut self, name: &str, why: &str) {
+        if matches!(self.states.get(name), Some(State::Failed(_))) {
+            self.why.insert(name.to_owned(), why.to_owned());
+        }
+    }
+
+    /// Why task `name` failed, if it failed and was told why.
+    #[must_use]
+    pub fn why_failed(&self, name: &str) -> Option<&str> {
+        self.why.get(name).map(String::as_str)
     }
 
     /// The plan.
@@ -633,7 +971,7 @@ impl Scheduler {
             if seen.contains(name) {
                 continue;
             }
-            let group = self.groups.get(name).map_or(&[][..], Vec::as_slice);
+            let group = self.groups.of(name);
             seen.extend(group.iter());
             let startable = group.iter().all(|member| {
                 self.states.get(member) == Some(&State::Waiting)
@@ -905,6 +1243,187 @@ mod tests {
         assert_eq!(
             plan.dependents("build"),
             ["ship".to_owned(), "test".to_owned()].into()
+        );
+    }
+
+    #[test]
+    fn a_long_chain_is_planned_at_once() {
+        use std::fmt::Write as _;
+        let mut text = String::from("[task.t0]\nrun = \"true\"\n");
+        for n in 1..10_000 {
+            let _ = write!(
+                text,
+                "[task.t{n}]\nrun = \"true\"\nneeds = [\"t{}\"]\n",
+                n - 1
+            );
+        }
+        let plan: Plan = match toml::from_str(&text) {
+            Ok(plan) => plan,
+            Err(err) => panic!("the plan reads: {err}"),
+        };
+        // Checked, levelled, and its scheduler made: no step looks at
+        // every task again for each task.
+        let since = std::time::Instant::now();
+        assert_eq!(plan.check(), Ok(()));
+        let levels = plan.levels().unwrap_or_default();
+        let run = Scheduler::new(plan);
+        let took = since.elapsed();
+        assert!(took < Duration::from_millis(500), "planned in {took:?}");
+        assert_eq!(levels.len(), 10_000);
+        assert_eq!(levels[0], ["t0"]);
+        assert_eq!(run.waited_on["t0"], 9_999);
+        assert_eq!(run.waited_on["t9999"], 0);
+        assert_eq!(run.ready(), [["t0"]]);
+    }
+
+    #[test]
+    fn a_long_pipe_chain_keeps_each_group_once() {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for n in 0..20_000 {
+            let _ = write!(text, "[task.t{n:05}]\nrun = \"cat\"\n");
+        }
+        for n in 1..20_000 {
+            let _ = write!(
+                text,
+                "[[pipe]]\nfrom = \"t{:05}.stdout\"\nto = \"t{n:05}.input\"\n",
+                n - 1
+            );
+        }
+        let plan: Plan = match toml::from_str(&text) {
+            Ok(plan) => plan,
+            Err(err) => panic!("the plan reads: {err}"),
+        };
+        let since = std::time::Instant::now();
+        assert_eq!(plan.check(), Ok(()));
+        let groups = plan.groups();
+        let levels = plan.levels().unwrap_or_default();
+        let run = Scheduler::new(plan);
+        let took = since.elapsed();
+        assert!(took < Duration::from_secs(2), "planned in {took:?}");
+        assert_eq!(groups.list.len(), 1, "one group, kept once");
+        assert_eq!(groups.list[0].len(), 20_000);
+        assert_eq!(groups.of("t12345").len(), 20_000);
+        assert_eq!(levels.len(), 1);
+        assert_eq!(run.ready().len(), 1);
+    }
+
+    #[test]
+    fn a_cycle_names_only_the_tasks_on_it() {
+        let refused = |text: &str| Plan::load(text).err().unwrap_or_default();
+        // a → c → b → a, and x (needing a) and y (needed by nothing on
+        // it) waiting on it: only a, b and c are named.
+        let text = "[task.a]\nrun = \"x\"\nneeds = [\"c\"]\n\
+                    [task.b]\nrun = \"x\"\nneeds = [\"a\"]\n\
+                    [task.c]\nrun = \"x\"\nneeds = [\"b\"]\n\
+                    [task.x]\nrun = \"x\"\nneeds = [\"a\"]\n\
+                    [task.y]\nrun = \"x\"\nneeds = [\"x\"]\n";
+        assert_eq!(refused(text), "a cycle among: a, b, c");
+        // Two cycles, a task between them on neither.
+        let text = "[task.a]\nrun = \"x\"\nneeds = [\"b\"]\n\
+                    [task.b]\nrun = \"x\"\nneeds = [\"a\"]\n\
+                    [task.m]\nrun = \"x\"\nneeds = [\"a\"]\n\
+                    [task.p]\nrun = \"x\"\nneeds = [\"m\", \"q\"]\n\
+                    [task.q]\nrun = \"x\"\nneeds = [\"p\"]\n";
+        assert_eq!(refused(text), "a cycle among: a, b, p, q");
+    }
+
+    #[test]
+    fn control_characters_in_a_plans_words_are_refused() {
+        let refused = |text: &str| Plan::load(text).err().unwrap_or_default();
+        for field in [
+            r#"approve = "ok?\u001b]52;c;aGk=\u0007\u001b[2J""#,
+            r#"cwd = "a\u001bb""#,
+            r#"timeout = "1s\r""#,
+            r#"node = "n\u0007""#,
+            r#"env = { "K\u001b" = "v" }"#,
+            r#"env = { "K\n" = "v" }"#,
+            r#"env = { K = "v\u0000w" }"#,
+        ] {
+            let text = format!("[task.a]\nrun = \"true\"\n{field}\n");
+            assert!(
+                refused(&text).contains("control character"),
+                "{field}: {}",
+                refused(&text)
+            );
+            assert!(
+                !refused(&text).contains('\u{1b}'),
+                "the error itself escaped"
+            );
+        }
+        assert!(refused("[task.a]\nrun = \"echo \\u0000\"").contains("control character"));
+        assert!(
+            refused(
+                "[task.a]\nrun = \"true\"\n[[pipe]]\nfrom = \"a.stdout\"\nto = \"file:x\\u001by\""
+            )
+            .contains("control character")
+        );
+        // A script's lines and tabs are fine; so is a tab in a question.
+        let fine = "[task.a]\nrun = \"\"\"\nset -e\n\techo hi\n\"\"\"\napprove = \"go?\\tnow\"\n";
+        assert_eq!(Plan::load(fine).err(), None);
+    }
+
+    #[test]
+    fn a_scripts_escapes_and_an_env_values_lines_are_fine() {
+        for fine in [
+            // An escape a script prints, as `printf` would.
+            "[task.a]\nrun = \"printf '\\u001b[32mok\\u001b[0m'\"\n",
+            // A plan written with CRLF, its script of lines.
+            "[task.a]\r\nrun = \"\"\"\r\nset -e\r\necho hi\r\n\"\"\"\r\n",
+            "[task.a]\nrun = \"echo hi\\r\\necho there\"\n",
+            // A certificate, JSON: never printed, only given.
+            "[task.a]\nrun = \"true\"\nenv = { CERT = \"\"\"\n-----BEGIN-----\nMIIB\n-----END-----\n\"\"\", J = \"{\\n \\\"a\\\": 1\\n}\\u001b\" }\n",
+        ] {
+            assert_eq!(Plan::load(fine).err(), None, "{fine:?}");
+        }
+    }
+
+    #[test]
+    fn every_tasks_dependents_are_counted_as_they_are_found() {
+        let diamond = Plan::load(
+            "[task.a]\nrun = \"x\"\n[task.b]\nrun = \"x\"\nneeds = [\"a\"]\n\
+             [task.c]\nrun = \"x\"\nneeds = [\"a\", \"a\"]\n\
+             [task.d]\nrun = \"x\"\nneeds = [\"b\", \"c\"]\n[task.e]\nrun = \"x\"\n",
+        );
+        for plan in [plan(), diamond.unwrap_or_else(|err| panic!("{err}"))] {
+            let counts = plan.dependent_counts();
+            for name in plan.tasks.keys() {
+                assert_eq!(counts[name], plan.dependents(name).len(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_that_needs_itself_is_told_so() {
+        let refused = Plan::load("[task.a]\nrun = \"x\"\nneeds = [\"a\"]\n")
+            .err()
+            .unwrap_or_default();
+        assert_eq!(refused, "task a needs itself");
+    }
+
+    #[test]
+    fn a_plans_paths_are_taken_from_its_folder() {
+        let Ok(mut plan) = Plan::load(
+            "[task.a]\nrun = \"x\"\ncwd = \"sub\"\n\
+             [task.b]\nrun = \"x\"\ncwd = \"/abs\"\n\
+             [task.c]\nrun = \"x\"\ncwd = \"there\"\nnode = \"web1\"\n\
+             [task.d]\nrun = \"x\"\ncwd = \"~/home-d\"\n\
+             [[pipe]]\nfrom = \"a.output\"\nto = \"file:out.log\"\n\
+             [[pipe]]\nfrom = \"b.output\"\nto = \"file:~/b.log\"\n",
+        ) else {
+            panic!("the plan reads");
+        };
+        plan.resolve_paths(std::path::Path::new("/plans"));
+        assert_eq!(plan.tasks["a"].cwd.as_deref(), Some("/plans/sub"));
+        assert_eq!(plan.tasks["b"].cwd.as_deref(), Some("/abs"));
+        // A node's folder is the node's.
+        assert_eq!(plan.tasks["c"].cwd.as_deref(), Some("there"));
+        let home = imux_kernel::dirs::home().unwrap_or_default();
+        assert_eq!(plan.tasks["d"].cwd.as_deref(), home.join("home-d").to_str());
+        assert_eq!(plan.pipes[0].to, End::File("/plans/out.log".to_owned()));
+        assert_eq!(
+            plan.pipes[1].to,
+            End::File(home.join("b.log").display().to_string())
         );
     }
 

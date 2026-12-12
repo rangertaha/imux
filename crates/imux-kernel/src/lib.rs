@@ -502,6 +502,9 @@ pub struct Kernel {
     restarts: Vec<Restart>,
     /// The methods the host answers (replacing one takes an admin).
     host_methods: std::collections::BTreeSet<String>,
+    /// Method prefixes kept for one service by name (`store.` for the
+    /// store): another provides none under them, an admin aside.
+    reserved: Vec<(String, String)>,
     /// What went wrong, for the host to log.
     faults: Vec<String>,
 }
@@ -526,6 +529,7 @@ impl Kernel {
             restarts: Vec::new(),
             faults: Vec::new(),
             host_methods: std::collections::BTreeSet::new(),
+            reserved: Vec::new(),
         }
     }
 
@@ -700,6 +704,14 @@ impl Kernel {
             },
         );
         id
+    }
+
+    /// Keeps the methods and topics under each prefix for the service of
+    /// that name (`("store.", "store")`): one by another name, below
+    /// admin, is refused them, so none answers or speaks in its stead
+    /// while it is away.
+    pub fn set_reserved(&mut self, reserved: impl IntoIterator<Item = (String, String)>) {
+        self.reserved = reserved.into_iter().collect();
     }
 
     /// The methods the host answers: providing one of them (replacing
@@ -913,7 +925,34 @@ impl Kernel {
 
     /// Whether a service of role `role` may send `message`: refused with
     /// why.
-    fn refusal(&self, role: Role, message: &ToKernel) -> Result<(), String> {
+    /// Refuses `name` (a method provided, a topic published) under a
+    /// prefix kept for another service ([`Kernel::set_reserved`]), unless
+    /// `from` is the host, that service, or an admin: none answers or
+    /// speaks in the store's stead (its `store.mesh.config`, its
+    /// `store.ready`).
+    fn kept_for_another(
+        &self,
+        from: ServiceId,
+        role: Role,
+        name: &str,
+        doing: &str,
+    ) -> Result<(), String> {
+        let Some((_, owner)) = self
+            .reserved
+            .iter()
+            .find(|(prefix, _)| name.starts_with(prefix.as_str()))
+        else {
+            return Ok(());
+        };
+        let own = self.services.get(&from).map(|known| known.name.as_str()) == Some(owner.as_str());
+        if from == HOST || own || role >= Role::Admin {
+            Ok(())
+        } else {
+            Err(format!("{doing} {name}: kept for the {owner} extension"))
+        }
+    }
+
+    fn refusal(&self, from: ServiceId, role: Role, message: &ToKernel) -> Result<(), String> {
         match message {
             ToKernel::Publish { topic, .. } if topic_allowed(topic).is_err() => {
                 topic_allowed(topic)
@@ -924,12 +963,14 @@ impl Kernel {
                 Self::allowed(role, Role::Admin, &format!("publishing {topic}"))
             }
             ToKernel::Publish { topic, .. } => {
+                self.kept_for_another(from, role, topic, "publishing")?;
                 Self::allowed(role, Role::Operator, &format!("publishing {topic}"))
             }
             ToKernel::Subscribe { topics } => {
                 topics.iter().try_for_each(|topic| pattern_allowed(topic))
             }
             ToKernel::Provide { methods, .. } => methods.iter().try_for_each(|method| {
+                self.kept_for_another(from, role, method, "providing")?;
                 let needs = if self.host_methods.contains(method) {
                     Role::Admin
                 } else {
@@ -955,7 +996,7 @@ impl Kernel {
     /// Routes `message` from `from`, the host or a service it knows.
     fn route_checked(&mut self, from: ServiceId, message: ToKernel) {
         let role = self.role_of(from);
-        let refused = self.refusal(role, &message);
+        let refused = self.refusal(from, role, &message);
         if let Err(why) = refused {
             // A call refused is answered by its id, as any call that
             // failed: a refusal carries no id, and its caller would take
@@ -1398,13 +1439,16 @@ mod tests {
                 topic: topic.to_owned(),
                 data: Value::Null,
             };
-            assert!(kernel.refusal(Role::Admin, &publish).is_err(), "{topic:?}");
+            assert!(
+                kernel.refusal(HOST, Role::Admin, &publish).is_err(),
+                "{topic:?}"
+            );
         }
         let fine = ToKernel::Publish {
             topic: "build.done".to_owned(),
             data: Value::Null,
         };
-        assert_eq!(kernel.refusal(Role::Operator, &fine), Ok(()));
+        assert_eq!(kernel.refusal(HOST, Role::Operator, &fine), Ok(()));
     }
 
     #[test]
@@ -1416,8 +1460,8 @@ mod tests {
             topic: "mesh.event.chat.say".to_owned(),
             data: Value::Null,
         };
-        assert!(kernel.refusal(Role::Operator, &forged).is_err());
-        assert_eq!(kernel.refusal(Role::Admin, &forged), Ok(()));
+        assert!(kernel.refusal(HOST, Role::Operator, &forged).is_err());
+        assert_eq!(kernel.refusal(HOST, Role::Admin, &forged), Ok(()));
     }
 
     /// A service in the session's process that forges a peer's chat
@@ -1628,6 +1672,62 @@ mod tests {
             sent(&wire).as_slice(),
             [FromKernel::Refused { topic: None, .. }]
         ));
+    }
+
+    #[test]
+    fn a_reserved_prefix_is_provided_by_its_extension_alone() {
+        let mut kernel = Kernel::new("s");
+        kernel.set_reserved([("store.".to_owned(), "store".to_owned())]);
+        let wire = |kernel: &mut Kernel, name: &str, role: Role| {
+            let wire = Arc::new(Mutex::new(Vec::new()));
+            let id = kernel.add_remote(name, Box::new(Wire(Arc::clone(&wire))), role);
+            sent(&wire);
+            (id, wire)
+        };
+        let provide = |kernel: &mut Kernel, id, method: &str| {
+            kernel.take(
+                id,
+                ToKernel::Provide {
+                    methods: vec![method.to_owned()],
+                    roles: BTreeMap::new(),
+                },
+            );
+        };
+        // While the store is away, another operator may not stand in.
+        let (squatter, squatter_wire) = wire(&mut kernel, "squatter", Role::Operator);
+        provide(&mut kernel, squatter, "store.mesh.config");
+        assert!(matches!(
+            sent(&squatter_wire).as_slice(),
+            [FromKernel::Refused { message, .. }] if message.contains("kept for the store")
+        ));
+        // The store itself may, as an operator; names elsewhere stay free.
+        let (store, store_wire) = wire(&mut kernel, "store", Role::Operator);
+        provide(&mut kernel, store, "store.mesh.config");
+        assert_eq!(sent(&store_wire), [], "the store provides its own");
+        provide(&mut kernel, squatter, "squat.ping");
+        assert_eq!(sent(&squatter_wire), []);
+        // Nor speak in its stead: store.ready would move the mesh.
+        let publish = |topic: &str| ToKernel::Publish {
+            topic: topic.to_owned(),
+            data: Value::Null,
+        };
+        assert!(
+            kernel
+                .refusal(squatter, Role::Operator, &publish("store.ready"))
+                .is_err()
+        );
+        assert_eq!(
+            kernel.refusal(store, Role::Operator, &publish("store.ready")),
+            Ok(())
+        );
+        assert_eq!(
+            kernel.refusal(squatter, Role::Operator, &publish("squat.ready")),
+            Ok(())
+        );
+        // An admin may, as with any name.
+        let (admin, admin_wire) = wire(&mut kernel, "admin", Role::Admin);
+        provide(&mut kernel, admin, "store.other");
+        assert_eq!(sent(&admin_wire), []);
     }
 
     #[test]

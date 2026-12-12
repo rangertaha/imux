@@ -138,14 +138,14 @@ pub(crate) fn call(
             Ok(json!({}))
         })(),
         "store.mesh.peers" => db
-            .query(
+            .ask(
                 // A record's `id` is its own: the peer's kept as `peer`.
                 "SELECT session, peer AS id, name, connected, addr, until, at_ms FROM mesh_peer WHERE !$of OR session = $of ORDER BY session, name",
                 json!({ "of": params.get("session").cloned().unwrap_or(Value::Null) }),
             )
             .map(rows),
         "store.mesh.doors" => db
-            .query(
+            .ask(
                 "SELECT session, path, peer AS id FROM mesh_door WHERE !$id OR peer = $id ORDER BY session",
                 json!({ "id": params.get("id").cloned().unwrap_or(Value::Null) }),
             )

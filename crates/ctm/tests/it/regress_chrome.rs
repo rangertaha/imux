@@ -156,3 +156,20 @@ fn hunt_seven_equal_panes_in_eighty_cells_share_evenly() {
     let shown = widths(7, 80);
     assert!(spread(&shown) <= 1, "equal weights: {shown:?}");
 }
+
+/// Round eleven: at 7 columns the bar cut the time to ` 2`, read as a
+/// workspace's chip. The time is drawn whole, or not at all.
+#[test]
+fn hunt_bar_time_is_whole_or_gone() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    m.set_clock("23:45");
+    for w in 1..=30 {
+        let shown = screen(&mut m, w, 3);
+        let bar = shown.lines().next().unwrap_or_default();
+        assert!(
+            bar.contains("23:45") || !bar.contains(['2', '3', '4', '5', ':']),
+            "{w} columns: {bar:?}"
+        );
+    }
+}

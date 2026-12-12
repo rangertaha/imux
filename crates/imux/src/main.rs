@@ -640,8 +640,19 @@ fn forget(dir: &Path, state: &Path, names: &[String]) -> Result<Vec<String>, Str
     names
         .iter()
         .map(|name| {
-            std::fs::remove_file(paths::saved(state, name))
-                .map(|()| format!("forgot {name}"))
+            let path = paths::saved(state, name);
+            // What its extensions kept by its id (dag's runs, agents)
+            // goes with it, unless a live session holds that id or another
+            // saved layout names it: deleted after the layout, never
+            // before ([`server::forget_kept`]).
+            let id = server::layout_id(&path);
+            std::fs::remove_file(&path)
+                .map(|()| {
+                    if let Some(id) = id {
+                        server::forget_kept(&id);
+                    }
+                    format!("forgot {name}")
+                })
                 .map_err(|err| format!("session {name}: {err}"))
         })
         .collect()
@@ -1142,11 +1153,16 @@ fn start(
     cwd: Option<&Path>,
 ) -> Result<Option<String>, String> {
     let socket = paths::socket(dir, name);
+    // Said here, before a server is started to fail at it.
+    paths::socket_fits(&socket, name)?;
     if running(&socket) {
         // Said as a rename onto a taken name says it.
         return Err(format!("there is a session {name} already"));
     }
-    let log = paths::log(dir, name);
+    // This attempt's own until its server is the session's: then moved
+    // to the session's log (another start racing this one never writes
+    // in it, nor empties it).
+    let log = paths::starting_log(dir, name, std::process::id());
     // What a session says may be anything: its owner's alone.
     let stderr = imux_kernel::dirs::private_file(&log, imux_kernel::dirs::Private::Log)
         .map_err(|err| format!("{}: {err}", log.display()))?;
@@ -1162,6 +1178,12 @@ fn start(
     server.arg("--").args(command);
     if let Some(cwd) = cwd {
         server.current_dir(cwd);
+    }
+    // An extension's name and token are its own process's alone: a
+    // session it starts (`imux new` from its environment) is the
+    // owner's, its panes given neither (`term::environment` too).
+    for key in ext::OWN_ENV {
+        server.env_remove(key);
     }
     // A process group of its own: the terminal's signals are not its.
     imux_kernel::process::own_group(&mut server);
@@ -1179,22 +1201,44 @@ fn start(
     let left = !fresh
         && !command.is_empty()
         && paths::state_dir().is_ok_and(|state| paths::saved(&state, name).exists());
+    let started = || {
+        // Its log is the session's now.
+        let _ = std::fs::rename(&log, paths::log(dir, name));
+        Ok(left.then(|| {
+            format!(
+                "session {name}'s saved layout is left as it is, and this session not kept (--fresh starts over it)"
+            )
+        }))
+    };
     let since = Instant::now();
     while since.elapsed() < Duration::from_secs(5) {
-        if running(&socket) {
-            return Ok(left.then(|| {
-                format!(
-                    "session {name}'s saved layout is left as it is, and this session not kept (--fresh starts over it)"
-                )
-            }));
-        }
+        // Ended first, before the socket is looked at: a server that
+        // failed (another start took the name first) is never taken for
+        // the session answering there.
         if let Ok(Some(status)) = child.try_wait() {
             let said = std::fs::read_to_string(&log).unwrap_or_default();
+            let _ = std::fs::remove_file(&log);
             return Err(format!("the server ended ({status}): {}", said.trim()));
+        }
+        // Answering, and the server this started (0: a build that does
+        // not say which it is).
+        if running(&socket)
+            && client::info(&socket).is_ok_and(|info| info.pid == 0 || info.pid == child.id())
+        {
+            return started();
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Err(format!("the server did not answer; see {}", log.display()))
+    // Running yet, its socket answering: a session busy starting (a big
+    // layout restored), as one that answered was taken before.
+    if matches!(child.try_wait(), Ok(None)) && running(&socket) {
+        return started();
+    }
+    let _ = std::fs::rename(&log, paths::log(dir, name));
+    Err(format!(
+        "the server did not answer; see {}",
+        paths::log(dir, name).display()
+    ))
 }
 
 /// Attaches to the session at `socket`, and to the next one it switches
@@ -1305,9 +1349,24 @@ fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String
         .flatten()
         .filter_map(status::Row::of_json)
     {
-        println!("{}", row.line());
+        println!("{}", printable(&row.line()));
     }
     Ok(())
+}
+
+/// `text` safe to print to a terminal: its control characters (a pane's
+/// name may carry an escape that writes the clipboard or clears the
+/// screen) written as escapes, never sent; a tab kept.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\t' {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// The folder a pane opened from the command line starts in, as the
@@ -1345,9 +1404,11 @@ fn open(
             name: None,
             split: false,
             gate: false,
+            restore_gated: false,
             no_echo: false,
             size: None,
             kind: None,
+            room_as_tabs: false,
         },
     )?;
     println!("{}", opened["pane"]);
@@ -1745,18 +1806,26 @@ fn history(dir: &Path, command: Command) -> Result<(), String> {
             println!("{entry}");
             continue;
         }
-        let text = entry["text"].as_str().unwrap_or_default();
-        let mark = match entry["status"].as_u64() {
-            Some(0) | None => String::new(),
-            Some(code) => format!("  # exit {code}"),
-        };
-        println!(
-            "{:>6}  {}{mark}",
-            entry["id"].as_u64().unwrap_or_default(),
-            text.replace('\n', "\n        ")
-        );
+        println!("{}", history_entry(entry));
     }
     Ok(())
+}
+
+/// An input history entry as `imux history` prints it: its number, its
+/// text (each line's controls escaped, so typing kept is never run by
+/// the terminal it is printed in), a failed command's exit.
+fn history_entry(entry: &serde_json::Value) -> String {
+    let text = entry["text"].as_str().unwrap_or_default();
+    let mark = match entry["status"].as_u64() {
+        Some(0) | None => String::new(),
+        Some(code) => format!("  # exit {code}"),
+    };
+    let lines: Vec<String> = text.split('\n').map(printable).collect();
+    format!(
+        "{:>6}  {}{mark}",
+        entry["id"].as_u64().unwrap_or_default(),
+        lines.join("\n        ")
+    )
 }
 
 /// `imux progress`'s escape, OSC 9;4 as Windows Terminal and `ConEmu`
@@ -2455,6 +2524,27 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pane_s_line_is_printed_without_its_control_characters() {
+        assert_eq!(
+            super::printable("13: ok\u{1b}]52;c;x\u{7}\ttab é"),
+            "13: ok\\u{1b}]52;c;x\\u{7}\ttab é"
+        );
+    }
+
+    #[test]
+    fn history_prints_typing_kept_without_its_control_characters() {
+        let entry = serde_json::json!({
+            "id": 7,
+            "text": "echo \u{1b}]52;c;eA==\u{7}\nsecond\r",
+            "status": 2,
+        });
+        assert_eq!(
+            super::history_entry(&entry),
+            "     7  echo \\u{1b}]52;c;eA==\\u{7}\n        second\\r  # exit 2"
+        );
+    }
+
     #[test]
     fn progress_is_written_as_osc_9_4() {
         let said = |state: &str, at| super::progress_escape(state, at);

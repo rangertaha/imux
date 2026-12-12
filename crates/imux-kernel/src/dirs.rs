@@ -201,19 +201,21 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> 
 /// unreadable an error, never taken for empty and written over), and
 /// writes its answer whole ([`write_whole`]); `None` leaves it as it is.
 /// A link is followed (dotfiles): the file it leads to is written, the
-/// link kept; a file there keeps its mode, a new one is 0600. The one way
-/// a person's file is written. Whether it was.
+/// link kept; a file there keeps its mode, a new one is 0600. What is
+/// there must be a file of at most [`THEIRS_LARGEST`] bytes, read no
+/// further (never a device, a FIFO or a folder, nor a link to one). The
+/// one way a person's file is written. Whether it was.
 pub fn edit_theirs(
     path: &std::path::Path,
     change: impl FnOnce(&str) -> Option<String>,
 ) -> std::io::Result<bool> {
     let real = match std::fs::canonicalize(path) {
         Ok(real) => real,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => dangling_target(path),
         Err(err) => return Err(err),
     };
-    let (text, mode) = match std::fs::read_to_string(&real) {
-        Ok(text) => (text, Some(std::fs::metadata(&real)?.permissions())),
+    let (text, mode) = match read_theirs(&real) {
+        Ok((text, mode)) => (text, Some(mode)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
         Err(err) => return Err(err),
     };
@@ -231,6 +233,60 @@ pub fn edit_theirs(
         std::fs::set_permissions(&real, mode)?;
     }
     Ok(true)
+}
+
+/// The most bytes a person's file [`edit_theirs`] changes may hold: a
+/// config's cap ([`ctm_core::include::LARGEST`]), none of theirs imux
+/// writes being bigger.
+pub const THEIRS_LARGEST: u64 = ctm_core::include::LARGEST;
+
+/// What person's file `real` (a link's end) holds, and its mode: a file,
+/// opened without waiting (a FIFO refused, never waited on), of at most
+/// [`THEIRS_LARGEST`] bytes, read no further than that.
+fn read_theirs(real: &std::path::Path) -> std::io::Result<(String, std::fs::Permissions)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        rustix::fs::OFlags::NONBLOCK.bits().cast_signed(),
+    );
+    let file = options.open(real)?;
+    let meta = file.metadata()?;
+    let refused = |why: String| std::io::Error::other(format!("{}: {why}", real.display()));
+    if !meta.is_file() {
+        return Err(refused("not a file".to_owned()));
+    }
+    let too_big = || refused(format!("over {} MiB", THEIRS_LARGEST / (1024 * 1024)));
+    if meta.len() > THEIRS_LARGEST {
+        return Err(too_big());
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(file, THEIRS_LARGEST + 1),
+        &mut text,
+    )?;
+    if text.len() as u64 > THEIRS_LARGEST {
+        return Err(too_big());
+    }
+    Ok((text, meta.permissions()))
+}
+
+/// Where `path`, none there, is to be made: a link leading nowhere yet
+/// (dotfiles not checked out) leads there, followed link by link (a few
+/// at most) and kept; else `path`.
+fn dangling_target(path: &std::path::Path) -> std::path::PathBuf {
+    let mut at = path.to_path_buf();
+    for _ in 0..8 {
+        let Ok(to) = std::fs::read_link(&at) else {
+            return at;
+        };
+        at = match at.parent() {
+            Some(parent) if to.is_relative() => parent.join(to),
+            _ => to,
+        };
+    }
+    at
 }
 
 /// Adds `bytes` to kept record `path`, after what it holds, the whole
@@ -480,6 +536,78 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
         assert!(read_kept(&link).is_err(), "a link refused, not followed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_leading_nowhere_yet_is_kept_and_its_target_made() {
+        let base = std::env::temp_dir().join(format!("imux-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(std::fs::create_dir_all(base.join("dotfiles")).is_ok());
+        let link = base.join("config");
+        assert!(std::os::unix::fs::symlink("dotfiles/imux", &link).is_ok());
+        assert!(matches!(
+            edit_theirs(&link, |_| Some("hints off\n".to_owned())),
+            Ok(true)
+        ));
+        assert!(std::fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink()));
+        assert_eq!(
+            std::fs::read_to_string(base.join("dotfiles/imux"))
+                .ok()
+                .as_deref(),
+            Some("hints off\n")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_too_big_or_no_file_is_refused_unread_and_unwritten() {
+        let base = std::env::temp_dir().join(format!("imux-theirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(std::fs::create_dir_all(&base).is_ok());
+        let big = base.join("big");
+        assert!(
+            std::fs::File::create(&big)
+                .and_then(|file| file.set_len(THEIRS_LARGEST + 1))
+                .is_ok()
+        );
+        let mut asked = false;
+        assert!(
+            edit_theirs(&big, |_| {
+                asked = true;
+                Some(String::new())
+            })
+            .is_err()
+        );
+        assert!(!asked, "never given what it read");
+        assert_eq!(
+            std::fs::metadata(&big).map(|meta| meta.len()).ok(),
+            Some(THEIRS_LARGEST + 1)
+        );
+        // A link to a device that never ends, a FIFO and a folder: refused.
+        let zero = base.join("zero");
+        assert!(std::os::unix::fs::symlink("/dev/zero", &zero).is_ok());
+        let fifo = base.join("fifo");
+        assert!(
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                &fifo,
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::from_raw_mode(0o600),
+                0,
+            )
+            .is_ok()
+        );
+        for there in [zero.as_path(), fifo.as_path(), base.as_path()] {
+            assert!(
+                edit_theirs(there, |_| Some("hints off\n".to_owned())).is_err(),
+                "{}",
+                there.display()
+            );
+        }
+        assert!(std::fs::symlink_metadata(&zero).is_ok_and(|meta| meta.file_type().is_symlink()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

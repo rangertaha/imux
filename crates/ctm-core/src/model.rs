@@ -248,6 +248,36 @@ impl Table {
         }
     }
 
+    /// Keeps at most `most` states: the least counted (every count at,
+    /// to and from it) forgotten with their rows, never the state it is
+    /// in. A level whose states are not a fixed few is held to this.
+    pub fn cap(&mut self, most: usize) {
+        let mut weight = totals(&self.transitions);
+        let mut add = |state: &String, count: u32| {
+            let total = weight.entry(state.clone()).or_default();
+            *total = total.saturating_add(count);
+        };
+        for (state, count) in &self.start {
+            add(state, *count);
+        }
+        for (state, row) in self.transitions.iter().chain(&self.emissions) {
+            add(state, sum(row.values()));
+        }
+        if weight.len() <= most {
+            return;
+        }
+        let mut light = ranked(&weight);
+        light.reverse();
+        let gone: BTreeSet<String> = light
+            .into_iter()
+            .map(|(state, _)| state)
+            .filter(|state| self.at.as_ref() != Some(*state))
+            .take(weight.len() - most)
+            .cloned()
+            .collect();
+        self.retain(|state| !gone.contains(state));
+    }
+
     /// What the level has learned, in figures, the next states taken from
     /// `from`.
     #[must_use]
@@ -425,10 +455,21 @@ impl Model {
         }
     }
 
-    /// Counts a command that ran.
-    pub fn ran(&mut self, command: &str) {
+    /// The most commands the chain of commands holds: a command's text
+    /// is not one of a fixed few (`rename workspace to …`), so the least
+    /// counted go.
+    pub const MOST_COMMANDS: usize = 256;
+
+    /// Counts a command that ran: a person's (a key, the mouse, the
+    /// command line) in the chain of commands too, which is what the
+    /// command line ranks by. A script's or a client's is not the
+    /// person's next step.
+    pub fn ran(&mut self, command: &str, by_person: bool) {
         self.command_use.used(command, crate::usage::now_ms());
-        self.commands.observe(command, None, true);
+        if by_person {
+            self.commands.observe(command, None, true);
+            self.commands.cap(Self::MOST_COMMANDS);
+        }
     }
 
     /// Counts a key chord that was pressed and did something.
@@ -662,13 +703,40 @@ mod tests {
     }
 
     #[test]
+    fn the_chain_of_commands_keeps_its_most_counted_and_no_more() {
+        let mut model = Model::default();
+        for _ in 0..5 {
+            model.ran("focus left", true);
+            model.ran("focus right", true);
+        }
+        for i in 0..600 {
+            model.ran(&format!("rename workspace to w{i}"), true);
+        }
+        let table = &model.commands;
+        let states: BTreeSet<&String> = table
+            .start
+            .keys()
+            .chain(table.transitions.keys())
+            .chain(table.emissions.keys())
+            .chain(table.transitions.values().flat_map(Counts::keys))
+            .collect();
+        assert!(states.len() <= Model::MOST_COMMANDS, "{}", states.len());
+        assert_eq!(table.at.as_deref(), Some("rename workspace to w599"));
+        assert_eq!(
+            table.following("focus left"),
+            [("focus right".to_owned(), 1.0)],
+            "the most counted kept"
+        );
+    }
+
+    #[test]
     fn a_new_session_starts_every_level_afresh() {
         let mut model = Model::default();
         model.observe(Some("p1"), "1", Some("new"));
-        model.ran("open");
+        model.ran("open", true);
         model.pressed("$mod+Return");
         model.begin_session();
-        model.ran("kill");
+        model.ran("kill", true);
         assert_eq!(model.commands.steps(), 0);
         assert_eq!(model.commands.start.len(), 2);
         assert_eq!(model.keys.at, None);

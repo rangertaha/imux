@@ -66,8 +66,8 @@ pub(crate) const METHODS: &[Method] = &[
         "pane.read",
         Viewer,
         r#"{"pane"?, "scrollback"?}"#,
-        r#"{"pane", "text"}"#,
-        "what a pane shows, as text, with scrollback lines before it",
+        r#"{"pane", "text", "alternate"}"#,
+        "what a pane shows, as text, with scrollback lines before it; `alternate`: its program has the alternate screen (vim, less), whose text it is, with no scrollback",
     ),
     method(
         "pane.streams",
@@ -93,9 +93,9 @@ pub(crate) const METHODS: &[Method] = &[
     method(
         "pane.open",
         Operator,
-        r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "owned"?, "beside"?, "size"?}"#,
+        r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "restore_gated"?, "no_echo"?, "owned"?, "beside"?, "size"?, "room"?}"#,
         r#"{"pane"}"#,
-        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `\"owned\": false, \"existing\": true`",
+        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `gate`: its program waits until its `gate` stream is written to; `restore_gated`: a gated pane brought back from the session's saved layout waits at its gate still (for a caller that keeps a record and opens or closes it), else it comes back running its program, and a layout exported never keeps a gate; `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `\"owned\": false, \"existing\": true`; `\"room\": \"tabs\"`: with no room for it, `beside`'s container becomes tabs (beside none, the focused pane and the new one share its place as tabs) and it opens there, never refused for want of room alone",
     ),
     method(
         "pane.popup",
@@ -290,8 +290,8 @@ pub(crate) const METHODS: &[Method] = &[
         "session.metrics",
         Viewer,
         "{}",
-        r#"{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}]}"#,
-        "what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters",
+        r#"{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}], "session_id", "session"}"#,
+        "what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters; `session_id`, the session's random id, kept through renames and restores; `session`, its name now",
     ),
     method(
         "action.list",
@@ -329,6 +329,11 @@ pub(crate) const EVENTS: &[Event] = &[
         topic: "session.ending",
         data: r#"{"why"}"#,
         about: "the session is ending",
+    },
+    Event {
+        topic: "session.renamed",
+        data: r#"{"name"}"#,
+        about: "the session is renamed: its new name, what `imux -t` reaches it by now; an extension that subscribes to it goes on running, one that does not is started again under the new name",
     },
     Event {
         topic: "client.attached",
@@ -372,8 +377,8 @@ pub(crate) const EVENTS: &[Event] = &[
     },
     Event {
         topic: "pane.exited",
-        data: r#"{"pane", "terminal", "program", "code", "title"}"#,
-        about: "a terminal's program ended, with its exit code",
+        data: r#"{"pane", "terminal", "program", "code", "signal", "title"}"#,
+        about: "a terminal's program ended, with its exit code; ended by a signal, `signal` names it (`Killed`) and `code` is 128 and its number (137), as a shell says it",
     },
     Event {
         topic: "usage.panes",
@@ -439,6 +444,8 @@ pub(crate) const RESERVED: &[(&str, &str)] = &[
     ("fleet.", "fleet"),
     ("agent.", "agents"),
     ("perf.", "store"),
+    ("dag.", "dag"),
+    ("search.", "search"),
 ];
 
 /// What extension a reserved method `name` waits for, if it is one.

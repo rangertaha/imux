@@ -49,7 +49,7 @@ a turn of the server's loop (`imux.turn`) and each of its phases
 (`imux.msg.input`, `imux.kernel`, `imux.scripts`, `imux.draw`), a key
 (`ctm.key`), a frame (`ctm.render`) and its parts (`ctm.tiling`, each
 pane's `ctm.pane`, `ctm.bar`, `ctm.overlay`), each command run
-(`ctm.command`, its text the detail) and pane action (`ctm.act`), each
+(`ctm.command`, its action the detail) and pane action (`ctm.act`), each
 host command (`imux.host`), a pane drawn for a preview (`ctm.shot`), a
 terminal's output parsed (`imux.term.parse`, on its reader's thread):
 the latency of commands, actions and nodes, by name. Each span knows the span it
@@ -74,8 +74,18 @@ $ imux call perf.hot since=1h limit=20   # the slowest spans, each with its path
 $ imux call perf.compare window=10m before=1h   # each node now against an hour ago
 ```
 
+Each reads at most the newest 100,000 spans of its window (`perf.graph`
+says `"capped": true` when the window held more), and a call is stopped
+after ten seconds rather than holding the store.
+
 An AI agent asks the same through the MCP server (`perf_graph`,
 `perf_hot`, `perf_compare`, [mcp](mcp.md)): to find what to make faster,
 and to see that a change did. A part of the code is instrumented with
 `ctm::trace::span("node.name")` (or `span_with`, its detail made only
 while recording), held until the work is done.
+
+A detail never holds what a person typed or sent: a key's span has none
+(in INPUT a key may be a password's), a command's is its action
+(`focus`, `pane`), never its arguments, a pane is named by its number,
+not the name it was given. Details are kept by the store and read back
+by `perf.hot`, so only names fixed in the code, numbers and sizes go in.

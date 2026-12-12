@@ -35,27 +35,48 @@ use crate::keys::{Chord, Key, ModKey};
 /// word (after a space, before one or the line's end), outside quotes,
 /// starts one (`statusbars focused  # all, focused or off`). A colour
 /// (`#00e5ff`) or a `#` in quotes (`"a # b"`, `A="x # y"`, `sh -c
-/// 'echo # hi'`; a `'` opens only at a word's start, so `don't` opens
-/// none) is the line's.
+/// 'echo # hi'`, `A='x # y'`) is the line's. Quotes are read as the
+/// shell an `exec` line goes to reads them: in `"`, a `\` takes the
+/// character after it (`"a \" # b"` is one string); in `'`, nothing
+/// does, and `'it''s # x'` is two strings side by side; outside both a
+/// `\` takes the next too. A `'` opens only at a word's start, after a
+/// `=` or right after a string closed, so an apostrophe (`don't`) opens
+/// none.
 #[must_use]
 pub fn uncommented(line: &str) -> &str {
-    let mut quote: Option<char> = None;
+    use crate::command::{DoubleQuotes, Quoting};
+    // Double quotes and `\` as the chain's cut reads them, one scanner.
+    let mut quotes = DoubleQuotes::default();
+    let mut single = false;
+    // The character before, outside quotes: what a `'` or `#` follows.
     let mut before = ' ';
     for (at, c) in line.char_indices() {
-        match (quote, c) {
-            (Some(open), c) if c == open => quote = None,
-            // `"` opens wherever it is (`A="x # y"`); `'` only at a word's
-            // start, so an apostrophe (`don't`) opens none.
-            (None, '"' | '\'') if c == '"' || before.is_whitespace() => quote = Some(c),
-            (None, '#') if before.is_whitespace() => {
-                let after = line[at + 1..].chars().next();
-                if after.is_none_or(char::is_whitespace) {
-                    return line[..at].trim_end();
-                }
+        if single {
+            single = c != '\'';
+            if !single {
+                // A string just closed: one may open right after it.
+                before = '=';
             }
-            _ => {}
+            continue;
         }
-        before = c;
+        match quotes.read(c) {
+            Quoting::Closes => before = '=',
+            // In a string, or `\` and what it takes: its word's.
+            Quoting::Held => before = '\\',
+            Quoting::Plain => {
+                match c {
+                    '\'' if before.is_whitespace() || before == '=' => single = true,
+                    '#' if before.is_whitespace() => {
+                        let after = line[at + 1..].chars().next();
+                        if after.is_none_or(char::is_whitespace) {
+                            return line[..at].trim_end();
+                        }
+                    }
+                    _ => {}
+                }
+                before = c;
+            }
+        }
     }
     line
 }
@@ -844,11 +865,17 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// No such setting, or a value it does not take.
+    /// No such setting, or a value it does not take: one with a control
+    /// character (a newline) among them, which would be more lines.
     pub fn with_setting(&self, name: &str, value: &str) -> Result<Self, String> {
         let names: Vec<&str> = self.settings().iter().map(|setting| setting.name).collect();
         if !names.contains(&name) {
             return Err(format!("no setting {name}: {}", names.join(", ")));
+        }
+        if value.contains(char::is_control) {
+            return Err(format!(
+                "{name}: a value is one line, no control characters"
+            ));
         }
         let mut config = self.clone();
         config
@@ -1029,6 +1056,23 @@ fn opens_block(words: &[&str]) -> bool {
         words,
         ["mode", _, .., "{"] | ["bar" | "timer", "{"] | ["pane", _, "{"]
     )
+}
+
+/// Whether config line `line` opens a block, as the reading tells one:
+/// `os NAME {`, `mode NAME {`, `bar {`, `timer {`, `pane KIND {`, a
+/// comment after it or not; not a line that only ends in `{`
+/// (`bindsym $mod+b exec echo {`). For a writer of the config's text to
+/// tell its top level ([`closes_block`] the other end).
+#[must_use]
+pub fn opens_a_block(line: &str) -> bool {
+    let words = crate::command::words(uncommented(line.trim()));
+    matches!(words.as_slice(), ["os", _, "{"]) || opens_block(&words)
+}
+
+/// Whether config line `line` closes a block: `}` alone.
+#[must_use]
+pub fn closes_block(line: &str) -> bool {
+    uncommented(line.trim()) == "}"
 }
 
 /// `text` without the host's own lines (those starting with one of
@@ -1307,9 +1351,9 @@ impl Config {
             }
             let fail = |why: String| ConfigError {
                 line: index + 1,
-                why,
+                why: brief(why),
             };
-            let line = substitute(line, &vars);
+            let line = substitute(line, &vars).map_err(fail)?;
             let words = crate::command::words(&line);
             if let Some((os, depth)) = &mut os_block {
                 if next.os_line(os, depth, index + 1, &line, &words)?
@@ -2052,13 +2096,24 @@ impl Config {
     }
 }
 
+/// The longest a line may grow to with its variables put in: 64 KiB.
+/// A variable set from itself (`set $a $a$a`) doubles a line, and
+/// would fill the memory in a few dozen lines.
+pub const LONGEST_LINE: usize = 64 * 1024;
+
 /// `line` with every `$name` that is a variable of `vars` replaced. A
 /// name runs to the end of its letters, digits and underscores, so `$m`
 /// is not read out of `$mod` nor `$term` out of `$terminal`. A name
 /// that is no variable stays, `$mod` among them: a chord keeps it, and
 /// what it is belongs to the config. The name a `set` line sets stays
 /// too, so a variable can be set again.
-fn substitute(line: &str, vars: &BTreeMap<String, String>) -> String {
+///
+/// # Errors
+///
+/// The line grows past [`LONGEST_LINE`] (or past itself, when written
+/// longer): so a variable's value, set from such a line, is no longer.
+fn substitute(line: &str, vars: &BTreeMap<String, String>) -> Result<String, String> {
+    let longest = LONGEST_LINE.max(line.len());
     let mut out = String::new();
     let mut rest = line;
     if let Some(after) = line
@@ -2077,11 +2132,28 @@ fn substitute(line: &str, vars: &BTreeMap<String, String>) -> String {
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .map_or(rest.len(), |len| at + 1 + len);
         let name = &rest[at..name_end];
-        out.push_str(vars.get(name).map_or(name, String::as_str));
+        let value = vars.get(name).map_or(name, String::as_str);
+        if out.len() + value.len() > longest {
+            return Err(format!(
+                "with its variables put in, the line is over {} KiB",
+                LONGEST_LINE / 1024
+            ));
+        }
+        out.push_str(value);
         rest = &rest[name_end..];
     }
     out.push_str(rest);
-    out
+    Ok(out)
+}
+
+/// `why` as an error says it, cut to about 200 characters: a line it
+/// quotes may be any length.
+fn brief(why: String) -> String {
+    const MOST: usize = 200;
+    match why.char_indices().nth(MOST) {
+        Some((cut, _)) => format!("{}…", &why[..cut]),
+        None => why,
+    }
 }
 
 impl std::str::FromStr for Rgb {
@@ -2370,6 +2442,73 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         text.parse().unwrap_or(Chord::plain(Key::Esc))
+    }
+
+    #[test]
+    fn a_comment_s_hash_in_quotes_is_read_as_the_shell_reads_them() {
+        // An escaped `"` in `"` does not close it.
+        assert_eq!(
+            uncommented(r#"exec echo "a \" # b"  # c"#),
+            r#"exec echo "a \" # b""#
+        );
+        // Two strings side by side.
+        assert_eq!(
+            uncommented("exec echo 'it''s # x'  # c"),
+            "exec echo 'it''s # x'"
+        );
+        // A `'` after `=` opens.
+        assert_eq!(
+            uncommented("exec env A='x # y' cmd  # sets A"),
+            "exec env A='x # y' cmd"
+        );
+        // An escaped quote outside opens none; an apostrophe neither.
+        assert_eq!(uncommented(r"exec echo \' # c"), r"exec echo \'");
+        assert_eq!(uncommented("notify it's # c"), "notify it's");
+        // A `'` in `"` is the string's.
+        assert_eq!(
+            uncommented(r#"exec echo "don't # x" # c"#),
+            r#"exec echo "don't # x""#
+        );
+    }
+
+    #[test]
+    fn a_setting_s_value_is_one_line() {
+        let config = Config::default();
+        for value in ["on\nbindsym $mod+x exec touch X", "on\r", "o\u{1b}n"] {
+            let Err(why) = config.with_setting("hints", value) else {
+                panic!("{value:?} is refused");
+            };
+            assert!(why.contains("control"), "{why}");
+        }
+        assert!(config.with_setting("hints", "on").is_ok());
+    }
+
+    #[test]
+    fn a_variable_that_doubles_itself_stops_at_the_longest_line() {
+        let mut text = String::from("set $a aaaaaaaaaaaaaaaa\n");
+        for _ in 0..40 {
+            text.push_str("set $a $a$a\n");
+        }
+        let mut config = Config::default();
+        let Err(err) = config.extend(&text) else {
+            panic!("it stops");
+        };
+        assert!(err.why.contains("KiB"), "{err}");
+        // Eleven doublings of 16 bytes come to 32 KiB; the twelfth, on
+        // line 13, would make the line over 64 KiB.
+        assert_eq!(err.line, 13, "{err}");
+        // A long line with no variable reads as before.
+        let long = format!("workspace 2 {}\n", "x".repeat(LONGEST_LINE * 2));
+        assert!(Config::default().extend(&long).is_ok());
+    }
+
+    #[test]
+    fn an_error_quotes_no_more_than_a_short_line() {
+        let line = format!("nosuchword {}\n", "x".repeat(100_000));
+        let Err(err) = Config::default().extend(&line) else {
+            panic!("it does not read");
+        };
+        assert!(err.why.chars().count() <= 201, "{} chars", err.why.len());
     }
 
     #[test]

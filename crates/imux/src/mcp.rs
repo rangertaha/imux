@@ -21,6 +21,8 @@ mod mesh;
 mod shape;
 mod shell;
 
+pub(crate) use shell::claims_prefix;
+
 use crate::client;
 use crate::paths;
 use crate::proto::Control;
@@ -885,7 +887,7 @@ fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
         ),
         tool(
             "wait_for",
-            "Waits until a pane shows some text, or, with none given, until its output settles; then answers with what it shows",
+            "Waits until a pane shows some text, or, with none given, until its output settles; then answers with what it shows. In a hooked shell the command lines typed are not searched, only output; in other programs a line typed is text like any other: wait for text it does not hold (echo DO\"\"NE), or use run_shell_command",
             &json!({
                 "session": session,
                 "pane": pane,
@@ -980,6 +982,8 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
                 Some("forget") => crate::server::KillLayout::Forget,
                 _ => return Err("layout: keep or forget its saved layout?".into()),
             };
+            // Ends every pane: not while another agent's command runs in one.
+            shell::no_claim(&paths::socket(dir, session))?;
             crate::kill(dir, session, layout)?;
             Ok(format!(
                 "session {session} ended, its layout {}",
@@ -1025,14 +1029,13 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
                     params.insert("name".to_owned(), json!("agent"));
                 }
             }
-            let answer = control(
-                dir,
-                args,
-                Control::Call {
-                    method: method.to_owned(),
-                    params,
-                },
-            )?;
+            let asked = Control::Call {
+                method: method.to_owned(),
+                params,
+            };
+            // An action's steps may type into any pane: as a command line.
+            shell::may_write(&socket(dir, args)?, &asked)?;
+            let answer = control(dir, args, asked)?;
             Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
         }
         _ => pane_call(dir, name, args),
@@ -1055,14 +1058,14 @@ fn agent_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
     if let Some(params) = params.as_object_mut() {
         params.remove("session");
     }
-    let answer = control(
-        dir,
-        args,
-        Control::Call {
-            method: method.to_owned(),
-            params,
-        },
-    )?;
+    let asked = Control::Call {
+        method: method.to_owned(),
+        params,
+    };
+    // An agent answered, stopped or removed: its pane typed into or
+    // closed, refused while another agent's command runs, as by name.
+    shell::may_write(&socket(dir, args)?, &asked)?;
+    let answer = control(dir, args, asked)?;
     Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
 }
 
@@ -1085,11 +1088,14 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
             {
                 text.push('\n');
             }
+            shell::may_write(&socket(dir, args)?, &asked)?;
             let answer = control(dir, args, asked)?;
             Ok(format!("typed into pane {}", answer["pane"]))
         }
         "press_keys" => {
-            let answer = control(dir, args, crate::host::control_of("pane.keys", args)?)?;
+            let asked = crate::host::control_of("pane.keys", args)?;
+            shell::may_write(&socket(dir, args)?, &asked)?;
+            let answer = control(dir, args, asked)?;
             Ok(format!("pressed in pane {}", answer["pane"]))
         }
         "wait_for" => wait(dir, args, pane()?),
@@ -1110,6 +1116,8 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
                 Control::Focus { pane } | Control::Close { pane } => *pane,
                 _ => 0,
             };
+            // Closing a pane another agent's command runs in: refused.
+            shell::may_write(&socket(dir, args)?, &asked)?;
             control(dir, args, asked)?;
             Ok(format!("pane {pane} {done}"))
         }
@@ -1121,7 +1129,9 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
             {
                 asked["line"] = command;
             }
-            let answer = control(dir, args, crate::host::control_of("command.run", &asked)?)?;
+            let asked = crate::host::control_of("command.run", &asked)?;
+            shell::may_write(&socket(dir, args)?, &asked)?;
+            let answer = control(dir, args, asked)?;
             Ok(answer["said"]
                 .as_str()
                 .map_or_else(|| "done".to_owned(), str::to_owned))
@@ -1245,6 +1255,155 @@ fn start_service(dir: &Path, args: &Value) -> Result<String, String> {
 /// How long a method call through the session is waited for.
 const CALL_WAIT: Duration = Duration::from_secs(60);
 
+/// What `wait_for` looking for text in a terminal's rows has seen: on
+/// its main screen, rows are counted from the first ever written, so
+/// text is found where it is, not only counted. Rows of a command's
+/// prompt and line (from its shell's marks) are left out: what an agent
+/// typed is not what it waits for. The prompt shown counts only once it
+/// is seen twice still a prompt: a line typed and entered there becomes
+/// a command's line a moment later.
+#[derive(Default)]
+struct Rows {
+    /// Fresh: the row the cursor was on as the wait began; only from it
+    /// on is text new.
+    from: Option<u64>,
+    /// Fresh: how many times the text was there already, outside the
+    /// prompt shown and in it.
+    before: Option<(usize, usize)>,
+    /// The last look at the prompt shown: the shell's marks then, and
+    /// how many times the text was in it.
+    prompt: Option<(u64, usize)>,
+}
+
+impl Rows {
+    /// Whether the wait is done, looking at pane `pane`'s rows; none when
+    /// it shows no rows to count (not a terminal, the alternate screen).
+    /// Fresh, the first look sets where new text begins whichever screen
+    /// shows: the rows are the main screen's, its cursor's row where the
+    /// wait began (text written as the alternate screen ends is new).
+    fn look(
+        &mut self,
+        socket: &Path,
+        pane: u32,
+        wanted: &str,
+        scrollback: usize,
+        fresh: bool,
+    ) -> Result<Option<bool>, String> {
+        let panes = client::control(socket, Control::Panes)?;
+        let Some(status) = panes.as_array().and_then(|panes| {
+            panes
+                .iter()
+                .find(|row| row["pane"] == pane)
+                .map(|row| row["status"].clone())
+        }) else {
+            return Ok(None);
+        };
+        let shell = &status["shell"];
+        let (Some(cursor), Some(top)) = (shell["cursor_row"].as_u64(), shell["top_row"].as_u64())
+        else {
+            return Ok(None);
+        };
+        let alternate = shell["alternate"] == true;
+        if alternate && !(fresh && self.from.is_none()) {
+            return Ok(None);
+        }
+        let first = if fresh {
+            // Rows numbered anew (the scrollback cleared): from the top.
+            let from = self.from.get_or_insert(cursor);
+            if cursor < *from {
+                *from = top;
+            }
+            *from
+        } else {
+            let kept = status["scrollback"].as_u64().unwrap_or(0);
+            top.saturating_sub(kept.min(u64::try_from(scrollback).unwrap_or(u64::MAX)))
+        };
+        let pair = |rows: &Value| Some((rows[0].as_u64()?, rows[1].as_u64()?));
+        let mut lines: Vec<(u64, u64)> = shell["recent"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|ended| pair(&ended["line_rows"]))
+            .chain(pair(&shell["line_rows"]))
+            // Lines typed long ago, still shown: far more than `recent`.
+            .chain(
+                shell["typed_rows"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(pair),
+            )
+            .collect();
+        lines.sort_unstable();
+        let (counted, prompt) = segments(first, &lines, shell["prompt_row"].as_u64());
+        let count = |(from, to): (u64, u64)| -> Result<usize, String> {
+            let read = client::control(
+                socket,
+                Control::ReadRows {
+                    pane: Some(pane),
+                    from,
+                    to,
+                    last_cols: None,
+                },
+            )?;
+            Ok(read["text"].as_str().unwrap_or("").matches(wanted).count())
+        };
+        let mut out = 0;
+        for segment in counted {
+            out += count(segment)?;
+        }
+        let shown = prompt.map(count).transpose()?.unwrap_or(0);
+        if alternate {
+            // Begun on the alternate screen: what the main screen's rows
+            // hold from its cursor on now is not new.
+            self.before = Some((out, shown));
+            return Ok(None);
+        }
+        let marks = shell["marks"].as_u64().unwrap_or(0);
+        Ok(Some(self.seen(out, shown, marks, fresh)))
+    }
+
+    /// Whether text is found: `out` times outside the prompt shown,
+    /// `shown` times in it, as the shell had written `marks` marks.
+    fn seen(&mut self, out: usize, shown: usize, marks: u64, fresh: bool) -> bool {
+        // In the prompt, only when it was there the last look too, with
+        // no mark since (no command started from it).
+        let still = self.prompt == Some((marks, shown));
+        self.prompt = Some((marks, shown));
+        if !fresh {
+            return out > 0 || (shown > 0 && still);
+        }
+        let (was_out, was_shown) = *self.before.get_or_insert((out, shown));
+        self.before = Some((was_out.min(out), was_shown.min(shown)));
+        out > was_out || (shown > was_shown && still)
+    }
+}
+
+/// Rows of a pane, from up to (not with).
+type Span = (u64, u64);
+
+/// The rows from `first` on to look in: those outside `lines` (sorted
+/// ranges, from up to not with) and above `prompt` (the row the prompt
+/// shown begins on), and the prompt's own (to the end).
+fn segments(first: u64, lines: &[Span], prompt: Option<u64>) -> (Vec<Span>, Option<Span>) {
+    let end = prompt.map_or(u64::MAX, |prompt| prompt.max(first));
+    let mut counted = Vec::new();
+    let mut at = first;
+    for &(from, to) in lines {
+        if to <= at || from >= end {
+            continue;
+        }
+        if from > at {
+            counted.push((at, from));
+        }
+        at = at.max(to);
+    }
+    if at < end {
+        counted.push((at, end));
+    }
+    (counted, prompt.map(|_| (end.max(at), u64::MAX)))
+}
+
 /// Waits as `wait_for` asks, reading pane `pane`.
 fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, String> {
     use imux_kernel::params;
@@ -1266,9 +1425,14 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
     let since = Instant::now();
     let mut last = String::new();
     let mut same_since = Instant::now();
-    // Fresh: how many times the text was there already; lowered as old
-    // ones scroll away, so only one more than that is new.
+    // Fresh, on a screen not counted in rows: how many times the text
+    // was there already; lowered as old ones scroll away, so only one
+    // more than that is new. None there while the screen is counted in
+    // rows (the main screen): an alternate screen shown after it is all
+    // new.
     let mut seen: Option<usize> = None;
+    // On a terminal's main screen, its rows looked at instead.
+    let mut rows = Rows::default();
     loop {
         let answer = client::control(&socket, Control::Read { pane, scrollback })?;
         // No pane named: the one focused as the wait began, read to its
@@ -1279,8 +1443,17 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
                 .and_then(|id| u32::try_from(id).ok());
         }
         let text = answer["text"].as_str().unwrap_or("").to_owned();
-        let done = if let Some(wanted) = wanted {
-            let count = text.matches(wanted).count();
+        let looked = match (wanted, pane) {
+            (Some(wanted), Some(pane)) => rows.look(&socket, pane, wanted, scrollback, fresh)?,
+            _ => None,
+        };
+        let count = wanted.map_or(0, |wanted| text.matches(wanted).count());
+        if looked.is_some() {
+            seen = Some(0);
+        }
+        let done = if let Some(done) = looked {
+            done
+        } else if wanted.is_some() {
             if fresh {
                 let before = *seen.get_or_insert(count);
                 seen = Some(before.min(count));
@@ -1323,6 +1496,55 @@ mod tests {
     #[expect(clippy::unnecessary_wraps, reason = "a Starter's signature")]
     fn nothing(_: &str, _: &[String], _: Option<&Path>, _: bool) -> Result<Option<String>, String> {
         Ok(None)
+    }
+
+    /// The rows looked in: around the commands' lines, the prompt shown
+    /// on its own.
+    #[test]
+    fn a_wait_leaves_out_the_lines_typed() {
+        assert_eq!(segments(0, &[], None), (vec![(0, u64::MAX)], None));
+        // Lines 3..5 and 8..9 typed; the prompt from row 12.
+        assert_eq!(
+            segments(0, &[(3, 5), (8, 9)], Some(12)),
+            (vec![(0, 3), (5, 8), (9, 12)], Some((12, u64::MAX)))
+        );
+        // A fresh wait from row 6: the line before it not looked at.
+        assert_eq!(
+            segments(6, &[(3, 5), (8, 9)], None),
+            (vec![(6, 8), (9, u64::MAX)], None)
+        );
+        // The prompt above where a fresh wait began: from its start.
+        assert_eq!(segments(6, &[], Some(4)), (vec![], Some((6, u64::MAX))));
+    }
+
+    /// Text in a command line typed is never found; in the prompt shown,
+    /// only when it is still a prompt the next look.
+    #[test]
+    fn text_typed_at_the_prompt_is_found_only_if_it_stays_a_prompt() {
+        let mut rows = Rows::default();
+        // Typed and entered: seen once in the prompt, then its line.
+        assert!(!rows.seen(0, 1, 4, false));
+        assert!(!rows.seen(0, 0, 5, false));
+        assert!(rows.seen(1, 0, 6, false), "its output");
+        // A prompt waited for: found the second look.
+        let mut rows = Rows::default();
+        assert!(!rows.seen(0, 1, 4, false));
+        assert!(rows.seen(0, 1, 4, false));
+    }
+
+    /// Fresh: an old match scrolling away as a new one comes is new text
+    /// found (rows from where the wait began: the old is not among them).
+    #[test]
+    fn fresh_text_is_found_however_much_scrolls_away() {
+        let mut rows = Rows::default();
+        assert!(!rows.seen(0, 0, 9, true));
+        assert!(!rows.seen(0, 0, 9, true));
+        assert!(rows.seen(1, 0, 10, true));
+        // What was in the rows already is not new.
+        let mut rows = Rows::default();
+        assert!(!rows.seen(1, 1, 9, true));
+        assert!(!rows.seen(1, 1, 9, true));
+        assert!(rows.seen(2, 1, 9, true));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Tests' folders: each a folder of its own under the system's temporary
-//! folder, taken away when the test ends, failed (a panic part way) as
+//! Tests' folders: each a folder of its own under the workspace's
+//! `target/`, taken away when the test ends, failed (a panic part way) as
 //! much as passed.
 
 use std::path::{Path, PathBuf};
@@ -9,10 +9,17 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    /// `imux-store-NAME-PID`, empty: what a run before left taken away.
+    /// `target/imux-store-scratch/NAME-PID`, empty: what a run before left taken away.
     pub(crate) fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("imux-store-{name}-{}", std::process::id()));
+        // Never the system's temporary folder (often a small tmpfs): a
+        // test's database may be tens of megabytes.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/imux-store-scratch")
+            .join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        if let Some(parent) = dir.parent() {
+            let _ = imux_kernel::dirs::private_dir(parent);
+        }
         Self(dir)
     }
 

@@ -137,40 +137,33 @@ fn default_db() -> Option<PathBuf> {
 }
 
 /// The SurrealQL that finds the newest chunks holding each of `words`,
-/// and its parameters: each word bound, never written into the query.
-fn search_query(words: &[&str], session: &str, limit: usize) -> (String, Value) {
-    let mut bound = serde_json::Map::new();
-    let mut wheres: Vec<String> = words
-        .iter()
-        .enumerate()
-        .map(|(n, word)| {
-            bound.insert(format!("w{n}"), Value::from(*word));
-            format!("string::contains(string::lowercase(text), $w{n})")
-        })
-        .collect();
-    // `$session` is SurrealDB's own: bound as `$sess`.
-    bound.insert("sess".to_owned(), Value::from(session));
-    wheres.push("session = $sess".to_owned());
-    bound.insert("limit".to_owned(), Value::from(limit));
+/// and its parameters: the words bound as one list, never written into
+/// the query, and tested in one expression however many they are.
+fn search_query(words: &[String], session: &str, limit: usize) -> (String, Value) {
     (
         format!(
-            "SELECT pane, title, at, text, seq FROM archive WHERE {} ORDER BY seq DESC LIMIT $limit",
-            wheres.join(" AND ")
+            "SELECT pane, title, at, text, seq FROM archive WHERE {} AND session = $sess ORDER BY seq DESC LIMIT $limit TIMEOUT {}",
+            database::HOLDS_EVERY_WORD,
+            database::ASKED_WITHIN,
         ),
-        Value::Object(bound),
+        // `$session` is SurrealDB's own: bound as `$sess`.
+        json!({ "words": words, "sess": session, "limit": limit }),
     )
 }
 
 /// The lines of `chunk` to show for a search: those with the whole text
 /// first, then those with the most of its words, in the chunk's order
 /// among equals; at most eight.
-fn matching_lines<'a>(chunk: &'a str, text: &str, words: &[&str]) -> Vec<&'a str> {
+fn matching_lines<'a>(chunk: &'a str, text: &str, words: &[String]) -> Vec<&'a str> {
     let mut scored: Vec<(usize, usize, &str)> = chunk
         .lines()
         .enumerate()
         .filter_map(|(at, line)| {
             let lower = line.to_lowercase();
-            let held = words.iter().filter(|word| lower.contains(*word)).count();
+            let held = words
+                .iter()
+                .filter(|word| lower.contains(word.as_str()))
+                .count();
             let score = held + if lower.contains(text) { words.len() } else { 0 };
             (held > 0).then_some((score, at, line))
         })
@@ -246,6 +239,8 @@ impl Retention {
             &format!("DELETE {} WHERE {} < {cut}", self.table, self.clock),
             json!({ "kept": self.kept }),
         );
+        // Their bytes freed on disk in time, as the archive's are.
+        db.deleted();
     }
 
     /// A row of `content` (a SurrealQL object, its values bound from
@@ -578,14 +573,14 @@ impl Store {
         let text = imux_kernel::params::text(params, "text")?
             .unwrap_or_default()
             .to_lowercase();
-        let words: Vec<&str> = text.split_whitespace().collect();
+        let words = database::words(&text);
         if words.is_empty() {
             return Err("store.search: what text?".to_owned());
         }
         let (query, bound) = search_query(&words, session, limit);
         let found = self
             .db
-            .query(&query, bound)?
+            .ask(&query, bound)?
             .into_iter()
             .next()
             .unwrap_or(Value::Null);
@@ -645,22 +640,22 @@ impl Store {
                 let session = given(params, "session")?;
                 self.db.typed(&text, kind, session.as_deref(), limit)
             }
-            "store.events" => Ok(first(self.db.query(
-                "SELECT topic, data, at FROM event WHERE session = $sess AND string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
+            "store.events" => Ok(first(self.db.ask(
+                "SELECT topic, data, at FROM event WHERE session = $sess AND string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit TIMEOUT 10s",
                 json!({ "topic": given(params, "topic")?.unwrap_or_default(), "sess": session, "limit": limit }),
             )?)),
-            "store.metrics" => Ok(first(self.db.query(
-                "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE session = $sess AND at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit",
+            "store.metrics" => Ok(first(self.db.ask(
+                "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE session = $sess AND at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit TIMEOUT 10s",
                 json!({ "since": given(params, "since")?.unwrap_or_else(|| "1h".to_owned()), "sess": session, "limit": limit }),
             )?)),
-            "store.runs" => Ok(first(self.db.query(
-                "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit",
+            "store.runs" => Ok(first(self.db.ask(
+                "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit TIMEOUT 10s",
                 json!({ "limit": limit }),
             )?)),
             "store.run" => {
                 let run = given(params, "run")?.ok_or("store.run: which run?")?;
-                Ok(first(self.db.query(
-                    "SELECT task, command, node, state, code, ->needs->dag_task.task AS needs, ->pipe->dag_task.task AS pipes_to FROM dag_task WHERE run = type::record('dag_run', $run) ORDER BY task",
+                Ok(first(self.db.ask(
+                    "SELECT task, command, node, state, code, ->needs->dag_task.task AS needs, ->pipe->dag_task.task AS pipes_to FROM dag_task WHERE run = type::record('dag_run', $run) ORDER BY task TIMEOUT 10s",
                     json!({ "run": run }),
                 )?))
             }
@@ -676,7 +671,8 @@ impl Store {
                     return Err("store.query needs the admin role".to_owned());
                 }
                 let query = given(params, "query")?.ok_or("store.query: what query?")?;
-                Ok(Value::Array(self.db.query(&query, params["params"].clone())?))
+                // An admin's, held to the time any call is.
+                Ok(Value::Array(self.db.ask(&query, params["params"].clone())?))
             }
             "command.output" => {
                 let text = given(params, "args")?.unwrap_or_default();
@@ -724,6 +720,15 @@ impl Store {
             let (query, params) = database::note_row(true, note);
             self.db.write(query, params);
         }
+    }
+
+    /// Its last turn, however it ends (its session gone, or asked to end
+    /// by `SIGTERM`, the usual way): what panes wrote is kept, and what
+    /// this session's node said of its peers is forgotten (none is
+    /// connected once it is gone).
+    fn end(&mut self) {
+        self.archive(Flush::All);
+        mesh::forget_peers(&self.db, &self.session.name);
     }
 
     /// Serves calls, keeps events and archives until the session ends.
@@ -789,18 +794,18 @@ impl Store {
                 Some(_) => {}
                 None => {
                     if self.session.gone() {
-                        self.archive(Flush::All);
-                        mesh::forget_peers(&self.db, &self.session.name);
+                        self.end();
                         return Err("the session ended".to_owned());
                     }
                 }
             }
             if self.asked_to_end.load(std::sync::atomic::Ordering::Relaxed) {
                 // Within the session's grace: nothing held is lost.
-                self.archive(Flush::All);
+                self.end();
                 return Ok(());
             }
             self.archive(Flush::Due);
+            self.db.compact_due();
             for table in [
                 &mut self.metrics,
                 &mut self.events,
@@ -913,23 +918,44 @@ mod tests {
     }
 
     #[test]
-    fn a_search_finds_every_word_in_any_order_each_bound() {
-        let (query, bound) = search_query(&["cargo", "error"], "s", 5);
-        assert!(
-            query.contains("$w0) AND string::contains(string::lowercase(text), $w1)"),
-            "{query}"
-        );
-        assert_eq!(bound["w1"], "error");
+    fn a_search_finds_every_word_in_any_order_each_bound() -> Result<(), String> {
+        let words = database::words("Cargo ERROR cargo");
+        assert_eq!(words, ["cargo", "error"], "lowercased, each once");
+        let (query, bound) = search_query(&words, "s", 5);
+        assert!(query.contains("CONTAINSALL $words"), "{query}");
         assert!(
             query.contains("session = $sess"),
             "a pane's number is its session's"
         );
+        assert_eq!(bound["words"], json!(["cargo", "error"]));
         assert_eq!(bound["sess"], "s");
         assert_eq!(bound["limit"], 5);
         let chunk = "compiling\nerror: cargo failed\nwarning: unused\ncargo build\nerror[E0308]";
         assert_eq!(
-            matching_lines(chunk, "cargo error", &["cargo", "error"]),
+            matching_lines(chunk, "cargo error", &words),
             ["error: cargo failed", "cargo build", "error[E0308]"]
         );
+        // Run: every word, in any order, case ignored, this session's.
+        let folder = crate::scratch::Scratch::new("search");
+        let db = database::Database::open(&folder.path().join("db"))?;
+        db.add_rows(
+            "s",
+            1,
+            "t",
+            &["cargo build\nERROR: it failed\n", "cargo test\n"],
+        )?;
+        db.add_rows("other", 1, "t", &["error cargo\n"])?;
+        let (query, bound) = search_query(&words, "s", 5);
+        let found = db.ask(&query, bound)?;
+        assert_eq!(found[0].as_array().map(Vec::len), Some(1), "{found:?}");
+        assert_eq!(found[0][0]["text"], "cargo build\nERROR: it failed\n");
+        // A text of many words, past SurrealDB's depth of expressions
+        // were each its own test: searched, its first words only.
+        let many: Vec<String> = (0..130).map(|n| format!("w{n}")).collect();
+        let many = database::words(&many.join(" "));
+        assert_eq!(many.len(), database::MOST_WORDS);
+        let (query, bound) = search_query(&many, "s", 5);
+        assert_eq!(db.ask(&query, bound)?, [json!([])]);
+        Ok(())
     }
 }

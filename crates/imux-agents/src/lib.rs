@@ -188,6 +188,29 @@ pub fn command(profile: &Profile, prompt: &str, args: &[String]) -> Vec<String> 
     out
 }
 
+/// The most bytes one word of a command may have (Linux's
+/// `MAX_ARG_STRLEN`, its end included): a longer one is refused by the
+/// system when the program starts.
+pub const MOST_WORD: usize = 128 * 1024 - 1;
+
+/// Refuses a command a word of which the system would refuse (a prompt
+/// over 128 KiB), saying so before its pane opens, never after the pane
+/// waits for a program that could not start.
+pub fn check_words(run: &[String], prompt: &str) -> Result<(), String> {
+    match run.iter().find(|word| word.len() > MOST_WORD) {
+        Some(_) if prompt.len() > MOST_WORD => Err(format!(
+            "the prompt is {} bytes, past the {MOST_WORD} one argument may have: \
+             write it to a file and give a prompt that names the file",
+            prompt.len()
+        )),
+        Some(word) => Err(format!(
+            "an argument of {} bytes, past the {MOST_WORD} one may have",
+            word.len()
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Where an agent is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
@@ -447,6 +470,21 @@ pub fn look(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_past_what_the_system_takes_is_refused() {
+        let prompt = "x".repeat(MOST_WORD + 1);
+        let run = vec!["claude".to_owned(), "-p".to_owned(), prompt.clone()];
+        let refused = check_words(&run, &prompt).err().unwrap_or_default();
+        assert!(refused.contains("the prompt is 131072 bytes"), "{refused}");
+        let fits = "x".repeat(MOST_WORD);
+        assert_eq!(
+            check_words(&["claude".to_owned(), fits.clone()], &fits),
+            Ok(())
+        );
+        let flag = format!("--task={fits}");
+        assert!(check_words(&[flag], &fits).is_err_and(|err| err.contains("an argument")));
+    }
 
     fn claude() -> Profile {
         built_in("claude").unwrap_or(Profile {

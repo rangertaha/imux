@@ -18,8 +18,27 @@ use crate::component::{Choice, ChooserSource, Outcome};
 use crate::tree::PaneId;
 use ctm_core::usage::now_ms;
 
-/// The notices kept; the oldest go first.
+/// The notices kept, and the most posted waiting for the host; the
+/// oldest go first.
 const KEPT: usize = 200;
+
+/// The longest text a notice keeps, in bytes; past it, cut with `…`.
+const TEXT_MOST: usize = 4096;
+
+/// The longest title a notice keeps, in characters; past it, cut.
+const TITLE_MOST: usize = 256;
+
+/// `text` cut to `most` bytes at a character's end, `…` after when cut.
+fn cut(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.to_owned();
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
 
 /// One notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,20 +98,31 @@ impl<A: App> Manager<A> {
         self.notice_id += 1;
         // One line however it was told: a line's end or a tab is a space
         // (drawn, a control would vanish and glue the words).
-        let one_line = |text: &str| {
-            text.split(|c: char| c.is_control())
+        // Cut to its most: a program's or a caller's megabytes are never
+        // kept, a notice at a time (the line made of a bounded piece
+        // only, so a huge one costs no more than a long one).
+        let one_line = |text: &str, most: usize| {
+            let line = cut(text, most * 4)
+                .split(|c: char| c.is_control())
                 .map(str::trim)
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" ");
+            cut(&line, most)
         };
         let notice = Notice {
             id: self.notice_id,
             level,
             title: title
-                .map(|title| one_line(&title))
+                .map(|title| {
+                    let line = one_line(&title, TITLE_MOST * 4);
+                    match line.char_indices().nth(TITLE_MOST) {
+                        Some((end, _)) => format!("{}…", &line[..end]),
+                        None => line,
+                    }
+                })
                 .filter(|title| !title.is_empty()),
-            text: one_line(text),
+            text: one_line(text, TEXT_MOST),
             pane,
             from: from.to_owned(),
             at_ms: now_ms(),
@@ -100,23 +130,28 @@ impl<A: App> Manager<A> {
             // there (away), it waits, and the desktop is told.
             seen: pane.is_some_and(|pane| self.looked_at(pane)),
         };
-        if self.notices.len() == KEPT {
-            self.notices.remove(0);
+        // Both bounded, each notice's cost the same however many came:
+        // the host not taking them (a turn's flood) loses the oldest.
+        if self.notices.len() >= KEPT {
+            self.notices.pop_front();
         }
-        self.posted.push(notice.clone());
-        self.notices.push(notice);
+        if self.posted.len() >= KEPT {
+            self.posted.pop_front();
+        }
+        self.posted.push_back(notice.clone());
+        self.notices.push_back(notice);
         self.notice_id
     }
 
     /// The notices kept, the oldest first.
     #[must_use]
-    pub fn notices(&self) -> &[Notice] {
+    pub const fn notices(&self) -> &std::collections::VecDeque<Notice> {
         &self.notices
     }
 
     /// The notices posted since the host last took them.
     pub fn take_posted(&mut self) -> Vec<Notice> {
-        std::mem::take(&mut self.posted)
+        std::mem::take(&mut self.posted).into()
     }
 
     /// The notices not seen: how many, and the most urgent's level.

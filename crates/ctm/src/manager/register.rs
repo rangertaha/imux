@@ -90,7 +90,28 @@ impl<A: App> Manager<A> {
             "Yanked {}: p shows it again after the selected node, P before",
             count(n)
         ));
-        self.register = Some(Register::Yanked(shapes));
+        let _ = self.hold(Register::Yanked(shapes));
+    }
+
+    /// `register` held in the register, over what it held: how many
+    /// panes deleted before and never put run on, hidden. A place among
+    /// them is nowhere now: forgotten, its pane running on hidden, as a
+    /// pane deleted does.
+    fn hold(&mut self, register: Register) -> usize {
+        let Some(Register::Deleted(was)) = self.register.replace(register) else {
+            return 0;
+        };
+        let hidden: Vec<PaneId> = was
+            .iter()
+            .flat_map(Shape::panes)
+            .filter(|pane| self.panes.contains_key(pane) && !self.shows(*pane))
+            .collect();
+        for place in &hidden {
+            if self.panes.places().contains_key(place) {
+                self.panes.forget_place(*place);
+            }
+        }
+        hidden.len()
     }
 
     /// `delete`: the focused node taken out of the tree into the register,
@@ -139,14 +160,7 @@ impl<A: App> Manager<A> {
             return;
         }
         let n: usize = shapes.iter().map(|shape| shape.panes().len()).sum();
-        let before = match self.register.replace(Register::Deleted(shapes)) {
-            Some(Register::Deleted(was)) => was
-                .iter()
-                .flat_map(Shape::panes)
-                .filter(|pane| self.panes.contains_key(pane) && !self.shows(*pane))
-                .count(),
-            _ => 0,
-        };
+        let before = self.hold(Register::Deleted(shapes));
         let hidden = if before > 0 {
             format!(" · the {} deleted before run on, hidden", count(before))
         } else {

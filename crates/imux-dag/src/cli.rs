@@ -55,8 +55,21 @@ struct Cli {
 /// The session, as a service of its kernel.
 use imux_kernel::client::Session;
 
-/// The topics a run hears.
-const TOPICS: [&str; 3] = ["pane.exited", "pane.closed", "pane.key"];
+/// What a run hears of the session: its panes, and its new name when it
+/// is renamed (what the run's `imux -t` calls reach it by from then).
+const TOPICS: [&str; 4] = ["pane.exited", "pane.closed", "pane.key", RENAMED];
+
+/// The session renamed: `{"name"}`, its new name.
+const RENAMED: &str = "session.renamed";
+
+/// The session's new name, from a `session.renamed` event's `data`:
+/// none when it gives no name.
+fn renamed_to(data: &Value) -> Option<String> {
+    data["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
 
 /// Tells the session's other services of task `name`'s state.
 /// A task's state on `dag.task`, as docs/extensions.md lists them: every
@@ -110,11 +123,30 @@ fn shell(run: &str) -> Vec<String> {
     }
 }
 
-/// Says a line of how the run goes.
+/// Says a line of how the run goes: any control character in it (a
+/// plan's words are checked for them; this is the backstop) shown
+/// escaped, never acted on by the terminal, a tab kept.
 fn say(line: &str) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{line}");
+    let _ = writeln!(out, "{}", shown(line));
     let _ = out.flush();
+}
+
+/// `line`, its control characters but tab escaped (`\u{1b}`, `\n`).
+fn shown(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.chars().any(|c| c.is_control() && c != '\t') {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    line.chars()
+        .map(|c| {
+            if c.is_control() && c != '\t' {
+                c.escape_debug().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect::<String>()
+        .into()
 }
 
 /// The run: the scheduler, the session, the tasks' panes and clocks.
@@ -143,22 +175,96 @@ struct Run {
     /// What the session refused that ends the run, not a task alone (the
     /// plan's layout).
     refused: Option<String>,
+    /// The panes of the tasks that ended, kept (`keep`), the oldest
+    /// first: closed, oldest first, when a task finds no room.
+    finished: std::collections::VecDeque<u32>,
+    /// Those kept panes by task, in the record: a kept pane is gated as
+    /// it was opened, so a session brought back from its layout brings
+    /// it back at its gate, which only the record leads the next dag
+    /// extension to ([`finish_left`] closes it: its output is not kept,
+    /// and its task never runs again).
+    kept_panes: BTreeMap<String, u32>,
+    /// The run is over: its record, kept for its kept panes alone, says
+    /// so ([`Self::write_record`]).
+    over: bool,
+    /// The run's record while it runs, served (`:dag`): what a dag
+    /// extension started after this one ended finds, to close what it
+    /// left running and tell of the run's end.
+    record: Option<PathBuf>,
+    /// The tasks whose panes are being opened, the scheduler not yet
+    /// told: each pane once the session gave it (none before), in the
+    /// record too, so a dag extension killed while a pane opens leaves
+    /// no pane the record does not lead to.
+    opening: BTreeMap<String, Option<u32>>,
 }
+
+/// Where a test stops a served run, as a kill would (`opened`: a task's
+/// pane given, not yet recorded; `recorded`: recorded, its gate not yet
+/// opened). Debug builds only: a build shipped never reads it.
+#[cfg(debug_assertions)]
+fn die_at(point: &str) {
+    if std::env::var("IMUX_DAG_TEST_DIE_AT").is_ok_and(|at| at == point) {
+        std::process::exit(9);
+    }
+}
+
+#[cfg(not(debug_assertions))]
+const fn die_at(_point: &str) {}
 
 impl Run {
     /// Opens task `name`'s pane and starts it, the scheduler told: its
-    /// pane.
+    /// pane. A served run's (one with a record) opens at its gate, is
+    /// recorded, and only then is let run: its program never runs in a
+    /// pane the record does not name, whenever this program is killed
+    /// (the next dag extension closes what the record names,
+    /// [`finish_left`]).
     fn start(&mut self, name: &str) -> Result<u32, String> {
-        let pane = self.open(name, false)?;
+        let gated = self.record.is_some();
+        let pane = self.open(name, gated)?;
         self.started(name, pane);
+        if gated {
+            die_at("recorded");
+            // Its pane closed: the task ends, as one that failed.
+            if let Err(err) = self.open_gate(pane) {
+                say(&format!("FAIL  {err}"));
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            }
+        }
         Ok(pane)
+    }
+
+    /// Opens pane `pane`'s gate: its program runs.
+    fn open_gate(&mut self, pane: u32) -> Result<(), String> {
+        let imux = self.imux.clone();
+        by_name(&mut self.session, &mut self.target, |target| {
+            imux_kernel::stream::Streams::new(&imux, target).open_gate(pane)
+        })
     }
 
     /// Opens task `name`'s pane (its program waiting at a gate, when
     /// `gated`), the scheduler not yet told: a group's members are all
     /// opened, then all told, so a member that cannot open leaves none
-    /// recorded as running.
+    /// recorded as running. Recorded as opening before it is asked for,
+    /// and with its pane once it is given.
     fn open(&mut self, name: &str, gated: bool) -> Result<u32, String> {
+        self.opening.insert(name.to_owned(), None);
+        self.write_record();
+        let opened = self.open_pane(name, gated);
+        match &opened {
+            Ok(pane) => {
+                die_at("opened");
+                self.opening.insert(name.to_owned(), Some(*pane));
+            }
+            Err(_) => {
+                self.opening.remove(name);
+            }
+        }
+        self.write_record();
+        opened
+    }
+
+    /// [`Self::open`]'s pane, asked of the session.
+    fn open_pane(&mut self, name: &str, gated: bool) -> Result<u32, String> {
         let split = self.scheduler.plan().splits(name);
         let task = self.scheduler.plan().tasks[name].clone();
         let keep = self.scheduler.plan().settings.keep;
@@ -193,20 +299,26 @@ impl Run {
             }
             _ => None,
         };
-        let opened = self.session.call(
-            "pane.open",
-            json!({
-                "command": command,
-                "cwd": cwd,
-                "env": env,
-                "hold": keep,
-                "beside": self.first,
-                "name": name,
-                "split": split,
-                "gate": gated,
-                "no_echo": fed,
-            }),
-        )?;
+        let asked = json!({
+            "command": command,
+            "cwd": cwd,
+            "env": env,
+            "hold": keep,
+            "beside": self.first,
+            "name": name,
+            "split": split,
+            "gate": gated,
+            // A served run's pane brought back by its session waits at its
+            // gate still, for the next dag extension to close it
+            // ([`finish_left`]); one of a run that keeps no record comes
+            // back running its task, nothing being there to open its gate.
+            "restore_gated": gated && self.record.is_some(),
+            "no_echo": fed,
+            // No room: the session makes it as tabs, the first task's
+            // pane too (see `open_with_room`).
+            "room": "tabs",
+        });
+        let opened = self.open_with_room(&asked)?;
         let pane = opened["pane"]
             .as_u64()
             .and_then(|pane| u32::try_from(pane).ok())
@@ -234,11 +346,70 @@ impl Run {
         Ok(pane)
     }
 
+    /// `pane.open` with `asked`, room made when there is none: the
+    /// tasks' container made tabs (which hold any number) by the session
+    /// itself (`asked`'s `"room": "tabs"`, the first task's pane sharing
+    /// the focused one's place), then, should that not do, the oldest
+    /// finished task's kept pane closed, and the next, till the pane
+    /// opens or none is left to close. What a closed pane showed is told
+    /// already: its task's end, said and published.
+    fn open_with_room(&mut self, asked: &Value) -> Result<Value, String> {
+        loop {
+            match self.session.call("pane.open", asked.clone()) {
+                Err(err) if err.contains("no room") => {
+                    let Some(oldest) = self.finished.pop_front() else {
+                        return Err(err);
+                    };
+                    // The first pane, closed, leaves the rest to open
+                    // beside the newest kept.
+                    if self.first == Some(oldest) {
+                        self.first = self.finished.back().copied();
+                    }
+                    let _ = self.session.call("pane.close", json!({ "pane": oldest }));
+                    self.kept_panes.retain(|_, pane| *pane != oldest);
+                    self.write_record();
+                }
+                opened => return opened,
+            }
+        }
+    }
+
+    /// Writes the run's record (served runs only): its name, its plan's,
+    /// the tasks running, being opened and kept, by pane, and whether it
+    /// is over. Not synced: it outlives this program, not the machine.
+    fn write_record(&self) {
+        let Some(path) = &self.record else {
+            return;
+        };
+        let running: BTreeMap<&String, u32> = self
+            .scheduler
+            .states()
+            .iter()
+            .filter_map(|(name, state)| match state {
+                State::Running { pane, .. } => Some((name, *pane)),
+                _ => None,
+            })
+            .collect();
+        write_record_file(
+            path,
+            &json!({
+                "run": self.id,
+                "plan": self.title,
+                "running": running,
+                "opening": self.opening,
+                "kept": self.kept_panes,
+                "over": self.over,
+            }),
+        );
+    }
+
     /// Task `name` runs in pane `pane`: the scheduler told, and whoever
     /// listens.
     fn started(&mut self, name: &str, pane: u32) {
         let run = self.scheduler.plan().tasks[name].run.clone();
         self.scheduler.started(name, pane);
+        self.opening.remove(name);
+        self.write_record();
         self.clocks.insert(name.to_owned(), (Instant::now(), None));
         let attempt = match self.scheduler.states().get(name) {
             Some(State::Running { attempt, .. }) => *attempt,
@@ -273,16 +444,18 @@ impl Run {
             for pane in panes.values() {
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
             }
+            self.opening.retain(|name, _| !group.contains(name));
+            self.write_record();
             return Err(err);
         }
         for (name, &pane) in &panes {
             self.started(name, pane);
         }
+        die_at("recorded");
         // The one step that cannot fail: the gates opened.
-        let streams = imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref());
         for &pane in panes.values() {
             // Its pane closed: the task ends, as one that failed.
-            if let Err(err) = streams.open_gate(pane) {
+            if let Err(err) = self.open_gate(pane) {
                 say(&format!("FAIL  {err}"));
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
             }
@@ -323,16 +496,13 @@ impl Run {
             })
             .cloned()
             .collect();
-        let mut plumbing = plumbing::Plumbing::default();
         let states = self.scheduler.states();
-        plumbing.connect(
-            &self.imux,
-            self.target.as_deref(),
-            &pipes,
-            &ends,
-            states,
-            &self.kept,
-        )?;
+        let plumbing = by_name(&mut self.session, &mut self.target, |target| {
+            let mut plumbing = plumbing::Plumbing::default();
+            plumbing
+                .connect(&self.imux, target, &pipes, &ends, states, &self.kept)
+                .map(|()| plumbing)
+        })?;
         self.plumbing.push(plumbing);
         // Every gate waited at, every source read, before any opens.
         let mut sources: HashMap<u32, Vec<String>> = HashMap::new();
@@ -383,11 +553,10 @@ impl Run {
             "\x1b[1mApprove task {name}?\x1b[0m\r\n\r\n  {question}\r\n\r\n  \x1b[7m y \x1b[0m yes, start it   \x1b[7m n \x1b[0m no, fail it\r\n"
         );
         // A question no one can read is not asked: its pane goes.
-        let fed = imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref()).send(
-            pane,
-            "feed",
-            text.as_bytes(),
-        );
+        let imux = self.imux.clone();
+        let fed = by_name(&mut self.session, &mut self.target, |target| {
+            imux_kernel::stream::Streams::new(&imux, target).send(pane, "feed", text.as_bytes())
+        });
         if let Err(err) = fed {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
             return Err(err);
@@ -433,6 +602,7 @@ impl Run {
             }
         } else if let Some(skipped) = self.scheduler.refused(&name) {
             say(&format!("FAIL  {name}: refused"));
+            self.scheduler.failed_for(&name, "refused");
             publish(
                 &mut self.session,
                 &self.id,
@@ -455,6 +625,23 @@ impl Run {
 
     /// Task in pane `pane` ended with `code`.
     fn ended(&mut self, pane: u32, code: Option<u32>) {
+        self.ended_by(pane, code, None);
+    }
+
+    /// Task in pane `pane` ended with `code`, or killed by `signal` (its
+    /// name, as the session says it): a signal's end is said as one, its
+    /// code no code of the task's own.
+    fn ended_by(&mut self, pane: u32, code: Option<u32>, signal: Option<&str>) {
+        let how = signal.map_or_else(
+            || {
+                format!(
+                    "exit {}",
+                    code.map_or_else(|| "?".to_owned(), |code| code.to_string())
+                )
+            },
+            |signal| format!("killed ({signal})"),
+        );
+        let code = if signal.is_some() { None } else { code };
         let timed_out = self
             .scheduler
             .task_in(pane)
@@ -463,6 +650,12 @@ impl Run {
         let Some((name, ended)) = self.scheduler.ended(pane, code, timed_out) else {
             return;
         };
+        // A finished task's pane, kept: closed first when room is short.
+        if self.scheduler.plan().settings.keep && !matches!(ended, Ended::Retry(_)) {
+            self.finished.push_back(pane);
+            self.kept_panes.insert(name.clone(), pane);
+        }
+        self.write_record();
         let (started, interrupted) = self.clocks.remove(&name).unwrap_or((Instant::now(), None));
         let took = started.elapsed();
         self.took.insert(name.clone(), took);
@@ -484,8 +677,7 @@ impl Run {
             }
             Ended::Retry(attempt) => {
                 say(&format!(
-                    "FAIL  {name}: exit {}{timed_out}; trying again ({attempt})",
-                    code.map_or_else(|| "?".to_owned(), |code| code.to_string())
+                    "FAIL  {name}: {how}{timed_out}; trying again ({attempt})"
                 ));
                 publish(
                     &mut self.session,
@@ -499,17 +691,14 @@ impl Run {
                 // pipes connected again.
             }
             Ended::Failed(skipped) => {
-                say(&format!(
-                    "FAIL  {name}: exit {}{timed_out}",
-                    code.map_or_else(|| "?".to_owned(), |code| code.to_string())
-                ));
-                publish(
-                    &mut self.session,
-                    &self.id,
-                    &name,
-                    TaskState::Failed,
-                    &json!({ "pane": pane, "code": code }),
-                );
+                say(&format!("FAIL  {name}: {how}{timed_out}"));
+                self.scheduler
+                    .failed_for(&name, &format!("{how}{timed_out}"));
+                let mut told = json!({ "pane": pane, "code": code });
+                if signal.is_some() {
+                    told["why"] = Value::from(how.as_str());
+                }
+                publish(&mut self.session, &self.id, &name, TaskState::Failed, &told);
                 for skip in skipped {
                     say(&format!("skip  {skip}: needs {name}"));
                     publish(
@@ -637,6 +826,8 @@ impl Run {
             }
             say(&format!("FAIL  {member}: not started: {err}"));
             let skipped = self.scheduler.not_started(member);
+            self.scheduler
+                .failed_for(member, &format!("not started: {err}"));
             publish(
                 &mut self.session,
                 &self.id,
@@ -690,7 +881,8 @@ impl Run {
                         .as_u64()
                         .and_then(|code| u32::try_from(code).ok());
                     if let Some(pane) = pane {
-                        self.ended(pane, code);
+                        // Killed by a signal, when the session says so.
+                        self.ended_by(pane, code, data["signal"].as_str());
                     }
                 }
                 // A task's pane closed before its program was heard to end.
@@ -706,6 +898,12 @@ impl Run {
                         } else {
                             self.decided(pane, false);
                         }
+                    }
+                }
+                // Renamed: the run's streams are reached by the new name.
+                Some((topic, data)) if topic == RENAMED => {
+                    if let Some(name) = renamed_to(&data) {
+                        self.target = Some(name);
                     }
                 }
                 Some((topic, data)) if topic == "pane.key" => {
@@ -748,31 +946,62 @@ impl Run {
                 .get(name)
                 .map(|took| format!(" {:.1}s", took.as_secs_f32()))
                 .unwrap_or_default();
-            let state = match state {
-                State::Done => "done".to_owned(),
-                State::Failed(code) => format!(
-                    "failed (exit {})",
-                    code.map_or_else(|| "?".to_owned(), |code| code.to_string())
-                ),
-                State::Skipped => "skipped".to_owned(),
-                State::Waiting => "never started".to_owned(),
-                State::Approving { .. } => "never approved".to_owned(),
-                State::Running { .. } => "still running".to_owned(),
-                State::Retrying { .. } => "never tried again".to_owned(),
-            };
+            let state = ending(state, self.scheduler.why_failed(name));
             say(&format!("{name:<20} {state}{took}"));
         }
     }
 }
 
+/// How a task ended, as the run's summary says it: a task failed for
+/// good with the reason its FAIL line gave (`killed (Killed)`,
+/// `exit 1, timed out`, `refused`), its code when none was told.
+fn ending(state: &State, why: Option<&str>) -> String {
+    match state {
+        State::Done => "done".to_owned(),
+        State::Failed(code) => match (why, code) {
+            (Some(why), _) => format!("failed ({why})"),
+            (None, Some(code)) => format!("failed (exit {code})"),
+            (None, None) => "failed (exit ?)".to_owned(),
+        },
+        State::Skipped => "skipped".to_owned(),
+        State::Waiting => "never started".to_owned(),
+        State::Approving { .. } => "never approved".to_owned(),
+        State::Running { .. } => "still running".to_owned(),
+        State::Retrying { .. } => "never tried again".to_owned(),
+    }
+}
+
 /// Runs `plan` in session `target`: whether every task succeeded.
 fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Result<bool, String> {
-    let session = Session::join(imux, target, "dag", &TOPICS)?;
+    run_plan_recorded(plan, title, imux, target, None)
+}
+
+/// Runs `plan` as [`run_plan`] does, its record kept in folder `records`
+/// while it runs, when given.
+fn run_plan_recorded(
+    plan: Plan,
+    title: &str,
+    imux: &Path,
+    target: Option<&str>,
+    records: Option<&Path>,
+) -> Result<bool, String> {
+    let mut session = Session::join(imux, target, "dag", &TOPICS)?;
     let began = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
+    // Its id claimed (its lock made new), never one another run of a
+    // plan of the same name, begun the same millisecond, has: a run
+    // kept no record (`imux dag PLAN`) claims its id the same way.
+    let claims = records
+        .map(Path::to_path_buf)
+        .or_else(|| session_id(&mut session).and_then(|id| records_dir(&id)));
+    let (id, alive) = match &claims {
+        Some(dir) => claim_id(dir, &format!("{title}-{began}")),
+        None => (format!("{title}-{began}-{}", std::process::id()), None),
+    };
+    let record = records.map(|dir| dir.join(format!("{id}.json")));
     let mut run = Run {
-        id: format!("{title}-{began}"),
+        id,
         title: title.to_owned(),
         scheduler: Scheduler::new(plan),
         session,
@@ -784,16 +1013,470 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
         plumbing: Vec::new(),
         kept: plumbing::Kept::default(),
         refused: None,
+        finished: std::collections::VecDeque::new(),
+        kept_panes: BTreeMap::new(),
+        over: false,
+        record,
+        opening: BTreeMap::new(),
     };
+    run.write_record();
     let result = run.run();
+    // The session gone mid-run (it crashed, or was killed): its record is
+    // kept, its lock let go, for the dag extension of the session brought
+    // back from its layout to end the run with ([`finish_left`]); the
+    // session ended on purpose forgets it.
+    let cut_off = result.is_err() && gone_within(&mut run.session, GONE);
+    // Over: its record kept while it keeps panes, as over, for the dag
+    // extension of a session brought back to close them by.
+    if let Some(record) = run.record.clone().filter(|_| !cut_off) {
+        if run.kept_panes.is_empty() {
+            let _ = std::fs::remove_file(record);
+        } else {
+            run.over = true;
+            run.write_record();
+        }
+    }
+    if let (Some(dir), Some(_)) = (&claims, &alive) {
+        let _ = std::fs::remove_file(dir.join(format!("{}.lock", run.id)));
+    }
+    drop(alive);
     run.summary();
     result
+}
+
+/// `reach` done with the session's name as the run knows it (`target`),
+/// and once more with its name now, when that failed and the session was
+/// renamed meanwhile: a rename the run has not heard of yet (it comes as
+/// an event, `session.renamed`) never fails what it does.
+fn by_name<T>(
+    session: &mut Session,
+    target: &mut Option<String>,
+    mut reach: impl FnMut(Option<&str>) -> Result<T, String>,
+) -> Result<T, String> {
+    match reach(target.as_deref()) {
+        Err(err) => match name_now(session) {
+            Some(name) if target.as_deref() != Some(name.as_str()) => {
+                *target = Some(name);
+                reach(target.as_deref())
+            }
+            _ => Err(err),
+        },
+        done => done,
+    }
+}
+
+/// The session's name now (`session` of `session.metrics`): none from a
+/// build that does not say.
+fn name_now(session: &mut Session) -> Option<String> {
+    let metrics = session.call("session.metrics", json!({})).ok()?;
+    metrics["session"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+/// How long a run that failed waits to see whether the session went: a
+/// call refused as the session dies comes before its connection is seen
+/// to end.
+const GONE: Duration = Duration::from_secs(1);
+
+/// Whether `session` went, or goes within `within`.
+fn gone_within(session: &mut Session, within: Duration) -> bool {
+    let since = Instant::now();
+    loop {
+        if session.gone() {
+            return true;
+        }
+        if since.elapsed() >= within {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A run's id in records folder `dir`, `base` when it is free, else
+/// `base-2`, `base-3`, …: the first whose lock could be made new, held
+/// (locked) while the run runs, so a record whose lock is free is one
+/// its run left. No lock when none could be made (the id `base`, as
+/// before, its record unlocked).
+fn claim_id(dir: &Path, base: &str) -> (String, Option<std::fs::File>) {
+    // The session's folder is made as its first run claims an id: none
+    // for a session that never runs a plan.
+    if imux_kernel::dirs::private_dir(dir).is_err() {
+        return (format!("{base}-{}", std::process::id()), None);
+    }
+    for n in 1..=1000_u32 {
+        let id = if n == 1 {
+            base.to_owned()
+        } else {
+            format!("{base}-{n}")
+        };
+        match imux_kernel::dirs::private_file(
+            &dir.join(format!("{id}.lock")),
+            imux_kernel::dirs::Private::New,
+        ) {
+            Ok(lock) => {
+                let locked = lock.try_lock().is_ok();
+                return (id, locked.then_some(lock));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => break,
+        }
+    }
+    (format!("{base}-{}", std::process::id()), None)
+}
+
+/// Why a run left in a record ended.
+const ENDED_MID_RUN: &str = "the dag extension ended mid-run";
+
+/// The session's id (`session_id` of `session.metrics`): random, given
+/// as it started, kept through renames. None from a build that does not
+/// say, or one that is not plainly an id.
+fn session_id(session: &mut Session) -> Option<String> {
+    let metrics = session.call("session.metrics", json!({})).ok()?;
+    let id = metrics["session_id"].as_str()?;
+    (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| id.to_owned())
+}
+
+/// The folder served runs' records are kept in, for the session of id
+/// `id` ([`session_id`]): never by its name, which a session before it
+/// may have had (its pane numbers, and titles, given again since) and
+/// which it may change. Made only as a run claims its id there
+/// ([`claim_id`]).
+fn records_dir(id: &str) -> Option<PathBuf> {
+    Some(runs_home()?.join(id))
+}
+
+/// The folder every session's runs folder is in.
+fn runs_home() -> Option<PathBuf> {
+    Some(imux_kernel::dirs::state_home()?.join("imux/dag/runs"))
+}
+
+/// How long a session's runs folder is kept untouched, its runs' locks
+/// not held, before a dag extension of another session removes it: the
+/// session it was kept for is gone (killed, or ended by a crash and
+/// started afresh), or has run no plan since.
+const KEPT_FOR: Duration = Duration::from_hours(7 * 24);
+
+/// Removes the runs folders in `home` (each session's, [`records_dir`])
+/// that none of `home`'s files touched in [`KEPT_FOR`] and no run still
+/// running holds a lock in, but `own`, this session's.
+fn sweep_runs(home: &Path, own: &str) {
+    let Ok(entries) = std::fs::read_dir(home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        // A folder of this user's, never a link followed.
+        let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir());
+        if !is_dir || entry.file_name() == own || !untouched_for(&dir, KEPT_FOR) {
+            continue;
+        }
+        let held = std::fs::read_dir(&dir).is_ok_and(|files| {
+            files.flatten().any(|file| {
+                let path = file.path();
+                path.extension().and_then(|ext| ext.to_str()) == Some("lock")
+                    && lock_file_held(&path)
+            })
+        });
+        if !held {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Whether neither folder `dir` nor any file in it was changed in `age`.
+fn untouched_for(dir: &Path, age: Duration) -> bool {
+    let old = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= age))
+    };
+    old(dir)
+        && std::fs::read_dir(dir).is_ok_and(|files| files.flatten().all(|file| old(&file.path())))
+}
+
+/// The runs a dag extension before this one left unfinished (killed, it
+/// wrote no end): each task it left running stopped, its pane closed
+/// when it is still that task's and still running; each such task, and
+/// the run, told failed. A task it was opening is ended too: its pane,
+/// when the record names it (waiting at its gate, or let run), else
+/// (killed before the session's answer came) the pane named for it that
+/// still waits at its gate, which no run still running names. What is
+/// said of them.
+fn finish_left(session: &mut Session, dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut said = Vec::new();
+    remove_bare_locks(dir);
+    let panes = session.call("pane.list", json!({})).unwrap_or_default();
+    let listed: Vec<&Value> = panes.as_array().into_iter().flatten().collect();
+    let records: Vec<(PathBuf, bool)> = record_files(entries)
+        .into_iter()
+        .map(|path| {
+            let held = lock_held(&path);
+            (path, held)
+        })
+        .collect();
+    // The panes runs still running name: never taken for one left.
+    let live: std::collections::BTreeSet<u64> = records
+        .iter()
+        .filter(|(_, held)| *held)
+        .flat_map(|(path, _)| record_panes(&read_record(path)))
+        .collect();
+    for (path, held) in records {
+        if held {
+            continue;
+        }
+        let _ = std::fs::remove_file(path.with_extension("lock"));
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(".new");
+        let _ = std::fs::remove_file(PathBuf::from(beside));
+        let record = read_record(&path);
+        let _ = std::fs::remove_file(&path);
+        let (Some(run), Some(plan)) = (record["run"].as_str(), record["plan"].as_str()) else {
+            continue;
+        };
+        // Its kept panes: those brought back at their gate closed, those
+        // showing their task's end (this extension alone came anew) kept,
+        // the record with them, as over.
+        let showing = close_kept_at_gate(session, &record, &listed);
+        if !showing.is_empty() {
+            write_record_file(
+                &path,
+                &json!({ "run": run, "plan": plan, "kept": showing, "over": true }),
+            );
+        }
+        if record["over"] == true {
+            continue;
+        }
+        let named = record_panes(&record);
+        let tasks = record["running"]
+            .as_object()
+            .into_iter()
+            .chain(record["opening"].as_object())
+            .flatten();
+        for (task, pane) in tasks {
+            // Its pane, if it is still the task's (named for it) and its
+            // program (or the wrapper at its gate) still runs: never
+            // another pane that took its number.
+            let still = |listed: &&&Value| {
+                listed["title"].as_str() == Some(task.as_str())
+                    && listed["status"]["exited"] == false
+            };
+            let pane = match pane.as_u64() {
+                Some(pane) => listed
+                    .iter()
+                    .filter(still)
+                    .any(|listed| listed["pane"].as_u64() == Some(pane))
+                    .then_some(pane),
+                // Asked for, no answer heard: the one named for it, at
+                // its gate still, that no run names.
+                None => listed
+                    .iter()
+                    .filter(still)
+                    .filter_map(|listed| listed["pane"].as_u64())
+                    .filter(|pane| !live.contains(pane) && !named.contains(pane))
+                    .find(|&pane| at_gate(session, pane)),
+            };
+            if let Some(pane) = pane {
+                let _ = session.call("pane.close", json!({ "pane": pane }));
+            }
+            publish(
+                session,
+                run,
+                task,
+                TaskState::Failed,
+                &json!({ "pane": pane, "why": ENDED_MID_RUN }),
+            );
+        }
+        let _ = session.publish(
+            "dag.run",
+            json!({ "run": run, "plan": plan, "state": "failed", "why": ENDED_MID_RUN }),
+        );
+        said.push(format!("dag: {plan} failed: {ENDED_MID_RUN}"));
+    }
+    said
+}
+
+/// The kept panes run record `record` names (`kept`, by task) that are
+/// that task's still: each brought back at its gate (its program, the
+/// wrapper at the gate, not ended) closed; those showing their task's end
+/// returned.
+fn close_kept_at_gate(
+    session: &mut Session,
+    record: &Value,
+    listed: &[&Value],
+) -> BTreeMap<String, u64> {
+    let mut showing = BTreeMap::new();
+    let kept = record["kept"].as_object().into_iter().flatten();
+    for (task, pane) in kept {
+        let Some(pane) = pane.as_u64() else {
+            continue;
+        };
+        let Some(found) = listed.iter().find(|listed| {
+            listed["pane"].as_u64() == Some(pane) && listed["title"] == task.as_str()
+        }) else {
+            continue;
+        };
+        if found["status"]["exited"] == false {
+            let _ = session.call("pane.close", json!({ "pane": pane }));
+        } else {
+            showing.insert(task.clone(), pane);
+        }
+    }
+    showing
+}
+
+/// A kept pane closed (`pane.closed`, pane `pane`): the records of runs
+/// over in folder `dir` let go of it, and each that then keeps no pane
+/// removed.
+fn kept_pane_closed(dir: &Path, pane: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in record_files(entries) {
+        let mut record = read_record(&path);
+        if record["over"] != true || lock_held(&path) {
+            continue;
+        }
+        let Some(kept) = record["kept"].as_object_mut() else {
+            continue;
+        };
+        let before = kept.len();
+        kept.retain(|_, kept| kept.as_u64() != Some(pane));
+        if kept.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else if kept.len() != before {
+            write_record_file(&path, &record);
+        }
+    }
+}
+
+/// Writes run record `record` to `path`, whole or not at all.
+fn write_record_file(path: &Path, record: &Value) {
+    let text = record.to_string();
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
+    let _ = std::fs::remove_file(&beside);
+    let written = imux_kernel::dirs::private_file(&beside, imux_kernel::dirs::Private::New)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|()| std::fs::rename(&beside, path));
+    if let Err(err) = written {
+        eprintln!("imux dag: {}: {err}", path.display());
+    }
+}
+
+/// Run record `path`, read (nothing when it does not read).
+fn read_record(path: &Path) -> Value {
+    imux_kernel::dirs::read_kept(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Whether run record `path`'s lock is held: its run still runs.
+fn lock_held(path: &Path) -> bool {
+    lock_file_held(&path.with_extension("lock"))
+}
+
+/// Whether lock `lock` is held: the run that claimed it still runs.
+fn lock_file_held(lock: &Path) -> bool {
+    std::fs::File::open(lock)
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// How long a lock is let be after it is made before one not held is
+/// taken for one left: a run claims its id by making the lock, then
+/// holding it.
+const CLAIMING: Duration = Duration::from_secs(60);
+
+/// Removes the locks in `dir` no record is beside and no run holds:
+/// those a run that keeps no record (`imux dag PLAN`, from the command
+/// line) left, killed. Its tasks' panes are not closed: no record says
+/// which they are, and a pane is never closed on its title alone.
+fn remove_bare_locks(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for lock in entries.flatten().map(|entry| entry.path()) {
+        let bare = lock.extension().and_then(|ext| ext.to_str()) == Some("lock")
+            && !lock.with_extension("json").exists();
+        let settled = std::fs::symlink_metadata(&lock)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= CLAIMING));
+        if bare && settled && !lock_file_held(&lock) {
+            let _ = std::fs::remove_file(&lock);
+        }
+    }
+}
+
+/// The run records among `entries`.
+fn record_files(entries: std::fs::ReadDir) -> Vec<PathBuf> {
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .collect()
+}
+
+/// The panes run record `record` names: running, being opened, and kept.
+fn record_panes(record: &Value) -> Vec<u64> {
+    record["running"]
+        .as_object()
+        .into_iter()
+        .chain(record["opening"].as_object())
+        .chain(record["kept"].as_object())
+        .flatten()
+        .filter_map(|(_, pane)| pane.as_u64())
+        .collect()
+}
+
+/// Whether pane `pane`'s program waits at its gate still (its wrapper
+/// reads the gate).
+fn at_gate(session: &mut Session, pane: u64) -> bool {
+    session
+        .call("pane.streams", json!({ "pane": pane }))
+        .is_ok_and(|streams| {
+            streams["open"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|open| open["stream"] == "gate")
+        })
+}
+
+/// What a dag extension does as it starts serving: the runs an earlier
+/// one left unfinished ended (the methods are this one's, so that one is
+/// gone), other sessions' folders long left removed, and the bar told.
+/// This session's runs folder.
+fn take_over(session: &mut Session) -> Result<Option<PathBuf>, String> {
+    let own = session_id(session);
+    let records = own.as_deref().and_then(records_dir);
+    if let (Some(home), Some(own)) = (runs_home(), &own) {
+        sweep_runs(&home, own);
+    }
+    let left = records
+        .as_deref()
+        .map(|dir| finish_left(session, dir))
+        .unwrap_or_default();
+    let ready = left
+        .last()
+        .cloned()
+        .unwrap_or_else(|| "dag: ready".to_owned());
+    session.call("bar.set", json!({ "segment": "dag", "text": ready }))?;
+    Ok(records)
 }
 
 /// Serves the session as an extension: `:dag PLAN` runs a plan, a run at
 /// a time on a thread of its own, its outcome on the bar.
 fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
     let mut session = Session::join(imux, target, "dag", &TOPICS)?;
+    // The name runs join the session by: its new one once it is renamed.
+    let mut target = target.map(str::to_owned);
     session.send(&ToKernel::Provide {
         methods: vec!["command.dag".to_owned()],
         roles: std::collections::BTreeMap::new(),
@@ -802,7 +1485,7 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
         "command.register",
         json!({ "name": "dag", "help": "runs a plan of tasks: dag PLAN.toml" }),
     )?;
-    session.call("bar.set", json!({ "segment": "dag", "text": "dag: ready" }))?;
+    let records = take_over(&mut session)?;
     // Each run's outcome, told back here: the bar's segment is this
     // service's, so only it may set it.
     let (outcomes, told) = std::sync::mpsc::channel::<String>();
@@ -816,8 +1499,21 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
             }
             continue;
         };
-        let FromKernel::Call { id, params, .. } = message else {
-            continue;
+        let (id, params) = match message {
+            FromKernel::Call { id, params, .. } => (id, params),
+            FromKernel::Event { topic, data } if topic == RENAMED => {
+                if let Some(name) = renamed_to(&data) {
+                    target = Some(name);
+                }
+                continue;
+            }
+            FromKernel::Event { topic, data } if topic == "pane.closed" => {
+                if let (Some(dir), Some(pane)) = (&records, data["pane"].as_u64()) {
+                    kept_pane_closed(dir, pane);
+                }
+                continue;
+            }
+            _ => continue,
         };
         let given = imux_kernel::params::text(&params, "args");
         let path = given
@@ -845,11 +1541,11 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                 Some(from) if file.is_relative() => from.join(file),
                 _ => file,
             })
-            .and_then(|file| std::fs::read_to_string(file).map_err(|err| format!("{path}: {err}")))
-            .and_then(|text| Plan::load(&text).map_err(|err| format!("{path}: {err}")))
+            .and_then(|file| read_plan(&file).map_err(|err| format!("{path}: {err}")))
         {
             Ok(plan) => {
-                let (imux, target) = (imux.to_path_buf(), target.map(str::to_owned));
+                let (imux, target) = (imux.to_path_buf(), target.clone());
+                let records = records.clone();
                 let outcomes = outcomes.clone();
                 let tasks = plan.tasks.len();
                 let said = format!("running {path}: {tasks} tasks");
@@ -858,7 +1554,13 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                         || "plan".to_owned(),
                         |stem| stem.to_string_lossy().into_owned(),
                     );
-                    let outcome = match run_plan(plan, &title, &imux, target.as_deref()) {
+                    let outcome = match run_plan_recorded(
+                        plan,
+                        &title,
+                        &imux,
+                        target.as_deref(),
+                        records.as_deref(),
+                    ) {
                         Ok(true) => format!("dag: {path} done"),
                         Ok(false) => format!("dag: {path} FAILED"),
                         Err(err) => format!("dag: {err}"),
@@ -871,6 +1573,29 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
         };
         session.send(&ToKernel::Reply { id, result: answer })?;
     }
+}
+
+/// Reads and checks the plan in file `path`, its relative paths taken
+/// from its folder ([`Plan::resolve_paths`]): the folder it is named in
+/// (a link to a plan is taken as where the link is). A plan that is no
+/// file (`/dev/stdin`, `<(…)`, a FIFO) has no folder of its own: its
+/// paths are taken from the current folder.
+fn read_plan(path: &Path) -> Result<Plan, String> {
+    let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let mut plan = Plan::load(&text)?;
+    plan.resolve_paths(&plan_folder(path)?);
+    Ok(plan)
+}
+
+/// The folder a plan read from `path` takes its relative paths from
+/// (see [`read_plan`]).
+fn plan_folder(path: &Path) -> Result<PathBuf, String> {
+    let here = || std::env::current_dir().map_err(|err| err.to_string());
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return here();
+    }
+    let path = std::path::absolute(path).map_err(|err| err.to_string())?;
+    path.parent().map_or_else(here, |dir| Ok(dir.to_path_buf()))
 }
 
 /// `imux dag ARGS` (`args` its words, the first the program's name).
@@ -891,10 +1616,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         eprintln!("imux dag: a plan, or --serve");
         return ExitCode::FAILURE;
     };
-    let plan = match std::fs::read_to_string(&path)
-        .map_err(|err| err.to_string())
-        .and_then(|text| Plan::load(&text))
-    {
+    let plan = match read_plan(&path) {
         Ok(plan) => plan,
         Err(err) => {
             eprintln!("imux dag: {}: {err}", path.display());
@@ -918,5 +1640,141 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             eprintln!("imux dag: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_that_is_no_file_takes_its_paths_from_the_current_folder() {
+        use std::path::Path;
+        let folder = |path: &Path| super::plan_folder(path).ok();
+        let here = std::env::current_dir().ok();
+        assert_eq!(folder(Path::new("/dev/stdin")), here);
+        assert_eq!(folder(Path::new("/dev/null")), here);
+        let dir = std::env::temp_dir().join(format!("imux-dag-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = std::fs::create_dir_all(dir.join("real"))
+            .and_then(|()| std::fs::write(dir.join("real/plan.toml"), ""))
+            .and_then(|()| {
+                std::os::unix::fs::symlink(dir.join("real/plan.toml"), dir.join("link.toml"))
+            });
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(folder(&dir.join("real/plan.toml")), Some(dir.join("real")));
+        assert_eq!(
+            folder(&dir.join("link.toml")),
+            Some(dir.clone()),
+            "where the link is"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_summary_says_why_a_task_failed() {
+        use super::State;
+        let failed = State::Failed(None);
+        assert_eq!(
+            super::ending(&failed, Some("killed (Killed)")),
+            "failed (killed (Killed))"
+        );
+        assert_eq!(super::ending(&failed, Some("refused")), "failed (refused)");
+        assert_eq!(
+            super::ending(&State::Failed(Some(2)), None),
+            "failed (exit 2)"
+        );
+    }
+
+    #[test]
+    fn what_is_said_shows_control_characters_escaped() {
+        assert_eq!(
+            super::shown("ask  a: ok?\u{1b}]52;c;aGk=\u{7}"),
+            "ask  a: ok?\\u{1b}]52;c;aGk=\\u{7}"
+        );
+        assert_eq!(super::shown("a\tb"), "a\tb");
+    }
+
+    #[test]
+    fn runs_of_one_plan_begun_together_each_claim_an_id_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("imux-dag-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let (first, first_lock) = super::claim_id(&dir, "slow-1765432100000");
+        let (second, second_lock) = super::claim_id(&dir, "slow-1765432100000");
+        assert_eq!(first, "slow-1765432100000");
+        assert_eq!(second, "slow-1765432100000-2");
+        assert!(first_lock.is_some() && second_lock.is_some(), "each held");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// `path`'s modified time set `ago` back.
+    fn age(path: &std::path::Path, ago: std::time::Duration) {
+        let at = std::time::SystemTime::now() - ago;
+        let file = std::fs::File::open(path).unwrap_or_else(|err| panic!("{err}"));
+        assert!(file.set_modified(at).is_ok());
+    }
+
+    #[test]
+    fn a_run_claims_its_session_s_folder_only_as_it_runs() {
+        let home = std::env::temp_dir().join(format!("imux-dag-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join("session");
+        assert!(!dir.exists(), "none before a run");
+        let (id, lock) = super::claim_id(&dir, "plan-1");
+        assert_eq!(id, "plan-1");
+        assert!(lock.is_some() && dir.join("plan-1.lock").is_file());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn other_sessions_folders_long_left_are_removed_held_or_own_ones_kept() {
+        let week = std::time::Duration::from_hours(8 * 24);
+        let home = std::env::temp_dir().join(format!("imux-dag-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for name in ["old", "own", "held", "new"] {
+            assert!(std::fs::create_dir_all(home.join(name)).is_ok());
+            let file = home.join(name).join("r.lock");
+            assert!(std::fs::write(&file, "").is_ok());
+            if name != "new" {
+                age(&file, week);
+                age(&home.join(name), week);
+            }
+        }
+        let held =
+            std::fs::File::open(home.join("held/r.lock")).unwrap_or_else(|err| panic!("{err}"));
+        assert!(held.try_lock().is_ok());
+        super::sweep_runs(&home, "own");
+        assert!(!home.join("old").exists(), "untouched a week, no lock held");
+        assert!(home.join("own").exists(), "this session's");
+        assert!(home.join("held").exists(), "a run still runs");
+        assert!(home.join("new").exists(), "touched lately");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_lock_a_killed_command_line_run_left_is_removed() {
+        let hour = std::time::Duration::from_hours(1);
+        let dir = std::env::temp_dir().join(format!("imux-dag-bare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        for name in ["left", "held", "beside", "claiming"] {
+            assert!(std::fs::write(dir.join(format!("{name}.lock")), "").is_ok());
+            if name != "claiming" {
+                age(&dir.join(format!("{name}.lock")), hour);
+            }
+        }
+        assert!(std::fs::write(dir.join("beside.json"), "{}").is_ok());
+        let held = std::fs::File::open(dir.join("held.lock")).unwrap_or_else(|err| panic!("{err}"));
+        assert!(held.try_lock().is_ok());
+        super::remove_bare_locks(&dir);
+        assert!(!dir.join("left.lock").exists(), "left, not held");
+        assert!(dir.join("held.lock").exists(), "its run runs");
+        assert!(
+            dir.join("beside.lock").exists(),
+            "a record's, ended with it"
+        );
+        assert!(dir.join("claiming.lock").exists(), "just made");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

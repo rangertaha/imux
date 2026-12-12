@@ -68,7 +68,7 @@ fn notices_lists_them_go_focuses_one_s_pane_and_clear_sees_all() {
     type_in(&mut m, "notices clear");
     press(&mut m, "Return");
     assert_eq!(m.unseen_notices(), (0, None));
-    assert_eq!(some(m.notices().last(), "kept").text, "elsewhere");
+    assert_eq!(some(m.notices().back(), "kept").text, "elsewhere");
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn notify_on_the_command_line_posts_one_at_its_level() {
     press(&mut m, "colon");
     type_in(&mut m, "notify error the build broke");
     press(&mut m, "Return");
-    let notice = some(m.notices().last(), "posted");
+    let notice = some(m.notices().back(), "posted");
     assert_eq!(notice.level, Level::Error);
     assert_eq!(notice.text, "the build broke");
     assert_eq!(notice.from, "command");
@@ -147,4 +147,28 @@ fn notices_go_to_a_hidden_pane_brings_it_into_view() {
     let id = m.notify(ctm::Level::Warn, None, "disk 90%", Some(two), "test");
     assert!(m.command(&format!("notices go {id}")).is_ok());
     assert_eq!(m.tree().focused(), Some(two), "{:?}", m.message());
+}
+
+#[test]
+fn a_huge_notice_is_cut_and_a_flood_of_them_kept_bounded() {
+    let (mut m, _, _) = two();
+    let huge = "é".repeat(4 << 20);
+    for _ in 0..1000 {
+        m.notify(Level::Info, Some(huge.clone()), &huge, None, "test");
+    }
+    assert_eq!(m.notices().len(), 200, "the oldest go");
+    let notice = some(m.notices().back(), "kept");
+    assert!(
+        notice.text.len() <= 4096 + '…'.len_utf8(),
+        "{}",
+        notice.text.len()
+    );
+    assert!(notice.text.ends_with('…'));
+    let title = some(notice.title.as_deref(), "a title");
+    assert_eq!(title.chars().count(), 257);
+    assert!(title.ends_with('…'));
+    // Posted and never taken (the host's turn not come): bounded too.
+    let posted = m.take_posted();
+    assert_eq!(posted.len(), 200);
+    assert_eq!(posted.last().map(|notice| notice.id), Some(1000));
 }

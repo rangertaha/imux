@@ -61,7 +61,29 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.run(&imux_bin(), &["kill", "-t", &self.name]);
+        kill_left(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &std::path::Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
     }
 }
 
@@ -387,4 +409,617 @@ fn every_run_s_end_reaches_a_subscriber() {
     let ends = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(ended, "three runs, each its start and end: {ends}");
     assert_eq!(ends.matches("failed").count(), 3, "{ends}");
+}
+
+impl Session {
+    /// A client attached at 100 by 30, as a terminal would: the tiling
+    /// sized, so a pane may find no room. What it is sent is read and
+    /// let go of, for as long as the test runs.
+    fn attach(&self) {
+        use std::io::{Read as _, Write as _};
+        let mut client = std::os::unix::net::UnixStream::connect(
+            self.dir.join("run").join(format!("{}.sock", self.name)),
+        )
+        .unwrap();
+        let attach = br#"{"Attach":{"cols":100,"rows":30}}"#;
+        let mut frame = vec![1];
+        frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+        frame.extend_from_slice(attach);
+        client.write_all(&frame).unwrap();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while matches!(client.read(&mut buffer), Ok(read) if read > 0) {}
+        });
+        wait_for("the client attached", || {
+            let views = self.run(&imux_bin(), &["views", "-t", &self.name]);
+            String::from_utf8_lossy(&views.stdout).contains("1 attached")
+        });
+    }
+
+    /// `imux call` in the session: its answer, or why not.
+    fn call(&self, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let out = self.run(
+            &imux_bin(),
+            &["call", "-t", &self.name, method, &params.to_string()],
+        );
+        if out.status.success() {
+            Ok(serde_json::from_slice(&out.stdout).unwrap())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+
+    /// `imux-dag --serve` started for the session, and waited for.
+    fn serve(&self) -> std::process::Child {
+        self.serve_dying_at("")
+    }
+
+    /// A dag extension that stops itself, as a kill would, at `point`
+    /// of its first task's start (none when empty): debug builds only.
+    fn serve_dying_at(&self, point: &str) -> std::process::Child {
+        let dag = PathBuf::from(env!("CARGO_BIN_EXE_imux-dag"));
+        let child = Command::new(dag)
+            .args(["--serve", "-t", &self.name])
+            .env("IMUX_DAG_TEST_DIE_AT", point)
+            .env("IMUX_DIR", self.dir.join("run"))
+            .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .env("IMUX_BIN", imux_bin())
+            .env_remove("IMUX")
+            .env_remove("IMUX_SESSION")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for("the dag extension serves", || {
+            self.call("command.dag", &serde_json::json!({ "args": "" }))
+                .is_err_and(|err| err.contains("which plan"))
+        });
+        child
+    }
+
+    /// The session's panes.
+    fn panes(&self) -> Vec<serde_json::Value> {
+        self.call("pane.list", &serde_json::json!({}))
+            .unwrap()
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// Waits, ten seconds at most, for `done`.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{what}: not in time");
+}
+
+#[test]
+fn more_tasks_than_cards_fit_all_run_their_panes_kept() {
+    use std::fmt::Write as _;
+    let session = Session::start("dag-room");
+    session.attach();
+    // keep and cards, as by default: every finished task's pane stays.
+    let mut plan = String::from("[task.t0]\nrun = \"true\"\n");
+    for n in 1..80 {
+        let _ = write!(
+            plan,
+            "[task.t{n}]\nrun = \"true\"\nneeds = [\"t{}\"]\n",
+            n - 1
+        );
+    }
+    let out = session.plan(&plan);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(said.matches("done  ").count(), 80, "{said}");
+}
+
+#[test]
+fn a_served_plans_paths_are_taken_from_its_folder() {
+    let session = Session::start("dag-paths");
+    let plans = session.dir.join("plans");
+    std::fs::create_dir_all(plans.join("sub")).unwrap();
+    std::fs::write(
+        plans.join("p.toml"),
+        "[settings]\nkeep = false\n[task.a]\nrun = \"pwd; echo here\"\ncwd = \"sub\"\n\
+         [[pipe]]\nfrom = \"a.stdout\"\nto = \"file:log.txt\"\n",
+    )
+    .unwrap();
+    let mut serving = session.serve();
+    // Named from a pane in the plans' folder, as `:dag p.toml` there.
+    session
+        .call(
+            "command.dag",
+            &serde_json::json!({ "args": "p.toml", "cwd": plans.display().to_string() }),
+        )
+        .unwrap();
+    let log = plans.join("log.txt");
+    wait_for("the task wrote its folder", || {
+        std::fs::read_to_string(&log).is_ok_and(|text| text.contains("here"))
+    });
+    let _ = serving.kill();
+    let _ = serving.wait();
+    let text = std::fs::read_to_string(&log).unwrap();
+    let here = std::fs::canonicalize(plans.join("sub")).unwrap();
+    assert!(text.contains(&here.display().to_string()), "{text}");
+}
+
+#[test]
+fn a_run_its_extension_left_is_ended_by_the_next() {
+    use std::io::BufRead as _;
+    let session = Session::start("dag-left");
+    let plan = session.dir.join("slow.toml");
+    std::fs::write(
+        &plan,
+        "[task.slow]\nrun = \"sleep 60\"\n[task.after]\nrun = \"true\"\nneeds = [\"slow\"]\n",
+    )
+    .unwrap();
+    let mut serving = session.serve();
+    session
+        .call(
+            "command.dag",
+            &serde_json::json!({ "args": plan.display().to_string() }),
+        )
+        .unwrap();
+    let running = |session: &Session| {
+        session
+            .panes()
+            .iter()
+            .any(|pane| pane["title"] == "slow" && pane["status"]["exited"] == false)
+    };
+    wait_for("the slow task runs", || running(&session));
+    // The extension killed mid-run: nothing of it tells the run's end.
+    serving.kill().unwrap();
+    serving.wait().unwrap();
+    let mut command = Command::new(imux_bin());
+    command
+        .args([
+            "subscribe",
+            "-t",
+            "dag-left",
+            "--ready",
+            "-n",
+            "1",
+            "dag.run",
+        ])
+        .env("IMUX_DIR", session.dir.join("run"))
+        .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env("XDG_CONFIG_HOME", session.dir.join("config"))
+        .env_remove("IMUX")
+        .env_remove("IMUX_SESSION")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut subscriber = command.spawn().unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(subscriber.stderr.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert_eq!(said, "ready\n");
+    // The next one ends it: its task stopped, the run told failed.
+    let mut next = session.serve();
+    wait_for("the task left running is stopped", || !running(&session));
+    let ended = subscriber.wait_with_output().unwrap();
+    let _ = next.kill();
+    let _ = next.wait();
+    let ended = String::from_utf8_lossy(&ended.stdout);
+    assert!(
+        ended.contains("failed") && ended.contains("ended mid-run"),
+        "{ended}"
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn a_task_s_program_never_runs_in_a_pane_its_run_s_record_does_not_name() {
+    // Killed as its task's pane is given (not yet recorded), and once
+    // recorded (its gate not yet opened): either way the program has not
+    // run, and the next dag extension closes the pane.
+    for point in ["opened", "recorded"] {
+        let session = Session::start(&format!("dag-die-{point}"));
+        let marker = session.dir.join("ran");
+        let plan = session.dir.join("slow.toml");
+        std::fs::write(
+            &plan,
+            format!(
+                "[task.slow]\nrun = \"touch '{}'; sleep 60\"\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let mut dying = session.serve_dying_at(point);
+        session
+            .call(
+                "command.dag",
+                &serde_json::json!({ "args": plan.display().to_string() }),
+            )
+            .unwrap();
+        wait_for("the extension stops", || {
+            dying.try_wait().is_ok_and(|ended| ended.is_some())
+        });
+        let waiting = |session: &Session| {
+            session
+                .panes()
+                .iter()
+                .any(|pane| pane["title"] == "slow" && pane["status"]["exited"] == false)
+        };
+        assert!(waiting(&session), "{point}: its pane is open, at its gate");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!marker.exists(), "{point}: its program never ran");
+        let mut next = session.serve();
+        wait_for("the pane left is closed", || !waiting(&session));
+        let _ = next.kill();
+        let _ = next.wait();
+        assert!(!marker.exists(), "{point}: nor ran as it closed");
+    }
+}
+
+#[test]
+fn a_run_left_before_the_session_was_renamed_is_ended_by_the_next_extension() {
+    let mut session = Session::start("dag-ren1");
+    let plan = session.dir.join("slow.toml");
+    std::fs::write(&plan, "[task.slow]\nrun = \"sleep 60\"\n").unwrap();
+    let mut serving = session.serve();
+    session
+        .call(
+            "command.dag",
+            &serde_json::json!({ "args": plan.display().to_string() }),
+        )
+        .unwrap();
+    let running = |session: &Session| {
+        session
+            .panes()
+            .iter()
+            .any(|pane| pane["title"] == "slow" && pane["status"]["exited"] == false)
+    };
+    wait_for("the slow task runs", || running(&session));
+    serving.kill().unwrap();
+    serving.wait().unwrap();
+    let out = session.run(&imux_bin(), &["rename", "-t", "dag-ren1", "dag-ren2"]);
+    assert!(out.status.success(), "{out:?}");
+    session.name = "dag-ren2".to_owned();
+    // The next extension, the session's new name its own: the run left
+    // under the old one ended all the same.
+    let mut next = session.serve();
+    wait_for("the task left running is stopped", || !running(&session));
+    let _ = next.kill();
+    let _ = next.wait();
+}
+
+#[test]
+fn a_run_left_by_a_session_gone_never_closes_another_sessions_pane() {
+    let first = Session::start("dag-gone1");
+    let plan = first.dir.join("build.toml");
+    std::fs::write(&plan, "[task.build]\nrun = \"sleep 60\"\n").unwrap();
+    let mut serving = first.serve();
+    first
+        .call(
+            "command.dag",
+            &serde_json::json!({ "args": plan.display().to_string() }),
+        )
+        .unwrap();
+    let build = |session: &Session| {
+        session
+            .panes()
+            .iter()
+            .find(|pane| pane["title"] == "build" && pane["status"]["exited"] == false)
+            .and_then(|pane| pane["pane"].as_u64())
+    };
+    wait_for("the build task runs", || build(&first).is_some());
+    let number = build(&first).unwrap();
+    // The dag extension killed, then its session: the run's record left.
+    serving.kill().unwrap();
+    serving.wait().unwrap();
+    let out = first.run(&imux_bin(), &["kill", "-t", "dag-gone1"]);
+    assert!(out.status.success(), "{out:?}");
+    // Another session, the person's own pane of that number named
+    // `build`, as pane numbers start again in each session.
+    let second = Session {
+        name: "dag-gone2".to_owned(),
+        dir: first.dir.clone(),
+    };
+    let out = second.run(&imux_bin(), &["new", "-s", "dag-gone2", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    let mut opened = 1;
+    while opened < number {
+        let name = if opened + 1 == number {
+            "build"
+        } else {
+            "other"
+        };
+        let pane = second
+            .call(
+                "pane.open",
+                &serde_json::json!({ "command": ["sleep", "60"], "name": name }),
+            )
+            .unwrap();
+        opened = pane["pane"].as_u64().unwrap();
+    }
+    assert_eq!(build(&second), Some(number), "{:?}", second.panes());
+    // Its dag extension leaves the person's pane alone.
+    let mut next = second.serve();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(build(&second), Some(number), "{:?}", second.panes());
+    let _ = next.kill();
+    let _ = next.wait();
+}
+
+#[test]
+fn a_gated_task_killed_is_said_killed_and_its_summary_says_why() {
+    let session = Session::start("dag-killed");
+    // `pk` is split (a pipe reads its stdout): its pane runs it through
+    // imux's wrapper, which dies of the signal its program died of.
+    let out = session.plan(
+        r#"
+        [settings]
+        on_failure = "continue"
+        [task.pk]
+        run = "kill -9 $$"
+        [task.plain]
+        run = "kill -9 $$"
+        [[pipe]]
+        from = "pk.stdout"
+        to = "-"
+        "#,
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("FAIL  pk: killed (Killed)\n"), "{said}");
+    assert!(said.contains("FAIL  plain: killed (Killed)\n"), "{said}");
+    let summary: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("pk ") || line.starts_with("plain "))
+        .collect();
+    assert_eq!(summary.len(), 2, "{said}");
+    for line in summary {
+        assert!(line.contains("failed (killed (Killed))"), "{said}");
+    }
+}
+
+impl Session {
+    /// A session whose dag extension it keeps running itself (as one
+    /// enabled is), waited for.
+    fn start_served(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("imux-dag-e2e-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
+        std::fs::write(
+            dir.join("config/imux/extensions/dag.toml"),
+            format!(
+                "command = [{}, \"--serve\"]\nrole = \"operator\"\n",
+                serde_json::Value::from(env!("CARGO_BIN_EXE_imux-dag"))
+            ),
+        )
+        .unwrap();
+        let session = Self {
+            name: name.to_owned(),
+            dir,
+        };
+        session.begin();
+        session
+    }
+
+    /// `imux new -s NAME -d`, its dag extension waited for.
+    fn begin(&self) {
+        let out = self.run(&imux_bin(), &["new", "-s", &self.name, "-d"]);
+        assert!(out.status.success(), "the session starts: {out:?}");
+        wait_for("the dag extension serves", || {
+            self.call("command.dag", &serde_json::json!({ "args": "" }))
+                .is_err_and(|err| err.contains("which plan"))
+        });
+    }
+
+    /// `:dag FILE` for plan `text`, written to `file` in its folder.
+    fn dag(&self, file: &str, text: &str) {
+        let plan = self.dir.join(file);
+        std::fs::write(&plan, text).unwrap();
+        self.call(
+            "command.dag",
+            &serde_json::json!({ "args": plan.display().to_string() }),
+        )
+        .unwrap();
+    }
+
+    /// Whether a pane titled `title` runs.
+    fn runs(&self, title: &str) -> bool {
+        self.panes()
+            .iter()
+            .any(|pane| pane["title"] == title && pane["status"]["exited"] == false)
+    }
+}
+
+#[test]
+fn a_run_cut_off_by_a_crash_is_ended_as_the_session_comes_back_never_run_again() {
+    let session = Session::start_served("dag-crash");
+    let ran = session.dir.join("ran");
+    session.dag(
+        "slow.toml",
+        &format!(
+            "[task.slow]\nrun = \"echo ran >> '{}'; sleep 60\"\n",
+            ran.display()
+        ),
+    );
+    wait_for("the slow task runs", || {
+        session.runs("slow") && ran.exists()
+    });
+    // Its layout saved with the task's pane in it.
+    let saved = session
+        .dir
+        .join(format!("state/imux/{}.json", session.name));
+    wait_for("the layout is saved", || {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("slow"))
+    });
+    // The server killed (no time to save or end anything): the parent of
+    // its first pane's shell.
+    let shell = session
+        .panes()
+        .iter()
+        .find(|pane| pane["pane"] == 1)
+        .and_then(|pane| pane["status"]["pid"].as_u64())
+        .unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{shell}/stat")).unwrap();
+    let server = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+        .unwrap()
+        .to_owned();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &server])
+            .status()
+            .unwrap()
+            .success()
+    );
+    wait_for("the session is gone", || {
+        session.call("pane.list", &serde_json::json!({})).is_err()
+    });
+    // Brought back from its layout: the same session to its dag
+    // extension, which ends the run it finds left.
+    session.begin();
+    wait_for("the task's pane is closed", || !session.runs("slow"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(
+        std::fs::read_to_string(&ran).unwrap(),
+        "ran\n",
+        "its program never ran again"
+    );
+}
+
+#[test]
+fn a_run_goes_on_through_a_rename_and_runs_after_it_reach_the_new_name() {
+    let mut session = Session::start_served("dag-ren3");
+    // A session that has run no plan keeps no runs folder.
+    let runs = session.dir.join("state/imux/dag/runs");
+    assert!(
+        std::fs::read_dir(&runs).map_or(true, |mut dir| dir.next().is_none()),
+        "no folder before a run"
+    );
+    let said = session.dir.join("said");
+    session.dag(
+        "short.toml",
+        &format!(
+            "[task.short]\nrun = \"sleep 2; echo short >> '{}'\"\n",
+            said.display()
+        ),
+    );
+    wait_for("the short task runs", || session.runs("short"));
+    let out = session.run(&imux_bin(), &["rename", "-t", "dag-ren3", "dag-ren4"]);
+    assert!(out.status.success(), "{out:?}");
+    session.name = "dag-ren4".to_owned();
+    wait_for("the task finishes", || {
+        std::fs::read_to_string(&said).is_ok_and(|text| text == "short\n")
+    });
+    wait_for("its pane says it ended well", || {
+        session
+            .panes()
+            .iter()
+            .any(|pane| pane["title"] == "short" && pane["status"]["exit_code"] == 0)
+    });
+    // A run begun after: its pane's gate reached by the new name.
+    session.dag(
+        "after.toml",
+        &format!(
+            "[task.after]\nrun = \"echo after >> '{}'\"\n",
+            said.display()
+        ),
+    );
+    wait_for("the run after the rename runs", || {
+        std::fs::read_to_string(&said).is_ok_and(|text| text == "short\nafter\n")
+    });
+}
+
+#[test]
+fn a_layout_copied_and_started_takes_an_id_of_its_own_never_the_runs_of_the_first() {
+    let session = Session::start_served("dag-twin");
+    session.dag("slow.toml", "[task.slow]\nrun = \"sleep 60\"\n");
+    wait_for("the slow task runs", || session.runs("slow"));
+    let state = session.dir.join("state/imux");
+    let saved = state.join("dag-twin.json");
+    wait_for("the layout is saved", || {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("slow"))
+    });
+    std::fs::copy(&saved, state.join("dag-copy.json")).unwrap();
+    let out = session.run(&imux_bin(), &["new", "-s", "dag-copy", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    let id = |name: &str| {
+        let out = session.run(&imux_bin(), &["call", "-t", name, "session.metrics", "{}"]);
+        assert!(out.status.success(), "{out:?}");
+        let metrics: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        metrics["session_id"].as_str().unwrap().to_owned()
+    };
+    let (first, copy) = (id("dag-twin"), id("dag-copy"));
+    assert_ne!(first, copy, "the copy's id is its own");
+    let runs = state.join("dag/runs").join(&first);
+    assert!(runs.is_dir());
+    let out = session.run(&imux_bin(), &["kill", "-t", "dag-copy"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(runs.is_dir(), "the first's runs kept");
+    assert!(session.runs("slow"), "its task runs still");
+}
+
+#[test]
+fn a_kept_task_pane_brought_back_by_its_session_never_waits_at_its_gate() {
+    let session = Session::start_served("dag-kept");
+    let ran = session.dir.join("ran");
+    session.dag(
+        "hello.toml",
+        &format!(
+            "[settings]\nkeep = true\n[task.hello]\nrun = \"echo hello >> '{}'\"\n",
+            ran.display()
+        ),
+    );
+    wait_for("its pane says it ended well", || {
+        session
+            .panes()
+            .iter()
+            .any(|pane| pane["title"] == "hello" && pane["status"]["exit_code"] == 0)
+    });
+    let out = session.run(&imux_bin(), &["kill", "--keep", "-t", "dag-kept"]);
+    assert!(out.status.success(), "{out:?}");
+    session.begin();
+    // Its record leads the dag extension to it, at its gate: closed, its
+    // task never run again.
+    let gone = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        !session.panes().iter().any(|pane| pane["title"] == "hello")
+    });
+    assert!(gone, "not at its gate for ever: {:?}", session.panes());
+    let runs = session.dir.join("state/imux/dag/runs");
+    wait_for("the record goes with the pane", || {
+        std::fs::read_dir(&runs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(|dir| {
+                std::fs::read_dir(dir.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .all(|file| file.path().extension().is_none_or(|ext| ext != "json"))
+            })
+    });
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "hello\n");
+}
+
+#[test]
+fn a_session_killed_mid_run_leaves_no_run_folder() {
+    let session = Session::start_served("dag-gone");
+    session.dag("slow.toml", "[task.slow]\nrun = \"sleep 60\"\n");
+    wait_for("the slow task runs", || session.runs("slow"));
+    let out = session.run(
+        &imux_bin(),
+        &["call", "-t", "dag-gone", "session.metrics", "{}"],
+    );
+    let metrics: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = metrics["session_id"].as_str().unwrap().to_owned();
+    let runs = session.dir.join("state/imux/dag/runs").join(id);
+    assert!(runs.is_dir());
+    let out = session.run(&imux_bin(), &["kill", "-t", "dag-gone"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!runs.exists(), "forgotten with its session");
 }

@@ -23,7 +23,9 @@ to 256 or 16 where it lacks 24-bit colour, and symbols its font lacks
 given a stand-in it has. The client tells from `COLORTERM`, `TERM` and
 `TERM_PROGRAM` (kitty, WezTerm, Alacritty, foot, Ghostty, iTerm2, Konsole
 and VS Code are 24-bit; Apple's Terminal 256);
-`IMUX_COLORS=truecolor|256|16|none` says it outright.
+`IMUX_COLORS=truecolor|256|16|none` says it outright. A non-empty
+`NO_COLOR` ([no-color.org](https://no-color.org)) means none, unless
+`IMUX_COLORS` says otherwise.
 
 The symbols come in three sets, each client its own:
 

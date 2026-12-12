@@ -32,6 +32,9 @@ pub(crate) enum TermEvent {
         pane: u32,
         /// The key, by name.
         key: String,
+        /// The cause in effect as it was pressed: a script's chain when
+        /// one typed it ([`crate::script::cause_now`]), none a person's.
+        cause: Option<crate::script::Chain>,
     },
     Exited {
         /// The pane.
@@ -40,6 +43,8 @@ pub(crate) enum TermEvent {
         program: String,
         /// Its exit code, when known.
         code: Option<u32>,
+        /// The signal that ended it, as the system names it (`Killed`).
+        signal: Option<String>,
     },
     /// Something pane `id` runs failed: a command its shell said ended
     /// non-zero, or its program by its exit.
@@ -78,6 +83,21 @@ const PARTIAL_MOST: usize = 4096;
 /// the queue without bound nor holds the session in its scripts.
 pub(crate) const WATCHED_MOST: usize = 64;
 
+/// The most notices one terminal has waiting for the loop at once. A
+/// program printing OSC 9 or 777 faster (a loop of them) has the rest
+/// counted and told as one notice, "(and N more)", when the loop takes
+/// them: the queue never grows without bound, nor a turn's work.
+pub(crate) const NOTICES_MOST: usize = 16;
+
+/// One terminal's notices waiting for the loop, and those left out.
+#[derive(Debug, Default)]
+struct NoticesWaiting {
+    /// How many wait.
+    waiting: usize,
+    /// How many were left out, past [`NOTICES_MOST`].
+    dropped: u64,
+}
+
 /// The session's side of its terminals.
 #[derive(Default)]
 pub(crate) struct Shell {
@@ -107,6 +127,9 @@ pub(crate) struct Shell {
     pub(crate) patterns: RwLock<Vec<String>>,
     /// What happened, for the loop to take.
     events: Mutex<Vec<TermEvent>>,
+    /// Each terminal's notices waiting in `events`, and those left out
+    /// ([`NOTICES_MOST`]): locked only with `events` held.
+    notices: Mutex<HashMap<u64, NoticesWaiting>>,
     /// The lines holding each pattern left out, past [`WATCHED_MOST`]
     /// waiting at once ([`Shell::take_skipped`]).
     skipped: Mutex<HashMap<String, u64>>,
@@ -123,6 +146,9 @@ pub(crate) struct Shell {
     searches: Mutex<Vec<String>>,
     /// Each terminal's named streams, for programs outside.
     pub(crate) streams: crate::streams::Hub,
+    /// What caused what each terminal does: the one place a terminal's
+    /// cause is kept ([`crate::term::Causes`]).
+    pub(crate) causes: crate::term::Causes,
     /// The commands extensions registered: name, the service, the
     /// method its calls go to, and its help.
     pub(crate) commands: RwLock<Vec<Registered>>,
@@ -341,17 +367,56 @@ impl Shell {
             .cloned()
     }
 
-    /// Takes the events waiting.
+    /// Takes the events waiting: a terminal's notices left out past
+    /// [`NOTICES_MOST`] told last, as one notice of how many.
     pub(crate) fn take_events(&self) -> Vec<TermEvent> {
-        std::mem::take(&mut self.events.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = std::mem::take(&mut *events);
+        let notices =
+            std::mem::take(&mut *self.notices.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(events);
+        let mut dropped: Vec<(u64, NoticesWaiting)> = notices
+            .into_iter()
+            .filter(|(_, notices)| notices.dropped > 0)
+            .collect();
+        dropped.sort_by_key(|(id, _)| *id);
+        for (id, notices) in dropped {
+            taken.push(TermEvent::Notice {
+                id,
+                level: ctm::Level::Info,
+                title: None,
+                text: format!(
+                    "(and {} more notice{} from this pane, not kept)",
+                    notices.dropped,
+                    if notices.dropped == 1 { "" } else { "s" }
+                ),
+                from: "osc".to_owned(),
+            });
+        }
+        taken
     }
 
-    /// Tells the loop of `event`.
+    /// Tells the loop of `event`. A notice a program printed (OSC 9 or
+    /// 777, always told as info: neither says how urgent it is) past the
+    /// [`NOTICES_MOST`] of its terminal waiting is counted, not queued.
+    /// The session's own notices (a long command done or failed) are
+    /// never left out.
     pub(crate) fn push(&self, event: TermEvent) {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(event);
+        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        if let TermEvent::Notice { id, from, .. } = &event
+            && from == "osc"
+        {
+            let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+            let waiting = notices.entry(*id).or_default();
+            if waiting.waiting >= NOTICES_MOST {
+                waiting.dropped += 1;
+                // Those waiting woke the loop already.
+                return;
+            }
+            waiting.waiting += 1;
+        }
+        events.push(event);
+        drop(events);
         self.waker.wake();
     }
 
@@ -694,6 +759,70 @@ mod tests {
         assert_eq!(shell.take_events(), Vec::new());
         shell.scan(1, "yes", &mut partial, b"FLOODX\n");
         assert_eq!(shell.take_events(), Vec::new());
+    }
+
+    #[test]
+    fn a_flood_of_notices_waits_no_more_than_the_most_and_tells_the_rest_as_one() {
+        let shell = Shell::default();
+        let notice = |id: u64, level: ctm::Level| TermEvent::Notice {
+            id,
+            level,
+            title: None,
+            text: "flood".to_owned(),
+            from: "osc".to_owned(),
+        };
+        for _ in 0..WATCHED_MOST * 10 {
+            shell.push(notice(1, ctm::Level::Info));
+        }
+        shell.push(notice(2, ctm::Level::Info));
+        let events = shell.take_events();
+        // Terminal 1's most, terminal 2's one, and one telling the rest.
+        assert_eq!(events.len(), NOTICES_MOST + 2);
+        let left = WATCHED_MOST * 10 - NOTICES_MOST;
+        assert_eq!(
+            events.last(),
+            Some(&TermEvent::Notice {
+                id: 1,
+                level: ctm::Level::Info,
+                title: None,
+                text: format!("(and {left} more notices from this pane, not kept)"),
+                from: "osc".to_owned(),
+            })
+        );
+        // Taken, the next turn's wait again, counted anew.
+        shell.push(notice(1, ctm::Level::Info));
+        assert_eq!(shell.take_events(), [notice(1, ctm::Level::Info)]);
+        assert_eq!(shell.take_events(), Vec::new());
+    }
+
+    #[test]
+    fn the_session_s_own_notices_are_never_left_out() {
+        let shell = Shell::default();
+        let notice = |level: ctm::Level, text: &str, from: &str| TermEvent::Notice {
+            id: 1,
+            level,
+            title: None,
+            text: text.to_owned(),
+            from: from.to_owned(),
+        };
+        for _ in 0..NOTICES_MOST * 4 {
+            shell.push(notice(ctm::Level::Info, "flood", "osc"));
+        }
+        shell.push(notice(ctm::Level::Error, "failed (2) after 12s", "shell"));
+        let events = shell.take_events();
+        // The program's most, the session's own past them, and the rest
+        // told as one.
+        assert_eq!(events.len(), NOTICES_MOST + 2, "{events:?}");
+        assert!(events.contains(&notice(ctm::Level::Error, "failed (2) after 12s", "shell")));
+        let left = NOTICES_MOST * 4 - NOTICES_MOST;
+        assert_eq!(
+            events.last(),
+            Some(&notice(
+                ctm::Level::Info,
+                &format!("(and {left} more notices from this pane, not kept)"),
+                "osc"
+            ))
+        );
     }
 
     #[test]

@@ -308,6 +308,33 @@ fn the_model_counts_each_step_command_and_key() {
 }
 
 #[test]
+fn the_chain_of_commands_is_the_person_s_alone() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+h $mod+l");
+    // A script's or a client's commands: used, not the person's steps.
+    for i in 0..20 {
+        m.command(&format!("rename workspace to w{i}"))
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let model = m.model();
+    assert_eq!(model.commands.at.as_deref(), Some("focus right"));
+    assert!(
+        !model
+            .commands
+            .start
+            .keys()
+            .chain(model.commands.transitions.keys())
+            .any(|state| state.starts_with("rename")),
+        "{:?}",
+        model.commands.transitions.keys()
+    );
+    assert!(
+        model.command_use.0.contains_key("rename workspace to w3"),
+        "still counted as used"
+    );
+}
+
+#[test]
 fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+Return");
@@ -1162,6 +1189,101 @@ fn containers_nest_ten_deep_at_most() {
     assert_eq!(m.message(), Some("containers nest 10 deep at most"));
 }
 
+/// Runs `commands` one after another, drawing at 200x60 after each, as
+/// a person sees them: each may be refused.
+fn run_drawn(m: &mut ctm::Manager, commands: &[&str]) {
+    for command in commands {
+        let _ = m.command(command);
+        let _ = crate::support::screen(m, 200, 60);
+    }
+}
+
+#[test]
+fn a_put_refused_for_nesting_puts_back_all_it_changed() {
+    let mut m = manager();
+    run_drawn(
+        &mut m,
+        &[
+            "open",
+            "open",
+            "split v",
+            "open",
+            "split h",
+            "open",
+            "focus parent",
+            "focus parent",
+            "delete",
+            "open",
+        ],
+    );
+    for _ in 0..10 {
+        run_drawn(&mut m, &["split h", "layout tabbed", "open"]);
+    }
+    let before = m.state();
+    assert!(!before.deleted.is_empty(), "{}", now(m.tree()));
+    let _ = m.command("put");
+    assert_eq!(m.message(), Some("containers nest 10 deep at most"));
+    let after = m.state();
+    assert_eq!(after.deleted, before.deleted, "still deleted, to put");
+    assert_eq!(
+        after.places, before.places,
+        "no place left that no view shows"
+    );
+    assert_eq!(after.check(), Ok(()));
+    // Put elsewhere, what was deleted comes back as it was.
+    run_drawn(&mut m, &["focus pane next", "put"]);
+    assert_eq!(m.state().check(), Ok(()));
+    assert!(now(m.tree()).contains("v[2* h[3 4]]"), "{}", now(m.tree()));
+}
+
+#[test]
+fn a_put_of_a_yank_refused_for_nesting_leaves_no_place_behind() {
+    let mut m = manager();
+    run_drawn(
+        &mut m,
+        &["open", "open", "split v", "open", "focus parent", "yank"],
+    );
+    for _ in 0..10 {
+        run_drawn(&mut m, &["split h", "layout tabbed", "open"]);
+    }
+    let before = m.state();
+    let _ = m.command("put");
+    assert_eq!(m.message(), Some("containers nest 10 deep at most"));
+    let after = m.state();
+    assert_eq!(after.places, before.places, "{:?}", after.places);
+    assert_eq!(after.check(), Ok(()));
+}
+
+#[test]
+fn restoring_a_deep_session_never_splits_tree_from_panes() {
+    let mut a = manager();
+    a.start();
+    crate::support::ok(a.command("open"), "open");
+    for _ in 0..10 {
+        for c in ["split h", "layout tabbed", "open"] {
+            crate::support::ok(a.command(c), c);
+        }
+    }
+    let mut saved = a.state();
+    saved.tree.split(ctm::Layout::SplitV);
+    assert_eq!(saved.tree.check(), Ok(()));
+    assert!(saved.tree.nesting() > ctm::tree::MAX_NESTING);
+    let mut b = manager();
+    b.start();
+    for c in ["open", "open"] {
+        crate::support::ok(b.command(c), c);
+    }
+    crate::support::ok(b.offer(saved), "offer");
+    crate::support::ok(b.command("restore"), "restore");
+    let shown: std::collections::BTreeSet<_> = b.tree().panes().into_iter().collect();
+    assert!(
+        b.state().panes.keys().all(|p| shown.contains(p)),
+        "{}",
+        now(b.tree())
+    );
+    assert_eq!(b.state().check(), Ok(()));
+}
+
 #[test]
 fn a_pane_s_description_is_kept_and_read_but_never_shown() {
     let mut m = manager();
@@ -1271,4 +1393,29 @@ fn a_workspace_made_by_going_to_it_starts_with_a_pane() {
     // A pane sent to a workspace makes it without opening another.
     assert!(m.command("move container to workspace 5").is_ok());
     assert_eq!(m.tree().tiled(5).len(), 1);
+}
+
+#[test]
+fn rank_walks_no_ranking_with_a_closed_pane_in_it() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let ok = |m: &mut ctm::Manager, line: &str| {
+        m.command(line)
+            .unwrap_or_else(|err| panic!("{line}: {err}"));
+    };
+    ok(&mut m, "rank less");
+    let first = m.tree().focused();
+    // The other pane closed while the walk's ranking is kept.
+    let other = m
+        .tree()
+        .tiled(1)
+        .into_iter()
+        .find(|id| Some(*id) != first)
+        .unwrap_or_else(|| panic!("two panes"));
+    assert!(m.focus_pane(other));
+    ok(&mut m, "kill");
+    assert_eq!(m.tree().focused(), first);
+    ok(&mut m, "rank more");
+    assert_eq!(m.tree().focused(), first);
+    assert_eq!(m.message(), Some("no other pane on this workspace"));
 }

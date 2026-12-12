@@ -59,20 +59,24 @@ use rune::{Context, Diagnostics, Module, Source, Sources, Vm};
 /// What a script asked the session to do, done after it returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// One of ctm's commands.
-    Command(String),
+    /// One of ctm's commands, and the chain it was asked in: a `trigger`
+    /// in it is as deep, in the same chain.
+    Command(String, Chain),
     /// A terminal running this (the shell when empty).
-    Open(Vec<String>),
+    Open(Vec<String>, Chain),
     /// Text typed into the focused terminal.
-    Send(String),
+    Send(String, Chain),
     /// Something to say on the command line.
     Say(String),
     /// A notice posted, as `notice.send` posts one: its level, its text;
-    /// about no pane.
-    Notice(String, String),
+    /// about no pane. And the chain it was asked in: its `notice.posted`
+    /// is heard one deeper in it.
+    Notice(String, String, Chain),
     /// An event published outside a service's functions (a hook's, a
-    /// key's): from the session, under a topic none of its own.
-    Publish(String, serde_json::Value),
+    /// key's): from the session, under a topic none of its own; and the
+    /// chain it was published in: its listeners run one deeper in it
+    /// ([`causing`]).
+    Publish(String, serde_json::Value, Chain),
     /// A kernel method called (`imux::call`, a program's `call`): its
     /// answer handed back by number ([`answer`]).
     Call {
@@ -82,24 +86,27 @@ pub(crate) enum Action {
         params: serde_json::Value,
         /// The number its answer is waited for by.
         id: u64,
+        /// The chain it was made in: an action it triggers
+        /// (`action.trigger`) is as deep, in the same chain.
+        chain: Chain,
     },
     /// An action triggered: its name, its parameters (checked when done),
-    /// and how many triggers deep it was asked (0: by no listener; one
-    /// asked by a listener of a trigger `n` deep is `n + 1`, refused past
+    /// and the chain it was asked in (0 deep: by no listener; one asked
+    /// by a listener of a trigger `n` deep is `n + 1`, refused past
     /// [`MOST_DEPTH`]).
-    Trigger(String, serde_json::Value, usize),
+    Trigger(String, serde_json::Value, Chain),
 }
 
 impl Action {
     /// What asked for it, as a script wrote it.
     pub(crate) fn what(&self) -> String {
         match self {
-            Self::Command(line) => format!("imux::command({line:?})"),
-            Self::Open(_) => "imux::open".to_owned(),
-            Self::Send(_) => "imux::send".to_owned(),
+            Self::Command(line, _) => format!("imux::command({line:?})"),
+            Self::Open(..) => "imux::open".to_owned(),
+            Self::Send(..) => "imux::send".to_owned(),
             Self::Say(_) => "imux::notify".to_owned(),
             Self::Notice(..) => "imux::notice".to_owned(),
-            Self::Publish(topic, _) => format!("imux::publish({topic:?})"),
+            Self::Publish(topic, ..) => format!("imux::publish({topic:?})"),
             Self::Call { method, .. } => format!("imux::call({method:?})"),
             Self::Trigger(name, ..) => format!("imux::trigger({name:?})"),
         }
@@ -287,6 +294,14 @@ struct Timer {
     every: Option<Duration>,
     f: Callback,
     role: Option<Role>,
+    /// The chain it was made in: its function runs in it, as deep, each
+    /// time, so a listener triggering by a timer is as deep as one
+    /// triggering at once, however often the timer runs.
+    chain: Chain,
+    /// Whether it runs again and again: an `imux::every`, or a timer made
+    /// by a timer's own function (a chain of `imux::after`s). One made in
+    /// a chain (above 0 deep) is a source of chains: see [`timer`].
+    repeats: bool,
 }
 
 /// A program a script started, with what hears it.
@@ -310,6 +325,35 @@ struct Running {
     logged: u64,
     /// Whether its writes dropped were said.
     said_dropped: bool,
+    /// How many triggers deep what it was last told came, and when: what
+    /// it triggers soon after is as deep, so a program that answers what
+    /// it hears with the same stops where a listener would
+    /// ([`MOST_DEPTH`]); what it says on its own later is as deep as what
+    /// started it ([`Running::chain_now`]).
+    told: Chain,
+    told_at: Option<Instant>,
+    /// The chain what started it ran in: 0 deep at load time, more in a
+    /// listener. Nothing it says is shallower, so a listener spawning a
+    /// program that triggers what it hears stops as one triggering at
+    /// once would, however slow the program.
+    started_at: Chain,
+}
+
+/// How long a program's lines count as answers to what it was last told.
+pub(crate) const TOLD_FOR: Duration = Duration::from_secs(1);
+
+impl Running {
+    /// The chain what it says now is in: what it was told's, within
+    /// [`TOLD_FOR`] of it; as deep as what started it, after (and never
+    /// shallower).
+    fn chain_now(&self) -> Chain {
+        match self.told_at {
+            Some(at) if at.elapsed() < TOLD_FOR && self.told.depth >= self.started_at.depth => {
+                self.told
+            }
+            _ => self.started_at,
+        }
+    }
 }
 
 /// A program a script started, as `:services` lists it.
@@ -334,6 +378,64 @@ pub(crate) struct Program {
     id: u64,
 }
 
+/// A topic the scripts' services published, waiting to be
+/// heard back ([`Registry::publishing`]).
+struct Publishing {
+    topic: String,
+    /// The service that published it.
+    by: String,
+    /// The chain it was published in.
+    chain: Chain,
+    /// What of the scripts' hears it and has not yet: their listening
+    /// service, their services, by name.
+    hearers: Vec<String>,
+}
+
+/// Where in a chain of triggers what runs is: how deep, and which chain.
+/// A chain begins where something in none (a person's or a shell's
+/// trigger, load time, a timer made then, a publish from outside, a
+/// program speaking on its own) sets a listener running, 1 deep, with a
+/// root of its own; all its listeners set off after (triggers, publishes,
+/// timers, calls, commands, programs, services' events) carry that root,
+/// each listener one deeper. Two plugins' chains, both from a person, are
+/// never taken for one ([`looping`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Chain {
+    /// How many triggers deep: 0 outside a listener.
+    pub(crate) depth: usize,
+    /// Which chain: 0 when 0 deep, else the same all through it.
+    pub(crate) root: u64,
+}
+
+impl Chain {
+    /// None: what runs outside a listener.
+    pub(crate) const NONE: Self = Self { depth: 0, root: 0 };
+
+    /// The chain a listener of what runs in this one runs in: one deeper,
+    /// a new chain when this is none.
+    pub(crate) fn deeper(self) -> Self {
+        static LAST_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            depth: self.depth + 1,
+            root: if self.depth == 0 {
+                LAST_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+            } else {
+                self.root
+            },
+        }
+    }
+
+    /// A chain `depth` deep, for a test: a new one.
+    #[cfg(test)]
+    pub(crate) fn deep(depth: usize) -> Self {
+        let mut chain = Self::default();
+        for _ in 0..depth {
+            chain = chain.deeper();
+        }
+        chain
+    }
+}
+
 /// Everything the scripts registered, and what they asked for.
 #[derive(Default)]
 struct Registry {
@@ -352,11 +454,24 @@ struct Registry {
     panes: Vec<PaneDef>,
     /// The services the scripts declared.
     services: Vec<crate::script_service::ServiceDef>,
-    /// Whether a service's function runs now: what it publishes is the
-    /// service's.
-    serving: bool,
+    /// The service whose function runs now, if one does: what it
+    /// publishes is the service's.
+    serving: Option<String>,
     /// What a service's function published, for it to send.
     published: Vec<(String, serde_json::Value)>,
+    /// What the scripts' services published and is not yet heard back
+    /// by all of the scripts' that hear it, oldest first (a service's
+    /// publish goes out after its function, out of its chain; the
+    /// scripts' own are heard in theirs, [`causing`]): its
+    /// listeners, and services' events, run one deeper in its chain (a
+    /// listener publishing what it hears, or one and a service answering
+    /// each other, stop at [`MOST_DEPTH`] as a trigger would). The
+    /// kernel routes a service's publish before the call that made it
+    /// returns, so what is not heard by then never will be (refused,
+    /// dropped): one refused is forgotten at once ([`publish_refused`]),
+    /// all at the end of the turn ([`turn_over`]), never left to make a
+    /// later event of its topic deeper.
+    publishing: std::collections::VecDeque<Publishing>,
     /// What the scripts asked for, each with the role in effect as it was
     /// asked: done held to it, however late.
     actions: Vec<(Action, Option<Role>)>,
@@ -383,14 +498,18 @@ struct Registry {
     /// What the scripts said is in progress.
     tasks: Vec<Task>,
     /// Calls waiting for their answers, by number: what hears it, the
-    /// method, and the role it was called as.
-    waiting: std::collections::HashMap<u64, (Answer, String, Option<Role>)>,
+    /// method, the role it was called as, and the chain it was called
+    /// in (its answer heard in it).
+    waiting: std::collections::HashMap<u64, (Answer, String, Option<Role>, Chain)>,
+    /// Calls dropped unasked ([`MOST_QUEUED`] waiting): answered with an
+    /// error at the next turn, their waiting freed.
+    dropped_calls: Vec<u64>,
     /// The last number given (a call, a timer, a program): each new.
     last_id: u64,
     timers: Vec<Timer>,
-    /// How many triggers deep what runs now is: 0, or one more than the
+    /// The chain what runs now is in: 0 deep, or one more than the
     /// trigger whose listener runs ([`fire`]).
-    depth: usize,
+    chain: Chain,
     /// What the scripts asked for and was dropped, more than
     /// [`MOST_QUEUED`] waiting: counted until said.
     dropped: u64,
@@ -402,22 +521,250 @@ struct Registry {
     /// The timer whose function runs now, if one does: an `imux::after`
     /// it makes waits [`SHORTEST_EVERY`] at least.
     in_timer: Option<u64>,
+    /// The timer whose function was refused a trigger for its depth
+    /// ([`MOST_DEPTH`]), if one was: it is not run again ([`run_timers`]).
+    refused_timer: Option<u64>,
     /// The programs the scripts started, by number.
     programs: std::collections::BTreeMap<u64, Running>,
     /// `imux::run`'s that never started: each function, why, and the
-    /// role it was asked as; told at the next turn (`(why, -1)`).
-    unstarted: Vec<(Callback, String, Option<Role>)>,
+    /// role and chain it was asked in; told at the next turn (`(why, -1)`).
+    unstarted: Vec<(Callback, String, Option<Role>, Chain)>,
+    /// The chain of what a script asked that the session does now (its
+    /// command, its call, its publish), if it does one: the events it
+    /// causes are heard one deeper in it ([`causing`]).
+    caused: Option<Chain>,
+    /// What is left of each listener's, hook's, watcher's, service
+    /// `event` function's and program's budget ([`within_budget`]).
+    runs: std::collections::HashMap<Ran, Left>,
+    /// How many times the scripts acted (asked the session for something,
+    /// published, made a timer, started or wrote to a program): a run
+    /// that did none of it is not charged to its budget ([`charged`]).
+    acted: u64,
+    /// The status-line segment whose function runs now, if one does: it
+    /// only gives its text, and what it asks for is refused
+    /// ([`Registry::refused_in_segment`]).
+    segment: Option<String>,
+}
+
+/// What a run of the scripts' is counted against ([`within_budget`]):
+/// a function, by where it lives; a program, by its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Ran {
+    Function(usize),
+    Program(u64),
+}
+
+impl Ran {
+    fn of(f: &Callback) -> Self {
+        Self::Function(Rc::as_ptr(&f.f).addr())
+    }
+}
+
+/// How often a listener, hook, watcher, service `event` function or
+/// program told may run: `burst` times at once, and `rate` times a second
+/// on and on ([`within_budget`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Budget {
+    pub(crate) burst: u64,
+    pub(crate) rate: u64,
+}
+
+/// What one listener (`imux::listen`), hook (`imux::on`), service `event`
+/// function, or program told events may run: past it, its runs are
+/// skipped till it slows, and that said. A backstop under the chains
+/// ([`MOST_DEPTH`]): a loop the session failed to carry a chain through
+/// runs no faster than this, while a person's typing (tens a second), the
+/// session's own events (each at most once a turn) and a script's burst
+/// (a trigger for each of a few hundred panes) never come near it.
+pub(crate) const RUNS: Budget = Budget {
+    burst: 1000,
+    rate: 200,
+};
+
+/// [`RUNS`] for an `imux::on_output` watcher: a flood of output it
+/// matches comes [`crate::shell::WATCHED_MOST`] lines a turn at most,
+/// many turns a second.
+pub(crate) const WATCHER_RUNS: Budget = Budget {
+    burst: 4096,
+    rate: 2048,
+};
+
+/// What is left of a [`Budget`] for one of the scripts' functions.
+#[derive(Debug, Clone, Copy)]
+struct Left {
+    /// When it was last filled.
+    at: Instant,
+    /// Runs left, in thousandths.
+    thousandths: u128,
+    /// Whether it is being skipped now (said once till it runs again).
+    skipping: bool,
+}
+
+/// A run, in the thousandths a budget is counted in ([`Left`]).
+const ONE_RUN: u128 = 1000;
+
+/// Whether `ran`, as `what`, may run again now, held to `budget`: a run
+/// takes one, and they come back `rate` a second up to `burst`. The
+/// first one skipped is said (and said again a minute later at the
+/// soonest, as each error is). A program told is charged at once
+/// (`take`: what it does after cannot be told); a function only once it
+/// ran, and only if it acted ([`charged`]): one that only counts what it
+/// hears cannot loop, and hears every one of a flood.
+fn within_budget(ran: Ran, budget: Budget, what: &str, take: bool) -> bool {
+    /// The most kept at once: past it, those not run for a while are let
+    /// go of.
+    const MOST_KEPT: usize = 4096;
+    const ONE: u128 = ONE_RUN;
+    let full = u128::from(budget.burst) * ONE;
+    with(|r| {
+        let now = Instant::now();
+        if r.runs.len() >= MOST_KEPT {
+            r.runs
+                .retain(|_, kept| now.duration_since(kept.at) < Duration::from_secs(10));
+        }
+        let kept = r.runs.entry(ran).or_insert(Left {
+            at: now,
+            thousandths: full,
+            skipping: false,
+        });
+        // Thousandths of a run a microsecond: `rate` a second.
+        let gained = now.duration_since(kept.at).as_micros() * u128::from(budget.rate) / ONE;
+        if gained > 0 {
+            kept.thousandths = (kept.thousandths + gained).min(full);
+            kept.at = now;
+        }
+        if kept.thousandths >= ONE {
+            if take {
+                kept.thousandths -= ONE;
+            }
+            kept.skipping = false;
+            return true;
+        }
+        if !kept.skipping {
+            kept.skipping = true;
+            let Budget { burst, rate } = budget;
+            r.errors.push(format!(
+                "{what}: ran {burst} times at once, or {rate} a second on and on: its runs skipped till it slows (answering what it hears?)"
+            ));
+        }
+        false
+    })
+}
+
+/// Whether `f`, as `what`, may run again now ([`within_budget`]).
+pub(crate) fn may_run(f: &Callback, what: &str) -> bool {
+    within_budget(Ran::of(f), RUNS, what, false)
+}
+
+/// Runs `run`, a run of `f`'s, charged to `f`'s budget if it acted
+/// ([`Registry::acted`]): asked the session for something, published,
+/// made a timer, started or wrote to a program.
+fn charged<T>(f: &Callback, run: impl FnOnce() -> T) -> T {
+    let before = with(|r| r.acted);
+    let done = run();
+    with(|r| {
+        if r.acted != before
+            && let Some(kept) = r.runs.get_mut(&Ran::of(f))
+        {
+            kept.thousandths = kept.thousandths.saturating_sub(ONE_RUN);
+        }
+    });
+    done
 }
 
 impl Registry {
+    /// The most of the services' publishes that wait to be heard back:
+    /// past it the oldest is heard as one from outside.
+    const MOST_PUBLISHING: usize = 256;
+
+    /// `topic` published in the chain now by service `by` (never told
+    /// its own), kept for what of the scripts' hears it: their
+    /// listeners ([`crate::script_service::LISTENING`]) and their
+    /// services with an `event` function subscribed to it. Not kept when
+    /// none does.
+    fn publishing_now(&mut self, topic: &str, by: &str) {
+        let mut hearers: Vec<String> = self
+            .services
+            .iter()
+            .filter(|def| {
+                def.name != by
+                    && def.event.is_some()
+                    && def
+                        .subscribe
+                        .iter()
+                        .any(|pattern| imux_kernel::matches(pattern, topic))
+            })
+            .map(|def| def.name.clone())
+            .collect();
+        if self
+            .listeners
+            .iter()
+            .any(|listener| imux_kernel::matches(&listener.name, topic))
+        {
+            hearers.push(crate::script_service::LISTENING.to_owned());
+        }
+        if hearers.is_empty() {
+            return;
+        }
+        while self.publishing.len() >= Self::MOST_PUBLISHING {
+            self.publishing.pop_front();
+        }
+        self.publishing.push_back(Publishing {
+            topic: topic.to_owned(),
+            by: by.to_owned(),
+            chain: self.chain,
+            hearers,
+        });
+    }
+
+    /// The chain `topic` was published in by a script's service, when it was one of theirs `hearer` has not heard yet (the oldest
+    /// such): `hearer` has heard it now.
+    fn published_at(&mut self, topic: &str, hearer: &str) -> Option<Chain> {
+        let at = self.publishing.iter().position(|said| {
+            said.topic == topic && said.hearers.iter().any(|name| name == hearer)
+        })?;
+        let said = &mut self.publishing[at];
+        said.hearers.retain(|name| name != hearer);
+        let chain = said.chain;
+        if said.hearers.is_empty() {
+            self.publishing.remove(at);
+        }
+        Some(chain)
+    }
+
     /// Queues `action`, held to the role in effect; dropped, counted,
     /// with [`MOST_QUEUED`] waiting already.
     fn queue(&mut self, action: Action) {
+        if self.refused_in_segment(&action.what()) {
+            if let Action::Call { id, .. } = action {
+                self.waiting.remove(&id);
+            }
+            return;
+        }
+        self.acted += 1;
         if self.actions.len() >= MOST_QUEUED {
             self.dropped += 1;
+            if let Action::Call { id, .. } = action {
+                self.dropped_calls.push(id);
+            }
         } else {
             self.actions.push((action, self.role));
         }
+    }
+
+    /// Whether `what` (`imux::send`, a timer, a program) is asked by a
+    /// status-line segment's function, and so refused, and said (once a
+    /// minute, as each error is): a segment runs at every draw, outside
+    /// any chain, so one that acts (types into a pane, whose output
+    /// draws again) would loop for ever. A segment only gives its text.
+    fn refused_in_segment(&mut self, what: &str) -> bool {
+        let Some(segment) = &self.segment else {
+            return false;
+        };
+        self.errors.push(format!(
+            "segment {segment:?}: {what} refused: a segment only gives its text"
+        ));
+        true
     }
 
     /// Says that `name`, registered by `what` while the scripts load, was
@@ -464,15 +811,21 @@ pub(crate) const EVENTS: &[&str] = &[
 // The `imux` module's functions.
 
 fn command(line: &str) {
-    with(|r| r.queue(Action::Command(line.to_owned())));
+    with(|r| r.queue(Action::Command(line.to_owned(), r.chain)));
 }
 
 fn open(command: Vec<String>) {
-    with(|r| r.queue(Action::Open(command)));
+    with(|r| {
+        let chain = r.chain;
+        r.queue(Action::Open(command, chain));
+    });
 }
 
 fn send(text: &str) {
-    with(|r| r.queue(Action::Send(text.to_owned())));
+    with(|r| {
+        let chain = r.chain;
+        r.queue(Action::Send(text.to_owned(), chain));
+    });
 }
 
 fn notify(text: &str) {
@@ -480,7 +833,10 @@ fn notify(text: &str) {
 }
 
 fn notice(level: &str, text: &str) {
-    with(|r| r.queue(Action::Notice(level.to_owned(), text.to_owned())));
+    with(|r| {
+        let chain = r.chain;
+        r.queue(Action::Notice(level.to_owned(), text.to_owned(), chain));
+    });
 }
 
 fn session() -> String {
@@ -493,6 +849,9 @@ fn restored() -> bool {
 
 fn config(line: &str) {
     with(|r| {
+        if r.refused_in_segment("imux::config") {
+            return;
+        }
         if r.starting {
             r.config.push(line.to_owned());
         } else {
@@ -505,6 +864,9 @@ fn config(line: &str) {
 
 fn bind(keys: &str, f: Function) {
     with(|r| {
+        if r.refused_in_segment("imux::bind") {
+            return;
+        }
         if !r.starting {
             r.errors.push(format!(
                 "imux::bind({keys:?}): only while the session starts"
@@ -520,6 +882,9 @@ fn bind(keys: &str, f: Function) {
 
 fn define(name: &str, f: Function) {
     with(|r| {
+        if r.refused_in_segment("imux::define") {
+            return;
+        }
         let name = name.trim().to_owned();
         // The rule an extension's command.register keeps too.
         if let Some(why) = crate::server::command_name_refused(&name) {
@@ -537,6 +902,9 @@ fn define(name: &str, f: Function) {
 
 fn segment(name: &str, f: Function) {
     with(|r| {
+        if r.refused_in_segment("imux::segment") {
+            return;
+        }
         let name = name.trim().to_owned();
         // The rule an extension's bar.set keeps too.
         if let Some(why) = crate::server::segment_name_refused(&name) {
@@ -554,6 +922,9 @@ fn segment(name: &str, f: Function) {
 
 fn on(event: &str, f: Function) {
     with(|r| {
+        if r.refused_in_segment("imux::on") {
+            return;
+        }
         if EVENTS.contains(&event) {
             let f = Callback::of(r, f);
             r.hooks.push((event.to_owned(), f));
@@ -568,6 +939,9 @@ fn on(event: &str, f: Function) {
 
 fn on_output(pattern: &str, f: Function) {
     with(|r| {
+        if r.refused_in_segment("imux::on_output") {
+            return;
+        }
         // Every line holds the empty text: it would tell of all output.
         if pattern.trim().is_empty() {
             r.errors
@@ -612,6 +986,7 @@ fn pane(def: &Object) {
         })
     };
     with(|r| match read() {
+        _ if r.refused_in_segment("imux::pane") => {}
         Ok(def) if let Some(why) = crate::server::pane_name_refused(&def.name) => {
             r.errors.push(format!("imux::pane: {why}"));
         }
@@ -668,6 +1043,7 @@ fn service(def: &Object) {
         })
     };
     with(|r| match read() {
+        _ if r.refused_in_segment("imux::service") => {}
         Ok(def) if !r.starting => r.errors.push(format!(
             "imux::service({:?}): only while the session starts",
             def.name
@@ -839,14 +1215,50 @@ fn publish(topic: &str, data: Value) {
         }
     };
     with(|r| {
+        if r.refused_in_segment("imux::publish") {
+            return;
+        }
         if let Err(why) = imux_kernel::topic_allowed(topic) {
             r.errors.push(format!("imux::publish: {why}"));
-        } else if r.serving {
+        } else if let Some(service) = r.serving.clone() {
+            // The kernel refuses a service the session's own topics: none
+            // is heard, none kept.
+            if !imux_kernel::HOST_TOPICS
+                .iter()
+                .any(|prefix| topic.starts_with(prefix))
+            {
+                r.publishing_now(topic, &service);
+            }
+            r.acted += 1;
             r.published.push((topic.to_owned(), data));
         } else {
-            r.queue(Action::Publish(topic.to_owned(), data));
+            // Heard in its chain when the session publishes it, if it
+            // does ([`causing`]): one refused or dropped leaves nothing.
+            let chain = r.chain;
+            r.queue(Action::Publish(topic.to_owned(), data, chain));
         }
     });
+}
+
+/// Service `service`'s publish of `topic` refused by the kernel (a topic
+/// kept for another extension, one of the session's own): never heard,
+/// so it leaves no mark on the next event of its topic.
+pub(crate) fn publish_refused(service: &str, topic: &str) {
+    with(|r| {
+        if let Some(at) = r
+            .publishing
+            .iter()
+            .rposition(|said| said.topic == topic && said.by == service)
+        {
+            r.publishing.remove(at);
+        }
+    });
+}
+
+/// The session's turn is over: every service's publish was routed by
+/// now, and what was not heard (dropped, refused) never will be.
+pub(crate) fn turn_over() {
+    with(|r| r.publishing.clear());
 }
 
 /// The services the scripts declared.
@@ -854,9 +1266,31 @@ pub(crate) fn services() -> Vec<crate::script_service::ServiceDef> {
     with(|r| r.services.clone())
 }
 
-/// A service's function runs now (`true`), or no longer.
-pub(crate) fn serving(on: bool) {
-    with(|r| r.serving = on);
+/// Service `name`'s function runs now, or none does.
+pub(crate) fn serving(name: Option<&str>) {
+    with(|r| r.serving = name.map(str::to_owned));
+}
+
+/// The chain service `service`'s `event` function runs in, hearing
+/// `topic`: one deeper than the chain it was published in, when one of
+/// the scripts (or their services) published it, else the chain now (one
+/// from outside: none). None, and that said, when that is
+/// [`MOST_DEPTH`] deep: a listener and a service answering each other
+/// stop as a listener publishing what it hears does.
+pub(crate) fn service_hears(service: &str, topic: &str) -> Option<Chain> {
+    with(|r| {
+        let chain = r
+            .published_at(topic, service)
+            .or(r.caused)
+            .map_or(r.chain, Chain::deeper);
+        if chain.depth >= MOST_DEPTH {
+            r.errors.push(format!(
+                "service {service}: topic {topic}: heard {MOST_DEPTH} publishes and triggers deep, its event function not run (answering what it hears?)"
+            ));
+            return None;
+        }
+        Some(chain)
+    })
 }
 
 /// What a service's function published.
@@ -892,7 +1326,7 @@ pub(crate) const MOST_A_TURN: usize = 1024;
 
 /// How many triggers deep a listener may trigger again: deeper is
 /// refused, so a listener triggering what it hears stops.
-const MOST_DEPTH: usize = 8;
+pub(crate) const MOST_DEPTH: usize = 8;
 
 /// The most calls waiting for their answers at once.
 const MOST_WAITING: usize = 1024;
@@ -955,6 +1389,8 @@ fn progress(name: &str, state: Value) {
     };
     let told = read();
     with(|r| match told {
+        // Each draw would set it again, and the monitor draw again.
+        _ if r.refused_in_segment("imux::progress") => {}
         Ok((value, text)) => {
             let script = r.script.name.clone();
             set_task(r, &script, name, value, text, None);
@@ -1022,6 +1458,9 @@ fn done(name: &str) {
     // As set: cut as it was.
     let name = first_line(name, MOST_TASK_NAME);
     with(|r| {
+        if r.refused_in_segment("imux::done") {
+            return;
+        }
         let script = r.script.name.clone();
         r.tasks
             .retain(|task| !(task.script == script && task.name == name));
@@ -1099,11 +1538,13 @@ fn queue_call(r: &mut Registry, method: &str, params: serde_json::Value, answer:
         return;
     }
     let id = next_id(r);
-    r.waiting.insert(id, (answer, method.to_owned(), r.role));
+    r.waiting
+        .insert(id, (answer, method.to_owned(), r.role, r.chain));
     r.queue(Action::Call {
         method: method.to_owned(),
         params,
         id,
+        chain: r.chain,
     });
 }
 
@@ -1112,9 +1553,19 @@ fn queue_call(r: &mut Registry, method: &str, params: serde_json::Value, answer:
 /// `Some(why)`; as the role it was called as) or
 /// written to the program that asked.
 pub(crate) fn answer(id: u64, result: Result<serde_json::Value, String>) {
-    let Some((waiting, method, role)) = with(|r| r.waiting.remove(&id)) else {
+    let Some((waiting, method, role, chain)) = with(|r| r.waiting.remove(&id)) else {
         return;
     };
+    in_chain(chain, || answer_waiting(waiting, &method, role, result));
+}
+
+/// [`answer`]'s work, at the depth the call was made.
+fn answer_waiting(
+    waiting: Answer,
+    method: &str,
+    role: Option<Role>,
+    result: Result<serde_json::Value, String>,
+) {
     match waiting {
         Answer::Function(f) => {
             let (answer, error) = match result {
@@ -1190,6 +1641,7 @@ fn action(def: &Object) {
     };
     let read = read();
     with(|r| match read {
+        _ if r.refused_in_segment("imux::action") => {}
         Ok((name, description, params)) => {
             let script = r.script.name.clone();
             if let Some(known) = r.defined.iter().find(|known| known.name == name)
@@ -1224,6 +1676,9 @@ fn listen(name: &str, to: Value) {
             .map(|f| with(|r| Target::Function(Callback::of(r, f))))
     };
     with(|r| {
+        if r.refused_in_segment("imux::listen") {
+            return;
+        }
         let why = match target {
             Err(why) => why,
             Ok(_) if r.listeners.len() >= MOST_LISTENERS => {
@@ -1250,13 +1705,18 @@ fn trigger(name: &str, params: Value) {
     let params = json_for(&format!("imux::trigger({name:?})"), &params);
     with(|r| {
         match params {
-        // One error for all, said once: a fan-out reaches it many times.
-        Ok(_) if r.depth >= MOST_DEPTH => r.errors.push(format!(
-            "imux::trigger: refused {MOST_DEPTH} triggers deep (a listener triggering what it hears?)"
-        )),
-        Ok(params) => r.queue(Action::Trigger(name.to_owned(), params, r.depth)),
-        Err(why) => r.errors.push(why),
-    }
+            // One error for all, said once: a fan-out reaches it many times.
+            // A timer refused so is cancelled ([`run_timers`]): it would
+            // be refused each time.
+            Ok(_) if r.chain.depth >= MOST_DEPTH => {
+                r.refused_timer = r.refused_timer.or(r.in_timer);
+                r.errors.push(format!(
+                    "imux::trigger: refused {MOST_DEPTH} triggers deep (a listener triggering what it hears?)"
+                ));
+            }
+            Ok(params) => r.queue(Action::Trigger(name.to_owned(), params, r.chain)),
+            Err(why) => r.errors.push(why),
+        }
     });
 }
 
@@ -1490,63 +1950,79 @@ pub(crate) fn complete(command: &str, rest: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Action `name` triggered with `params` (checked), `depth` triggers
-/// deep ([`Action::Trigger`]): its listeners run, each held to the role
-/// it listened with and `role`, the trigger's; what they trigger is one
-/// deeper. A program listening is written a line, and from then on acts
+/// Action `name` triggered with `params` (checked), in `chain`
+/// ([`Action::Trigger`]): its listeners run, each held to the role it
+/// listened with and `role`, the trigger's, one deeper in the chain (a
+/// new one when `chain` is 0 deep). A program listening is written a line, and from then on acts
 /// as `role` at most ([`heard_by_program`]). How many heard it.
 pub(crate) fn fire(
     name: &str,
     params: &serde_json::Map<String, serde_json::Value>,
     role: Option<Role>,
-    depth: usize,
+    chain: Chain,
 ) -> usize {
-    /// The depth before, put back however the listeners end.
-    struct Back(usize);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            let before = self.0;
-            with(|r| r.depth = before);
-        }
-    }
-    let (listeners, before): (Vec<Listener>, usize) = with(|r| {
-        let listeners = r
-            .listeners
+    let listeners: Vec<Listener> = with(|r| {
+        r.listeners
             .iter()
             .filter(|listener| listener.name == name)
             .cloned()
-            .collect();
-        (listeners, std::mem::replace(&mut r.depth, depth + 1))
+            .collect()
     });
-    let _back = Back(before);
+    let chain = chain.deeper();
+    in_chain(chain, || fired(name, params, role, chain, &listeners));
+    listeners.len()
+}
+
+/// [`fire`]'s work: `listeners` told, in `chain`.
+fn fired(
+    name: &str,
+    params: &serde_json::Map<String, serde_json::Value>,
+    role: Option<Role>,
+    chain: Chain,
+    listeners: &[Listener],
+) {
     let params = serde_json::Value::Object(params.clone());
-    for listener in &listeners {
+    let what = format!("listen {name:?}");
+    for listener in listeners {
         match &listener.to {
+            Target::Function(f) if !may_run(f, &what) => {}
             Target::Function(f) => acting(role, || {
                 acting(listener.role, || {
-                    let _: Option<Value> = call(
-                        &format!("listen {name:?}"),
-                        f,
-                        (crate::script_service::rune_of(params.clone()),),
-                    );
+                    let _: Option<Value> =
+                        call(&what, f, (crate::script_service::rune_of(params.clone()),));
                 });
             }),
+            Target::Program(program)
+                if !within_budget(Ran::Program(*program), RUNS, &what, true) => {}
             Target::Program(program) => {
-                heard_by_program(*program, role, &format!("action {name}"));
+                heard_by_program(*program, role, chain, &format!("action {name}"));
                 let line = serde_json::json!({ "action": name, "params": params });
                 write_to(*program, format!("{line}\n").into_bytes());
             }
         }
     }
-    listeners.len()
 }
 
 /// Program `program` is told `what`, from a caller of role `by` (none:
 /// the session's own): what it asks from then on is held to `by` too.
 /// What a program asks cannot be tied to what it was told, so the least
 /// role that ever told it anything is the most it acts as; said when it
-/// is lowered.
-fn heard_by_program(program: u64, by: Option<Role>, what: &str) {
+/// is lowered. Told something shallower within [`TOLD_FOR`] of something
+/// deeper (a topic of no chain between a ping-pong's pings), it keeps
+/// the deeper, and when it was told it: its answers to either cannot be
+/// told apart, and the shallower must not start its loop afresh.
+fn heard_by_program(program: u64, by: Option<Role>, chain: Chain, what: &str) {
+    with(|r| {
+        if let Some(running) = r.programs.get_mut(&program) {
+            let deeper_kept = running
+                .told_at
+                .is_some_and(|at| at.elapsed() < TOLD_FOR && running.told.depth > chain.depth);
+            if !deeper_kept {
+                running.told = chain;
+                running.told_at = Some(Instant::now());
+            }
+        }
+    });
     let Some(by) = by else {
         return;
     };
@@ -1615,20 +2091,45 @@ pub(crate) fn heard(topic: &str, data: &serde_json::Value) {
             .collect()
     });
     let by = (!host_published(topic)).then_some(Role::Operator);
+    // One the scripts published, or the session's own a script's command
+    // caused: heard one deeper than it was said, in its chain.
+    let deeper = with(|r| {
+        r.published_at(topic, crate::script_service::LISTENING)
+            .or(r.caused)
+    })
+    .map(Chain::deeper);
+    if let Some(chain) = deeper
+        && chain.depth >= MOST_DEPTH
+        && !listeners.is_empty()
+    {
+        with(|r| {
+            r.errors.push(format!(
+                "topic {topic}: heard {MOST_DEPTH} publishes and triggers deep, its listeners not run (answering what they hear?)"
+            ));
+        });
+        return;
+    }
+    in_chain(deeper.unwrap_or_else(chain), || {
+        heard_by(topic, data, by, listeners);
+    });
+}
+
+/// `listeners` told of `topic`'s `data`, as `by`, at the depth now.
+fn heard_by(topic: &str, data: &serde_json::Value, by: Option<Role>, listeners: Vec<Listener>) {
     for listener in listeners {
+        let what = format!("listen {:?}", listener.name);
         match &listener.to {
+            Target::Function(f) if !may_run(f, &what) => {}
             Target::Function(f) => acting(by, || {
                 acting(listener.role, || {
                     let event = serde_json::json!({ "topic": topic, "data": data });
-                    let _: Option<Value> = call(
-                        &format!("listen {:?}", listener.name),
-                        f,
-                        (crate::script_service::rune_of(event),),
-                    );
+                    let _: Option<Value> = call(&what, f, (crate::script_service::rune_of(event),));
                 });
             }),
+            Target::Program(program)
+                if !within_budget(Ran::Program(*program), RUNS, &what, true) => {}
             Target::Program(program) => {
-                heard_by_program(*program, by, &format!("topic {topic}"));
+                heard_by_program(*program, by, chain(), &format!("topic {topic}"));
                 let line = serde_json::json!({ "event": topic, "data": data });
                 write_to(*program, format!("{line}\n").into_bytes());
             }
@@ -1651,6 +2152,10 @@ fn every(ms: i64, f: Function) -> i64 {
 /// runs as often as `imux::every` may, never as fast as the loop turns.
 fn timer(what: &str, ms: i64, every: Option<Duration>, f: Function) -> i64 {
     with(|r| {
+        if r.refused_in_segment(what) {
+            return 0;
+        }
+        r.acted += 1;
         let Ok(ms) = u64::try_from(ms) else {
             r.errors.push(format!(
                 "{what}({ms}): a time to wait is 0 or more milliseconds"
@@ -1665,8 +2170,14 @@ fn timer(what: &str, ms: i64, every: Option<Duration>, f: Function) -> i64 {
         let id = next_id(r);
         let f = Callback::of(r, f);
         let mut wait = Duration::from_millis(ms);
-        if r.in_timer.is_some() {
+        // Made by a timer or a listener: never at once, so a chain through
+        // timers waits between its turns rather than spinning.
+        if r.in_timer.is_some() || r.chain.depth > 0 {
             wait = wait.max(SHORTEST_EVERY);
+        }
+        let repeats = every.is_some() || r.in_timer.is_some();
+        if repeats && r.chain.depth > 0 && looping(r, what) {
+            return 0;
         }
         r.timers.push(Timer {
             id,
@@ -1674,13 +2185,48 @@ fn timer(what: &str, ms: i64, every: Option<Duration>, f: Function) -> i64 {
             every,
             f,
             role: r.role,
+            chain: r.chain,
+            repeats,
         });
         i64::try_from(id).unwrap_or(0)
     })
 }
 
+/// Whether a timer that repeats, made now (in a chain, `r.chain` deep),
+/// would be one a shallower such timer of the same chain makes: then it
+/// is refused and those are cancelled, and that said. Each of their ticks
+/// would make another (a listener making an `imux::every` that triggers
+/// what it hears): the depth alone stops each tick's chain, not the
+/// timers piling up. A chain only gets deeper, so one made deeper in a
+/// chain while one made shallower in it repeats is taken as made by it.
+/// Another chain's timers are never touched: periodic work made at load
+/// time (0 deep), or by a listener of a person's trigger, goes on
+/// whatever another plugin's chains make.
+fn looping(r: &mut Registry, what: &str) -> bool {
+    let Chain { depth, root } = r.chain;
+    let before = r.timers.len();
+    r.timers.retain(|timer| {
+        !(timer.repeats
+            && timer.chain.root == root
+            && timer.chain.depth > 0
+            && timer.chain.depth < depth)
+    });
+    let cancelled = before - r.timers.len();
+    if cancelled == 0 {
+        return false;
+    }
+    r.errors.push(format!(
+        "{what}: refused {depth} triggers deep, and {cancelled} timer(s) made shallower in a chain cancelled: each of their ticks made another (a listener making a timer that triggers what it hears?)"
+    ));
+    true
+}
+
 fn cancel(id: i64) {
-    with(|r| r.timers.retain(|timer| i64::try_from(timer.id) != Ok(id)));
+    with(|r| {
+        if !r.refused_in_segment("imux::cancel") {
+            r.timers.retain(|timer| i64::try_from(timer.id) != Ok(id));
+        }
+    });
 }
 
 /// When the scripts want the session's loop next, if they do: now, with
@@ -1711,10 +2257,13 @@ pub(crate) fn run_timers() {
             .collect()
     });
     for id in due {
-        let Some((f, role, every)) = with(|r| {
+        let Some((f, role, every, chain)) = with(|r| {
             let at = r.timers.iter().position(|timer| timer.id == id)?;
             let timer = &mut r.timers[at];
-            let found = (timer.f.clone(), timer.role, timer.every);
+            // In what made it, each time: an every made at load time ticks
+            // 0 deep (each tick's listeners a chain of their own), one made
+            // in a chain goes on in it, as deep.
+            let found = (timer.f.clone(), timer.role, timer.every, timer.chain);
             match timer.every {
                 Some(every) => timer.due = now + every,
                 None => drop(r.timers.remove(at)),
@@ -1724,11 +2273,28 @@ pub(crate) fn run_timers() {
             continue;
         };
         let what = format!("timer {id}");
+        let made_before = with(|r| r.last_id);
         let ran = acting(role, || {
-            with(|r| r.in_timer = Some(id));
-            let ran = try_call(&what, &f, ());
-            with(|r| r.in_timer = None);
-            ran
+            in_chain(chain, || {
+                with(|r| r.in_timer = Some(id));
+                let ran = try_call(&what, &f, ());
+                with(|r| r.in_timer = None);
+                ran
+            })
+        });
+        with(|r| {
+            // Refused a trigger for its depth: it would be each time, so
+            // it, and what it set to run again, stop.
+            if r.refused_timer.take() == Some(id) {
+                let before = r.timers.len();
+                r.timers
+                    .retain(|timer| !(timer.id == id || (timer.id > made_before && timer.repeats)));
+                if r.timers.len() < before {
+                    r.errors.push(format!(
+                        "{what}: refused a trigger {MOST_DEPTH} deep: it, and what it set to run again, cancelled"
+                    ));
+                }
+            }
         });
         if let Err(why) = ran {
             with(|r| {
@@ -1805,6 +2371,10 @@ fn spawn(def: &Object) -> Program {
     };
     let read = read();
     with(|r| {
+        if r.refused_in_segment("imux::spawn") {
+            return Program { id: 0 };
+        }
+        r.acted += 1;
         let started = read.and_then(
             |(command, name, cwd, vars, parse, on_line, on_error, on_exit)| {
                 may_start(r)?;
@@ -1855,6 +2425,9 @@ fn start_program(
         role: r.role,
         logged: 0,
         said_dropped: false,
+        told: r.chain,
+        told_at: None,
+        started_at: r.chain,
     })
 }
 
@@ -1864,6 +2437,12 @@ fn start_program(
 #[allow(clippy::needless_pass_by_value)]
 fn run(command: Vec<String>, f: Function) {
     with(|r| {
+        // Refused whole: its function, told later, would act outside the
+        // segment.
+        if r.refused_in_segment("imux::run") {
+            return;
+        }
+        r.acted += 1;
         let f = Callback::of(r, f);
         let started = may_start(r).and_then(|()| {
             let mut running = start_program(r, &command, None, &[])?;
@@ -1881,7 +2460,7 @@ fn run(command: Vec<String>, f: Function) {
                 // Said, as imux::spawn's is, and its function told.
                 let why = format!("imux::run: {why}");
                 r.errors.push(why.clone());
-                r.unstarted.push((f, why, r.role));
+                r.unstarted.push((f, why, r.role, r.chain));
                 if let Some(waker) = WAKER.with(|waker| waker.borrow().clone()) {
                     waker.wake();
                 }
@@ -1894,6 +2473,10 @@ fn run(command: Vec<String>, f: Function) {
 /// fit is dropped, counted, and said once.
 fn write_to(id: u64, bytes: Vec<u8>) {
     with(|r| {
+        if r.refused_in_segment("a program's write") {
+            return;
+        }
+        r.acted += 1;
         let Some(running) = r.programs.get_mut(&id) else {
             return;
         };
@@ -1913,13 +2496,32 @@ fn write_to(id: u64, bytes: Vec<u8>) {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 impl Program {
     fn write(&self, text: &str) {
-        write_to(self.id, text.as_bytes().to_vec());
+        if self.told("a write") {
+            write_to(self.id, text.as_bytes().to_vec());
+        }
+    }
+
+    /// The program is told something by the function running now: it
+    /// acts as that function's role at most from then on, and what it
+    /// triggers is as deep ([`heard_by_program`]). Whether it may be:
+    /// never by a segment, its chain left as it was
+    /// ([`Registry::refused_in_segment`]).
+    fn told(&self, what: &str) -> bool {
+        let refused = with(|r| r.refused_in_segment(&format!("{what} to a program")));
+        if !refused {
+            let (role, chain) = with(|r| (r.role, r.chain));
+            heard_by_program(self.id, role, chain, what);
+        }
+        !refused
     }
 
     #[allow(clippy::needless_pass_by_value)]
     fn send(&self, action: &str, params: Value) {
         match json_for(&format!("p.send({action:?})"), &params) {
             Ok(params) => {
+                if !self.told(&format!("action {action}")) {
+                    return;
+                }
                 let line = serde_json::json!({ "action": action, "params": params });
                 write_to(self.id, format!("{line}\n").into_bytes());
             }
@@ -1929,6 +2531,9 @@ impl Program {
 
     fn close(&self) {
         with(|r| {
+            if r.refused_in_segment("a program's close") {
+                return;
+            }
             if let Some(running) = r.programs.get_mut(&self.id) {
                 running.process.close();
             }
@@ -1936,7 +2541,9 @@ impl Program {
     }
 
     fn kill(&self) {
-        stop_program(self.id);
+        if !with(|r| r.refused_in_segment("a program's kill")) {
+            stop_program(self.id);
+        }
     }
 
     fn id(&self) -> i64 {
@@ -1988,9 +2595,11 @@ pub(crate) fn programs() -> Vec<ProgramRow> {
 /// held to the role the program was started with), any other handed to
 /// its function; one ended told, and let go. Whether lines wait still.
 pub(crate) fn programs_turn() -> bool {
-    for (f, why, role) in with(|r| std::mem::take(&mut r.unstarted)) {
-        acting(role, || {
-            let _: Option<Value> = call("imux::run", &f, (why, -1_i64));
+    for (f, why, role, chain) in with(|r| std::mem::take(&mut r.unstarted)) {
+        in_chain(chain, || {
+            acting(role, || {
+                let _: Option<Value> = call("imux::run", &f, (why, -1_i64));
+            });
         });
     }
     let ids: Vec<u64> = with(|r| r.programs.keys().copied().collect());
@@ -2005,7 +2614,10 @@ pub(crate) fn programs_turn() -> bool {
         };
         more |= waiting;
         for line in lines {
-            program_line(id, line);
+            // As deep as it is now: what its line asks, and its function
+            // does with it, carry its chain on.
+            let chain = with(|r| r.programs.get(&id).map_or(Chain::NONE, Running::chain_now));
+            in_chain(chain, || program_line(id, line));
         }
         let ended = with(|r| {
             r.programs
@@ -2121,15 +2733,24 @@ fn program_said(
                 );
             }
         }),
-        Said::Trigger { name, params } => {
-            // A program's trigger begins a chain of its own: depth 0.
-            with(|r| r.actions.push((Action::Trigger(name, params, 0), role)));
-        }
+        Said::Trigger { name, params } => with(|r| {
+            // As deep as the program is now ([`programs_turn`]): one
+            // answering each ping with a ping stops where a listener would.
+            if r.chain.depth >= MOST_DEPTH {
+                r.errors.push(format!(
+                    "{what}: trigger {name:?} refused {MOST_DEPTH} triggers deep (answering what it hears?)"
+                ));
+            } else {
+                r.actions
+                    .push((Action::Trigger(name, params, r.chain), role));
+            }
+        }),
         Said::Publish { topic, data } => with(|r| {
             if let Err(why) = imux_kernel::topic_allowed(&topic) {
                 r.errors.push(format!("{what}: {why}"));
             } else {
-                r.actions.push((Action::Publish(topic, data), role));
+                let chain = r.chain;
+                r.actions.push((Action::Publish(topic, data, chain), role));
             }
         }),
         Said::Call {
@@ -2151,6 +2772,7 @@ fn program_said(
                     method,
                     params,
                     id: n,
+                    chain: r.chain,
                 });
             }
             r.role = before;
@@ -2190,6 +2812,14 @@ fn program_ended(id: u64, code: Option<i32>) {
     // -1: ended by a signal (imux's own, ending it, too).
     let code = code.map_or(-1, i64::from);
     let what = format!("program {}", running.name);
+    // Its function hears it as deep as the program is: one spawning it
+    // again stops as a listener would.
+    in_chain(running.chain_now(), || told_ended(running, &what, code));
+}
+
+/// [`program_ended`]'s telling: `running`'s `imux::run` function, else
+/// its `on_exit`, told its `code`.
+fn told_ended(running: Running, what: &str, code: i64) {
     if let Some((mut output, cut, f)) = running.collect {
         if cut {
             let _ = writeln!(
@@ -2498,8 +3128,10 @@ pub(crate) fn try_call(
     f: &Callback,
     args: impl rune::runtime::GuardedArgs,
 ) -> Result<Value, String> {
-    as_script(&f.script, || {
-        bounded(CALL_BUDGET, || f.f.call::<Value>(args).into_result())
+    charged(f, || {
+        as_script(&f.script, || {
+            bounded(CALL_BUDGET, || f.f.call::<Value>(args).into_result())
+        })
     })
     .map_err(|err| format!("{what}: {}", spent(&err.to_string())))
 }
@@ -2510,8 +3142,10 @@ fn call<T: rune::FromValue>(
     f: &Callback,
     args: impl rune::runtime::GuardedArgs,
 ) -> Option<T> {
-    match as_script(&f.script, || {
-        bounded(CALL_BUDGET, || f.f.call::<T>(args).into_result())
+    match charged(f, || {
+        as_script(&f.script, || {
+            bounded(CALL_BUDGET, || f.f.call::<T>(args).into_result())
+        })
     }) {
         Ok(value) => Some(value),
         Err(err) => {
@@ -2593,6 +3227,14 @@ fn host_as(line: &str) -> Option<Result<(), String>> {
 /// `pane`: none when no script registered it, or it gave none (`()`, an
 /// empty text).
 pub(crate) fn segment_text(name: &str, pane: &ctm::SegmentPane<'_>) -> Option<String> {
+    /// The segment running before, put back however it ends.
+    struct Back(Option<String>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            with(|r| r.segment = before);
+        }
+    }
     let f = with(|r| {
         r.segments
             .iter()
@@ -2617,6 +3259,9 @@ pub(crate) fn segment_text(name: &str, pane: &ctm::SegmentPane<'_>) -> Option<St
         ),
     );
     put("focused", rune::to_value(pane.focused));
+    // A pure text function: what it asks for meanwhile is refused
+    // ([`Registry::refused_in_segment`]).
+    let _back = Back(with(|r| r.segment.replace(name.to_owned())));
     let value: Value = call(&format!("segment {name:?}"), &f, (asked,))?;
     rune::from_value::<Option<String>>(value.clone())
         .ok()
@@ -2641,12 +3286,36 @@ pub(crate) fn emit(event: &str, arg: &str) {
             .map(|(_, f)| f.clone())
             .collect()
     });
-    for f in hooks {
-        let _: Option<Value> = call(&format!("on {event}"), &f, (arg.to_owned(),));
+    if hooks.is_empty() {
+        return;
     }
+    // Caused by what a script asked (its command, a pane it opened): run
+    // one deeper in its chain, as a listener would, so a hook answering
+    // what it hears stops.
+    let deeper = with(|r| r.caused).map(Chain::deeper);
+    if let Some(chain) = deeper
+        && chain.depth >= MOST_DEPTH
+    {
+        with(|r| {
+            r.errors.push(format!(
+                "on {event}: {MOST_DEPTH} triggers deep, its hooks not run (answering what they hear?)"
+            ));
+        });
+        return;
+    }
+    let what = format!("on {event}");
+    in_chain(deeper.unwrap_or_else(chain), || {
+        for f in hooks {
+            if may_run(&f, &what) {
+                let _: Option<Value> = call(&what, &f, (arg.to_owned(),));
+            }
+        }
+    });
 }
 
-/// Tells the watchers of `pattern` of `line`, written by `program`.
+/// Tells the watchers of `pattern` of `line`, written by `program`: in
+/// the chain of what caused it, if a script did, as a hook is; each
+/// held to [`WATCHER_RUNS`].
 pub(crate) fn output(pattern: &str, line: &str, program: &str) {
     let watchers: Vec<Callback> = with(|r| {
         r.watches
@@ -2655,13 +3324,30 @@ pub(crate) fn output(pattern: &str, line: &str, program: &str) {
             .map(|(_, f)| f.clone())
             .collect()
     });
-    for f in watchers {
-        let _: Option<Value> = call(
-            &format!("on_output {pattern:?}"),
-            &f,
-            (line.to_owned(), program.to_owned()),
-        );
+    if watchers.is_empty() {
+        return;
     }
+    // Output of a terminal a script opened or typed into: one deeper in
+    // that one's chain ([`causing`]), as a hook is.
+    let deeper = with(|r| r.caused).map(Chain::deeper);
+    if let Some(chain) = deeper
+        && chain.depth >= MOST_DEPTH
+    {
+        with(|r| {
+            r.errors.push(format!(
+                "on_output {pattern:?}: {MOST_DEPTH} triggers deep, its watchers not run (answering what they see?)"
+            ));
+        });
+        return;
+    }
+    let what = format!("on_output {pattern:?}");
+    in_chain(deeper.unwrap_or_else(chain), || {
+        for f in watchers {
+            if within_budget(Ran::of(&f), WATCHER_RUNS, &what, false) {
+                let _: Option<Value> = call(&what, &f, (line.to_owned(), program.to_owned()));
+            }
+        }
+    });
 }
 
 /// Takes what the scripts asked for, each with the role to hold it to.
@@ -2675,14 +3361,78 @@ pub(crate) fn take_queued() -> Vec<(Action, Option<Role>)> {
 /// waiting (asked where none was counted, a program's lines), the last
 /// are dropped and counted.
 pub(crate) fn take_some(most: usize) -> Vec<(Action, Option<Role>)> {
-    with(|r| {
+    let (taken, dropped) = with(|r| {
         if r.actions.len() > MOST_QUEUED {
             r.dropped += u64::try_from(r.actions.len() - MOST_QUEUED).unwrap_or(u64::MAX);
-            r.actions.truncate(MOST_QUEUED);
+            for (action, _) in r.actions.drain(MOST_QUEUED..) {
+                if let Action::Call { id, .. } = action {
+                    r.dropped_calls.push(id);
+                }
+            }
         }
         let most = most.min(r.actions.len());
-        r.actions.drain(..most).collect()
+        (
+            r.actions.drain(..most).collect(),
+            std::mem::take(&mut r.dropped_calls),
+        )
+    });
+    // A call dropped is answered all the same: its function hears why,
+    // and its place among the waiting is freed.
+    for id in dropped {
+        answer(
+            id,
+            Err(format!("dropped: more than {MOST_QUEUED} asks waited")),
+        );
+    }
+    taken
+}
+
+/// The chain the scripts are in now: 0 deep outside a listener.
+pub(crate) fn chain() -> Chain {
+    with(|r| r.chain)
+}
+
+/// The cause in effect now, if a script's: the chain of what the session
+/// does for a script ([`causing`]), else the chain a script runs in, if
+/// one does; none for a person's doing or the session's own. What reaches
+/// a terminal is kept with this ([`crate::term::Causes`]), so what the
+/// terminal does next is heard in it however it was typed.
+pub(crate) fn cause_now() -> Option<Chain> {
+    REGISTRY.with(|registry| {
+        let r = registry.try_borrow().ok()?;
+        r.caused.or((r.chain.depth > 0).then_some(r.chain))
     })
+}
+
+/// Runs `f` in `chain`, the chain before put back however it ends.
+pub(crate) fn in_chain<T>(chain: Chain, f: impl FnOnce() -> T) -> T {
+    struct Back(Chain);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let before = self.0;
+            with(|r| r.chain = before);
+        }
+    }
+    let _back = Back(with(|r| std::mem::replace(&mut r.chain, chain)));
+    f()
+}
+
+/// Runs `f`, the session doing what a script asked in `chain` (its
+/// command, its call, its publish): the events published meanwhile, its
+/// publish and the session's own it causes (`pane.focused` after a
+/// `focus right`), are heard one deeper in `chain` ([`heard`],
+/// [`service_hears`]), so a listener answering them stops at
+/// [`MOST_DEPTH`]. What was caused before put back however it ends.
+pub(crate) fn causing<T>(chain: Chain, f: impl FnOnce() -> T) -> T {
+    struct Back(Option<Chain>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let before = self.0;
+            with(|r| r.caused = before);
+        }
+    }
+    let _back = Back(with(|r| r.caused.replace(chain)));
+    f()
 }
 
 /// Takes what the scripts asked for, without the roles.
@@ -2903,17 +3653,17 @@ mod tests {
         assert_eq!(
             take_actions(),
             [
-                Action::Command("split v".to_owned()),
-                Action::Open(vec!["htop".to_owned()]),
-                Action::Send("ls\n".to_owned()),
+                Action::Command("split v".to_owned(), Chain::NONE),
+                Action::Open(vec!["htop".to_owned()], Chain::default()),
+                Action::Send("ls\n".to_owned(), Chain::default()),
                 Action::Say("hello test".to_owned()),
-                Action::Notice("warn".to_owned(), "disk\n90%".to_owned()),
+                Action::Notice("warn".to_owned(), "disk\n90%".to_owned(), Chain::NONE),
             ]
         );
         assert_eq!(host_as("rune-bind 0"), Some(Ok(())));
         assert_eq!(
             take_actions(),
-            [Action::Command("layout tabbed".to_owned())]
+            [Action::Command("layout tabbed".to_owned(), Chain::NONE)]
         );
     }
 
@@ -3014,6 +3764,205 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_only_gives_its_text_what_it_asks_for_refused_and_said_once() {
+        run(r#"
+            pub fn main() {
+                imux::segment("busy", |pane| {
+                    imux::send("again\n");
+                    imux::command("pane send x");
+                    imux::call("pane.type", #{ text: "x" }, |a, e| {});
+                    imux::after(0, || imux::send("later\n"));
+                    imux::run(["true"], |out, code| imux::send("ran\n"));
+                    "text"
+                });
+            }
+        "#);
+        let _ = take_errors();
+        let Ok(id) = serde_json::from_value::<ctm::PaneId>(serde_json::json!(1)) else {
+            panic!("a pane's number reads");
+        };
+        let pane = ctm::SegmentPane {
+            id,
+            title: "zsh",
+            component: "terminal",
+            cwd: None,
+            focused: true,
+        };
+        // At every draw: its text, and nothing done.
+        for _ in 0..3 {
+            assert_eq!(segment_text("busy", &pane).as_deref(), Some("text"));
+        }
+        run_timers();
+        assert_eq!(take_actions(), []);
+        assert!(with(|r| r.waiting.is_empty()
+            && r.timers.is_empty()
+            && r.programs.is_empty()));
+        let errors = take_errors();
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|said| said.contains("imux::send refused: a segment only gives its text"))
+                .count(),
+            1,
+            "{errors:?}"
+        );
+        // Outside a segment the same asks are done.
+        with(|r| assert!(r.segment.is_none()));
+        run(r#"pub fn main() { imux::send("ok\n"); }"#);
+        assert!(matches!(take_actions().as_slice(), [Action::Send(text, _)] if text == "ok\n"));
+    }
+
+    #[test]
+    fn a_segment_sets_no_task_and_tells_no_program_nothing_it_does_draws_again() {
+        run(r#"
+            pub fn main() {
+                let p = imux::spawn(#{ command: ["cat"] });
+                imux::segment("busy", |pane| {
+                    imux::progress("t", #{ value: 5 });
+                    imux::done("t");
+                    p.write("x\n");
+                    p.send("a", #{});
+                    p.close();
+                    p.kill();
+                    imux::on("focus", |t| {});
+                    imux::listen("x.y", |e| {});
+                    "text"
+                });
+            }
+        "#);
+        let _ = take_errors();
+        let Ok(id) = serde_json::from_value::<ctm::PaneId>(serde_json::json!(1)) else {
+            panic!("a pane's number reads");
+        };
+        let pane = ctm::SegmentPane {
+            id,
+            title: "zsh",
+            component: "terminal",
+            cwd: None,
+            focused: true,
+        };
+        let before = with(|r| (r.tasks_set, r.hooks.len(), r.listeners.len()));
+        for _ in 0..3 {
+            assert_eq!(segment_text("busy", &pane).as_deref(), Some("text"));
+        }
+        // Nothing set (so the frame is not dirtied and the segment drawn
+        // again), the program neither told (its chain kept) nor ended.
+        assert_eq!(
+            with(|r| (r.tasks_set, r.hooks.len(), r.listeners.len())),
+            before
+        );
+        assert!(with(|r| r.tasks.is_empty()));
+        assert!(with(|r| r.programs.len() == 1
+            && r.programs.values().all(|running| running.told_at.is_none())));
+        let errors = take_errors();
+        for what in [
+            "imux::progress",
+            "imux::done",
+            "a write to a program",
+            "action a to a program",
+            "a program's close",
+            "a program's kill",
+            "imux::on",
+            "imux::listen",
+        ] {
+            assert!(
+                errors
+                    .iter()
+                    .any(|said| said.contains(&format!("{what} refused"))),
+                "{what}: {errors:?}"
+            );
+        }
+        drop(end_programs());
+    }
+
+    /// Every function the `imux` module gives a script either only reads
+    /// or is refused in a segment: its body asks
+    /// [`Registry::refused_in_segment`], or goes through what does (the
+    /// queue, a timer, a program told). A new one can not skip it.
+    #[test]
+    fn every_function_a_script_may_call_is_refused_in_a_segment_or_only_reads() {
+        const READS: [&str; 3] = ["session", "restored", "Program::id"];
+        const GATES: [&str; 5] = [
+            "refused_in_segment(",
+            ".queue(",
+            "queue_call(",
+            "timer(",
+            "self.told(",
+        ];
+        let source = include_str!("script.rs");
+        let module = &source[source.find("fn module()").unwrap_or(0)..];
+        let module = &module[..module.find("\n}\n").unwrap_or(module.len())];
+        let mut checked = 0;
+        for line in module.lines() {
+            let Some((_, rest)) = line.split_once("function(\"") else {
+                continue;
+            };
+            let Some(f) = rest
+                .split_once(", ")
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .map(|(f, _)| f)
+            else {
+                continue;
+            };
+            checked += 1;
+            if READS.contains(&f) {
+                continue;
+            }
+            // A method's body ends at its impl's indent, a function's at none.
+            let (within, start, end) = match f.strip_prefix("Program::") {
+                Some(method) => (
+                    &source[source.find("impl Program {").unwrap_or(0)..],
+                    format!("    fn {method}("),
+                    "\n    }\n",
+                ),
+                None => (source, format!("\nfn {f}("), "\n}\n"),
+            };
+            let at = within.find(&start);
+            assert!(at.is_some(), "{f} found");
+            let body = &within[at.unwrap_or(0)..];
+            let body = &body[..body.find(end).unwrap_or(body.len())];
+            assert!(
+                GATES.iter().any(|gate| body.contains(gate)),
+                "{f} acts in a segment unrefused"
+            );
+        }
+        assert!(checked > 30, "the module's functions read: {checked}");
+        // What the gates go through asks it.
+        for helper in ["\n    fn queue(", "\nfn timer(", "\n    fn told("] {
+            let at = source.find(helper);
+            assert!(at.is_some(), "{helper} found");
+            let body = &source[at.unwrap_or(0)..];
+            let body = &body[..body.find("\n    }\n").unwrap_or(body.len())];
+            assert!(body.contains("refused_in_segment("), "{helper}");
+        }
+    }
+
+    #[test]
+    fn a_listener_that_only_counts_hears_a_whole_flood_one_that_acts_is_held() {
+        run(r#"
+            pub fn main() {
+                let n = #{ c: 0 };
+                imux::listen("build.log", |e| { n.c += 1; if n.c == 3000 { imux::notify("all 3000"); } });
+                imux::listen("build.log", |e| imux::notify("acted"));
+            }
+        "#);
+        for _ in 0..3000 {
+            heard("build.log", &serde_json::json!({}));
+        }
+        let said = take_actions();
+        assert!(
+            said.contains(&Action::Say("all 3000".to_owned())),
+            "every one heard"
+        );
+        let acted = said
+            .iter()
+            .filter(|action| matches!(action, Action::Say(text) if text == "acted"))
+            .count();
+        let most = usize::try_from(RUNS.burst).unwrap_or(usize::MAX);
+        assert!((most..most + 50).contains(&acted), "{acted}");
+    }
+
+    #[test]
     fn a_script_pane_draws_and_takes_keys() {
         run(r#"
             pub fn main() {
@@ -3079,7 +4028,7 @@ mod tests {
         let Ok(params) = checked("greet", serde_json::json!({ "name": "Ada" })) else {
             panic!("greet takes a name");
         };
-        assert_eq!(fire("greet", &params, None, 0), 1);
+        assert_eq!(fire("greet", &params, None, Chain::NONE), 1);
         assert_eq!(tasks().len(), 1);
         let Some((Action::Call { id, .. }, _)) = take_queued().pop() else {
             panic!("greet calls pane.list");
@@ -3094,7 +4043,7 @@ mod tests {
         let actions = take_actions();
         assert_eq!(
             actions.last(),
-            Some(&Action::Command("layout tabbed".to_owned()))
+            Some(&Action::Command("layout tabbed".to_owned(), Chain::NONE))
         );
         let Some(clock) = ScriptPane::new("clock") else {
             panic!("the clock is defined");
@@ -3171,7 +4120,7 @@ mod tests {
         let text = "pub fn main() { if !imux::restored() { imux::open([]); } }";
         assert!(std::fs::write(&file, text).is_ok());
         start("fresh", std::slice::from_ref(&file), false);
-        assert_eq!(take_actions(), [Action::Open(Vec::new())]);
+        assert_eq!(take_actions(), [Action::Open(Vec::new(), Chain::default())]);
         start("back", &[file], true);
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!(take_errors(), Vec::<String>::new());
@@ -3421,7 +4370,10 @@ mod tests {
         assert_eq!(host("again", Some(Role::Viewer)), Some(Ok(())));
         assert_eq!(
             take_queued(),
-            [(Action::Command("host again".to_owned()), Some(Role::Viewer))]
+            [(
+                Action::Command("host again".to_owned(), Chain::NONE),
+                Some(Role::Viewer)
+            )]
         );
         // The session's own: none.
         assert_eq!(host("again", None), Some(Ok(())));
@@ -3438,7 +4390,7 @@ mod tests {
         assert_eq!(
             take_queued(),
             [(
-                Action::Command("host kill-session".to_owned()),
+                Action::Command("host kill-session".to_owned(), Chain::NONE),
                 Some(Role::Operator)
             )]
         );
@@ -3458,7 +4410,10 @@ mod tests {
         );
         assert_eq!(
             take_queued(),
-            [(Action::Command("split v".to_owned()), Some(Role::Operator))]
+            [(
+                Action::Command("split v".to_owned(), Chain::NONE),
+                Some(Role::Operator)
+            )]
         );
         // Narrowed, never widened, and put back after.
         acting(Some(Role::Viewer), || {
@@ -3709,7 +4664,10 @@ mod tests {
         ) else {
             panic!("an operator may");
         };
-        assert_eq!(fire("deploy", &params, Some(Role::Operator), 0), 1);
+        assert_eq!(
+            fire("deploy", &params, Some(Role::Operator), Chain::NONE),
+            1
+        );
         assert_eq!(
             take_queued(),
             [(
@@ -3832,7 +4790,15 @@ mod tests {
         "#);
         assert_eq!(host("count", Some(Role::Viewer)), Some(Ok(())));
         let queued = take_queued();
-        let [(Action::Call { method, params, id }, Some(Role::Viewer))] = queued.as_slice() else {
+        let [
+            (
+                Action::Call {
+                    method, params, id, ..
+                },
+                Some(Role::Viewer),
+            ),
+        ] = queued.as_slice()
+        else {
             panic!("a call, as the caller: {queued:?}");
         };
         assert_eq!(
@@ -3979,7 +4945,12 @@ mod tests {
         let Ok(params) = may_trigger("deploy", serde_json::json!({ "env": "prod" }), None) else {
             panic!("the session's own may");
         };
-        assert_eq!(fire("deploy", &params, None, 0), 1);
+        assert_eq!(fire("deploy", &params, None, Chain::NONE), 1);
+        let told = with(|r| r.programs.values().map(|running| running.told).next());
+        let Some(told) = told else {
+            panic!("it runs");
+        };
+        assert_eq!(told.depth, 1);
         let mut actions = Vec::new();
         hear_programs_until("its call", || {
             actions.extend(take_queued());
@@ -3997,10 +4968,12 @@ mod tests {
         assert_eq!(
             actions[1],
             (
+                // Told at depth 0, so one deeper: a program answering
+                // what it hears stops as a listener would.
                 Action::Trigger(
                     "deployed".to_owned(),
                     serde_json::json!({ "env": "prod" }),
-                    0
+                    told
                 ),
                 None
             )
@@ -4195,6 +5168,559 @@ mod tests {
     }
 
     #[test]
+    fn a_listener_triggering_by_a_timer_stops_as_deep_as_one_triggering_at_once() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "ping" });
+                imux::listen("ping", |p| { imux::after(0, || imux::trigger("ping", #{})); });
+                imux::trigger("ping", #{});
+            }
+        "#);
+        let mut fired = 0;
+        for _ in 0..MOST_DEPTH * 4 {
+            fired += fire_queued();
+            // Each turn's timer, made in a listener, waits as an every.
+            with(|r| {
+                r.timers
+                    .iter_mut()
+                    .for_each(|timer| timer.due = Instant::now());
+            });
+            run_timers();
+        }
+        assert_eq!(fired, MOST_DEPTH, "one a trigger deeper, till refused");
+        assert!(
+            take_errors()
+                .iter()
+                .any(|said| said.contains("triggers deep"))
+        );
+        assert!(with(|r| r.timers.is_empty()));
+    }
+
+    #[test]
+    fn a_command_asked_in_a_listener_is_as_deep_and_so_is_an_every_s_ticks() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "deep" });
+                imux::listen("deep", |p| {
+                    imux::command("trigger deep");
+                    imux::every(0, || imux::trigger("deep", #{}));
+                });
+            }
+        "#);
+        fire(
+            "deep",
+            &serde_json::Map::new(),
+            None,
+            Chain::deep(MOST_DEPTH - 1),
+        );
+        let actions = take_actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Command(line, chain)] if line == "trigger deep" && chain.depth == MOST_DEPTH),
+            "{actions:?}"
+        );
+        // Its every, made 8 deep, ticks 8 deep: refused, and cancelled.
+        due_now();
+        run_timers();
+        let said = take_errors();
+        assert!(
+            said.len() == 2 && said[1].contains("timer") && said[1].contains("cancelled"),
+            "{said:?}"
+        );
+        assert_eq!(take_actions(), []);
+        assert!(with(|r| r.timers.is_empty()));
+    }
+
+    /// Every timer due now.
+    fn due_now() {
+        with(|r| {
+            r.timers
+                .iter_mut()
+                .for_each(|timer| timer.due = Instant::now());
+        });
+    }
+
+    /// Turns of the session's loop, `n`, each timer due: how many
+    /// triggers were fired.
+    fn turns(n: usize) -> usize {
+        let mut fired = 0;
+        for _ in 0..n {
+            fired += fire_queued();
+            due_now();
+            run_timers();
+        }
+        fired
+    }
+
+    #[test]
+    fn a_listener_making_an_every_that_triggers_what_it_hears_stops() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "ping" });
+                imux::listen("ping", |p| { imux::every(0, || imux::trigger("ping", #{})); });
+                imux::trigger("ping", #{});
+            }
+        "#);
+        // Its first every ticks 1 deep; the listener, 2 deep, would make
+        // another each tick: refused, and the first cancelled.
+        assert_eq!(turns(MOST_DEPTH * 4), 2);
+        assert!(with(|r| r.timers.is_empty()), "no timer left");
+        let said = take_errors();
+        assert!(
+            said.len() == 1 && said[0].contains("imux::every: refused 2 triggers deep"),
+            "{said:?}"
+        );
+        assert_eq!(turns(4), 0, "stopped");
+    }
+
+    #[test]
+    fn a_chain_of_afters_making_chains_of_afters_stops() {
+        run(r#"
+            fn again() { imux::trigger("ping", #{}); imux::after(0, again); }
+            pub fn main() {
+                imux::action(#{ name: "ping" });
+                imux::listen("ping", |p| { imux::after(0, again); });
+                imux::trigger("ping", #{});
+            }
+        "#);
+        // Each turn the chains made deeper are cut, till 8 deep.
+        let fired = turns(MOST_DEPTH * 4);
+        assert!(fired <= 2 * MOST_DEPTH, "{fired}");
+        assert!(with(|r| r.timers.is_empty()), "no timer left");
+        assert!(
+            take_errors()
+                .iter()
+                .any(|said| said.contains("imux::after: refused")),
+        );
+        assert_eq!(turns(4), 0, "stopped");
+    }
+
+    #[test]
+    fn periodic_work_made_at_load_time_or_by_a_person_goes_on() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "tick" });
+                imux::action(#{ name: "start" });
+                imux::action(#{ name: "poll" });
+                imux::listen("tick", |p| { imux::after(0, || imux::notify("ticked")); });
+                imux::listen("poll", |p| imux::notify("polled"));
+                imux::every(1000, || imux::trigger("tick", #{}));
+                imux::listen("start", |p| { imux::every(1000, || imux::trigger("poll", #{})); });
+            }
+        "#);
+        // A person's trigger: its listener 1 deep, its every as deep.
+        fire("start", &serde_json::Map::new(), None, Chain::NONE);
+        let n = MOST_DEPTH * 4;
+        assert_eq!(turns(n), 2 * (n - 1), "a tick and a poll each turn");
+        let everies = with(|r| {
+            r.timers
+                .iter()
+                .filter(|timer| timer.every.is_some())
+                .count()
+        });
+        assert_eq!(everies, 2);
+        assert_eq!(take_errors(), Vec::<String>::new());
+    }
+
+    /// What the scripts queued published heard back by their listeners,
+    /// as the kernel would hand it to them, until none is: how many. What
+    /// else they asked is left queued.
+    fn hear_published() -> usize {
+        let mut heard_back = 0;
+        let mut rest = Vec::new();
+        loop {
+            let mut published = Vec::new();
+            for (action, role) in with(|r| std::mem::take(&mut r.actions)) {
+                match action {
+                    Action::Publish(topic, _, chain) => published.push((topic, chain)),
+                    action => rest.push((action, role)),
+                }
+            }
+            if published.is_empty() {
+                with(|r| r.actions = rest);
+                return heard_back;
+            }
+            for (topic, chain) in published {
+                heard_back += 1;
+                causing(chain, || heard(&topic, &serde_json::json!({})));
+            }
+        }
+    }
+
+    #[test]
+    fn two_plugins_periodic_work_from_a_person_s_triggers_both_go_on() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "dash" });
+                imux::listen("dash", |p| { imux::every(500, || imux::publish("dash.tick", #{})); });
+                imux::listen("dash.tick", |e| imux::notify("tick"));
+                imux::action(#{ name: "build" });
+                imux::listen("build", |p| imux::publish("builds.started", #{}));
+                imux::listen("builds.started", |e| { imux::every(500, || imux::notify("poll")); });
+            }
+        "#);
+        // A person's `trigger dash`, then `trigger build`: two chains.
+        fire("dash", &serde_json::Map::new(), None, Chain::NONE);
+        fire("build", &serde_json::Map::new(), None, Chain::NONE);
+        assert_eq!(hear_published(), 1, "builds.started heard");
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let everies = || with(|r| r.timers.iter().filter(|timer| timer.repeats).count());
+        assert_eq!(everies(), 2, "the dashboard's and the poller's");
+        for _ in 0..4 {
+            due_now();
+            run_timers();
+            assert_eq!(hear_published(), 1, "a tick each turn");
+        }
+        assert_eq!(everies(), 2);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let said = take_actions();
+        assert_eq!(
+            said.iter()
+                .filter(|action| matches!(action, Action::Say(text) if text == "poll"))
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_listener_and_a_service_answering_each_other_stop() {
+        run(r#"
+            pub fn main() {
+                imux::service(#{
+                    name: "pp",
+                    subscribe: ["pp.ping"],
+                    event: |topic, data| imux::publish("pp.pong", #{}),
+                });
+                imux::listen("pp.pong", |e| imux::publish("pp.ping", #{}));
+            }
+        "#);
+        let mut service = joined("pp");
+        let ping = |service: &mut crate::script_service::ScriptService| {
+            imux_kernel::Service::receive(
+                service,
+                imux_kernel::FromKernel::Event {
+                    topic: "pp.ping".to_owned(),
+                    data: serde_json::json!({}),
+                },
+            )
+        };
+        // From outside first; then as the kernel would: the service's
+        // pong to the scripts' listening, their ping to the service.
+        let mut told = ping(&mut service);
+        let mut rounds = 0;
+        while !told.is_empty() {
+            assert!(rounds < 100, "never stops");
+            rounds += 1;
+            for message in told {
+                let imux_kernel::ToKernel::Publish { topic, data } = message else {
+                    panic!("a publish: {message:?}");
+                };
+                heard(&topic, &data);
+            }
+            told = Vec::new();
+            for (action, _) in with(|r| std::mem::take(&mut r.actions)) {
+                if let Action::Publish(topic, _, chain) = action {
+                    assert_eq!(topic, "pp.ping");
+                    told.extend(causing(chain, || ping(&mut service)));
+                }
+            }
+        }
+        // The service at 0, 2, 4, 6 deep; the listener at 1, 3, 5, 7;
+        // the service refused 8 deep.
+        assert_eq!(rounds, MOST_DEPTH / 2);
+        let said = take_errors();
+        assert!(
+            said.iter()
+                .any(|said| said.contains("service pp: topic pp.ping") && said.contains("not run")),
+            "{said:?}"
+        );
+        // One from outside later is still heard.
+        assert_eq!(ping(&mut service).len(), 1);
+    }
+
+    #[test]
+    fn a_program_s_own_lines_later_begin_a_chain_of_their_own() {
+        run(r#"pub fn main() { imux::spawn(#{ command: ["sh", "-c", "sleep 30"] }); }"#);
+        let depth = || {
+            with(|r| {
+                r.programs
+                    .values()
+                    .map(|running| running.chain_now().depth)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let Some(id) = with(|r| r.programs.keys().next().copied()) else {
+            panic!("it runs");
+        };
+        heard_by_program(id, None, Chain::deep(MOST_DEPTH), "a deep action");
+        assert_eq!(depth(), [MOST_DEPTH], "an answer soon after is as deep");
+        with(|r| {
+            r.programs.values_mut().for_each(|running| {
+                running.told_at = Instant::now().checked_sub(TOLD_FOR * 2);
+            });
+        });
+        assert_eq!(depth(), [0], "later, its own");
+        run("pub fn main() {}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listener_spawning_a_program_that_triggers_what_it_hears_stops() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "ps" });
+                imux::listen("ps", |p| {
+                    imux::spawn(#{
+                        command: ["sh", "-c", "echo '{\"trigger\": \"ps\"}'"],
+                        cwd: "/",
+                    });
+                });
+                imux::trigger("ps", #{});
+            }
+        "#);
+        let mut fired = 0;
+        let since = Instant::now();
+        loop {
+            fired += fire_queued();
+            if programs().is_empty() && with(|r| r.actions.is_empty()) {
+                break;
+            }
+            assert!(since.elapsed() < Duration::from_secs(10), "{fired} fired");
+            programs_turn();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // 0 deep (main), then each program as deep as its spawner: the
+        // eighth's line refused.
+        assert_eq!(fired, MOST_DEPTH);
+        assert!(
+            take_errors()
+                .iter()
+                .any(|said| said.contains("triggers deep"))
+        );
+    }
+
+    #[test]
+    fn a_listener_publishing_what_it_hears_stops() {
+        run(r#"
+            pub fn main() {
+                imux::listen("echo.ping", |e| imux::publish("echo.ping", #{}));
+            }
+        "#);
+        // The session hears it first from outside: 0 deep.
+        heard("echo.ping", &serde_json::json!({}));
+        let mut heard_back = 0;
+        loop {
+            let published: Vec<(String, Chain)> = with(|r| std::mem::take(&mut r.actions))
+                .into_iter()
+                .filter_map(|(action, _)| match action {
+                    Action::Publish(topic, _, chain) => Some((topic, chain)),
+                    _ => None,
+                })
+                .collect();
+            if published.is_empty() {
+                break;
+            }
+            assert!(heard_back < 100, "never stops");
+            // The session publishes each in its chain, the kernel hands it
+            // to the scripts' listening service.
+            for (topic, chain) in published {
+                heard_back += 1;
+                causing(chain, || heard(&topic, &serde_json::json!({})));
+            }
+        }
+        // Run at 0 to 7 deep, the eighth hearing refused, as triggers are.
+        assert_eq!(heard_back, MOST_DEPTH, "heard back until {MOST_DEPTH} deep");
+        assert!(
+            take_errors()
+                .iter()
+                .any(|said| said.contains("publishes and triggers deep"))
+        );
+        // One from outside later still runs its listener.
+        heard("echo.ping", &serde_json::json!({}));
+        assert_eq!(with(|r| r.actions.len()), 1);
+    }
+
+    #[test]
+    fn a_publish_never_sent_leaves_no_mark_on_the_next_real_event() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "deep" });
+                imux::listen("deep", |p| imux::publish("pane.focused", #{}));
+                imux::listen("pane.focused", |e| imux::notify("heard"));
+            }
+        "#);
+        // 7 deep, a publish the session refuses (its own topic) or drops:
+        // never sent.
+        fire("deep", &serde_json::Map::new(), None, Chain::deep(6));
+        assert!(matches!(
+            take_actions().as_slice(),
+            [Action::Publish(topic, _, chain)] if topic == "pane.focused" && chain.depth == 7
+        ));
+        // The next real one is heard, its listener run.
+        heard("pane.focused", &serde_json::json!({}));
+        assert!(
+            matches!(take_actions().as_slice(), [Action::Say(text)] if text == "heard"),
+            "{:?}",
+            take_errors()
+        );
+    }
+
+    #[test]
+    fn the_session_s_events_a_command_causes_are_heard_deeper_till_refused() {
+        run(r#"
+            pub fn main() {
+                imux::listen("pane.focused", |e| imux::command("focus right"));
+            }
+        "#);
+        // A person's focus: heard at 0 deep. Then each command's focus,
+        // as the session publishes what it caused: one deeper.
+        heard("pane.focused", &serde_json::json!({}));
+        let mut ran = 1;
+        loop {
+            let commands: Vec<Chain> = take_actions()
+                .into_iter()
+                .filter_map(|action| match action {
+                    Action::Command(_, chain) => Some(chain),
+                    _ => None,
+                })
+                .collect();
+            let Some(chain) = commands.first().copied() else {
+                break;
+            };
+            assert!(ran < 100, "never stops");
+            causing(chain, || heard("pane.focused", &serde_json::json!({})));
+            ran += with(|r| r.actions.len());
+        }
+        assert_eq!(ran, MOST_DEPTH, "run at 0 to 7 deep");
+        assert!(
+            take_errors()
+                .iter()
+                .any(|said| said.contains("topic pane.focused: heard 8"))
+        );
+        // A person's focus after: heard again.
+        heard("pane.focused", &serde_json::json!({}));
+        assert_eq!(take_actions().len(), 1);
+    }
+
+    #[test]
+    fn a_run_s_function_triggering_what_ran_it_stops() {
+        // Its folder gone ([`run`]'s test helper): each run never starts,
+        // its function told at the next turn, as deep as what ran it.
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "again" });
+                imux::listen("again", |p| imux::run(["true"], |out, code| imux::trigger("again", #{})));
+                imux::trigger("again", #{});
+            }
+        "#);
+        let mut fired = 0;
+        for _ in 0..MOST_DEPTH * 4 {
+            fired += fire_queued();
+            programs_turn();
+        }
+        assert_eq!(fired, MOST_DEPTH);
+        assert!(with(|r| r.unstarted.is_empty() && r.actions.is_empty()));
+    }
+
+    #[test]
+    fn a_program_started_in_a_listener_is_never_shallower_than_it() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "start" });
+                imux::listen("start", |p| { imux::spawn(#{ command: ["sh", "-c", "sleep 30"], cwd: "/" }); });
+            }
+        "#);
+        fire("start", &serde_json::Map::new(), None, Chain::deep(2));
+        let depth = || {
+            with(|r| {
+                r.programs
+                    .values()
+                    .map(|running| running.chain_now().depth)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(depth(), [3]);
+        let Some(id) = with(|r| r.programs.keys().next().copied()) else {
+            panic!("it runs");
+        };
+        heard_by_program(id, None, Chain::deep(5), "a deeper action");
+        assert_eq!(depth(), [5], "an answer soon after is as deep");
+        with(|r| {
+            r.programs.values_mut().for_each(|running| {
+                running.told_at = Instant::now().checked_sub(TOLD_FOR * 2);
+            });
+        });
+        assert_eq!(depth(), [3], "later, as deep as what started it");
+        run("pub fn main() {}");
+    }
+
+    #[test]
+    fn an_after_made_in_a_listener_waits_as_an_every_would() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "ping" });
+                imux::listen("ping", |p| { imux::after(0, || imux::notify("later")); });
+            }
+        "#);
+        fire("ping", &serde_json::Map::new(), None, Chain::NONE);
+        let Some(due) = next_due() else {
+            panic!("the timer waits");
+        };
+        assert!(due >= Instant::now() + SHORTEST_EVERY / 2);
+    }
+
+    #[test]
+    fn a_call_dropped_unqueued_is_answered_and_its_waiting_freed() {
+        run(r#"
+            pub fn main() {
+                for n in 0..4096 { imux::notify("x"); }
+                imux::call("pane.list", #{}, |answer, error| {
+                    if let Some(why) = error { imux::notify(`heard ${why}`); }
+                });
+            }
+        "#);
+        assert!(with(|r| r.waiting.len()) == 1, "it waits, unqueued");
+        let _ = take_some(usize::MAX);
+        assert!(with(|r| r.waiting.is_empty()), "freed");
+        let heard: Vec<Action> = take_actions()
+            .into_iter()
+            .filter(|action| matches!(action, Action::Say(text) if text.starts_with("heard")))
+            .collect();
+        assert!(
+            matches!(heard.as_slice(), [Action::Say(text)] if text.contains("dropped")),
+            "{heard:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_written_to_by_a_listener_acts_as_its_caller_and_as_deep() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "boom" });
+                let p = imux::spawn(#{ command: ["sh", "-c", "sleep 30"] });
+                imux::listen("boom", |params| p.send("boom", params));
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(
+            fire(
+                "boom",
+                &serde_json::Map::new(),
+                Some(Role::Operator),
+                Chain::deep(3)
+            ),
+            1
+        );
+        let told = with(|r| {
+            r.programs
+                .values()
+                .map(|running| (running.role, running.told.depth))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(told, [(Some(Role::Operator), 4)]);
+        run("pub fn main() {}");
+    }
+
+    #[test]
     fn what_the_scripts_ask_past_the_most_is_dropped_and_said() {
         run(r#"pub fn main() { for n in 0..5000 { imux::notify("x"); } }"#);
         let first = take_some(10);
@@ -4247,16 +5773,16 @@ mod tests {
         };
         assert_eq!(role(), [None]);
         let params = serde_json::Map::new();
-        assert_eq!(fire("boom", &params, None, 0), 1);
+        assert_eq!(fire("boom", &params, None, Chain::NONE), 1);
         assert_eq!(role(), [None], "the session's own leaves it be");
-        assert_eq!(fire("boom", &params, Some(Role::Operator), 0), 1);
+        assert_eq!(fire("boom", &params, Some(Role::Operator), Chain::NONE), 1);
         assert_eq!(role(), [Some(Role::Operator)]);
         let said = take_errors();
         assert!(
             said.len() == 1 && said[0].contains("acts as operator from now"),
             "{said:?}"
         );
-        assert_eq!(fire("boom", &params, Some(Role::Admin), 0), 1);
+        assert_eq!(fire("boom", &params, Some(Role::Admin), Chain::NONE), 1);
         assert_eq!(role(), [Some(Role::Operator)], "never raised again");
         run("pub fn main() {}");
     }
@@ -4372,6 +5898,161 @@ mod tests {
         assert!(
             said.len() == 1 && said[0].ends_with("imux::every cancelled"),
             "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_told_something_shallower_soon_after_keeps_the_deeper() {
+        run(r#"pub fn main() { imux::spawn(#{ command: ["sh", "-c", "sleep 30"] }); }"#);
+        let Some(id) = with(|r| r.programs.keys().next().copied()) else {
+            panic!("it runs");
+        };
+        let depth = || with(|r| r.programs.get(&id).map(|running| running.chain_now().depth));
+        heard_by_program(id, None, Chain::deep(5), "a ping");
+        // A noise topic of no chain between two pings: the ping's kept.
+        heard_by_program(id, None, Chain::deep(1), "noise");
+        assert_eq!(depth(), Some(5));
+        // Once the ping is older than an answer to it, the noise's own.
+        with(|r| {
+            r.programs.values_mut().for_each(|running| {
+                running.told_at = Instant::now().checked_sub(TOLD_FOR * 2);
+            });
+        });
+        heard_by_program(id, None, Chain::deep(1), "noise");
+        assert_eq!(depth(), Some(1));
+        run("pub fn main() {}");
+    }
+
+    #[test]
+    fn a_service_publish_refused_or_never_heard_leaves_no_mark_on_the_next_real_event() {
+        run(r#"
+            pub fn main() {
+                imux::service(#{
+                    name: "kept",
+                    subscribe: ["go"],
+                    event: |topic, data| imux::publish("dag.done", #{}),
+                });
+                imux::listen("dag.done", |e| imux::notify("heard"));
+            }
+        "#);
+        let mut service = joined("kept");
+        let go = |service: &mut crate::script_service::ScriptService| {
+            causing(Chain::deep(6), || {
+                imux_kernel::Service::receive(
+                    service,
+                    imux_kernel::FromKernel::Event {
+                        topic: "go".to_owned(),
+                        data: serde_json::json!({}),
+                    },
+                )
+            })
+        };
+        let heard_now = || {
+            heard("dag.done", &serde_json::json!({}));
+            take_actions()
+                .iter()
+                .any(|action| matches!(action, Action::Say(text) if text == "heard"))
+        };
+        // 7 deep, a publish of a topic kept for another extension: the
+        // kernel refuses it, and the next real one is heard.
+        assert_eq!(go(&mut service).len(), 1);
+        let _ = imux_kernel::Service::receive(
+            &mut service,
+            imux_kernel::FromKernel::Refused {
+                message: "publishing dag.done: kept for the dag extension".to_owned(),
+                topic: Some("dag.done".to_owned()),
+            },
+        );
+        assert!(heard_now(), "{:?}", take_errors());
+        // One dropped, never heard: forgotten as the turn ends.
+        assert_eq!(go(&mut service).len(), 1);
+        turn_over();
+        assert!(heard_now(), "{:?}", take_errors());
+        // Heard back in the same turn, it is 8 deep: refused.
+        assert_eq!(go(&mut service).len(), 1);
+        assert!(!heard_now());
+        assert!(
+            take_errors()
+                .iter()
+                .any(|said| said.contains("publishes and triggers deep"))
+        );
+    }
+
+    #[test]
+    fn a_listener_run_past_its_budget_is_skipped_and_said_once() {
+        run(r#"
+            pub fn main() {
+                imux::listen("noise", |e| imux::notify("heard"));
+                imux::on("focus", |title| imux::notify("focus"));
+            }
+        "#);
+        let most = usize::try_from(RUNS.burst).unwrap_or(usize::MAX);
+        for _ in 0..most + 50 {
+            heard("noise", &serde_json::json!({}));
+            emit("focus", "a pane");
+        }
+        let said = take_actions();
+        let count = |text: &str| {
+            said.iter()
+                .filter(|action| matches!(action, Action::Say(said) if said == text))
+                .count()
+        };
+        // The burst, and the few that came back as it ran.
+        for text in ["heard", "focus"] {
+            let ran = count(text);
+            assert!((most..most + 50).contains(&ran), "{text}: {ran}");
+        }
+        let errors = take_errors();
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|said| said.contains(&format!("ran {most} times at once")))
+                .count(),
+            2,
+            "{errors:?}"
+        );
+        // A second later, `rate` more.
+        with(|r| {
+            r.runs.values_mut().for_each(|kept| {
+                kept.at = Instant::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .unwrap_or(kept.at);
+            });
+        });
+        for _ in 0..most {
+            heard("noise", &serde_json::json!({}));
+        }
+        let rate = usize::try_from(RUNS.rate).unwrap_or(usize::MAX);
+        let ran = take_actions().len();
+        assert!((rate..rate + 5).contains(&ran), "{ran}");
+    }
+
+    #[test]
+    fn a_watcher_of_output_a_script_caused_runs_in_its_chain_and_stops() {
+        run(r#"
+            pub fn main() {
+                imux::action(#{ name: "again" });
+                imux::on_output("ZQZ", |line, program| imux::trigger("again", #{}));
+            }
+        "#);
+        // Output of no script's doing: a chain of its own.
+        output("ZQZ", "ZQZ", "sh");
+        assert!(matches!(
+            take_actions().as_slice(),
+            [Action::Trigger(name, _, chain)] if name == "again" && chain.depth == 0
+        ));
+        // Output of a terminal typed into 3 deep: heard 4 deep.
+        causing(Chain::deep(3), || output("ZQZ", "ZQZ", "sh"));
+        assert!(matches!(
+            take_actions().as_slice(),
+            [Action::Trigger(_, _, chain)] if chain.depth == 4
+        ));
+        causing(Chain::deep(MOST_DEPTH - 1), || output("ZQZ", "ZQZ", "sh"));
+        assert_eq!(take_actions(), []);
+        assert!(
+            take_errors()
+                .iter()
+                .any(|said| said.contains("on_output \"ZQZ\": 8 triggers deep"))
         );
     }
 }

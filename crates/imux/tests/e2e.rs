@@ -71,7 +71,29 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.imux(&["kill", "-t", &self.name]);
+        kill_left(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
     }
 }
 
@@ -1279,6 +1301,100 @@ fn a_machine_going_down_ends_the_programs_first_and_the_layout_is_kept() {
 
 #[cfg(unix)]
 #[test]
+fn kill_keep_that_cannot_keep_the_layout_leaves_the_session_running_and_says_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let session = Session::start("nokeep");
+    let folder = session.dir.join("state/imux");
+    wait_for("the layout saved once", || {
+        folder.join("nokeep.json").exists()
+    });
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        // Run as root: every folder takes a file.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        return;
+    }
+    // Changed since it was saved: there is something to keep.
+    session.call("pane.open", "{}");
+    let since = Instant::now();
+    let out = session.imux(&["kill", "--keep", "-t", "nokeep"]);
+    let took = since.elapsed();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    // Told why at once, not after waiting for an end that never comes.
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("the layout could not be kept"),
+        "{out:?}"
+    );
+    assert!(took < Duration::from_secs(5), "answered in {took:?}");
+    let notices = session.call("notice.list", "{}").to_string();
+    assert!(
+        notices.contains("the layout could not be kept"),
+        "{notices}"
+    );
+    assert_eq!(
+        session.call("pane.list", "{}").as_array().map(Vec::len),
+        Some(2)
+    );
+    let out = session.imux(&["kill", "--keep", "-t", "nokeep"]);
+    assert!(out.status.success(), "kept once it can be: {out:?}");
+}
+
+#[test]
+fn a_layout_exported_carries_no_secret_overwrites_no_other_file_and_a_fifo_never_hangs() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let session = Session::start("share");
+    let params = serde_json::json!({ "command": ["sh"], "env": { "API_TOKEN": "s3cret-42" } });
+    session.call("pane.open", &params.to_string());
+    let cmd = |line: &str| session.imux(&["cmd", "-t", "share", line]);
+    let file = session.dir.join("shared.layout");
+    let out = cmd(&format!("export-layout {}", file.display()));
+    assert!(out.status.success(), "{out:?}");
+    let exported = read(&file);
+    assert!(
+        exported.contains("\"sh\"") && !exported.contains("s3cret-42"),
+        "{exported}"
+    );
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "a new layout is the person's alone");
+    // Exported again over itself: fine.
+    let out = cmd(&format!("export-layout {}", file.display()));
+    assert!(out.status.success(), "{out:?}");
+    // Over a file of another kind: refused, left as it is.
+    let rc = session.dir.join("bashrc");
+    std::fs::write(&rc, "export PATH=$HOME/bin:$PATH\n").unwrap();
+    let out = cmd(&format!("export-layout {}", rc.display()));
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not written over"),
+        "{out:?}"
+    );
+    assert_eq!(read(&rc), "export PATH=$HOME/bin:$PATH\n");
+    // A FIFO: refused at once, the session still answering.
+    let fifo = session.dir.join("fifo");
+    if std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .is_ok_and(|made| made.success())
+    {
+        let started = Instant::now();
+        for word in ["import-layout", "export-layout"] {
+            let out = cmd(&format!("{word} {}", fifo.display()));
+            assert!(!out.status.success(), "{word}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("not a regular file"),
+                "{word}: {out:?}"
+            );
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            session.call("pane.list", "{}").as_array().map(Vec::len),
+            Some(2)
+        );
+    }
+}
+
+#[test]
 fn a_saved_layout_that_cannot_be_read_is_never_saved_over() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("imux-e2e-{}-unread", std::process::id()));
@@ -1627,6 +1743,201 @@ fn a_reload_runs_the_scripts_again_and_a_failing_command_fails_the_run() {
     }
 }
 
+/// A session `name` (not started) with extension `name` of `role`: a
+/// shell script given imux's path as `$1`, its body run only in this
+/// session (one it starts starts it too), its output in the file `out`.
+fn with_extension(name: &str, role: &str, body: &str) -> (Session, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
+    let out = dir.join("out");
+    let script = dir.join("ext.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n[ \"$IMUX_SESSION\" = {name} ] || exec sleep 60\nexec >{} 2>&1\n{body}\nsleep 60\n",
+            out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join(format!("config/imux/extensions/{name}.toml")),
+        format!(
+            "command = [\"sh\", \"{}\", \"{}\"]\nrole = \"{role}\"\nautostart = true\n",
+            script.display(),
+            env!("CARGO_BIN_EXE_imux")
+        ),
+    )
+    .unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    (session, out)
+}
+
+#[test]
+fn an_extension_s_own_imux_commands_are_held_to_its_role() {
+    let name = "asrole";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let (go, env) = (dir.join("go"), dir.join("env"));
+    // A viewer extension that runs imux itself: a read, a split, a rename,
+    // a wait on a pane's output, a write to its stdout (once the test
+    // reads it), a session of its own (where it starts again, and does
+    // nothing), a kill.
+    let (session, out) = with_extension(
+        name,
+        "viewer",
+        &format!(
+            "\"$1\" call pane.list >/dev/null && echo read-ok\n\
+             \"$1\" run split v && echo split-ok\n\"$1\" rename pwned && echo rename-ok\n\
+             echo typed | \"$1\" stream input && echo stream-ok\n\
+             timeout 5 \"$1\" stream output:wait </dev/null >/dev/null; echo waited\n\
+             while [ ! -f {go} ]; do sleep 0.1; done\n\
+             timeout 5 python3 -c 'import sys, time; sys.path.insert(0, \"{examples}\"); import imux; \
+             c = imux.Kernel(\"forger\").stream(None, \"stdout\"); c.sendall(b\"forged\\n\"); time.sleep(1)'; \
+             echo forged\n\
+             env -u IMUX -u IMUX_SESSION \"$1\" new -s asrole2 -d -- sh -c 'env >{env}; sleep 60'\n\
+             \"$1\" kill; echo done",
+            go = go.display(),
+            env = env.display(),
+            examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/extensions"),
+        ),
+    );
+    let started = session.imux(&["new", "-s", name, "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    let pane = session.call("pane.list", "{}")[0]["pane"].as_u64().unwrap();
+    // The pane's stdout read by its owner, the viewer let write to it.
+    let (mut reader, read) = session.follow(pane, "stdout");
+    wait_for("the owner reading stdout", || {
+        session
+            .call("pane.streams", &format!("{{\"pane\":{pane}}}"))
+            .to_string()
+            .contains("stdout")
+    });
+    std::fs::write(&go, "").unwrap();
+    wait_for("the extension's commands", || {
+        std::fs::read_to_string(&out).is_ok_and(|said| said.contains("done"))
+    });
+    let said = std::fs::read_to_string(&out).unwrap();
+    assert!(said.contains("read-ok"), "a viewer reads: {said}");
+    assert!(
+        !said.contains("split-ok"),
+        "a viewer splits nothing: {said}"
+    );
+    assert!(!said.contains("rename-ok"), "nor renames: {said}");
+    assert!(said.contains("needs the"), "{said}");
+    assert!(
+        !said.contains("stream-ok"),
+        "a viewer types nothing: {said}"
+    );
+    assert!(
+        said.contains("output:wait (its pane held back while behind) needs the operator role"),
+        "a viewer holds no pane back: {said}"
+    );
+    assert!(
+        said.contains("ending the session needs the admin role"),
+        "a refused kill says why: {said}"
+    );
+    let alive = session.imux(&["ls"]);
+    assert!(
+        String::from_utf8_lossy(&alive.stdout).contains(name),
+        "a viewer's kill ends nothing: {alive:?}"
+    );
+    let _ = reader.kill();
+    let _ = reader.wait();
+    assert!(
+        !std::fs::read_to_string(&read)
+            .unwrap_or_default()
+            .contains("forged"),
+        "a viewer writes nothing into a pane's stdout"
+    );
+    // The session it started is the owner's: no pane of it has its token.
+    wait_for("the other session's pane", || {
+        std::fs::read_to_string(&env).is_ok_and(|env| env.contains("IMUX_TERMINAL"))
+    });
+    let _ = session.imux(&["kill", "-t", "asrole2"]);
+    let env = std::fs::read_to_string(&env).unwrap();
+    assert!(!env.contains("IMUX_EXTENSION"), "{env}");
+}
+
+#[test]
+fn an_operator_extension_binds_no_timer_s_line_nor_closes_the_last_pane() {
+    let name = "asop";
+    let (session, out) = with_extension(
+        name,
+        "operator",
+        "\"$1\" call keys.bind '{\"keys\":\"$mod+F2\",\"command\":\"timer +1s touch /nonexistent/x\"}' && echo bind-ok\n\
+         p=$(\"$1\" call pane.list | grep -o '\"pane\": *[0-9]*' | head -n 1 | tr -dc 0-9)\n\
+         \"$1\" call pane.close \"{\\\"pane\\\":$p}\" && echo close-ok\n\
+         echo done",
+    );
+    let started = session.imux(&["new", "-s", name, "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    wait_for("the operator's commands", || {
+        std::fs::read_to_string(&out).is_ok_and(|said| said.contains("done"))
+    });
+    let said = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        !said.contains("bind-ok"),
+        "a timer's line is a host line: {said}"
+    );
+    assert!(said.contains("a key bound below admin"), "{said}");
+    assert!(!said.contains("close-ok"), "the last pane stays: {said}");
+    assert!(said.contains("the session's last"), "{said}");
+    assert!(
+        String::from_utf8_lossy(&session.imux(&["ls"]).stdout).contains(name),
+        "an operator's pane.close ends no session"
+    );
+}
+
+#[test]
+fn a_gated_program_never_runs_without_its_gate_opened() {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-gate-shut", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mark = dir.join("ran");
+    // No terminal of a session to wait in: the gate cannot be reached.
+    let out = Command::new(env!("CARGO_BIN_EXE_imux"))
+        .args(["task-wrap", "--gate", "--", "touch"])
+        .arg(&mark)
+        .env_remove("IMUX")
+        .env_remove("IMUX_TERMINAL")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(!mark.exists(), "a gate fails closed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_setting_is_kept_only_when_it_reads_and_never_another_line() {
+    let session = Session::start("sets");
+    let config = session.dir.join("config/imux/config");
+    std::fs::write(&config, "hints on\n").unwrap();
+    let done = session.imux(&["reload", "-t", "sets"]);
+    assert!(done.status.success(), "{done:?}");
+    for line in [
+        "host setting hints garbage",
+        "host setting exec-service pwn /bin/true",
+        "set timeoutlen abc",
+    ] {
+        let _ = session.imux(&["run", "-t", "sets", line]);
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "hints on\n",
+            "{line}: nothing written"
+        );
+    }
+    let set = session.imux(&["run", "-t", "sets", "set hints off"]);
+    assert!(set.status.success(), "{set:?}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "hints off\n");
+    // What it wrote reads: a session starts from it.
+    let next = session.imux(&["new", "-s", "sets2", "-d"]);
+    assert!(next.status.success(), "{next:?}");
+    let _ = session.imux(&["kill", "-t", "sets2"]);
+}
+
 #[test]
 fn a_setting_changed_leaves_the_scripts_running_and_a_reload_runs_them_again() {
     let session = Session::start("keeps");
@@ -1728,4 +2039,1272 @@ fn a_plugin_s_program_shows_its_progress_and_triggers_an_action_heard_by_its_scr
             .collect();
         texts.contains(&"built all 1") && texts.contains(&"built all 2")
     });
+}
+
+/// A hooked bash opened in `session` (a home of its own): its pane, once
+/// its prompt is drawn.
+fn hooked_bash(session: &Session) -> u64 {
+    let home = session.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let params = serde_json::json!({ "command": ["bash"], "env": { "HOME": home } });
+    let pane = session.call("pane.open", &params.to_string())["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("the shell hooked", || {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["pane"] == pane && p["status"]["shell"]["hooked"] == true)
+    });
+    pane
+}
+
+/// The text of tool call `id`'s answer among `answers`, and whether it
+/// is an error.
+fn tool_text(answers: &[serde_json::Value], id: u64) -> (String, bool) {
+    let answer = answers
+        .iter()
+        .find(|answer| answer["id"] == id)
+        .unwrap_or_else(|| panic!("no answer {id}: {answers:?}"));
+    let result = &answer["result"];
+    (
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        result["isError"] == true,
+    )
+}
+
+#[test]
+fn mcp_run_shell_command_answers_with_its_own_end_not_the_one_typed_after() {
+    let session = Session::start("s5own");
+    let pane = hooked_bash(&session);
+    // A line typed ahead while the command runs: it ends right after.
+    let dir = session.dir.clone();
+    let typist = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        let _ = Command::new(env!("CARGO_BIN_EXE_imux"))
+            .args([
+                "call",
+                "-t",
+                "s5own",
+                "pane.type",
+                &format!(r#"{{"pane":{pane},"text":"echo typed-ahead\n"}}"#),
+            ])
+            .env("IMUX_DIR", dir.join("run"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env_remove("IMUX")
+            .env_remove("IMUX_SESSION")
+            .output();
+    });
+    let answers = mcp(
+        &session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"run_shell_command","arguments":{"pane":pane,"command":"sleep 1; echo MINE; (exit 5)"}}}),
+        ],
+    );
+    typist.join().unwrap();
+    let (text, error) = tool_text(&answers, 2);
+    assert!(!error, "{text}");
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said["exit_code"], 5, "its own exit code: {said}");
+    assert!(said["output"].as_str().unwrap().contains("MINE"), "{said}");
+    assert!(said["duration_ms"].as_u64().unwrap() >= 900, "{said}");
+}
+
+#[test]
+fn mcp_wait_for_finds_output_not_the_line_typed_and_fresh_text_past_a_scroll() {
+    let session = Session::start("s5wait");
+    let pane = hooked_bash(&session);
+    // The line typed holds the text; its output a moment later.
+    session.call(
+        "pane.type",
+        &format!(r#"{{"pane":{pane},"text":"sleep 1.5; echo READY-42\n"}}"#),
+    );
+    let since = Instant::now();
+    let answers = mcp(
+        &session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"wait_for","arguments":{"pane":pane,"text":"READY-42","timeout_ms":8000}}}),
+        ],
+    );
+    let (text, error) = tool_text(&answers, 2);
+    assert!(!error, "{text}");
+    assert!(
+        since.elapsed() >= Duration::from_millis(1200),
+        "found in the line typed, not the output: {text}"
+    );
+    // Fresh: the old match scrolls away as the new one comes, in one look.
+    session.call(
+        "pane.type",
+        &format!(r#"{{"pane":{pane},"text":"clear; echo BUILD-OK\n"}}"#),
+    );
+    wait_for("the first build", || {
+        session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#))["text"]
+            .as_str()
+            .is_some_and(|t| t.lines().any(|line| line.trim() == "BUILD-OK"))
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    session.call(
+        "pane.type",
+        &format!(r#"{{"pane":{pane},"text":"sleep 1; seq 1 100; echo BUILD\"\"-OK\n"}}"#),
+    );
+    let answers = mcp(
+        &session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"wait_for","arguments":{"pane":pane,"text":"BUILD-OK","fresh":true,"timeout_ms":6000}}}),
+        ],
+    );
+    let (text, error) = tool_text(&answers, 2);
+    assert!(!error, "the new text was missed: {text}");
+}
+
+#[test]
+fn mcp_overview_of_no_session_says_so() {
+    let session = Session::start("s5none");
+    let answers = mcp(
+        &session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"session_overview","arguments":{"session":"zz"}}}),
+        ],
+    );
+    let (text, error) = tool_text(&answers, 2);
+    assert!(error && text.contains("no session zz"), "{text}");
+}
+
+/// One tool called through `imux mcp`: its answer's text, and whether
+/// it is an error.
+fn mcp_tool(session: &Session, name: &str, arguments: &serde_json::Value) -> (String, bool) {
+    let answers = mcp(
+        session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":name,"arguments":arguments}}),
+        ],
+    );
+    tool_text(&answers, 2)
+}
+
+#[test]
+fn mcp_wait_for_fresh_finds_text_as_the_alternate_screen_ends_or_begins() {
+    let session = Session::start("s6alt");
+    let pane = hooked_bash(&session);
+    // Begun on the alternate screen; the text comes as it ends.
+    session.call(
+        "pane.type",
+        &format!(
+            r#"{{"pane":{pane},"text":"printf '\\e[?1049h'; sleep 2; printf '\\e[?1049l'; echo FIN-$((6*7))\n"}}"#
+        ),
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    let wanted = serde_json::json!({"pane":pane,"text":"FIN-42","fresh":true,"timeout_ms":5000});
+    let (text, error) = mcp_tool(&session, "wait_for", &wanted);
+    assert!(!error, "the text as the alternate screen ended: {text}");
+    // Begun on the main screen; the text comes on the alternate one.
+    session.call(
+        "pane.type",
+        &format!(
+            r#"{{"pane":{pane},"text":"sleep 1; printf '\\e[?1049h'; echo READY-$((6*7)); sleep 3; printf '\\e[?1049l'\n"}}"#
+        ),
+    );
+    let wanted = serde_json::json!({"pane":pane,"text":"READY-42","fresh":true,"timeout_ms":3500});
+    let (text, error) = mcp_tool(&session, "wait_for", &wanted);
+    assert!(!error, "the text on the alternate screen: {text}");
+}
+
+#[test]
+fn mcp_wait_for_leaves_out_lines_typed_long_ago() {
+    let session = Session::start("s6old");
+    let pane = hooked_bash(&session);
+    let run = |command: &str| {
+        let (text, error) = mcp_tool(
+            &session,
+            "run_shell_command",
+            &serde_json::json!({"pane":pane,"command":command}),
+        );
+        assert!(!error, "{text}");
+    };
+    run(": OLD-9");
+    for _ in 0..8 {
+        run("true");
+    }
+    let wanted = serde_json::json!({"pane":pane,"text":"OLD-9","timeout_ms":1500});
+    let (text, error) = mcp_tool(&session, "wait_for", &wanted);
+    assert!(
+        error,
+        "a line typed nine commands ago taken for output: {text}"
+    );
+}
+
+#[test]
+fn mcp_exec_bash_ends_and_leaves_the_pane_usable() {
+    let session = Session::start("s6exec");
+    let pane = hooked_bash(&session);
+    let run = |command: &str| {
+        let (text, error) = mcp_tool(
+            &session,
+            "run_shell_command",
+            &serde_json::json!({"pane":pane,"command":command,"timeout_ms":6000}),
+        );
+        assert!(!error, "{text}");
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    let said = run("exec bash");
+    assert_eq!(said["done"], true, "{said}");
+    assert!(said["exit_code"].is_null(), "{said}");
+    assert!(
+        said["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("never said"),
+        "{said}"
+    );
+    let said = run("echo after-$((1+1))");
+    assert_eq!(said["done"], true, "{said}");
+    assert!(
+        said["output"].as_str().unwrap().contains("after-2"),
+        "{said}"
+    );
+}
+
+#[test]
+fn mcp_a_command_printing_a_prompt_mark_then_waiting_runs_on_to_its_end() {
+    let session = Session::start("s9mark");
+    let pane = hooked_bash(&session);
+    // An unsigned prompt mark, then the shell waits in a builtin, quiet
+    // and idle in front: still the hooked shell running its command.
+    let (text, error) = mcp_tool(
+        &session,
+        "run_shell_command",
+        &serde_json::json!({"pane":pane,"timeout_ms":8000,
+            "command":"printf '\\e]133;A\\a'; read -t 3 x; echo after-$((1+1)); false"}),
+    );
+    assert!(!error, "{text}");
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said["done"], true, "{said}");
+    assert_eq!(said["exit_code"], 1, "{said}");
+    assert!(
+        said["output"].as_str().unwrap().contains("after-2"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_prompt_mark_of_the_person_s_own_after_imux_s_keeps_the_shell_hooked() {
+    let session = Session::start("s9own");
+    let pane = hooked_bash(&session);
+    // Their own integration marks each prompt, unsigned, after the hook.
+    let (text, error) = mcp_tool(
+        &session,
+        "run_shell_command",
+        &serde_json::json!({"pane":pane,
+            "command":"PROMPT_COMMAND=\"$PROMPT_COMMAND; printf '\\e]133;A\\a'\""}),
+    );
+    assert!(!error, "{text}");
+    std::thread::sleep(Duration::from_millis(1500));
+    let listed = session.call("pane.list", "{}");
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pane"] == pane)
+        .unwrap();
+    assert_eq!(row["status"]["shell"]["hooked"], true, "{row}");
+}
+
+#[test]
+fn mcp_a_stray_prompt_mark_never_makes_a_shell_not_hooked_wait_for_its_end() {
+    let session = Session::start("s9stray");
+    let home = session.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let params = serde_json::json!({ "command": ["bash", "--norc"], "env": { "HOME": home } });
+    let pane = session.call("pane.open", &params.to_string())["pane"]
+        .as_u64()
+        .unwrap();
+    session.call(
+        "pane.type",
+        &serde_json::json!({"pane":pane,"text":"printf '\\e]133;A\\a'\n"}).to_string(),
+    );
+    wait_for("the stray mark read", || {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["pane"] == pane && p["status"]["shell"]["marks"].as_u64() > Some(0))
+    });
+    let (text, error) = mcp_tool(
+        &session,
+        "run_shell_command",
+        &serde_json::json!({"pane":pane,"command":"echo hi-$((1+1))","timeout_ms":5000}),
+    );
+    assert!(!error, "{text}");
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said["done"], true, "{said}");
+    assert!(said["output"].as_str().unwrap().contains("hi-2"), "{said}");
+}
+
+/// Request `json` as a frame on the wire.
+fn frame(json: &str) -> Vec<u8> {
+    let mut frame = vec![1];
+    frame.extend_from_slice(&u32::try_from(json.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(json.as_bytes());
+    frame
+}
+
+#[test]
+fn a_connection_never_asks_more_than_its_first_request_did() {
+    use std::io::Write as _;
+    let session = Session::start("csrole");
+    let socket = session.dir.join("run/csrole.sock");
+    let session = &session;
+    let attached = |n: usize| {
+        move || {
+            let listed = session.imux(&["ls"]);
+            String::from_utf8_lossy(&listed.stdout).contains(&format!("{n} attached"))
+        }
+    };
+    // An attach held to a role none holds (a viewer's: it only
+    // watches), then a kill and a control of the owner's on it.
+    let mut held = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    held.write_all(&frame(
+        r#"{"As":{"token":"bogus","request":{"Attach":{"cols":80,"rows":24}}}}"#,
+    ))
+    .unwrap();
+    wait_for("the held client attached", attached(1));
+    held.write_all(&frame(r#""Kill""#)).unwrap();
+    held.write_all(&frame(r#"{"Control":{"Rename":"pwned"}}"#))
+        .unwrap();
+    // An attach that only watches, then a kill.
+    let mut watching = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    watching
+        .write_all(&frame(
+            r#"{"Attach":{"cols":80,"rows":24,"read_only":true}}"#,
+        ))
+        .unwrap();
+    wait_for("the watcher attached", attached(2));
+    watching.write_all(&frame(r#""KillKeeping""#)).unwrap();
+    // A control pipelined behind a held one: answered as the first, the
+    // next never taken with the owner's rights.
+    let mut piped = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    let mut both = frame(r#"{"As":{"token":"bogus","request":{"Control":"Panes"}}}"#);
+    both.extend(frame(r#""Kill""#));
+    piped.write_all(&both).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("csrole: "), "nothing killed it: {listed}");
+    assert!(!listed.contains("pwned"), "nor renamed it: {listed}");
+    drop((held, watching, piped));
+}
+
+/// A reply frame read from `stream`: its tag and its payload's text.
+fn reply_frame(stream: &mut impl std::io::Read) -> (u8, String) {
+    let mut head = [0; 5];
+    stream.read_exact(&mut head).unwrap();
+    let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]);
+    let mut payload = vec![0; len as usize];
+    stream.read_exact(&mut payload).unwrap();
+    (head[0], String::from_utf8_lossy(&payload).into_owned())
+}
+
+#[test]
+fn connections_held_open_never_shut_the_socket() {
+    use std::io::Read as _;
+    let session = Session::start("csconn");
+    let socket = session.dir.join("run/csconn.sock");
+    // More than may wait at once, none sending a word.
+    let idle: Vec<_> = (0..300)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    // Those past the most are told why and closed at once; the rest
+    // once they have sent nothing for a while.
+    let mut last = idle.last().unwrap();
+    last.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (_, why) = reply_frame(&mut last);
+    assert!(why.contains("too many connections"), "{why}");
+    assert_eq!(last.read(&mut [0; 8]).unwrap(), 0, "closed past the most");
+    let mut first = idle.first().unwrap();
+    first
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    assert_eq!(first.read(&mut [0; 8]).unwrap(), 0, "closed, idle");
+    // The session answers on, its socket kept.
+    let answer = session.call("pane.list", "{}");
+    assert!(answer.is_array() || answer.is_object(), "{answer}");
+    let listed = session.imux(&["ls"]);
+    assert!(
+        String::from_utf8_lossy(&listed.stdout).contains("csconn: "),
+        "{listed:?}"
+    );
+    drop(idle);
+}
+
+#[test]
+fn connections_that_last_never_keep_a_question_out() {
+    use std::io::Write as _;
+    let session = Session::start("cslast");
+    let socket = session.dir.join("run/cslast.sock");
+    // More stream readers than ever waited at once, each answered and
+    // held open: connections that have said what they are for.
+    let readers: Vec<_> = (0..300)
+        .map(|_| {
+            let mut reader = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+            reader
+                .write_all(&frame(
+                    r#"{"Stream":{"pane":null,"name":"output","terminal":null,"send":false}}"#,
+                ))
+                .unwrap();
+            reader
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let (_, hello) = reply_frame(&mut reader);
+            assert!(hello.contains("\"Ok\""), "{hello}");
+            reader
+        })
+        .collect();
+    // The owner's questions and commands are answered all the same.
+    let panes = session.imux(&["panes", "-t", "cslast"]);
+    assert!(panes.status.success(), "{panes:?}");
+    let ran = session.imux(&["run", "-t", "cslast", "nop"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed.contains("cslast: ") && !listed.contains("not answering"),
+        "{listed}"
+    );
+    drop(readers);
+}
+
+#[test]
+fn an_operator_extension_kills_no_last_pane_by_a_command_line() {
+    let name = "aslast";
+    let (session, out) = with_extension(
+        name,
+        "operator",
+        "\"$1\" run kill && echo kill-ok\n\
+         \"$1\" run 'close workspace' && echo close-ok\n\
+         \"$1\" run 'nop; kill' && echo chain-ok\n\
+         \"$1\" open -- sleep 300 && echo open-ok\n\
+         \"$1\" run kill && echo second-ok\n\
+         echo done",
+    );
+    let started = session.imux(&["new", "-s", name, "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    wait_for("the operator's commands", || {
+        std::fs::read_to_string(&out).is_ok_and(|said| said.contains("done"))
+    });
+    let said = std::fs::read_to_string(&out).unwrap();
+    assert!(!said.contains("kill-ok"), "the last pane stays: {said}");
+    assert!(!said.contains("close-ok"), "its workspace too: {said}");
+    assert!(!said.contains("chain-ok"), "after a step too: {said}");
+    assert!(said.contains("needs the admin role"), "{said}");
+    // One of two closed, an operator's to do.
+    assert!(said.contains("open-ok"), "{said}");
+    assert!(said.contains("second-ok"), "{said}");
+    assert!(
+        String::from_utf8_lossy(&session.imux(&["ls"]).stdout).contains(name),
+        "an operator's command lines end no session"
+    );
+    let panes = session.imux(&["panes", "-t", name]);
+    assert_eq!(
+        String::from_utf8_lossy(&panes.stdout).lines().count(),
+        1,
+        "{panes:?}"
+    );
+}
+
+#[test]
+fn an_operator_kills_a_pane_while_a_hidden_one_keeps_the_session() {
+    let name = "askeep";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let go = dir.join("go");
+    let (session, out) = with_extension(
+        name,
+        "operator",
+        &format!(
+            "while [ ! -f {} ]; do sleep 0.1; done\n\
+             \"$1\" run kill && echo kill-ok\n\
+             echo done",
+            go.display()
+        ),
+    );
+    let started = session.imux(&["new", "-s", name, "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    // The owner's second pane, hidden: shown nowhere, still open.
+    let opened = session.call("pane.open", r#"{"command":["sleep","300"]}"#);
+    let kept = opened["pane"].as_u64().unwrap();
+    let hidden = session.imux(&["cmd", "-t", name, "hide"]);
+    assert!(hidden.status.success(), "{hidden:?}");
+    std::fs::write(&go, "").unwrap();
+    wait_for("the operator's commands", || {
+        std::fs::read_to_string(&out).is_ok_and(|said| said.contains("done"))
+    });
+    let said = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        said.contains("kill-ok"),
+        "the hidden pane keeps the session, as the owner's kill would: {said}"
+    );
+    let listed = session.call("pane.list", "{}");
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["pane"].as_u64(), Some(kept), "{listed:?}");
+}
+
+#[test]
+fn a_session_name_too_long_for_its_socket_is_refused_before_it_is_taken() {
+    // A sockets' folder deep enough that a 64-letter name's socket is
+    // past the most a socket's path may be.
+    let name = "cslong";
+    let dir = std::env::temp_dir().join(format!(
+        "imux-e2e-{}-{name}-a-folder-deep-enough",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let long = "l".repeat(64);
+    let new = session.imux(&["new", "-d", "-s", &long]);
+    assert!(!new.status.success(), "{new:?}");
+    assert!(
+        String::from_utf8_lossy(&new.stderr).contains("shorter name"),
+        "{new:?}"
+    );
+    let started = session.imux(&["new", "-d", "-s", name]);
+    assert!(started.status.success(), "{started:?}");
+    let renamed = session.imux(&["rename", "-t", name, &long]);
+    assert!(!renamed.status.success(), "{renamed:?}");
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains(&format!("{name}: ")), "{listed}");
+    assert!(!listed.contains(&long), "{listed}");
+}
+
+#[test]
+fn of_two_starts_of_one_name_the_loser_says_it_failed() {
+    let name = "csrace";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    for round in 0..3 {
+        let starts: Vec<_> = (0..2)
+            .map(|_| {
+                session
+                    .command(&["new", "-d", "-s", name, "--", "sleep", "30"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let outs: Vec<_> = starts
+            .into_iter()
+            .map(|start| start.wait_with_output().unwrap())
+            .collect();
+        let won = outs.iter().filter(|out| out.status.success()).count();
+        assert_eq!(won, 1, "round {round}: {outs:?}");
+        let log = read(&session.dir.join(format!("run/{name}.log")));
+        assert!(!log.contains("running"), "the loser's words: {log}");
+        let killed = session.imux(&["kill", "-t", name]);
+        assert!(killed.status.success(), "{killed:?}");
+        wait_for("the session gone", || {
+            !session.dir.join(format!("run/{name}.sock")).exists()
+        });
+    }
+}
+
+/// `imux task-wrap`, its program killed by a signal, is killed by the
+/// same signal (so a gated pane's watcher is told the signal, not 137).
+#[cfg(unix)]
+#[test]
+fn task_wrap_dies_of_its_programs_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let wrapped = |script: &str| {
+        Command::new(env!("CARGO_BIN_EXE_imux"))
+            .args(["task-wrap", "--split", "--", "sh", "-c", script])
+            .env_remove("IMUX")
+            .env_remove("IMUX_TERMINAL")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+    };
+    assert_eq!(wrapped("kill -9 $$").signal(), Some(9));
+    assert_eq!(wrapped("kill -TERM $$").signal(), Some(15));
+    assert_eq!(wrapped("kill -INT $$").signal(), Some(2));
+    let ended = wrapped("exit 3");
+    assert_eq!((ended.signal(), ended.code()), (None, Some(3)));
+}
+
+/// A session started with plugin `name.rn` holding `source`.
+fn with_plugin(name: &str, source: &str) -> Session {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux/plugins")).unwrap();
+    std::fs::write(dir.join(format!("config/imux/plugins/{name}.rn")), source).unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let out = session.imux(&["new", "-s", name, "-d"]);
+    assert!(out.status.success(), "the session starts: {out:?}");
+    session
+}
+
+/// The texts of the notices `session` holds.
+fn notice_texts(session: &Session) -> Vec<String> {
+    session.call("notice.list", "{}")["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|notice| notice["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_listener_keeping_a_snippet_for_each_entry_it_hears_stops_at_the_depth() {
+    let session = with_plugin(
+        "snippets",
+        r#"pub fn main() {
+    imux::listen("input.history", |e| {
+        imux::call("input.snippet", #{ text: "again" }, |answer, error| {});
+    });
+}
+"#,
+    );
+    let log = session.dir.join("run/snippets.log");
+    session.call("input.snippet", r#"{"text":"first"}"#);
+    // Each snippet it keeps is told in its call's chain, one deeper.
+    wait_for("the loop refused at the depth", || {
+        read(&log).contains("topic input.history: heard 8 publishes and triggers deep")
+    });
+    let kept = || {
+        session.call("input.read", "{}")["kept"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    let settled = || {
+        let before = kept();
+        std::thread::sleep(Duration::from_millis(600));
+        before == kept()
+    };
+    wait_for("nothing more kept", settled);
+    assert!(kept() <= 10, "kept {}: {}", kept(), read(&log));
+    assert!(!read(&log).contains("runs skipped"), "{}", read(&log));
+}
+
+#[test]
+fn a_listener_moving_the_focus_back_and_forth_stops_and_a_person_s_move_is_still_heard() {
+    let session = with_plugin(
+        "pingpong",
+        r#"pub fn main() {
+    imux::listen("pane.focused", |e| {
+        imux::notice("info", `flip ${e.data.pane}`);
+        if e.data.pane == 1 { imux::command("focus right"); } else { imux::command("focus left"); }
+    });
+}
+"#,
+    );
+    let log = session.dir.join("run/pingpong.log");
+    let open = session.call("pane.open", "{}");
+    assert_eq!(open["pane"], 2, "{open}");
+    // Each focus its command causes is heard one deeper: 8 deep, refused.
+    wait_for("the ping-pong refused", || {
+        read(&log).contains("topic pane.focused: heard 8 publishes and triggers deep")
+    });
+    let settled = || {
+        let before = notice_texts(&session).len();
+        std::thread::sleep(Duration::from_millis(600));
+        before == notice_texts(&session).len()
+    };
+    wait_for("the focus left alone", settled);
+    // A person's move begins a chain of its own: heard, and stopped again.
+    let before = notice_texts(&session).len();
+    let out = session.imux(&["run", "-t", "pingpong", "focus left"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the person's move heard", || {
+        notice_texts(&session).len() > before
+    });
+    wait_for("the focus left alone again", settled);
+    assert!(
+        notice_texts(&session).len() - before <= 8,
+        "{:?}",
+        notice_texts(&session)
+    );
+}
+
+#[test]
+fn a_publish_refused_deep_in_a_chain_never_stops_the_next_real_event() {
+    let session = with_plugin(
+        "refused",
+        r#"pub fn main() {
+    imux::action(#{ name: "deep", params: #{ n: "number" } });
+    imux::listen("deep", |p| {
+        if p.n < 6 { imux::trigger("deep", #{ n: p.n + 1 }); } else { imux::publish("pane.focused", #{ pane: 0 }); }
+    });
+    imux::listen("pane.focused", |e| imux::notice("info", `heard ${e.data.pane}`));
+}
+"#,
+    );
+    let open = session.call("pane.open", "{}");
+    assert_eq!(open["pane"], 2, "{open}");
+    wait_for("pane 2's focus heard", || {
+        notice_texts(&session).contains(&"heard 2".to_owned())
+    });
+    let before = notice_texts(&session).len();
+    // 7 deep, a publish of the session's own topic: refused, said.
+    let out = session.imux(&["trigger", "-t", "refused", "deep", "n=0"]);
+    assert!(out.status.success(), "{out:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    // The next real one is heard, its listener run.
+    let out = session.imux(&["run", "-t", "refused", "focus left"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the real focus heard", || {
+        notice_texts(&session)[before..].contains(&"heard 1".to_owned())
+    });
+    assert!(
+        !notice_texts(&session).contains(&"heard 0".to_owned()),
+        "the refused one never heard"
+    );
+}
+
+#[test]
+fn a_listener_opening_a_pane_for_each_pane_opened_stops_and_so_does_a_focus_hook() {
+    let session = with_plugin(
+        "breed",
+        r#"pub fn main() {
+    imux::action(#{ name: "breed" });
+    imux::listen("breed", |p| imux::open([]));
+    imux::listen("pane.opened", |e| imux::open([]));
+}
+"#,
+    );
+    let log = session.dir.join("run/breed.log");
+    let out = session.imux(&["trigger", "-t", "breed", "breed"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the opening refused", || {
+        read(&log).contains("topic pane.opened: heard 8 publishes and triggers deep")
+    });
+    let count = || {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let settled = count();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(count(), settled, "no pane opened past the refusal");
+    // Two chains, each stopped 8 deep: the session's first pane opening
+    // at its start, and the trigger's.
+    assert!(settled <= 2 * 8 + 1, "{settled} panes");
+    let _ = session.imux(&["kill", "-t", "breed"]);
+
+    // A focus hook moving the focus: each move its command causes runs
+    // the hook one deeper, refused 8 deep.
+    let session = with_plugin(
+        "flip",
+        r#"pub fn main() {
+    imux::on("focus", |title| imux::command("focus next"));
+}
+"#,
+    );
+    let log = session.dir.join("run/flip.log");
+    let open = session.call("pane.open", "{}");
+    assert_eq!(open["pane"], 2, "{open}");
+    wait_for("the hook refused", || {
+        read(&log).contains("on focus: 8 triggers deep")
+    });
+    let _ = session.imux(&["kill", "-t", "flip"]);
+}
+
+/// The number of the last notice `session` posted: one more for each,
+/// however many it keeps.
+fn last_notice(session: &Session) -> u64 {
+    session.call("notice.list", "{}")["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|notice| notice["id"].as_u64())
+        .max()
+        .unwrap_or(0)
+}
+
+/// How many notices of text `text` `session` holds.
+fn notices_of(session: &Session, text: &str) -> usize {
+    notice_texts(session)
+        .iter()
+        .filter(|said| *said == text)
+        .count()
+}
+
+/// Waits till `session` posts no notice for a while: the count of those
+/// posted since `since` (a [`last_notice`]), which is no more than `most`.
+fn notices_stop(session: &Session, since: u64, most: u64) -> u64 {
+    let mut before = last_notice(session);
+    wait_for("the notices to stop", || {
+        std::thread::sleep(Duration::from_millis(700));
+        let now = last_notice(session);
+        let settled = now == before;
+        before = now;
+        settled
+    });
+    let posted = before - since;
+    assert!(posted <= most, "{posted} notices posted, {most} at most");
+    posted
+}
+
+#[test]
+fn a_listener_answering_notices_and_chat_lines_stops_and_a_person_s_is_still_heard() {
+    let session = with_plugin(
+        "echoes",
+        r#"pub fn main() {
+    imux::listen("notice.posted", |e| { if e.data.text != "said" { imux::notice("info", "again"); } });
+    imux::listen("chat.say", |e| { imux::notice("info", "said"); imux::command("chat again"); });
+}
+"#,
+    );
+    // Each `notice.posted` its notice causes is heard one deeper: 8 deep.
+    let since = last_notice(&session);
+    session.call("notice.send", r#"{"level":"info","text":"kick"}"#);
+    let posted = notices_stop(&session, since, 1 + 8);
+    assert!(posted >= 2, "the listener heard it: {posted}");
+    // A person's later is heard again.
+    let since = last_notice(&session);
+    session.call("notice.send", r#"{"level":"info","text":"kick"}"#);
+    wait_for("the person's notice heard", || {
+        last_notice(&session) >= since + 2
+    });
+    notices_stop(&session, since, 1 + 8);
+    // Each chat line its command says is heard one deeper too.
+    let since = last_notice(&session);
+    let out = session.imux(&["run", "-t", "echoes", "chat kick"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the chat line heard", || notices_of(&session, "said") > 0);
+    notices_stop(&session, since, 8);
+    let said = notices_of(&session, "said");
+    let out = session.imux(&["run", "-t", "echoes", "chat kick"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the person's chat line heard", || {
+        notices_of(&session, "said") > said
+    });
+}
+
+#[test]
+fn a_listener_triggering_on_each_action_published_stops_and_a_person_s_is_still_heard() {
+    let session = with_plugin(
+        "pinger",
+        r#"pub fn main() {
+    imux::action(#{ name: "ping" });
+    imux::listen("action.*", |e| { imux::notice("info", "ping"); imux::trigger("ping", #{}); });
+}
+"#,
+    );
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "pinger", "ping"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("action.ping heard", || last_notice(&session) > since);
+    notices_stop(&session, since, 8);
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "pinger", "ping"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the person's trigger heard", || {
+        last_notice(&session) > since
+    });
+    notices_stop(&session, since, 8);
+}
+
+#[test]
+fn a_pane_exit_hook_opening_what_exits_stops_and_a_person_s_is_still_heard() {
+    let session = with_plugin(
+        "reopen",
+        r#"pub fn main() {
+    imux::action(#{ name: "reopen" });
+    imux::listen("reopen", |p| imux::open(["true"]));
+    imux::on("pane-exit", |program| { imux::notice("info", "exited"); imux::trigger("reopen", #{}); });
+}
+"#,
+    );
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "reopen", "reopen"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the first exit heard", || last_notice(&session) > since);
+    notices_stop(&session, since, 8);
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "reopen", "reopen"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the person's pane's exit heard", || {
+        last_notice(&session) > since
+    });
+    notices_stop(&session, since, 8);
+}
+
+#[test]
+fn a_watcher_typing_what_it_watches_for_stops_and_a_person_s_is_still_seen() {
+    let session = with_plugin(
+        "typer",
+        r#"pub fn main() {
+    imux::action(#{ name: "type" });
+    imux::listen("type", |p| imux::send("echo ZQ''Z\n"));
+    imux::on_output("ZQZ", |line, program| { imux::notice("info", "seen"); imux::trigger("type", #{}); });
+}
+"#,
+    );
+    // The shell ready for what is typed.
+    std::thread::sleep(Duration::from_millis(1500));
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "typer", "type"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the output seen", || last_notice(&session) > since);
+    notices_stop(&session, since, 8);
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "typer", "type"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the person's output seen", || last_notice(&session) > since);
+    notices_stop(&session, since, 8);
+}
+
+#[test]
+fn a_service_publish_refused_deep_in_a_chain_never_stops_a_person_s_publish() {
+    let session = with_plugin(
+        "kept",
+        r#"pub fn main() {
+    imux::action(#{ name: "deep", params: #{ n: "number" } });
+    imux::listen("deep", |p| {
+        if p.n < 6 { imux::trigger("deep", #{ n: p.n + 1 }); } else { imux::publish("kept.go", #{}); }
+    });
+    imux::service(#{
+        name: "keptsvc",
+        subscribe: ["kept.go"],
+        event: |topic, data| imux::publish("dag.done", #{}),
+    });
+    imux::listen("dag.done", |e| imux::notice("info", "dag heard"));
+}
+"#,
+    );
+    // 8 deep, the service's publish of a topic kept for the dag
+    // extension: refused.
+    let out = session.imux(&["trigger", "-t", "kept", "deep", "n=0"]);
+    assert!(out.status.success(), "{out:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(notices_of(&session, "dag heard"), 0);
+    // A person's own is heard, its listener run.
+    let out = session.imux(&["publish", "-t", "kept", "dag.done", "x"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the person's dag.done heard", || {
+        notices_of(&session, "dag heard") == 1
+    });
+}
+
+#[test]
+fn a_program_pinging_itself_stops_whatever_else_it_hears() {
+    let session = with_plugin(
+        "pinging",
+        r#"pub fn main() {
+    imux::action(#{ name: "ping" });
+    imux::action(#{ name: "noise" });
+    let p = imux::spawn(#{
+        command: ["sh", "-c", "while read line; do case $line in *'\"ping\"'*) echo '{\"trigger\": \"ping\"}';; esac; done"],
+    });
+    imux::listen("ping", p);
+    imux::listen("noise", p);
+    imux::listen("ping", |p| imux::notice("info", "ping"));
+    imux::every(20, || imux::trigger("noise", #{}));
+}
+"#,
+    );
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "pinging", "ping"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the ping heard", || last_notice(&session) > since);
+    notices_stop(&session, since, 8);
+    let since = last_notice(&session);
+    let out = session.imux(&["trigger", "-t", "pinging", "ping"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the person's ping heard", || last_notice(&session) > since);
+    notices_stop(&session, since, 8);
+}
+
+#[test]
+fn a_layout_forgotten_takes_its_extensions_records_with_it() {
+    let session = Session::start("forgot");
+    let id = session.call("session.metrics", "{}")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = session.dir.join("state/imux");
+    let runs = state.join("dag/runs").join(&id);
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(runs.join("plan.json"), "{}").unwrap();
+    std::fs::create_dir_all(state.join("agents")).unwrap();
+    let agents = state.join("agents").join(format!("{id}.json"));
+    std::fs::write(&agents, r#"{"agents": []}"#).unwrap();
+    let out = session.imux(&["kill", "--keep", "-t", "forgot"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(runs.is_dir() && agents.is_file(), "kept with its layout");
+    let out = session.imux(&["forget", "forgot"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!runs.exists(), "dag's runs forgotten");
+    assert!(!agents.exists(), "agents' record forgotten");
+}
+
+/// Waits till `session` posts no notice for a while: how many of text
+/// `text` it holds then.
+fn settled_notices(session: &Session, text: &str) -> usize {
+    let since = last_notice(session);
+    notices_stop(session, since, u64::MAX);
+    notices_of(session, text)
+}
+
+#[test]
+fn a_watcher_typing_what_it_watches_for_by_any_way_stops_at_the_depth() {
+    let session = with_plugin(
+        "anyway",
+        r#"pub fn main() {
+    imux::on_output("ZQ1A", |line, program| {
+        imux::notice("info", "A");
+        imux::command("pane send echo ZQ$((1))A\\n");
+    });
+    imux::on_output("ZQ2B", |line, program| {
+        imux::notice("info", "B");
+        imux::call("pane.type", #{ text: "echo ZQ$((2))B\r" }, |a, e| {});
+    });
+    imux::on_output("ZQ3C", |line, program| {
+        imux::notice("info", "C");
+        imux::call("pane.type", #{ text: "echo ZQ$((3))C" }, |a, e| {});
+        imux::call("pane.keys", #{ keys: ["Enter"] }, |a, e| {});
+    });
+}
+"#,
+    );
+    let log = session.dir.join("run/anyway.log");
+    let pane = hooked_bash(&session).to_string();
+    for (n, kind) in [("1", "A"), ("2", "B"), ("3", "C")] {
+        let line = format!("echo ZQ$(({n})){kind}");
+        let out = session.imux(&["send-keys", "-t", "anyway", "-p", &pane, &line, "Enter"]);
+        assert!(out.status.success(), "{out:?}");
+        let said = format!("on_output \"ZQ{n}{kind}\": 8 triggers deep");
+        wait_for(&said, || read(&log).contains(&said));
+        let heard = settled_notices(&session, kind);
+        assert!((1..=9).contains(&heard), "{kind}: {heard}");
+    }
+}
+
+#[test]
+fn a_listener_typing_what_the_input_history_tells_it_stops_at_the_depth() {
+    let session = with_plugin(
+        "historic",
+        r#"pub fn main() {
+    imux::listen("input.history", |e| { imux::notice("info", "h"); imux::send("true\n"); });
+}
+"#,
+    );
+    let log = session.dir.join("run/historic.log");
+    let pane = hooked_bash(&session).to_string();
+    let out = session.imux(&["send-keys", "-t", "historic", "-p", &pane, "true", "Enter"]);
+    assert!(out.status.success(), "{out:?}");
+    let said = "topic input.history: heard 8 publishes and triggers deep";
+    wait_for(said, || read(&log).contains(said));
+    // A command's start and its end each told: two a depth at most.
+    let heard = settled_notices(&session, "h");
+    assert!((1..=18).contains(&heard), "{heard}");
+}
+
+#[test]
+fn a_listener_typing_into_a_feed_pane_the_keys_it_hears_stops_at_the_depth() {
+    let session = with_plugin(
+        "feedkeys",
+        r#"pub fn main() {
+    imux::listen("pane.key", |e| { imux::notice("info", "k"); imux::send("x"); });
+}
+"#,
+    );
+    let log = session.dir.join("run/feedkeys.log");
+    let pane = session.call("pane.open", r#"{"kind":"feed","name":"f"}"#)["pane"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let out = session.imux(&["send-keys", "-t", "feedkeys", "-p", &pane, "-l", "y"]);
+    assert!(out.status.success(), "{out:?}");
+    let said = "topic pane.key: heard 8 publishes and triggers deep";
+    wait_for(said, || read(&log).contains(said));
+    let heard = settled_notices(&session, "k");
+    assert!((1..=9).contains(&heard), "{heard}");
+}
+
+#[test]
+fn a_listener_that_only_counts_hears_every_line_of_a_flood_published() {
+    let session = with_plugin(
+        "counts",
+        r#"pub fn main() {
+    let n = #{ c: 0 };
+    imux::listen("build.log", |e| { n.c += 1; });
+    imux::define("cnt", |a| imux::notice("info", `heard ${n.c}`));
+}
+"#,
+    );
+    let lines: String = (1..=3000).map(|n| n.to_string() + "\n").collect();
+    let mut publish = session
+        .command(&["publish", "-t", "counts", "build.log"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut publish.stdin.take().unwrap(), lines.as_bytes()).unwrap();
+    assert!(publish.wait().unwrap().success());
+    wait_for("every line heard", || {
+        let out = session.imux(&["run", "-t", "counts", "cnt"]);
+        assert!(out.status.success(), "{out:?}");
+        std::thread::sleep(Duration::from_millis(200));
+        notice_texts(&session)
+            .iter()
+            .any(|text| text == "heard 3000")
+    });
+}
+
+#[test]
+fn a_watcher_answering_each_question_of_one_command_answers_them_all() {
+    let session = with_plugin(
+        "answers",
+        r#"pub fn main() {
+    imux::on_output("overwriteQ", |line, program| imux::send("y\n"));
+}
+"#,
+    );
+    let pane = hooked_bash(&session).to_string();
+    let asks = r#"for i in $(seq 20); do echo overwrite""Q $i; read a; echo got $i; done"#;
+    let out = session.imux(&["send-keys", "-t", "answers", "-p", &pane, asks, "Enter"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("all 20 answered", || {
+        let shown = session.imux(&["capture", "-t", "answers", "-p", &pane, "-S", "100"]);
+        String::from_utf8_lossy(&shown.stdout)
+            .lines()
+            .any(|line| line.trim() == "got 20")
+    });
+}
+
+#[test]
+fn a_watcher_typing_what_it_watches_for_into_a_nested_shell_stops() {
+    let session = with_plugin(
+        "nested",
+        r#"pub fn main() {
+    imux::on_output("loopQ", |line, program| { imux::notice("info", "n"); imux::send("echo loop\"\"Q\n"); });
+}
+"#,
+    );
+    let log = session.dir.join("run/nested.log");
+    let pane = hooked_bash(&session).to_string();
+    // A shell of its own the hooked one runs: one command, all typed
+    // into it an answer to that command.
+    let typed = |line: &str| {
+        let out = session.imux(&["send-keys", "-t", "nested", "-p", &pane, line, "Enter"]);
+        assert!(out.status.success(), "{out:?}");
+    };
+    typed("bash --norc --noprofile");
+    std::thread::sleep(Duration::from_millis(500));
+    typed(r#"echo loop""Q"#);
+    let said = "on_output \"loopQ\": 8 triggers deep";
+    wait_for(said, || read(&log).contains(said));
+    // Its allowance of answers in the command's chain, then the depth.
+    let heard = settled_notices(&session, "n");
+    assert!((1..=80).contains(&heard), "{heard}");
+}
+
+#[test]
+fn a_listener_retrying_a_failing_command_that_runs_a_while_stops_at_the_depth() {
+    let session = with_plugin(
+        "retry",
+        r#"pub fn main() {
+    imux::listen("pane.failed", |e| { imux::notice("info", "r"); imux::send("sleep 1.2; false\n"); });
+}
+"#,
+    );
+    let log = session.dir.join("run/retry.log");
+    let pane = hooked_bash(&session).to_string();
+    let out = session.imux(&["send-keys", "-t", "retry", "-p", &pane, "false", "Enter"]);
+    assert!(out.status.success(), "{out:?}");
+    // Its end, more than a moment after it was typed, is heard in the
+    // chain that typed it.
+    let said = "topic pane.failed: heard 8 publishes and triggers deep";
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(40) && !read(&log).contains(said) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(read(&log).contains(said), "{}", read(&log));
+    let heard = settled_notices(&session, "r");
+    assert!((1..=9).contains(&heard), "{heard}");
+}
+
+/// Session `name`'s saved layout's id, in `session`'s state folder.
+fn saved_id(session: &Session, name: &str) -> String {
+    let saved = session.dir.join(format!("state/imux/{name}.json"));
+    let saved: serde_json::Value = serde_json::from_str(&read(&saved)).unwrap();
+    saved["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_layout_restored_under_another_id_keeps_no_pane_at_its_gate() {
+    let session = Session::start("gid");
+    let mark = session.dir.join("ran");
+    let open = serde_json::json!({
+        "command": ["sh", "-c", format!("touch '{}'; sleep 60", mark.display())],
+        "gate": true, "restore_gated": true, "name": "g",
+    });
+    session.call("pane.open", &open.to_string());
+    let out = session.imux(&["kill", "--keep", "-t", "gid"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!mark.exists(), "at its gate till then");
+    // Its id held, as a live session started from a copy would: the
+    // session comes back under an id of its own, which no record names.
+    let lock = session
+        .dir
+        .join(format!("state/imux/ids/{}.lock", saved_id(&session, "gid")));
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&lock)
+        .unwrap();
+    held.try_lock().unwrap();
+    let out = session.imux(&["new", "-s", "gid", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the pane runs its program", || mark.exists());
+    drop(held);
+}
+
+#[test]
+fn forgetting_a_copy_of_a_layout_keeps_the_records_the_first_needs() {
+    let session = Session::start("fga");
+    let out = session.imux(&["kill", "--keep", "-t", "fga"]);
+    assert!(out.status.success(), "{out:?}");
+    let state = session.dir.join("state/imux");
+    std::fs::copy(state.join("fga.json"), state.join("fgb.json")).unwrap();
+    let id = saved_id(&session, "fga");
+    std::fs::create_dir_all(state.join("agents")).unwrap();
+    let record = state.join(format!("agents/{id}.json"));
+    std::fs::write(&record, "{}").unwrap();
+    let out = session.imux(&["forget", "fgb"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(record.exists(), "fga's layout names the id still");
+    let out = session.imux(&["forget", "fga"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!record.exists(), "named by no layout: forgotten");
 }

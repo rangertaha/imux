@@ -33,7 +33,17 @@ impl Session {
     }
 
     fn call(&self, method: &str, params: &str) -> Result<serde_json::Value, String> {
-        let out = self.imux(&["call", "-t", "store", method, params]);
+        self.call_in("store", method, params)
+    }
+
+    /// [`Session::call`] in session `target`.
+    fn call_in(
+        &self,
+        target: &str,
+        method: &str,
+        params: &str,
+    ) -> Result<serde_json::Value, String> {
+        let out = self.imux(&["call", "-t", target, method, params]);
         if out.status.success() {
             Ok(serde_json::from_slice(&out.stdout).unwrap())
         } else {
@@ -49,9 +59,20 @@ impl Session {
         params: &str,
         done: impl Fn(&serde_json::Value) -> bool,
     ) -> serde_json::Value {
+        self.until_in("store", method, params, done)
+    }
+
+    /// [`Session::until`] in session `target`, for up to a minute.
+    fn until_in(
+        &self,
+        target: &str,
+        method: &str,
+        params: &str,
+        done: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
         let mut last = Err(String::new());
-        for _ in 0..300 {
-            last = self.call(method, params);
+        for _ in 0..600 {
+            last = self.call_in(target, method, params);
             if let Ok(answer) = &last
                 && done(answer)
             {
@@ -65,14 +86,40 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.imux(&["kill", "-t", "store"]);
+        for session in ["store", "other"] {
+            let _ = self.imux(&["kill", "-t", session]);
+        }
+        kill_left(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-#[test]
-fn events_and_output_are_kept_and_found() {
-    let dir = std::env::temp_dir().join(format!("imux-store-e2e-{}", std::process::id()));
+/// Every process started with folder `dir`'s `IMUX_DIR` (a session's
+/// server whose `imux kill` failed, the programs in its panes), killed:
+/// never a server left running over a folder deleted.
+fn kill_left(dir: &std::path::Path) {
+    let mark = format!("IMUX_DIR={}", dir.join("run").display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let started_here = std::fs::read(entry.path().join("environ"))
+            .is_ok_and(|environ| environ.split(|b| *b == 0).any(|var| var == mark.as_bytes()));
+        if started_here && pid != std::process::id() {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
+    }
+}
+
+/// A session `store` whose store is this build's, in a folder `name` of
+/// its own (under `target/`: never the system's small temporary folder).
+fn session(name: &str) -> Session {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("imux-store-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
     std::fs::write(
@@ -83,7 +130,44 @@ fn events_and_output_are_kept_and_found() {
         ),
     )
     .unwrap();
-    let session = Session { dir };
+    Session { dir }
+}
+
+#[test]
+fn a_store_asked_to_end_forgets_its_session_s_peers() {
+    let session = session("peers");
+    assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
+    session.until("store.events", "{}", serde_json::Value::is_array);
+    // What the session's mesh node said of a peer.
+    session
+        .call(
+            "store.query",
+            r#"{"query":"UPSERT type::record('mesh_peer', ['store', 'p1']) CONTENT { session: 'store', peer: 'p1', name: 'one', connected: true }"}"#,
+        )
+        .unwrap();
+    let peers = session.call("store.mesh.peers", "{}").unwrap();
+    assert_eq!(peers.as_array().map(Vec::len), Some(1), "{peers}");
+    // Asked to end (SIGTERM), its session going on.
+    let stopped = session.imux(&["store", "stop", "-t", "store"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    // Another session's store, on the same database once it is let go.
+    assert!(session.imux(&["new", "-s", "other", "-d"]).status.success());
+    let peers = session.until_in(
+        "other",
+        "store.mesh.peers",
+        "{}",
+        serde_json::Value::is_array,
+    );
+    assert_eq!(
+        peers,
+        serde_json::json!([]),
+        "the stopped session's peers: {peers}"
+    );
+}
+
+#[test]
+fn events_and_output_are_kept_and_found() {
+    let session = session("e2e");
     assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
     // The store joins as the session starts.
     session.until("store.events", "{}", serde_json::Value::is_array);

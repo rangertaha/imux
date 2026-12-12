@@ -219,14 +219,36 @@ impl Node {
         if name.trim().is_empty() {
             return Err("a node with no name".to_owned());
         }
-        // A name a selector can give: `select` splits on commas and
-        // trims, and takes `all` and `tag:` for itself.
-        if name.contains(',') || name.trim() != name || name == "all" || name.starts_with("tag:") {
+        // A name a selector can give: `select` splits on commas, trims
+        // and takes the quotes off, and takes `all` and `tag:` for itself.
+        if name.contains([',', '"'])
+            || name.trim() != name
+            || name == "all"
+            || name.starts_with("tag:")
+        {
             return Err(format!(
-                "node {name:?}: not a name a selector can give (a comma, spaces around it, all or tag:)"
+                "node {name:?}: not a name a selector can give (a comma, a double quote, spaces around it, all or tag:)"
             ));
         }
+        // A name is shown (a pane's name, the bar, a list): a control
+        // character there would be a terminal's escape sequence.
+        if name.chars().any(char::is_control) {
+            return Err(format!("node {name:?}: a control character in a name"));
+        }
         Ok(())
+    }
+
+    /// Its tags, checked as a name is for what a terminal would take as
+    /// an escape sequence: each is shown (`fleet.nodes`, `:fleet nodes`).
+    fn check_tags(&self) -> Result<(), String> {
+        match self
+            .tags
+            .iter()
+            .find(|tag| tag.chars().any(char::is_control))
+        {
+            Some(tag) => Err(format!("tag {tag:?}: a control character in a tag")),
+            None => Ok(()),
+        }
     }
 
     /// How it is reached: `ssh`, `kube`, `docker` or `mesh`, and where.
@@ -367,6 +389,47 @@ pub struct Fleet {
     pub sources: Sources,
 }
 
+/// A line typed after a verb (`:fleet run web1, db1 echo hi`) split into
+/// the selector it begins with and what follows: the selector goes on
+/// past a space after a `,` or a `+` (`web1, db1`, `tag:web+ prod`) and
+/// through double quotes (`"my host",db1`, a name with a space in it),
+/// and ends at the first other space. The one place a selector is told
+/// from the command after it.
+#[must_use]
+pub fn split_selector(line: &str) -> (&str, &str) {
+    let line = line.trim_start();
+    let mut quoted = false;
+    // After a `,` or a `+`: a space there goes on with the selector.
+    let mut joined = false;
+    for (at, c) in line.char_indices() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                joined = false;
+            }
+            _ if quoted => {}
+            ',' | '+' => joined = true,
+            c if c.is_whitespace() => {
+                if !joined {
+                    return (&line[..at], line[at..].trim_start());
+                }
+            }
+            _ => joined = false,
+        }
+    }
+    (line, "")
+}
+
+/// A name or a tag as a selector gives it: trimmed, and out of the
+/// double quotes it may be written in (`"my host"`).
+#[must_use]
+pub fn unquoted(name: &str) -> &str {
+    let name = name.trim();
+    name.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(name)
+}
+
 /// Runs a program (its words) and gives what it printed.
 /// What a source's thread found: its error when the thread panicked.
 fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
@@ -383,8 +446,10 @@ impl Fleet {
     /// Reads an inventory written in TOML.
     pub fn read(text: &str) -> Result<Self, String> {
         let fleet: Self = toml::from_str(text).map_err(|err| err.to_string())?;
-        for name in fleet.nodes.keys() {
+        for (name, node) in &fleet.nodes {
             Node::check(name)?;
+            node.check_tags()
+                .map_err(|err| format!("node {name}: {err}"))?;
         }
         Ok(fleet)
     }
@@ -505,7 +570,12 @@ impl Fleet {
         for (source, name, node) in found {
             let node = node
                 .map_err(|err| format!("node {name}: {err}"))
-                .and_then(|node| Node::check(&name).map(|()| node));
+                .and_then(|node| Node::check(&name).map(|()| node))
+                .and_then(|node| {
+                    node.check_tags()
+                        .map(|()| node)
+                        .map_err(|err| format!("node {name:?}: {err}"))
+                });
             let node = match node {
                 Ok(node) => node,
                 Err(err) => {
@@ -540,7 +610,7 @@ impl Fleet {
             return Ok(self.nodes.keys().cloned().collect());
         }
         if let Some(tags) = selector.strip_prefix("tag:") {
-            let tags: Vec<&str> = tags.split('+').collect();
+            let tags: Vec<&str> = tags.split('+').map(unquoted).collect();
             let found: Vec<String> = self
                 .nodes
                 .iter()
@@ -558,7 +628,7 @@ impl Fleet {
         let mut seen = std::collections::BTreeSet::new();
         let named: Vec<String> = selector
             .split(',')
-            .map(str::trim)
+            .map(unquoted)
             .filter(|name| !name.is_empty() && seen.insert(*name))
             .map(|name| {
                 if self.nodes.contains_key(name) {
@@ -845,6 +915,14 @@ const PIPES_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long a source's program (`kubectl`, `docker`, an inventory) has.
 const SOURCE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+// The sources are asked at once, so a load (`fleet.reload`) takes at most
+// one source's wait and its pipes'; a call waits `CALL_WAIT`. Twice that
+// load inside it: a reload, and a call queued behind one, are answered
+// before their callers give up on work that succeeds.
+const _: () = assert!(
+    2 * (SOURCE_WAIT.as_secs() + 2 * PIPES_WAIT.as_secs()) < imux_kernel::CALL_WAIT.as_secs()
+);
+
 /// The SSH config's text, where the source says or `~/.ssh/config`:
 /// none with no ssh source, or no `~/.ssh/config`; an error when a
 /// config there is cannot be read.
@@ -987,6 +1065,35 @@ mod tests {
         assert_eq!(
             fleet.select("web1,web1, db1"),
             Ok(vec!["web1".to_owned(), "db1".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_selector_typed_with_spaces_after_its_commas_is_one_selector() {
+        assert_eq!(
+            split_selector("web1, db1 echo hi"),
+            ("web1, db1", "echo hi")
+        );
+        assert_eq!(split_selector("  web1,db1   df -h"), ("web1,db1", "df -h"));
+        assert_eq!(
+            split_selector("tag:web+ prod env | grep X"),
+            ("tag:web+ prod", "env | grep X")
+        );
+        assert_eq!(
+            split_selector("\"my host\", web1 uptime"),
+            ("\"my host\", web1", "uptime")
+        );
+        assert_eq!(split_selector("all"), ("all", ""));
+        assert_eq!(split_selector("web1 echo a, b"), ("web1", "echo a, b"));
+        let fleet = Fleet::read(&format!("{FLEET}[node.\"my host\"]\nssh = \"my-host\"\n"))
+            .unwrap_or_default();
+        assert_eq!(
+            fleet.select("\"my host\", web1"),
+            Ok(vec!["my host".to_owned(), "web1".to_owned()])
+        );
+        assert_eq!(
+            fleet.select(split_selector("tag:web+ prod uptime").0),
+            Ok(vec!["web1".to_owned()])
         );
     }
 
@@ -1172,6 +1279,29 @@ mod tests {
     }
 
     #[test]
+    fn a_name_or_tag_with_a_control_character_is_refused() {
+        assert!(Node::check("ok\u{1b}]52;c;x\u{7}").is_err());
+        assert!(Node::check("ok\u{1b}[2J").is_err());
+        assert!(Node::check("ok").is_ok());
+        // From a source: told, and left out.
+        let mut fleet =
+            Fleet::read("[source.command.inv]\ncommand = [\"inv\"]\n").unwrap_or_default();
+        let printed = concat!(
+            r#"{"node":"ok\u001b]52;c;cHduZWQ=\u0007\u001b[2J","ssh":"h1"}"#,
+            "\n",
+            r#"{"node":"t","ssh":"h2","tags":["a\u001b[2Jb"]}"#,
+            "\n",
+            r#"{"node":"fine","ssh":"h3"}"#,
+            "\n"
+        );
+        let said = fleet.find(None, &|_| Ok(printed.to_owned()));
+        assert_eq!(fleet.nodes.keys().collect::<Vec<_>>(), ["fine"], "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
+        // From the inventory: refused.
+        assert!(Fleet::read("[node.x]\nssh = \"h\"\ntags = [\"a\\u001bb\"]\n").is_err());
+    }
+
+    #[test]
     fn a_source_gives_no_options_and_no_key_it_does_not_know() {
         let mut fleet =
             Fleet::read("[source.command.inv]\ncommand = [\"inv\"]\n").unwrap_or_default();
@@ -1270,7 +1400,8 @@ mod tests {
         let named = |name: &str| Node::check(name);
         assert!(named("web1").is_ok());
         assert!(named("prod/api-0").is_ok());
-        for bad in ["a,b", " web", "all", "tag:web"] {
+        assert!(named("my host").is_ok());
+        for bad in ["a,b", " web", "all", "tag:web", "a\"b"] {
             assert!(named(bad).is_err(), "{bad}");
         }
     }

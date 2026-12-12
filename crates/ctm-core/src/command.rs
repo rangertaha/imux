@@ -490,13 +490,26 @@ pub(crate) fn number_of_workspace(text: &str) -> Option<u16> {
 }
 
 /// Whether a command line starting `line` takes the rest of it as its
-/// own text, `;` and all (`notify hi; there`), not as a chain.
+/// own text, `;` and all (`notify hi; there`), not as a chain. `:!` too,
+/// as vim reads it: `!make; exit` is the shell's line, never imux's
+/// `exit` after it. A pane's own text too: `startup cd ~/src/app; npm
+/// run dev` is one script, as `label` and `describe` take theirs.
 fn takes_rest(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or_default();
-    line.trim_start().starts_with('/')
+    line.trim_start().starts_with(['/', '!'])
         || matches!(
             first,
-            "pane" | "pane-cmdline" | "cmdline" | "watch" | "notify" | "bind" | "define" | "unbind"
+            "pane"
+                | "pane-cmdline"
+                | "cmdline"
+                | "watch"
+                | "notify"
+                | "bind"
+                | "define"
+                | "unbind"
+                | "startup"
+                | "describe"
+                | "label"
         )
 }
 
@@ -805,18 +818,16 @@ pub fn parts(text: &str) -> Vec<&str> {
     }
 }
 
-/// `text` cut at each `;` outside double quotes, each part trimmed, the
-/// empty ones left out.
+/// `text` cut at each `;` outside double quotes ([`DoubleQuotes`]: a
+/// `\` takes the character after it, `\"` no quote, `\;` no cut), each
+/// part trimmed, the empty ones left out. Single quotes keep no `;`, as
+/// in i3: `exec sh -c 'a; b'` is cut; `exec sh -c "a; b"` is not.
 fn chained(text: &str) -> Vec<&str> {
-    let (mut parts, mut from, mut quoted) = (Vec::new(), 0, false);
+    let (mut parts, mut from, mut quotes) = (Vec::new(), 0, DoubleQuotes::default());
     for (at, c) in text.char_indices() {
-        match c {
-            '"' => quoted = !quoted,
-            ';' if !quoted => {
-                parts.push(&text[from..at]);
-                from = at + 1;
-            }
-            _ => {}
+        if quotes.read(c) == Quoting::Plain && c == ';' {
+            parts.push(&text[from..at]);
+            from = at + 1;
         }
     }
     parts.push(&text[from..]);
@@ -825,6 +836,57 @@ fn chained(text: &str) -> Vec<&str> {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect()
+}
+
+/// What a character of a line is to its double quotes ([`DoubleQuotes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Quoting {
+    /// Outside them, as it is: the one kind a `;` cuts at or a `#`
+    /// starts a comment at.
+    Plain,
+    /// A quote that ends a string.
+    Closes,
+    /// Any other: in a string, a quote opening one, a `\` or the
+    /// character it takes.
+    Held,
+}
+
+/// Double quotes as a line's reading tells them, the one rule the chain's
+/// cut ([`chained`]) and the config's comments
+/// ([`crate::config::uncommented`]) share, as the shell an `exec` line
+/// goes to reads them: a `"` opens a string and the next ends it; a `\`,
+/// in one or outside, takes the character after it as it is (`"a \" b"`
+/// is one string, `\"` opens none).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DoubleQuotes {
+    open: bool,
+    escaped: bool,
+}
+
+impl DoubleQuotes {
+    /// What `c`, the line's next character, is.
+    pub(crate) fn read(&mut self, c: char) -> Quoting {
+        if self.escaped {
+            self.escaped = false;
+            return Quoting::Held;
+        }
+        match c {
+            '\\' => {
+                self.escaped = true;
+                Quoting::Held
+            }
+            '"' if self.open => {
+                self.open = false;
+                Quoting::Closes
+            }
+            '"' => {
+                self.open = true;
+                Quoting::Held
+            }
+            _ if self.open => Quoting::Held,
+            _ => Quoting::Plain,
+        }
+    }
 }
 
 /// Neovim's names for what imux does, as its command line takes them:
@@ -1241,6 +1303,14 @@ impl fmt::Display for Command {
             Self::Leader => f.write_str("leader"),
             Self::CommandLine(typed) if typed.is_empty() => f.write_str("cmdline"),
             Self::CommandLine(typed) => write!(f, "cmdline {typed}"),
+            // `!make; exit` (`:!`), a line a chain would cut, read
+            // back as typed.
+            Self::Host(said)
+                if let Some(line) = said.strip_prefix("exec ")
+                    && chained(said).len() > 1 =>
+            {
+                write!(f, "!{line}")
+            }
             Self::Host(said) => write!(f, "host {said}"),
             Self::Timer(TimerArg::Cancel) => f.write_str("timer cancel"),
             Self::Timer(TimerArg::Start { span, exec }) => {
@@ -1506,6 +1576,33 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_s_own_text_takes_the_rest_of_the_line_and_reads_back() {
+        for (text, want) in [
+            (
+                "startup cd ~/src/app; npm run dev",
+                Command::Startup(Some("cd ~/src/app; npm run dev".to_owned())),
+            ),
+            (
+                "describe builds; then tests",
+                Command::Describe(Some("builds; then tests".to_owned())),
+            ),
+            ("label a; b", Command::Label(Some("a; b".to_owned()))),
+        ] {
+            let read: Command = text.parse().unwrap_or(Command::Nop);
+            assert_eq!(read, want, "{text}");
+            let again: Command = read.to_string().parse().unwrap_or(Command::Nop);
+            assert_eq!(again, want, "{read} reads back");
+        }
+        // Led by one in a chain, it reads back as that chain.
+        let chain = Command::Chain(vec![
+            Command::Startup(Some("make; make test".to_owned())),
+            Command::Kill,
+        ]);
+        let again: Command = chain.to_string().parse().unwrap_or(Command::Nop);
+        assert_eq!(again, chain, "{chain}");
+    }
+
+    #[test]
     fn only_one_pair_of_quotes_around_the_whole_comes_off() {
         assert_eq!(unquoted("\"a b\""), "a b");
         assert_eq!(unquoted("\"a\" \"b\""), "\"a\" \"b\"");
@@ -1661,6 +1758,74 @@ mod tests {
         "exit",
         "nop",
     ];
+
+    #[test]
+    fn a_bang_line_is_the_shell_s_to_its_end() {
+        let read = |text: &str| text.parse::<Command>().ok();
+        let host = |said: &str| Some(Command::Host(said.to_owned()));
+        assert_eq!(read("!make; exit"), host("exec make; exit"));
+        assert_eq!(read("!cd /tmp; ls"), host("exec cd /tmp; ls"));
+        assert_eq!(read("  !make"), host("exec make"));
+        assert_eq!(parts("!make; exit"), vec!["!make; exit"]);
+        // Read back as typed, never as a chain.
+        for typed in ["!make; exit", "!make"] {
+            let command = read(typed).unwrap_or(Command::Nop);
+            assert_eq!(again(&command), command, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_double_quote_s_escape_keeps_its_semicolon_and_single_quotes_keep_none() {
+        let read = |text: &str| text.parse::<Command>().ok();
+        let host = |said: &str| Some(Command::Host(said.to_owned()));
+        // i3's: `\"` in a string is a quote of the string's.
+        assert_eq!(
+            read(r#"exec "sh -c \"echo a; echo b\"""#),
+            host(r#"exec "sh -c \"echo a; echo b\"""#)
+        );
+        // Never a string closed early that lets a `kill` out.
+        assert_eq!(
+            read(r#"exec sh -c "echo \" ; kill ; exec echo \"""#),
+            host(r#"exec sh -c "echo \" ; kill ; exec echo \"""#)
+        );
+        assert_eq!(read(r#"exec sh -c "a; b""#), host(r#"exec sh -c "a; b""#));
+        // Single quotes keep no `;`, as in i3: cut.
+        assert_eq!(
+            parts("exec sh -c 'a; kill'"),
+            vec!["exec sh -c 'a", "kill'"]
+        );
+        // `\"` outside a string opens none; `\;` is no cut.
+        assert_eq!(
+            parts(r#"exec echo \"; kill"#),
+            vec![r#"exec echo \""#, "kill"]
+        );
+        assert_eq!(
+            parts(r"exec find . -exec rm {} \; ; kill"),
+            vec![r"exec find . -exec rm {} \;", "kill"]
+        );
+        // The cut and the comments read double quotes alike: the line,
+        // its comment off, and its parts.
+        for (line, uncommented, cut) in [
+            (
+                r#"exec echo "a \" ; # b" ; kill"#,
+                r#"exec echo "a \" ; # b" ; kill"#,
+                vec![r#"exec echo "a \" ; # b""#, "kill"],
+            ),
+            (
+                r#"exec echo \" ; # b"#,
+                r#"exec echo \" ;"#,
+                vec![r#"exec echo \""#, "# b"],
+            ),
+            (
+                r#"exec echo "a \\" ; # b"#,
+                r#"exec echo "a \\" ;"#,
+                vec![r#"exec echo "a \\""#, "# b"],
+            ),
+        ] {
+            assert_eq!(crate::config::uncommented(line), uncommented, "{line}");
+            assert_eq!(parts(line), cut, "{line}");
+        }
+    }
 
     #[test]
     fn a_command_s_text_reads_back_as_the_same_command() {

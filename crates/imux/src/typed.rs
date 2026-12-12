@@ -17,6 +17,8 @@ use std::collections::{HashMap, VecDeque};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::script::Chain;
+
 /// The entries kept in the session; the store keeps more.
 const KEPT: usize = 5000;
 /// The longest line kept as it is typed.
@@ -69,6 +71,11 @@ impl Kind {
 /// One entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Entry {
+    /// What caused it, as it was kept or last changed: a script's chain,
+    /// none for a person's doing. Its publish is heard in this, however
+    /// late it is told, so a listener keeping what it hears stops.
+    #[serde(skip)]
+    pub(crate) cause: Option<Chain>,
     /// Its number, counted from 1 in the session.
     pub(crate) id: u64,
     /// When, in milliseconds since 1970.
@@ -178,9 +185,17 @@ impl History {
         self.on = on;
     }
 
-    fn push(&mut self, terminal: Option<u64>, kind: Kind, text: String, now: u64) -> u64 {
+    fn push(
+        &mut self,
+        terminal: Option<u64>,
+        kind: Kind,
+        text: String,
+        now: u64,
+        cause: Option<Chain>,
+    ) -> u64 {
         self.next += 1;
         let entry = Entry {
+            cause,
             id: self.next,
             at_ms: now,
             terminal,
@@ -197,7 +212,10 @@ impl History {
         self.next
     }
 
-    /// The person's key, as the bytes it sent to terminal `terminal`.
+    /// The person's key, as the bytes it sent to terminal `terminal`: a
+    /// line it ends is kept in the cause in effect now
+    /// ([`crate::script::cause_now`]), what its key reaches the terminal
+    /// in.
     pub(crate) fn key(&mut self, terminal: u64, bytes: &[u8], now: u64) {
         if !self.on {
             return;
@@ -234,34 +252,50 @@ impl History {
                 let line = std::mem::take(&mut typing.line);
                 if !line.trim().is_empty() {
                     self.stats.lines += 1;
-                    self.push(Some(terminal), Kind::Line, line, now);
+                    let cause = crate::script::cause_now();
+                    self.push(Some(terminal), Kind::Line, line, now, cause);
                 }
             }
             Step::Nothing => {}
         }
     }
 
-    /// The person's paste into terminal `terminal`: kept whole, and a
-    /// line's part of the line being typed.
+    /// The person's paste into terminal `terminal`: kept whole, its line
+    /// ends as `\n` (a terminal sends them as `\r`, some as `\r\n`), and
+    /// what follows its last line end is the line being typed. Kept in
+    /// the cause in effect now, as a key's line is.
     pub(crate) fn paste(&mut self, terminal: u64, text: &str, now: u64) {
         if !self.on || text.is_empty() {
             return;
         }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.stats.pastes += 1;
         self.stats.pasted_chars += text.chars().count() as u64;
         let typing = self.typing.entry(terminal).or_default();
-        if text.contains('\n') {
+        if let Some(end) = text.rfind('\n') {
             typing.line.clear();
+            let rest = &text[end + 1..];
+            if rest.len() <= LONGEST {
+                typing.line.push_str(rest);
+            }
         } else if typing.line.len() + text.len() <= LONGEST {
-            typing.line.push_str(text);
+            typing.line.push_str(&text);
         }
-        self.push(Some(terminal), Kind::Paste, text.to_owned(), now);
+        let cause = crate::script::cause_now();
+        self.push(Some(terminal), Kind::Paste, text, now, cause);
     }
 
     /// Terminal `terminal`'s shell started a command (OSC 133;C), saying
     /// its words (`cmdline`) or not (bash says them at its end): the line
-    /// typed just before is that command, however long it runs.
-    pub(crate) fn started(&mut self, terminal: u64, cmdline: Option<&str>, now: u64) {
+    /// typed just before is that command, however long it runs. `cause`:
+    /// what started it, kept with it when its words are said.
+    pub(crate) fn started(
+        &mut self,
+        terminal: u64,
+        cmdline: Option<&str>,
+        now: u64,
+        cause: Option<Chain>,
+    ) {
         if !self.on {
             return;
         }
@@ -277,7 +311,7 @@ impl History {
             })
             .map(|entry| entry.id);
         let running = match cmdline.map(str::trim).filter(|text| !text.is_empty()) {
-            Some(text) => Some(self.as_command(terminal, line, text, now)),
+            Some(text) => Some(self.as_command(terminal, line, text, now, cause)),
             None => line,
         };
         self.typing.entry(terminal).or_default().running = running;
@@ -286,7 +320,8 @@ impl History {
     /// Terminal `terminal`'s command ended (OSC 133;D) with `status`,
     /// after `took_ms`, its words said now (`cmdline`) or at its start:
     /// kept on the entry it started as, or a command of its own when its
-    /// start was not seen.
+    /// start was not seen. `cause`: the command's, as it ran (not what
+    /// the terminal's is once it ended), kept with the entry changed.
     pub(crate) fn finished(
         &mut self,
         terminal: u64,
@@ -294,6 +329,7 @@ impl History {
         status: Option<u32>,
         took_ms: Option<u64>,
         now: u64,
+        cause: Option<Chain>,
     ) {
         if !self.on {
             return;
@@ -304,7 +340,7 @@ impl History {
             .and_then(|typing| typing.running.take())
             .filter(|id| self.entries.iter().any(|entry| entry.id == *id));
         let id = match cmdline.map(str::trim).filter(|text| !text.is_empty()) {
-            Some(text) => Some(self.as_command(terminal, running, text, now)),
+            Some(text) => Some(self.as_command(terminal, running, text, now, cause)),
             // Its start's words, or none ever said: the line stays a line.
             None => running.filter(|id| {
                 self.entries
@@ -329,23 +365,33 @@ impl History {
         }
         entry.status = Some(status);
         entry.took_ms = took_ms;
+        entry.cause = cause;
         let entry = entry.clone();
         self.posted.retain(|posted| posted.id != entry.id);
         self.posted.push(entry);
     }
 
     /// Entry `id` (a line typed, or a command already) made the command
-    /// `text` its shell read; a new command when there is none. Its id.
-    fn as_command(&mut self, terminal: u64, id: Option<u64>, text: &str, now: u64) -> u64 {
+    /// `text` its shell read, in `cause`; a new command when there is
+    /// none. Its id.
+    fn as_command(
+        &mut self,
+        terminal: u64,
+        id: Option<u64>,
+        text: &str,
+        now: u64,
+        cause: Option<Chain>,
+    ) -> u64 {
         let entry = id.and_then(|id| self.entries.iter_mut().find(|entry| entry.id == id));
         let Some(entry) = entry else {
             self.stats.commands += 1;
-            return self.push(Some(terminal), Kind::Command, text.to_owned(), now);
+            return self.push(Some(terminal), Kind::Command, text.to_owned(), now, cause);
         };
         if entry.kind != Kind::Command {
             self.stats.commands += 1;
         }
         entry.kind = Kind::Command;
+        entry.cause = cause;
         text.clone_into(&mut entry.text);
         let entry = entry.clone();
         self.posted.retain(|posted| posted.id != entry.id);
@@ -354,13 +400,17 @@ impl History {
         id
     }
 
-    /// Text kept from a pane's screen. Gives its number.
+    /// Text kept from a pane's screen. Gives its number. Kept in the
+    /// cause in effect now ([`crate::script::cause_now`]): what kept it,
+    /// a script's call or a person's key, whatever the pane's terminal
+    /// does meanwhile.
     pub(crate) fn snippet(&mut self, terminal: Option<u64>, text: &str, now: u64) -> Option<u64> {
         if !self.on || text.trim().is_empty() {
             return None;
         }
         self.stats.snippets += 1;
-        Some(self.push(terminal, Kind::Snippet, text.to_owned(), now))
+        let cause = crate::script::cause_now();
+        Some(self.push(terminal, Kind::Snippet, text.to_owned(), now, cause))
     }
 
     /// The entries added or changed since last taken.
@@ -497,8 +547,8 @@ mod tests {
     fn the_shell_s_command_takes_the_place_of_the_line_typed_and_its_end_is_kept() {
         let mut h = History::default();
         let now = typed(&mut h, 1, "make\n", 1000);
-        h.started(1, Some("make test"), now + 10);
-        h.finished(1, None, Some(2), Some(1500), now + 1510);
+        h.started(1, Some("make test"), now + 10, None);
+        h.finished(1, None, Some(2), Some(1500), now + 1510, None);
         let all = h.search("", None, 10);
         assert_eq!(all.len(), 1, "{all:?}");
         assert_eq!(all[0].kind, Kind::Command);
@@ -507,8 +557,8 @@ mod tests {
         // Recalled with Up: no line typed, the command kept alone.
         h.key(1, b"\x1b[A", now + 5000);
         h.key(1, b"\r", now + 5100);
-        h.started(1, Some("make test"), now + 5110);
-        h.finished(1, None, Some(0), None, now + 5200);
+        h.started(1, Some("make test"), now + 5110, None);
+        h.finished(1, None, Some(0), None, now + 5200, None);
         assert_eq!(
             h.search("make", Some(Kind::Command), 10).len(),
             1,
@@ -523,16 +573,23 @@ mod tests {
         // bash: 133;C says nothing, 133;D the words, ten seconds on.
         let mut h = History::default();
         let now = typed(&mut h, 1, "sleep 10\n", 1000);
-        h.started(1, None, now + 5);
-        h.finished(1, Some("sleep 10"), Some(0), Some(10_000), now + 10_005);
+        h.started(1, None, now + 5, None);
+        h.finished(
+            1,
+            Some("sleep 10"),
+            Some(0),
+            Some(10_000),
+            now + 10_005,
+            None,
+        );
         let all = h.search("", None, 10);
         assert_eq!(all.len(), 1, "kept once: {all:?}");
         assert_eq!((all[0].kind, all[0].status), (Kind::Command, Some(0)));
         assert_eq!(h.stats.commands, 1);
         // A shell that says no words at all: the line stays a line.
         let now = typed(&mut h, 2, "ls\n", 20_000);
-        h.started(2, None, now + 5);
-        h.finished(2, None, Some(0), None, now + 50);
+        h.started(2, None, now + 5, None);
+        h.finished(2, None, Some(0), None, now + 50, None);
         assert_eq!(h.search("ls", None, 10)[0].kind, Kind::Line);
     }
 
@@ -548,6 +605,48 @@ mod tests {
         h.paste(1, "more", 4000);
         assert_eq!(h.search("secret", None, 5), Vec::<&Entry>::new());
         assert_eq!(h.report()["kept"], 2);
+    }
+
+    #[test]
+    fn a_paste_ended_by_cr_ends_the_line() {
+        let mut h = History::default();
+        h.paste(1, "echo one\recho two\r", 1000);
+        typed(&mut h, 1, "echo four\n", 2000);
+        assert_eq!(h.search("four", Some(Kind::Line), 1)[0].text, "echo four");
+        let paste = &h.search("", Some(Kind::Paste), 1)[0].text;
+        assert_eq!(paste, "echo one\necho two\n");
+        // \r\n is one line end; what follows the last is being typed.
+        h.paste(1, "a\r\nb\r\necho fi", 3000);
+        typed(&mut h, 1, "ve\n", 4000);
+        assert_eq!(h.search("", Some(Kind::Line), 1)[0].text, "echo five");
+        assert_eq!(h.search("", Some(Kind::Paste), 1)[0].text, "a\nb\necho fi");
+    }
+
+    #[test]
+    fn each_entry_keeps_the_cause_it_was_kept_or_changed_in() {
+        let mut h = History::default();
+        let (typing, command) = (Chain::deep(1), Chain::deep(2));
+        let mut now = 1000;
+        crate::script::causing(typing, || {
+            for c in "make\r".bytes() {
+                h.key(1, &[c], now);
+                now += 10;
+            }
+        });
+        assert_eq!(h.take_posted()[0].cause, Some(typing));
+        // Its command's words and end: in the command's cause, not what
+        // the terminal's is when it is told.
+        h.started(1, Some("make all"), now, Some(command));
+        assert_eq!(h.take_posted()[0].cause, Some(command));
+        h.finished(1, None, Some(0), Some(5), now + 5, Some(command));
+        assert_eq!(h.take_posted()[0].cause, Some(command));
+        // A snippet: in the cause in effect as it is kept, with no
+        // terminal to ask; none outside a script.
+        let script = Chain::deep(3);
+        crate::script::causing(script, || h.snippet(None, "kept", now + 10));
+        h.snippet(Some(1), "mine", now + 20);
+        let causes: Vec<Option<Chain>> = h.take_posted().iter().map(|e| e.cause).collect();
+        assert_eq!(causes, [Some(script), None]);
     }
 
     #[test]

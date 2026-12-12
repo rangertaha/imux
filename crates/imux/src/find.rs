@@ -757,6 +757,34 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_line_among_many_is_found_and_shown_whole_in_bounded_time() {
+        let huge = "ab".repeat(150_000);
+        let mut entries: Vec<Entry> = (0..20_000)
+            .map(|n| Entry {
+                found: Found::Output(1),
+                text: format!("line {n}: cargo build --release finished in {n}s"),
+                note: String::new(),
+            })
+            .collect();
+        entries.push(Entry {
+            found: Found::History,
+            text: huge.clone(),
+            note: String::new(),
+        });
+        let mut finder = Finder::new(entries);
+        let started = std::time::Instant::now();
+        let rows = finder.rows("abababababababababab");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, huge, "shown whole");
+        assert_eq!(finder.rows("cargo release fin").len(), SHOWN);
+    }
+
+    #[test]
     fn tabs_search_panes_output_or_history_alone() {
         let entry = |found: Found, text: &str| Entry {
             found,

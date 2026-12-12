@@ -120,8 +120,9 @@ impl Tree {
             let folded = self.folded.contains(group);
             lines.push(Line::Group(group.clone()));
             shown.push(format!(
-                "{} {group}  ({} nodes, {connected} connected)",
+                "{} {}  ({} nodes, {connected} connected)",
                 if folded { "▸" } else { "▾" },
+                plain(group),
                 members.len()
             ));
             if folded {
@@ -131,14 +132,15 @@ impl Tree {
                 let name = peer["peer"].as_str().unwrap_or("?").to_owned();
                 let open = self.open.contains(&name);
                 shown.push(format!(
-                    "  {} {} {name}  {}",
+                    "  {} {} {}  {}",
                     if open { "▾" } else { "▸" },
                     if peer["connected"] == true {
                         "\x1b[32m●\x1b[0m"
                     } else {
                         "\x1b[2m○\x1b[0m"
                     },
-                    peer["role"].as_str().unwrap_or("?")
+                    plain(&name),
+                    plain(peer["role"].as_str().unwrap_or("?"))
                 ));
                 lines.push(Line::Node(name.clone()));
                 if !open {
@@ -150,7 +152,7 @@ impl Tree {
                         lines.push(Line::Node(name.clone()));
                     }
                     Some(Err(why)) => {
-                        shown.push(format!("      \x1b[31m{why}\x1b[0m"));
+                        shown.push(format!("      \x1b[31m{}\x1b[0m", plain(why)));
                         lines.push(Line::Node(name.clone()));
                     }
                     Some(Ok(panes)) => {
@@ -164,8 +166,9 @@ impl Tree {
                                 },
                             );
                             shown.push(format!(
-                                "      {number:>3}  {}  {doing}",
-                                pane["title"].as_str().unwrap_or_default()
+                                "      {number:>3}  {}  {}",
+                                plain(pane["title"].as_str().unwrap_or_default()),
+                                plain(doing)
                             ));
                             lines.push(Line::Pane(name.clone(), number));
                         }
@@ -179,9 +182,10 @@ impl Tree {
         let top = self.selected.saturating_sub(room - 1);
         let mut screen = format!(
             "\x1b[2J\x1b[H\x1b[1m mesh\x1b[0m {}  \x1b[2mj/k move, Enter opens, h closes, r again, q quits\x1b[0m\r\n",
-            peers["id"]
-                .as_str()
-                .map_or("off", |id| &id[id.len().saturating_sub(8)..])
+            peers["id"].as_str().map_or_else(
+                || "off".to_owned(),
+                |id| plain(id.get(id.len().saturating_sub(8)..).unwrap_or(id))
+            )
         );
         for (at, line) in shown.iter().enumerate().skip(top).take(room) {
             let line: String = clip(line, cols);
@@ -241,6 +245,16 @@ impl Tree {
         }
         Some(Action::Draw)
     }
+}
+
+/// `text` from a peer (its name, tags, role, panes' titles and what
+/// they run, an error), made plain: every control character (C0, DEL
+/// and C1, so ESC and CSI) dropped, so nothing a peer names can move the
+/// cursor, clear the tree, set the window's title or colour what
+/// follows. Every string from a peer passes through this before it is
+/// drawn; the tree's own escapes are added after.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
 }
 
 /// `line` cut to `cols` characters (escapes not counted).
@@ -320,6 +334,39 @@ mod tests {
         let screen = tree.render(&peers, 20, 80);
         assert!(screen.contains("▸ prod"), "{screen}");
         assert_eq!(tree.key("q"), Some(Action::Close));
+    }
+
+    #[test]
+    fn nothing_a_peer_names_reaches_the_terminal_as_an_escape() {
+        let evil = "x\x1b]0;PWNED\x07\x1b[2J\x1b[31mFAKE\u{9b}2J\x7f\r\n";
+        let peers = json!({"id": "12D3KooWabcdefgh", "peers": [
+            {"peer": evil, "tags": [evil], "connected": true, "role": evil},
+        ]});
+        let mut tree = tree();
+        tree.open.insert(evil.to_owned());
+        tree.panes.insert(
+            evil.to_owned(),
+            Ok(json!([{"pane": 4, "title": evil, "status": {"running": evil}}])),
+        );
+        let screen = tree.render(&peers, 20, 200);
+        assert!(screen.contains("x]0;PWNED[2J[31mFAKE2J"), "{screen:?}");
+        // The one clear is the tree's own, at its start.
+        assert_eq!(screen.matches("\x1b[2J").count(), 1, "{screen:?}");
+        assert!(!screen.contains("\x1b]"), "{screen:?}");
+        assert!(
+            !screen.contains('\u{9b}') && !screen.contains('\x07'),
+            "{screen:?}"
+        );
+        assert!(!screen.contains("\x1b[31mFAKE"), "{screen:?}");
+        // An error told by the node: the same.
+        tree.panes.insert(evil.to_owned(), Err(evil.to_owned()));
+        let screen = tree.render(&peers, 20, 200);
+        assert!(!screen.contains("\x1b]"), "{screen:?}");
+        assert_eq!(screen.matches("\x1b[2J").count(), 1, "{screen:?}");
+        // Opened and acted on by its own name still.
+        tree.selected = 1;
+        assert_eq!(tree.key("h"), Some(Action::Draw));
+        assert!(tree.open.is_empty());
     }
 
     #[test]

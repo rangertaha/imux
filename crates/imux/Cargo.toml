@@ -57,5 +57,10 @@ rune = "0.14.2"
 # Copy mode's searches, as nvim's `/`.
 regex = "1.13"
 
+[target.'cfg(unix)'.dependencies]
+# Whether a pane's shell reads keys by its line editor yet (its terminal
+# not canonical): a startup script's quoted tabs wait for it.
+rustix = { version = "1", features = ["fs", "termios"] }
+
 [lints]
 workspace = true

@@ -23,6 +23,19 @@ pub(crate) struct Panes<A: App> {
     /// Panes whose own place closed while another place shows them:
     /// they run on, shown by their places alone.
     placeless: BTreeSet<PaneId>,
+    /// The panes and places the other views show, as the host last
+    /// said ([`Panes::set_elsewhere`]): a close here never ends what
+    /// one of them still shows.
+    elsewhere: BTreeSet<PaneId>,
+}
+
+/// Which panes ran and where each place pointed, kept before a command
+/// to put back should it be refused ([`Panes::put_back`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Kept {
+    own: BTreeSet<PaneId>,
+    places: BTreeMap<PaneId, PaneId>,
+    placeless: BTreeSet<PaneId>,
 }
 
 impl<A: App> Default for Panes<A> {
@@ -31,6 +44,7 @@ impl<A: App> Default for Panes<A> {
             own: BTreeMap::new(),
             places: BTreeMap::new(),
             placeless: BTreeSet::new(),
+            elsewhere: BTreeSet::new(),
         }
     }
 }
@@ -124,6 +138,81 @@ impl<A: App> Panes<A> {
         }
         self.placeless.remove(id);
         self.own.remove(id)
+    }
+
+    /// The panes and places the other views show, besides this one.
+    pub(crate) fn set_elsewhere(&mut self, shown: BTreeSet<PaneId>) {
+        self.elsewhere = shown;
+    }
+
+    /// Place `id` closed in this view, as `kill` closes it: as
+    /// [`Panes::remove`], but what another view still shows lives on
+    /// there. A place another view shows stays; a pane another view
+    /// shows by its own id keeps that place, never placeless nor ended
+    /// with the last place here. The pane given back (to end, dropped)
+    /// only when nothing shows it anywhere.
+    pub(crate) fn close(&mut self, id: &PaneId) -> Option<Pane<A>> {
+        if self.elsewhere.contains(id)
+            && (self.places.contains_key(id) || !self.places_of(*id).is_empty())
+        {
+            return None;
+        }
+        if let Some(pane) = self.places.get(id).copied()
+            && self.elsewhere.contains(&pane)
+        {
+            self.places.remove(id);
+            self.placeless.remove(&pane);
+            return None;
+        }
+        self.remove(id)
+    }
+
+    /// Pane `id` (or the pane place `id` shows) ended for good: every
+    /// place showing it gone with it. The pane given back, to drop.
+    pub(crate) fn end(&mut self, id: PaneId) -> Option<Pane<A>> {
+        let id = self.pane_of(id);
+        self.places.retain(|_, pane| *pane != id);
+        self.placeless.remove(&id);
+        self.own.remove(&id)
+    }
+
+    /// Which panes run and where each place points, to put back.
+    pub(crate) fn keep(&self) -> Kept {
+        Kept {
+            own: self.own.keys().copied().collect(),
+            places: self.places.clone(),
+            placeless: self.placeless.clone(),
+        }
+    }
+
+    /// The panes as `kept` holds them: a pane made since ends, a place
+    /// made since goes and one gone since is back, as is whether a pane
+    /// has a place of its own. A pane that ended since stays ended, and
+    /// no place points at it.
+    pub(crate) fn put_back(&mut self, kept: Kept) {
+        self.own.retain(|id, _| kept.own.contains(id));
+        let own = &self.own;
+        self.places = kept
+            .places
+            .into_iter()
+            .filter(|(_, pane)| own.contains_key(pane))
+            .collect();
+        self.placeless = kept
+            .placeless
+            .into_iter()
+            .filter(|pane| own.contains_key(pane))
+            .collect();
+    }
+
+    /// Place `id` forgotten, its pane running on: one no other place
+    /// shows has a place of its own again, unshown (a pane deleted and
+    /// never put), never ended with it.
+    pub(crate) fn forget_place(&mut self, id: PaneId) {
+        if let Some(pane) = self.places.remove(&id)
+            && self.places_of(pane).is_empty()
+        {
+            self.placeless.remove(&pane);
+        }
     }
 
     /// The panes made anew (a session restored), no place yet.

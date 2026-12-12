@@ -105,6 +105,8 @@ pub(crate) struct Chat {
     loaded: bool,
     /// Who this session is is kept in a file (never in a test).
     persist: bool,
+    /// The file ([`file`], or a test's).
+    kept_at: Option<std::path::PathBuf>,
     /// In use here: a pane opened, a command run; this session says it
     /// is here from then on.
     active: bool,
@@ -153,6 +155,50 @@ pub(crate) fn move_kept() {
     if new.exists() || write_me(&new, &text).is_ok() {
         let _ = std::fs::remove_file(old);
     }
+}
+
+/// Who file `file` says this session is: none when there is none yet;
+/// an error when it holds something else, or cannot be read.
+fn read_me(file: &std::path::Path) -> Result<Option<Me>, String> {
+    let text = imux_kernel::dirs::read_kept(file).map_err(|err| err.to_string())?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    me_of(&text)
+        .map(Some)
+        .ok_or_else(|| "not who anyone is".to_owned())
+}
+
+/// File `file` moved aside, beside it, `.unreadable` added to its name
+/// (and a number when that is taken): where it went.
+fn set_aside(file: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".unreadable");
+    let to = std::iter::once(file.with_file_name(&name))
+        .chain((1..=999).map(|n| {
+            let mut numbered = name.clone();
+            numbered.push(format!(".{n}"));
+            file.with_file_name(numbered)
+        }))
+        .find(|candidate| !candidate.exists())
+        .ok_or_else(|| std::io::Error::other("no name left to set it aside under"))?;
+    std::fs::rename(file, &to)?;
+    Ok(to)
+}
+
+/// `change` made to who file `file` says this session is, read again
+/// now (`me` when it says no one), and written back whole.
+fn keep_in(file: &std::path::Path, me: &Me, change: impl FnOnce(&mut Me)) -> Result<(), String> {
+    let mut kept = match read_me(file) {
+        Ok(Some(kept)) => kept,
+        Ok(None) => me.clone(),
+        // Set aside when it was loaded; what it is now is not ours to
+        // write over.
+        Err(why) => return Err(why),
+    };
+    change(&mut kept);
+    let text = serde_json::to_string(&kept).map_err(|err| err.to_string())?;
+    write_me(file, &text)
 }
 
 /// Who `text` says this session is: none for anything else (a layout
@@ -215,12 +261,39 @@ impl Chat {
         if self.loaded {
             return;
         }
+        move_kept();
+        self.load_at(file());
+    }
+
+    /// Who this session is, read from file `at`.
+    fn load_at(&mut self, at: Option<std::path::PathBuf>) {
         self.loaded = true;
         self.persist = true;
-        move_kept();
-        let kept = file()
-            .and_then(|file| imux_kernel::dirs::read_kept(&file).ok())
-            .and_then(|text| me_of(&text));
+        self.kept_at.clone_from(&at);
+        let mut kept = None;
+        if let Some(file) = at {
+            match read_me(&file) {
+                Ok(me) => kept = me,
+                // Never written over: set aside, as a layout that does not
+                // read is, and said; a new one made in its place.
+                Err(why) => {
+                    let said = match set_aside(&file) {
+                        Ok(to) => format!(
+                            "who you are in the chat could not be read ({why}): set aside as {}, a new key made",
+                            to.display()
+                        ),
+                        Err(err) => {
+                            // Not moved: left as it is, nothing kept over it.
+                            self.persist = false;
+                            format!(
+                                "who you are in the chat could not be read ({why}), nor set aside ({err}): a new key for this session alone"
+                            )
+                        }
+                    };
+                    self.system(&said, crate::term::now_ms());
+                }
+            }
+        }
         self.me = kept.unwrap_or_default();
         if self.me.key.is_empty() {
             use std::hash::{BuildHasher as _, Hasher as _};
@@ -236,18 +309,20 @@ impl Chat {
         if self.me.status.is_empty() {
             "online".clone_into(&mut self.me.status);
         }
-        self.keep();
+        let me = self.me.clone();
+        self.keep(|kept| *kept = me);
     }
 
-    /// Who this session is, kept for the next.
-    fn keep(&self) {
+    /// Who this session is, kept for the next: `change` made to what the
+    /// file holds now (another session may have changed another part of
+    /// it since this one read it), never this session's whole record
+    /// written back over theirs.
+    fn keep(&self, change: impl FnOnce(&mut Me)) {
         if !self.persist {
             return;
         }
-        if let Some(file) = file()
-            && let Ok(text) = serde_json::to_string(&self.me)
-        {
-            let _ = write_me(&file, &text);
+        if let Some(file) = &self.kept_at {
+            let _ = keep_in(file, &self.me, change);
         }
     }
 
@@ -367,6 +442,9 @@ impl Chat {
         now: u64,
     ) -> Result<String, String> {
         self.activate(now);
+        // Kept as one from elsewhere is: no escape, no NUL, sent on or
+        // read back (chat.read).
+        let text = clean_text(text.trim());
         let text = text.trim();
         if text.is_empty() {
             return Err("nothing to say".to_owned());
@@ -384,7 +462,7 @@ impl Chat {
             id: format!("{}-{now}-{}", self.me.key, self.next),
             from,
             name,
-            text: text.chars().take(4000).collect(),
+            text: text.to_owned(),
             me,
             to,
             at_ms: now,
@@ -427,7 +505,7 @@ impl Chat {
             return Err("uname NAME: one word".to_owned());
         }
         let was = std::mem::replace(&mut self.me.name, name.clone());
-        self.keep();
+        self.keep(|kept| kept.name.clone_from(&name));
         self.presence(now);
         self.system(&format!("{was} is {name} now"), now);
         Ok(format!("you are {name} in the chat"))
@@ -441,7 +519,7 @@ impl Chat {
             return Err("status WORD: online, busy, away…".to_owned());
         }
         self.me.status.clone_from(&status);
-        self.keep();
+        self.keep(|kept| kept.status.clone_from(&status));
         self.presence(now);
         self.touch();
         Ok(format!("your status: {status}"))
@@ -999,6 +1077,78 @@ mod tests {
         );
         assert_eq!(ann.recent(10).len(), 1);
         assert_eq!(ann.recent(10)[0].id, id);
+    }
+
+    #[test]
+    fn a_message_sent_here_is_cleaned_as_one_from_elsewhere() {
+        let mut ann = Chat::as_who("a", "ann");
+        ann.send("red\u{1b}[31m\u{0}x\tok\nnext", false, None, None, 1000)
+            .ok();
+        let last = ann.recent(1).pop().unwrap_or_else(|| panic!("kept"));
+        assert_eq!(last.text, "red[31mx\tok\nnext");
+        let out = ann.take_out();
+        let sent = out.iter().find_map(|out| match out {
+            Out::Publish("chat.say", data) => data["text"].as_str().map(str::to_owned),
+            _ => None,
+        });
+        assert_eq!(sent.as_deref(), Some("red[31mx\tok\nnext"));
+        assert!(
+            ann.send("\u{1b}\u{0}", false, None, None, 1001).is_err(),
+            "nothing left to say"
+        );
+    }
+
+    fn kept_folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("imux-chat-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn two_sessions_each_keep_only_what_they_changed() {
+        let dir = kept_folder("two");
+        let file = dir.join("me.json");
+        let mut n1 = Chat::default();
+        n1.load_at(Some(file.clone()));
+        let mut n2 = Chat::default();
+        n2.load_at(Some(file.clone()));
+        n1.rename("alice", 1000).ok();
+        n2.set_status("busy", 1001).ok();
+        let kept = read_me(&file).ok().flatten().unwrap_or_default();
+        assert_eq!(
+            (kept.name.as_str(), kept.status.as_str()),
+            ("alice", "busy"),
+            "n1's name kept through n2's status"
+        );
+        assert_eq!(kept.key, n1.me.key, "one key, the first");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn who_this_is_unreadable_is_set_aside_and_said_never_written_over() {
+        let dir = kept_folder("aside");
+        let file = dir.join("me.json");
+        assert!(write_me(&file, "{\"key\": \"9c53\", \"name\": ").is_ok());
+        let mut chat = Chat::default();
+        chat.load_at(Some(file.clone()));
+        let aside = dir.join("me.json.unreadable");
+        assert_eq!(
+            std::fs::read_to_string(&aside).ok().as_deref(),
+            Some("{\"key\": \"9c53\", \"name\": "),
+            "what it held, kept"
+        );
+        let said = chat.messages.back().map(|message| message.text.clone());
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.contains("set aside")),
+            "{said:?}"
+        );
+        let kept = read_me(&file).ok().flatten().unwrap_or_default();
+        assert!(
+            !kept.key.is_empty() && kept.key == chat.me.key,
+            "a new one made"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

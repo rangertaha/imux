@@ -437,7 +437,7 @@ impl<A: App> Pane<A> {
 /// The jump list: the panes focused, in turn, where `focus back` and
 /// `focus forward` stand on it, and whether the focus last moved by a
 /// jump (not noted again).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Jumps {
     pub(crate) panes: Vec<PaneId>,
     pub(crate) at: usize,
@@ -560,6 +560,10 @@ pub struct Manager<A: App = NoApp> {
     ),
     /// The last session, offered to be restored.
     offered: Option<State>,
+    /// The session was replaced by a stored one (`restore`) in the
+    /// command being run: what it holds passed its own checks, and the
+    /// nesting gate has nothing of the session before to put back.
+    replaced: bool,
     /// The action the model is to count for the step being taken: the
     /// first one named wins.
     action: Option<&'static str>,
@@ -675,10 +679,10 @@ pub struct Manager<A: App = NoApp> {
     /// The host's own levels for `stats`.
     host_stats: Vec<ctm_core::model::LevelStats>,
     /// The notices posted, the oldest first, and the last one's number.
-    notices: Vec<Notice>,
+    notices: std::collections::VecDeque<Notice>,
     notice_id: u64,
     /// The notices posted since the host last took them.
-    posted: Vec<Notice>,
+    posted: std::collections::VecDeque<Notice>,
     /// The second the screen was last drawn in: a running command's
     /// time on its title moves on with each.
     pub(crate) running_drawn: std::cell::Cell<u64>,
@@ -759,6 +763,7 @@ impl<A: App> Manager<A> {
             overlay: None,
             last_click: None,
             jumps: Jumps::default(),
+            replaced: false,
             shows: Shows::default(),
             statusbars,
             focus_bar: None,
@@ -794,9 +799,9 @@ impl<A: App> Manager<A> {
             tip: None,
             speculation: operator::Speculation::default(),
             host_stats: Vec::new(),
-            notices: Vec::new(),
+            notices: std::collections::VecDeque::new(),
             notice_id: 0,
-            posted: Vec::new(),
+            posted: std::collections::VecDeque::new(),
             running_drawn: std::cell::Cell::new(0),
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
@@ -1952,7 +1957,9 @@ impl<A: App> Manager<A> {
     pub fn update(&mut self, event: Event) -> Vec<Effect<A>> {
         match event {
             Event::Key(key) => {
-                let _span = crate::trace::span_with("ctm.key", || format!("{:?}", key.code));
+                // No key in the span: in INPUT a key is what a person
+                // types, a password too ([`crate::trace::span_with`]).
+                let _span = crate::trace::span("ctm.key");
                 self.via = Some(self.via_of(false));
                 if key.code == ratatui::crossterm::event::KeyCode::Esc {
                     self.operator_escaped();
@@ -3557,7 +3564,8 @@ impl<A: App> Manager<A> {
             mode: &mut pane.mode,
             failed: None,
         };
-        let span = crate::trace::span_with("ctm.act", || format!("{} ({name})", act.action));
+        // The pane by number: its given name is a person's text.
+        let span = crate::trace::span_with("ctm.act", || format!("{} (pane {id})", act.action));
         let outcome = pane.instance.act(act, &mut ctx);
         drop(span);
         if keymaps.mode(&pane.mode).is_none() {
@@ -4555,6 +4563,8 @@ impl<A: App> Manager<A> {
                 }
                 _ => Vec::new(),
             },
+            // The host's to give.
+            id: None,
         }
     }
 
@@ -4624,6 +4634,10 @@ impl<A: App> Manager<A> {
         // The session restored is no longer offered: `restore` would bring
         // the file back over the live one.
         self.offered = None;
+        // Checked as stored (deeper than a command may nest, from an older
+        // build, say): never put back by the nesting gate, which would
+        // split the tree from the panes it replaced.
+        self.replaced = true;
         Ok(said)
     }
 

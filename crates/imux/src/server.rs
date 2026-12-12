@@ -113,8 +113,12 @@ const TRIGGER: &str = "trigger";
 /// i3's name for `import-layout`.
 const APPEND_LAYOUT: &str = "append_layout";
 /// Host commands a service's command line runs only as an admin: a file
-/// read or written as the session (a layout) among them.
-const ADMIN_ONLY: [&str; 10] = [
+/// read or written as the session (a layout, the config: `set` and
+/// `setting` keep a value in it, `editor` a command run as the owner)
+/// among them.
+const ADMIN_ONLY: [&str; 12] = [
+    SETTING,
+    "set",
     KILL_SESSION,
     SERVICES,
     RELOAD,
@@ -194,6 +198,93 @@ fn needed_line(call: &imux_kernel::HostCall, key: &str) -> Result<String, String
     line_param(call, key)?.ok_or_else(|| format!("{} needs \"{key}\"", call.method))
 }
 
+/// Setting `name`'s value in `config`, as `:set NAME` says it.
+fn setting_value(config: &ctm::Config, name: &str) -> Option<String> {
+    config
+        .settings()
+        .into_iter()
+        .find(|setting| setting.name == name)
+        .map(|setting| setting.value)
+}
+
+/// Whether `command`, as parsed, runs any host line (a host command, a
+/// script's or an extension's), now or later: what a key runs as the
+/// owner when pressed, whoever bound it.
+///
+/// Every kind of command is named here, none by a wildcard: a kind added
+/// later does not compile until it is said here whether it runs one.
+fn runs_host(command: &ctm::Command) -> bool {
+    use ctm::Command as C;
+    match command {
+        // A pane's own command (`pane NAME`, as `define` made it) may be
+        // a host line.
+        C::Host(_) | C::Pane(_) => true,
+        // A timer's own line, run when it is done as `host exec LINE`;
+        // without one, the config's (the owner's).
+        C::Timer(ctm::TimerArg::Start { exec, .. }) => exec.is_some(),
+        C::Chain(commands) => commands.iter().any(runs_host),
+        C::PaneBind(_, command) | C::PaneDefine(_, command) => runs_host(command),
+        C::Timer(ctm::TimerArg::Cancel)
+        | C::Focus(_)
+        | C::Move(_)
+        | C::MoveToWorkspace(_)
+        | C::Workspace(_)
+        | C::RenameWorkspace(_)
+        | C::Split(_)
+        | C::Layout(_)
+        | C::Kill
+        | C::Resize(..)
+        | C::ResizeEven
+        | C::FloatingToggle
+        | C::FullscreenToggle
+        | C::Mode(_)
+        | C::ModeOnce(_)
+        | C::Pass
+        | C::Open(_)
+        | C::Collapse
+        | C::Expand
+        | C::Undo
+        | C::Yank
+        | C::Delete
+        | C::Scroll(..)
+        | C::Put(_)
+        | C::Restore
+        | C::Label(_)
+        | C::Describe(_)
+        | C::Startup(_)
+        | C::Picker(_)
+        | C::Map
+        | C::Settings
+        | C::Explode(_)
+        | C::Set(_)
+        | C::Help
+        | C::Tour(_)
+        | C::Stats
+        | C::Metrics
+        | C::Monitor
+        | C::Leader
+        | C::CommandLine(_)
+        | C::Menu
+        | C::WorkspaceMenu
+        | C::CloseWorkspace
+        | C::Tab(_)
+        | C::StatusBar
+        | C::Numbers(_)
+        | C::Errors(_)
+        | C::Watch(_)
+        | C::Notify { .. }
+        | C::Notices(_)
+        | C::Matches(_)
+        | C::Rank { .. }
+        | C::PaneUnbind(_)
+        | C::PaneCommandLine(_)
+        | C::Lock
+        | C::Exit
+        | C::Nop
+        | C::Explore => false,
+    }
+}
+
 /// [`may_run`] for a command as parsed, the way it will run: each `host`
 /// line in it (its chain walked) checked, so what is checked is what
 /// runs, not the text it was made from.
@@ -212,8 +303,39 @@ fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(),
         ctm::Command::Exit if role < imux_kernel::Role::Admin => {
             Err("exit needs the admin role".to_owned())
         }
+        // Keeps a value in the owner's config (`editor`: a command run
+        // as the owner), as `setting` does.
+        // Read (`set hints`, no value), anyone may.
+        ctm::Command::Set(setting)
+            if role < imux_kernel::Role::Admin && setting.split_whitespace().nth(1).is_some() =>
+        {
+            Err("set needs the admin role".to_owned())
+        }
         _ => Ok(()),
     }
+}
+
+/// The steps `command` runs now, a chain's walked: what a pane's key or
+/// name will run later is not among them.
+fn flat_steps<'a>(command: &'a ctm::Command, steps: &mut Vec<&'a ctm::Command>) {
+    match command {
+        ctm::Command::Chain(commands) => {
+            for command in commands {
+                flat_steps(command, steps);
+            }
+        }
+        ctm::Command::PaneBind(..) | ctm::Command::PaneDefine(..) => {}
+        step => steps.push(step),
+    }
+}
+
+/// Whether ctm's command `step` closes panes: the last of them closed,
+/// the session ends.
+const fn closes_panes(step: &ctm::Command) -> bool {
+    matches!(
+        step,
+        ctm::Command::Kill | ctm::Command::CloseWorkspace | ctm::Command::Delete
+    )
 }
 
 /// The file `command` (`export-layout`, `import-layout`) was given,
@@ -227,6 +349,114 @@ fn layout_path(command: &str, rest: &str, base: Option<&Path>) -> Result<PathBuf
     imux_kernel::dirs::path_in(rest, base).ok_or_else(|| {
         format!("{rest}: no home folder for ~, or no folder to find it in: give the whole path")
     })
+}
+
+/// The most a layout file may hold: far more than any session's layout,
+/// short of what would hold the session up reading it.
+const LAYOUT_MAX: u64 = 4 << 20;
+
+/// Layout file `path`'s text, a link followed (none when there is no
+/// file). Only a regular file is read, and one of [`LAYOUT_MAX`] at
+/// most: a FIFO, a device or a huge file is refused, never read on the
+/// session's loop (it would wait, and every client with it). The kind
+/// is asked before opening (opening a FIFO waits for a writer) and again
+/// of what was opened, in case the name changed meanwhile.
+fn read_layout_file(path: &Path) -> std::io::Result<Option<String>> {
+    let not_regular = || std::io::Error::other("not a regular file");
+    match std::fs::metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+        Ok(meta) if !meta.is_file() => return Err(not_regular()),
+        Ok(_) => {}
+    }
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_regular());
+    }
+    let too_big = || std::io::Error::other(format!("larger than {} MiB", LAYOUT_MAX >> 20));
+    if meta.len() > LAYOUT_MAX {
+        return Err(too_big());
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, LAYOUT_MAX + 1), &mut text)?;
+    if text.len() as u64 > LAYOUT_MAX {
+        return Err(too_big());
+    }
+    Ok(Some(text))
+}
+
+/// Why `export-layout` leaves a file as it is.
+const NOT_A_LAYOUT: &str =
+    "holds something other than a layout: not written over (remove it, or name another file)";
+
+/// Whether `text`, what a file `export-layout` would write holds, may be
+/// written over: nothing (or only blanks), or a layout (a JSON session,
+/// its tree and panes). Anything else (a dotfile a mistyped path names)
+/// is the person's, refused ([`NOT_A_LAYOUT`]).
+fn layout_or_nothing(text: &str) -> bool {
+    text.trim().is_empty()
+        || serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|doc| doc.get("tree").is_some() && doc.get("panes").is_some())
+}
+
+/// `layout`, made to share (`export-layout`): no pane's environment
+/// variables (`pane.open`'s `env`: tokens, keys), which a layout file,
+/// meant to be passed on, must not carry. The session's own saved
+/// layout keeps them: it is private (0600), its owner's, and a pane
+/// brought back by it runs as it did. No gate either: a pane imported
+/// runs its program, nothing being there to open its gate.
+fn shareable(layout: &mut ctm::state::State) {
+    shareable_panes(layout.panes.values_mut());
+}
+
+/// Each of `panes` that is a terminal, its environment and its gate left
+/// out ([`shareable`], [`ungated_panes`]).
+fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut ctm::PaneState>) {
+    for pane in panes {
+        if pane.component == term::NAME
+            && let Some(saved) = pane.state.as_object_mut()
+        {
+            saved.remove("env");
+            saved.remove("gate");
+            saved.remove("restore_gated");
+        }
+    }
+}
+
+/// `layout`'s terminal panes with no gate (`import-layout`): nothing
+/// that would open one opened them, so each runs its program as it
+/// starts, never waiting for ever.
+fn ungated(layout: &mut ctm::state::State) {
+    ungated_panes(layout.panes.values_mut());
+}
+
+/// Each of `panes` that is a terminal, its gate left out ([`ungated`]).
+fn ungated_panes<'a>(panes: impl Iterator<Item = &'a mut ctm::PaneState>) {
+    for pane in panes {
+        if pane.component == term::NAME
+            && let Some(saved) = pane.state.as_object_mut()
+        {
+            saved.remove("gate");
+            saved.remove("restore_gated");
+        }
+    }
+}
+
+/// What was written to the saved layout's file last, and why the last
+/// write failed when it did: told on the bar once (not at every save)
+/// until a write works again.
+#[derive(Default)]
+struct LastSaved {
+    json: String,
+    failed: Option<String>,
+}
+
+impl LastSaved {
+    /// Forgotten: the next save writes, whatever it holds.
+    fn clear(&mut self) {
+        self.json.clear();
+    }
 }
 
 /// What a session killed does with its saved layout: said by every way
@@ -720,11 +950,26 @@ enum Msg {
     /// Someone asked what the session is.
     Info { replies: mpsc::SyncSender<Reply> },
     /// Someone asked the session to end, its layout kept (`imux kill
-    /// --keep`) or forgotten.
-    Kill { layout: KillLayout },
+    /// --keep`) or forgotten; told why not, if it is refused.
+    Kill {
+        layout: KillLayout,
+        replies: Option<mpsc::SyncSender<Reply>>,
+    },
     /// A program drives the session.
     Control {
         control: Control,
+        replies: mpsc::SyncSender<Reply>,
+    },
+    /// The role extension token `token` gives (a token none holds: a
+    /// viewer's).
+    RoleOf {
+        token: String,
+        replies: mpsc::SyncSender<imux_kernel::Role>,
+    },
+    /// An extension's program drives the session, held to its role.
+    ControlAs {
+        control: Control,
+        token: String,
         replies: mpsc::SyncSender<Reply>,
     },
     /// A pane's program wrote.
@@ -767,8 +1012,10 @@ impl Msg {
 
     fn changes_the_screen(&self) -> bool {
         match self {
-            Self::Info { .. } => false,
-            Self::Control { control, .. } => !control.reads_only(),
+            Self::Info { .. } | Self::RoleOf { .. } => false,
+            Self::Control { control, .. } | Self::ControlAs { control, .. } => {
+                !control.reads_only()
+            }
             _ => true,
         }
     }
@@ -939,6 +1186,12 @@ impl Client {
         !self.read_only && self.following.as_ref().is_none_or(|follow| follow.typing)
     }
 
+    /// Whether a copy made in `view` goes on its terminal's clipboard: it
+    /// shows that view and works in it ([`Session::copy`]).
+    fn takes_copy(&self, view: &str) -> bool {
+        self.shown() == view && self.may_input()
+    }
+
     /// Whether a frame may be drawn for it now: its writer is not still
     /// busy with [`IN_FLIGHT`] of them.
     fn ready(&self) -> bool {
@@ -961,14 +1214,23 @@ impl Client {
     }
 }
 
+/// The most columns a client's terminal is drawn at: past any real
+/// screen's, short of a size whose screens alone would take the
+/// server's memory.
+const MOST_COLS: u16 = 1000;
+/// The most rows a client's terminal is drawn at (see [`MOST_COLS`]).
+const MOST_ROWS: u16 = 500;
+
 /// A size a client's terminal reported, as one to draw at: a side it
 /// does not know (0: a serial console, a pty just made, `docker exec`
 /// before it sizes one) is a terminal's usual, never one cell that would
-/// shrink every view it shares.
+/// shrink every view it shares; a side past [`MOST_COLS`] or
+/// [`MOST_ROWS`] is drawn at the most (a client's word is never memory
+/// the server must find). Every size a client sends passes through here.
 fn usable((cols, rows): (u16, u16)) -> (u16, u16) {
     (
-        if cols == 0 { 80 } else { cols },
-        if rows == 0 { 24 } else { rows },
+        if cols == 0 { 80 } else { cols.min(MOST_COLS) },
+        if rows == 0 { 24 } else { rows.min(MOST_ROWS) },
     )
 }
 
@@ -1068,7 +1330,7 @@ struct Session {
     refused: Option<String>,
     /// Where its layout is saved, and what was written there last.
     saved: Option<PathBuf>,
-    last_saved: String,
+    last_saved: LastSaved,
     /// Whether the saved layout outlives the session: it was stopped
     /// (a signal, the machine going down), not ended.
     keep: bool,
@@ -1208,6 +1470,9 @@ impl Session {
         self.manager.swap_view(&mut view);
         let left = std::mem::replace(&mut self.active, name.to_owned());
         self.views.insert(left, view);
+        // What the others show, for a kill here never to end it.
+        let views: Vec<&ctm::View> = self.views.values().collect();
+        self.manager.shown_elsewhere(&views);
     }
 
     /// `view follow NAME [type]`, `view copy NAME`, `view leave`, `view
@@ -1424,8 +1689,11 @@ impl Session {
         script::emit("attach", &self.clients.len().to_string());
         if self.kernel.heard("client.attached") {
             let clients = self.clients.len();
-            self.kernel
-                .publish("client.attached", serde_json::json!({ "clients": clients }));
+            self.publish(
+                "client.attached",
+                serde_json::json!({ "clients": clients }),
+                None,
+            );
         }
     }
 
@@ -1459,8 +1727,11 @@ impl Session {
         script::emit("detach", &self.clients.len().to_string());
         if self.kernel.heard("client.detached") {
             let clients = self.clients.len();
-            self.kernel
-                .publish("client.detached", serde_json::json!({ "clients": clients }));
+            self.publish(
+                "client.detached",
+                serde_json::json!({ "clients": clients }),
+                None,
+            );
         }
         true
     }
@@ -1616,7 +1887,9 @@ impl Session {
     }
 
     fn host(&mut self, by: Option<u64>, line: &str) {
-        let _span = ctm::trace::span_with("imux.host", || line.to_owned());
+        // No line in the span: a command's arguments are a person's text
+        // (`pane send …`); the command run under it says its action.
+        let _span = ctm::trace::span("imux.host");
         self.host_line(by, line);
     }
 
@@ -1660,7 +1933,9 @@ impl Session {
                     self.detach(id, "detached");
                 }
             }
-            KILL_SESSION => self.kill(KillLayout::Forget),
+            KILL_SESSION => {
+                let _ = self.kill(KillLayout::Forget);
+            }
             RELOAD => {
                 let said = match self.reload(true) {
                     Ok(said) => said,
@@ -2011,11 +2286,10 @@ impl Session {
             return;
         }
         for note in saved {
-            self.kernel.publish("note.saved", serde_json::json!(note));
+            self.publish("note.saved", serde_json::json!(note), None);
         }
         for id in gone {
-            self.kernel
-                .publish("note.deleted", serde_json::json!({ "id": id }));
+            self.publish("note.deleted", serde_json::json!({ "id": id }), None);
         }
     }
 
@@ -2078,13 +2352,37 @@ impl Session {
     /// home folder.
     fn export_layout(&mut self, rest: &str) -> Result<String, String> {
         let path = layout_path(EXPORT_LAYOUT, rest, self.focused_cwd().as_deref())?;
-        let layout = self.manager.layout();
+        let shown = |err: std::io::Error| format!("{}: {err}", path.display());
+        // What is there first, read as a layout is (a regular file, not
+        // too big: never a FIFO waited on): only a layout, or nothing, is
+        // written over.
+        let replaceable = |there: &str| {
+            if layout_or_nothing(there) {
+                Ok(())
+            } else {
+                Err(format!("{}: {NOT_A_LAYOUT}", path.display()))
+            }
+        };
+        if let Some(there) = read_layout_file(&path).map_err(shown)? {
+            replaceable(&there)?;
+        }
+        let mut layout = self.manager.layout();
+        shareable(&mut layout);
         let text = layout
             .to_json()
             .ok_or_else(|| "a pane saved what a layout file cannot hold".to_owned())?;
         // Whole or not at all: a write cut short leaves the file as it was.
-        imux_kernel::dirs::edit_theirs(&path, |_| Some(text))
-            .map_err(|err| format!("{}: {err}", path.display()))?;
+        // Checked again on what it reads, in case it changed meanwhile; a
+        // new file is 0600.
+        let mut there_then = String::new();
+        let written = imux_kernel::dirs::edit_theirs(&path, |there| {
+            there.clone_into(&mut there_then);
+            layout_or_nothing(there).then_some(text)
+        })
+        .map_err(shown)?;
+        if !written {
+            replaceable(&there_then)?;
+        }
         let count = layout.panes.len();
         Ok(format!(
             "layout exported to {}: {count} pane{}",
@@ -2098,10 +2396,12 @@ impl Session {
     /// started again (its startup script run).
     fn import_layout(&mut self, rest: &str) -> Result<String, String> {
         let path = layout_path(IMPORT_LAYOUT, rest, self.focused_cwd().as_deref())?;
-        let text =
-            std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let layout = ctm::state::State::from_json(&text)
+        let text = read_layout_file(&path)
+            .and_then(|text| text.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        let mut layout = ctm::state::State::from_json(&text)
             .map_err(|why| format!("{}: {why}", path.display()))?;
+        ungated(&mut layout);
         let made = self
             .manager
             .add_layout(&layout)
@@ -2187,7 +2487,7 @@ impl Session {
             .find(|&pane| self.manager.pane_component(pane) == Some(crate::chat::NAME));
         for out in outs {
             match out {
-                crate::chat::Out::Publish(topic, data) => self.kernel.publish(topic, data),
+                crate::chat::Out::Publish(topic, data) => self.publish(topic, data, None),
                 crate::chat::Out::Notice(message) => {
                     let (level, title) = if message.to.is_some() {
                         (ctm::Level::Warn, format!("chat: {} to you", message.name))
@@ -2289,33 +2589,55 @@ impl Session {
     /// `text` put back on the focused terminal's prompt, the one way every
     /// finder does it: a paste (bracketed where the program asks), so a
     /// line in it is never run before Enter; then INPUT, to edit or run it.
+    /// A program that asked for no bracketed paste would take a line's end
+    /// in it as Enter: only its first line is put back then, and the bar
+    /// says how many were not.
     ///
     /// Into terminal `pane` when one is named (`input.replay`): the one
     /// way an API call puts text back too. A terminal in copy mode takes
     /// it, leaving copy mode as typing does; INPUT only for the focused
     /// pane, the person's.
-    fn put_back_into(&mut self, text: &str, pane: Option<ctm::PaneId>) -> Result<String, String> {
+    /// What was said of it, and the text put back (its first line
+    /// alone when the rest would have run).
+    fn put_back_into(
+        &mut self,
+        text: &str,
+        pane: Option<ctm::PaneId>,
+    ) -> Result<(String, String), String> {
         let text = on_the_prompt(text);
         let focused = self.manager.tree().focused();
         let pane = pane
             .or(focused)
             .filter(|pane| self.manager.pane_takes_paste(*pane))
             .ok_or("no pane here takes a paste")?;
+        // Not a terminal (no such state): nothing there runs a line.
+        let bracketed = self
+            .manager
+            .pane_report(pane)
+            .and_then(|report| report["bracketed_paste"].as_bool())
+            .unwrap_or(true);
+        let (text, left) = put_back_safely(text, bracketed);
         if !self.manager.paste_into(pane, text) {
             return Err("no pane here takes a paste".to_owned());
         }
         if Some(pane) == focused {
             self.command("mode input")?;
         }
-        Ok(if text.contains('\n') {
+        let said = if left > 0 {
+            format!(
+                "put back its first line only: the other {left} line{} would run before Enter here (the program takes no bracketed paste)",
+                if left == 1 { "" } else { "s" }
+            )
+        } else if text.contains('\n') {
             format!("pasted {} lines", text.lines().count())
         } else {
             "pasted: Enter runs it".to_owned()
-        })
+        };
+        Ok((said, text.to_owned()))
     }
 
     fn put_back(&mut self, text: &str) -> Result<String, String> {
-        self.put_back_into(text, None)
+        self.put_back_into(text, None).map(|(said, _)| said)
     }
 
     fn typed_command(&mut self, rest: &str) -> Result<String, String> {
@@ -2346,13 +2668,14 @@ impl Session {
                         "the input history is off (input-history on keeps it)".to_owned()
                     });
                 }
+                let panes = panes_of_terminals(&self.manager);
                 let found = entries
                     .into_iter()
                     .map(|entry| {
                         let pane = entry
                             .terminal
-                            .and_then(|terminal| self.pane_of_terminal(terminal))
-                            .map(ctm::PaneId::get);
+                            .and_then(|terminal| panes.get(&terminal))
+                            .map(|pane| pane.get());
                         crate::typed_finder::Found { entry, pane }
                     })
                     .collect();
@@ -2551,6 +2874,62 @@ impl Session {
             .unwrap_or_else(|| "the pane did not open".to_owned())
     }
 
+    /// `pane.open`'s pane of `component`, made from `saved`, opened
+    /// beside `beside` (where `open` puts one, with none): with no room
+    /// and `room_as_tabs`, room made as tabs ([`Self::room_as_tabs`])
+    /// and opened again.
+    fn open_called(
+        &mut self,
+        component: &str,
+        saved: &serde_json::Value,
+        beside: Option<ctm::PaneId>,
+        room_as_tabs: bool,
+    ) -> Result<ctm::PaneId, String> {
+        let open = |server: &mut Self| match beside {
+            Some(id) => server.manager.open_saved_beside(component, saved, id),
+            None => server.manager.open_saved(component, saved),
+        };
+        if let Some(id) = open(self) {
+            return Ok(id);
+        }
+        let why = self.not_opened();
+        if !(room_as_tabs && why.contains("no room")) {
+            return Err(why);
+        }
+        self.room_as_tabs(beside)
+            .map_err(|err| format!("{why}; as tabs: {err}"))?;
+        open(self).ok_or_else(|| self.not_opened())
+    }
+
+    /// Room made as tabs for a pane `pane.open` found none for (its
+    /// `"room": "tabs"`): `beside`'s container laid out as tabs, which
+    /// hold any number; beside none (or one not on the workspace
+    /// showing), the focused pane put in a container of its own, as
+    /// tabs, so the new pane shares its place and nothing else of the
+    /// layout changes. The focus is left where it was. The one place an
+    /// extension opening panes (fleet, dag) finds room.
+    fn room_as_tabs(&mut self, beside: Option<ctm::PaneId>) -> Result<(), String> {
+        let tree = self.manager.tree();
+        let current = tree.current();
+        let was = tree.focused();
+        let beside = beside.filter(|id| tree.workspace_of(*id) == Some(current));
+        let target = beside.or(was).ok_or("no pane to share a place with")?;
+        let lines: &[&str] = if beside.is_some() {
+            &["layout tabbed"]
+        } else {
+            &["split v", "layout tabbed"]
+        };
+        self.manager.focus_pane(target);
+        let laid = lines.iter().try_for_each(|line| {
+            self.command(line)?;
+            self.manager.take_failure().map_or(Ok(()), Err)
+        });
+        if let Some(was) = was {
+            self.manager.focus_pane(was);
+        }
+        laid
+    }
+
     /// `config` the session's from now: every view's, not only the one
     /// swapped in (another client's workspaces named, its mode checked).
     fn apply_config(&mut self, config: ctm::Config) {
@@ -2734,6 +3113,8 @@ impl Session {
     /// each a tenth of the time before (at least a minute).
     fn sweep(&mut self) {
         let views: Vec<&ctm::View> = self.views.values().collect();
+        // A view gone or changed while swapped out since: said again.
+        self.manager.shown_elsewhere(&views);
         let now: Vec<ctm::PaneId> = self.manager.unshown(&views);
         self.unshown.retain(|id, _| now.contains(id));
         let start = Instant::now();
@@ -2810,6 +3191,24 @@ impl Session {
         Ok(serde_json::json!({ "service": name, "started": started }))
     }
 
+    /// Why service `name` cannot be started or stopped, neither an
+    /// extension nor a plugin's: the session's own (chat, scripts), which
+    /// runs as long as the session, or none of that name.
+    fn no_service(&self, name: &str) -> String {
+        let own = self
+            .kernel
+            .services()
+            .iter()
+            .any(|about| !about.remote && about.name == name);
+        if own {
+            format!(
+                "{name} is the session's own: it runs as long as the session, never stopped or started"
+            )
+        } else {
+            format!("no service {name}")
+        }
+    }
+
     /// Starts service `name` in this session (`verb` start), stops it, or
     /// does whichever it is not (toggle): an extension, or a Rune
     /// plugin's service.
@@ -2847,7 +3246,7 @@ impl Session {
             None if self.runs.known.iter().any(|manifest| manifest.name == name) => {
                 self.runs.kept.iter().any(|(kept, _)| kept.name == name)
             }
-            None => return Err(format!("no service {name}")),
+            None => return Err(self.no_service(name)),
         };
         let on = match verb {
             "start" => true,
@@ -3000,6 +3399,16 @@ impl Session {
             self.manager.fail("setting NAME VALUE".to_owned());
             return;
         };
+        // Only a setting, and a value it reads, is ever written: never a
+        // line the next start would refuse, nor any other config line
+        // (`exec-service`).
+        let wanted = match self.manager.config().with_setting(name, value.trim()) {
+            Ok(config) => setting_value(&config, name),
+            Err(why) => {
+                self.manager.fail(why);
+                return;
+            }
+        };
         let Some(path) = self.watch.as_ref().map(|(path, _)| path.clone()) else {
             self.manager.fail(format!(
                 "{name} {value}: for this session (no config file to keep it in)"
@@ -3019,14 +3428,31 @@ impl Session {
             ));
             return;
         }
-        if let Err(why) = self.reload(false) {
-            self.manager.fail(why);
-            return;
-        }
+        // Read here, so the watch does not read it again, and says a
+        // failed reading once.
         if let Some((_, seen)) = &mut self.watch {
             *seen = std::fs::metadata(&path)
                 .and_then(|meta| meta.modified())
                 .ok();
+        }
+        if let Err(why) = self.reload(false) {
+            self.manager.fail(why);
+            return;
+        }
+        // Kept, but read over by what comes after it (an `os` block, read
+        // last, or a file included): said, never "kept" for a value the
+        // session does not have.
+        let now = setting_value(self.manager.config(), name);
+        if now != wanted {
+            let over = setting_read_over(&path, name)
+                .unwrap_or_else(|| "a later line (an os block?)".to_owned());
+            self.manager.fail(format!(
+                "{name} {}: kept in {}, but read over by {over}: {name} is {}",
+                value.trim(),
+                path.display(),
+                now.unwrap_or_default()
+            ));
+            return;
         }
         self.manager.say(format!(
             "{name} {}: kept in {}",
@@ -3072,6 +3498,8 @@ impl Session {
         let state = self.saved.as_ref().and_then(|saved| saved.parent());
         let from = crate::paths::Owned::of(&dir, state, &self.name);
         let to_files = crate::paths::Owned::of(&dir, state, to);
+        // A name whose socket could not be reached is no name to move to.
+        crate::paths::socket_fits(&to_files.socket, to)?;
         if let Some(why) = to_files.taken(to) {
             return Err(why);
         }
@@ -3130,11 +3558,44 @@ impl Session {
         self.socket = socket;
         to.clone_into(&mut self.name);
         self.kernel.rename(to);
-        // The extensions took the old name at their start (dag, agents and
-        // mesh call the session by it): started again under the new one.
-        self.supervisor.restart_all();
+        self.extensions_renamed(to);
         script::rename(to);
         Ok(())
+    }
+
+    /// The extensions told the session's new name `to`: each took the
+    /// old one at its start (`IMUX_SESSION`, what its `imux -t` calls
+    /// reach the session by). One that listens for `session.renamed`
+    /// goes on as it is, told (dag's runs and agents run on, never cut
+    /// off by a rename); one that does not is started again, at once,
+    /// under the new name, so none calls a session no longer there.
+    fn extensions_renamed(&mut self, to: &str) {
+        self.publish("session.renamed", serde_json::json!({ "name": to }), None);
+        let told: std::collections::BTreeSet<String> = self
+            .kernel
+            .services()
+            .into_iter()
+            .filter(|about| {
+                about.remote && about.topics.iter().any(|topic| topic == "session.renamed")
+            })
+            .map(|about| about.name)
+            .collect();
+        let dir = self.dir();
+        for (manifest, token) in &self.runs.kept {
+            if told.contains(&manifest.name) {
+                continue;
+            }
+            // Kept as it was, its process ended and started again.
+            self.supervisor.add(
+                &manifest.name,
+                crate::ext::runnable(manifest.command.clone()),
+                vec![
+                    ("IMUX_EXTENSION".to_owned(), manifest.name.clone()),
+                    ("IMUX_EXTENSION_TOKEN".to_owned(), token.clone()),
+                ],
+                Some(crate::paths::extension_log(&dir, to, &manifest.name)),
+            );
+        }
     }
 
     /// Runs `line` on ctm's command line for a script or a program.
@@ -3168,7 +3629,7 @@ impl Session {
     fn control_command(&mut self, line: &str) -> Result<serde_json::Value, String> {
         if let Some(role) = self.caller {
             let parsed = self.manager.resolve(line).map_err(|err| err.to_string())?;
-            may_run_parsed(role, &parsed)?;
+            self.may_run_here(role, &parsed)?;
         }
         self.command(line)?;
         match self.manager.take_failure() {
@@ -3187,7 +3648,15 @@ impl Session {
                     .manager
                     .pane_text(id, *scrollback)
                     .ok_or_else(|| format!("pane {id} shows no text"))?;
-                Ok(serde_json::json!({ "pane": id.get(), "text": text }))
+                // On the alternate screen (vim, less, htop), the text is
+                // that screen's, with no scrollback: said, so a reader
+                // (search) does not take the scrollback for gone.
+                let alternate = self
+                    .manager
+                    .pane_report(id)
+                    .and_then(|report| report["shell"]["alternate"].as_bool())
+                    .unwrap_or(false);
+                Ok(serde_json::json!({ "pane": id.get(), "text": text, "alternate": alternate }))
             }
             Control::ReadRows {
                 pane,
@@ -3252,9 +3721,11 @@ impl Session {
                 name,
                 split,
                 gate,
+                restore_gated,
                 no_echo,
                 size,
                 kind,
+                room_as_tabs,
             } => {
                 let spawn = Spawn {
                     command,
@@ -3264,6 +3735,7 @@ impl Session {
                     name,
                     split,
                     gate,
+                    restore_gated,
                     no_echo,
                     size,
                     // A file to own is the session's to give, never a
@@ -3285,11 +3757,8 @@ impl Session {
                 };
                 // Beside a pane named, the focus left where it is; a pane
                 // named that has gone: beside the focused one.
-                let opened = match beside.and_then(|beside| self.pane(Some(beside)).ok()) {
-                    Some(id) => self.manager.open_saved_beside(component, &saved, id),
-                    None => self.manager.open_saved(component, &saved),
-                };
-                let id = opened.ok_or_else(|| self.not_opened())?;
+                let beside = beside.and_then(|beside| self.pane(Some(beside)).ok());
+                let id = self.open_called(component, &saved, beside, room_as_tabs)?;
                 Ok(json!({ "pane": id.get() }))
             }
             Control::Focus { pane } => {
@@ -3297,13 +3766,110 @@ impl Session {
                 self.manager.bring_into_view(id)?;
                 Ok(json!({ "pane": pane }))
             }
-            Control::Close { pane } => {
-                let id = self.pane(Some(pane))?;
-                self.manager.close_pane(id);
-                Ok(json!({ "pane": pane }))
-            }
+            Control::Close { pane } => self.close_called(pane),
             other => self.control_session(other),
         }
+    }
+
+    /// `pane.close` of pane `pane`. The last pane closed ends the
+    /// session: an admin's to do (as kill-session is), never an
+    /// extension's below it.
+    fn close_called(&mut self, pane: u32) -> Result<serde_json::Value, String> {
+        let id = self.pane(Some(pane))?;
+        if self
+            .caller
+            .is_some_and(|role| role < imux_kernel::Role::Admin)
+            && self.manager.all_panes() == [id]
+        {
+            return Err(format!(
+                "pane {pane} is the session's last: closing it ends the session, which needs the admin role"
+            ));
+        }
+        self.manager.close_pane(id);
+        Ok(serde_json::json!({ "pane": pane }))
+    }
+
+    /// [`may_run_parsed`] for a command about to run now, for a caller
+    /// of role `role`: besides what its role allows, one below admin
+    /// never ends the session by closing its last panes (`kill`,
+    /// `close workspace`, `delete`, `q`), as [`Self::close_called`]
+    /// holds `pane.close`. What a closing command takes is reckoned from
+    /// the session as it is: refused only when it takes every pane in
+    /// the pool (a hidden pane, or one only another view shows, keeps the
+    /// session). One after other steps of a chain (which could move the
+    /// focus, or the panes, first), or a second one, is refused unless
+    /// some pane this view shows is out of every step's reach. A guard on
+    /// command lines only: an operator typing into a shell can end it.
+    fn may_run_here(&self, role: imux_kernel::Role, command: &ctm::Command) -> Result<(), String> {
+        may_run_parsed(role, command)?;
+        if role >= imux_kernel::Role::Admin {
+            return Ok(());
+        }
+        let mut steps = Vec::new();
+        flat_steps(command, &mut steps);
+        let closing: Vec<usize> = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| closes_panes(step))
+            .map(|(at, _)| at)
+            .collect();
+        let Some(&first) = closing.first() else {
+            return Ok(());
+        };
+        let tree = self.manager.tree();
+        let shown = tree.panes();
+        let pool = self.manager.all_panes();
+        let single = first == 0 && closing.len() == 1;
+        let taken: Vec<ctm::PaneId> = if single {
+            let current = tree.current();
+            let workspace: Vec<ctm::PaneId> = shown
+                .iter()
+                .copied()
+                .filter(|pane| tree.workspace_of(*pane) == Some(current))
+                .collect();
+            match &steps[0] {
+                ctm::Command::CloseWorkspace => workspace,
+                // A kill or a delete in a locked group takes the group:
+                // reckoned as the whole workspace.
+                _ if tree.focused_lock().is_some() => workspace,
+                _ => match tree.scope() {
+                    Some(ctm::Focus::Floating(pane)) => vec![pane],
+                    Some(ctm::Focus::Node(node)) => tree.panes_under(node),
+                    None => Vec::new(),
+                },
+            }
+        } else {
+            shown.clone()
+        };
+        let ends = if single {
+            // One step, reckoned from the session as it is: it ends the
+            // session only when the panes it takes (a place by the pane
+            // it shows) are every pane in the pool. A hidden pane, one
+            // only another view shows, or one only places show lives on.
+            let gone: Vec<ctm::PaneId> = taken
+                .iter()
+                .map(|place| self.manager.shown_pane(*place))
+                .collect();
+            pool.iter().all(|pane| gone.contains(pane))
+        } else {
+            // Steps before could bring any pane here: one this view does
+            // not show is counted as closed too.
+            pool.iter()
+                .all(|pane| taken.contains(pane) || !shown.contains(pane))
+        };
+        if ends {
+            let what = steps[first].to_string();
+            return Err(if single {
+                format!(
+                    "{what} would close the session's last panes, ending it, which needs the admin role"
+                )
+            } else {
+                format!(
+                    "{what} after other steps could close the session's last panes, ending it, which needs the admin role: run the steps as calls of their own"
+                )
+            });
+        }
+        Ok(())
     }
 
     /// `pane.errors` and `pane.clear_errors`: the panes' weights, read
@@ -3367,13 +3933,17 @@ impl Session {
         }
     }
 
-    /// An input history entry as it is told: its pane named.
-    fn typed_json(&self, entry: &crate::typed::Entry) -> serde_json::Value {
+    /// An input history entry as it is told: its pane named, from
+    /// `panes` ([`panes_of_terminals`], read once for all).
+    fn typed_json(
+        entry: &crate::typed::Entry,
+        panes: &HashMap<u64, ctm::PaneId>,
+    ) -> serde_json::Value {
         let mut value = serde_json::to_value(entry).unwrap_or_default();
         value["pane"] = entry
             .terminal
-            .and_then(|terminal| self.pane_of_terminal(terminal))
-            .map(ctm::PaneId::get)
+            .and_then(|terminal| panes.get(&terminal))
+            .map(|pane| pane.get())
             .into();
         value
     }
@@ -3394,8 +3964,11 @@ impl Session {
                     .into_iter()
                     .cloned()
                     .collect();
-                let entries: Vec<serde_json::Value> =
-                    found.iter().map(|entry| self.typed_json(entry)).collect();
+                let panes = panes_of_terminals(&self.manager);
+                let entries: Vec<serde_json::Value> = found
+                    .iter()
+                    .map(|entry| Self::typed_json(entry, &panes))
+                    .collect();
                 Ok(json!({ "entries": entries }))
             }
             Control::Typing => Ok(self.shell.typed().report()),
@@ -3407,8 +3980,8 @@ impl Session {
                     .map(|entry| entry.text.clone())
                     .ok_or_else(|| format!("no input history entry {id}"))?;
                 let pane = self.pane(pane)?;
-                let said = self.put_back_into(&text, Some(pane))?;
-                Ok(json!({ "pane": pane.get(), "text": on_the_prompt(&text), "said": said }))
+                let (said, text) = self.put_back_into(&text, Some(pane))?;
+                Ok(json!({ "pane": pane.get(), "text": text, "said": said }))
             }
             Control::Snippet { text } => {
                 let id = self
@@ -3435,12 +4008,29 @@ impl Session {
         if posted.is_empty() || !self.kernel.heard("input.history") {
             return;
         }
-        let entries: Vec<serde_json::Value> =
-            posted.iter().map(|entry| self.typed_json(entry)).collect();
-        self.kernel.publish(
-            "input.history",
-            serde_json::json!({ "session": self.name, "entries": entries }),
-        );
+        let panes = panes_of_terminals(&self.manager);
+        // Each in the cause it was kept or changed in ([`typed::Entry`]'s
+        // `cause`: a script's call keeping a snippet, what started a
+        // command), never what is in effect when it is told: a command a
+        // script typed, a snippet a listener kept, is heard one deeper in
+        // its chain, so a listener keeping or typing what it hears stops.
+        // One publish a cause, in order.
+        let mut by_cause: Vec<(Option<script::Chain>, Vec<serde_json::Value>)> = Vec::new();
+        for entry in &posted {
+            let cause = entry.cause;
+            let json = Self::typed_json(entry, &panes);
+            match by_cause.iter_mut().find(|(of, _)| *of == cause) {
+                Some((_, entries)) => entries.push(json),
+                None => by_cause.push((cause, vec![json])),
+            }
+        }
+        for (cause, entries) in by_cause {
+            self.publish(
+                "input.history",
+                serde_json::json!({ "session": self.name, "entries": entries }),
+                cause,
+            );
+        }
     }
 
     /// How the person types, as `stats` shows it.
@@ -3676,10 +4266,14 @@ impl Session {
                 Ok(json!({ "pane": id.get(), "terminal": terminal, "open": open }))
             }
             Control::Views => Ok(self.views_report()),
-            Control::Metrics => Ok(self.sample(false)),
+            Control::Metrics => Ok(self.metrics_reply()),
             Control::Services => Ok(self.services_report()),
             Control::Actions => Ok(json!({ "actions": script::actions() })),
-            Control::Trigger { name, params } => self.trigger(&name, params, self.caller),
+            // Asked by a script's imux::call, as deep as that script is;
+            // from anyone else, a chain of its own.
+            Control::Trigger { name, params } => {
+                self.trigger_at(&name, params, self.caller, script::chain())
+            }
             Control::Tasks => Ok(json!({
                 "tasks": script::tasks()
                     .into_iter()
@@ -3701,7 +4295,7 @@ impl Session {
             }
             Control::Run { name, on } => {
                 if !self.runs.known.iter().any(|manifest| manifest.name == name) {
-                    return Err(format!("no service {name}"));
+                    return Err(self.no_service(&name));
                 }
                 match on {
                     Some(on) => self.runs.run.insert(name.clone(), on),
@@ -3784,7 +4378,7 @@ impl Session {
         if let Some(role) = self.caller
             && let Some(command) = self.manager.pane_line_command(id, line)
         {
-            may_run_parsed(role, &command)?;
+            self.may_run_here(role, &command)?;
         }
         let (effects, ran) = self.manager.pane_line(id, line);
         self.effects(None, effects);
@@ -3795,33 +4389,45 @@ impl Session {
         }
     }
 
-    /// Puts `text` on the clipboard of every client attached, by OSC 52
-    /// through its terminal: whichever the person copies from.
-    fn copy(&self, text: &str) {
-        use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-        let osc = format!("\x1b]52;c;{encoded}\x07").into_bytes();
+    /// Puts `text` on the clipboard of every client attached to the view
+    /// it was copied in (the one in the manager), by OSC 52 through its
+    /// terminal: whichever of them the person copies from. Never one
+    /// that only watches, nor one on another view: their terminals are
+    /// not the copier's. Past [`CLIPBOARD_MOST`], on none: said, the
+    /// paste buffer keeping it whole.
+    fn copy(&mut self, text: &str) {
+        let osc = match clipboard_frame(text) {
+            Ok(osc) => osc,
+            Err(why) => {
+                self.manager.say(why);
+                return;
+            }
+        };
         for client in self.clients.values() {
-            let _ = client.send(Reply::Output(osc.clone()));
+            if client.takes_copy(&self.active) {
+                let _ = client.send(Reply::Output(osc.clone()));
+            }
         }
     }
 
     /// Writes the layout to its file, when it changed since it was last
     /// written.
-    fn persist(&mut self) {
+    fn persist(&mut self) -> Result<(), String> {
         // No pane: nothing that reads back (the session ends, or is about
         // to; the layout before is the one kept).
         if self.saved.is_none() || self.manager.all_panes().is_empty() {
-            return;
+            return Ok(());
         }
         self.leave_out_gone();
         let state = self.layout();
-        self.write_layout(&state);
+        self.write_layout(&state)
     }
 
     /// The layout to keep: every view, the one in the manager among them.
     fn layout(&self) -> ctm::State {
         let mut state = self.manager.state();
+        // The session's id: the same session when it is brought back.
+        state.id = Some(session_id().to_owned());
         // Every named view, the one in the manager among them.
         state.view = Some(self.active.clone());
         state.home = Some(self.home.clone());
@@ -3849,29 +4455,71 @@ impl Session {
     }
 
     /// Writes layout `state` to its file, when it changed since.
-    fn write_layout(&mut self, state: &ctm::State) {
+    /// Why not, when it could not be: logged, and told on the bar (once
+    /// for the same reason, until a write works again).
+    fn write_layout(&mut self, state: &ctm::State) -> Result<(), String> {
         let Some(path) = &self.saved else {
-            return;
+            return Ok(());
         };
         let Ok(json) = serde_json::to_string(state) else {
-            return;
+            return Ok(());
         };
-        if json == self.last_saved {
-            return;
+        if json == self.last_saved.json {
+            return Ok(());
         }
         match ctm::persist::save(path, state) {
-            Ok(()) => self.last_saved = json,
-            Err(err) => eprintln!("imux: {}: {err}", path.display()),
+            Ok(()) => {
+                self.last_saved = LastSaved { json, failed: None };
+                Ok(())
+            }
+            Err(err) => {
+                let why = format!("{}: {err}", path.display());
+                eprintln!("imux: {why}");
+                if self.last_saved.failed.as_ref() != Some(&why) {
+                    self.last_saved.failed = Some(why.clone());
+                    self.manager.notify(
+                        ctm::Level::Error,
+                        Some("the layout is not saved".to_owned()),
+                        &why,
+                        None,
+                        "imux",
+                    );
+                }
+                Err(why)
+            }
         }
     }
 
     /// Ends the session, as `imux kill` and `:kill-session` do: ended on
     /// purpose, its saved layout forgotten, unless `keep` (`imux kill
     /// --keep`, as `make run` restarts one) keeps it for `imux new -s
-    /// NAME` to bring back.
-    fn kill(&mut self, layout: KillLayout) {
+    /// NAME` to bring back. Kept is written first: one that cannot be
+    /// (no state folder, one not writable, a full disk) leaves the
+    /// session running, why on the bar, never ended with its layout
+    /// lost: why, for the one who asked (`imux kill` says it and fails).
+    fn kill(&mut self, layout: KillLayout) -> Result<(), String> {
+        if layout == KillLayout::Keep {
+            let kept = if self.saved.is_some() {
+                self.persist()
+            } else {
+                Err("there is no state folder to keep it in".to_owned())
+            };
+            if let Err(why) = kept {
+                self.manager.notify(
+                    ctm::Level::Error,
+                    Some("not killed: the layout could not be kept".to_owned()),
+                    &format!("{why}; imux kill without --keep ends it"),
+                    None,
+                    "imux",
+                );
+                return Err(format!(
+                    "not killed: the layout could not be kept: {why}; imux kill without --keep ends it"
+                ));
+            }
+        }
         self.ending = Some("the session was killed".to_owned());
         self.keep = layout == KillLayout::Keep;
+        Ok(())
     }
 
     /// Keeps the layout to come back to if the session was stopped (a
@@ -3885,8 +4533,7 @@ impl Session {
         }
         if self.kernel.heard("session.ending") {
             let why = self.ending.clone().unwrap_or_default();
-            self.kernel
-                .publish("session.ending", serde_json::json!({ "why": why }));
+            self.publish("session.ending", serde_json::json!({ "why": why }), None);
         }
         // Stopped by a signal just after programs ended (the machine going
         // down ends them first): the layout before they ended.
@@ -3894,16 +4541,22 @@ impl Session {
             .before_ends
             .take()
             .filter(|(at, _)| self.stopped && at.elapsed() < ENDS_GRACE * 2);
+        // A failure is logged by the write (no bar is left to show it).
         if let Some((_, state)) = before.filter(|_| self.keep) {
-            self.write_layout(&state);
+            let _ = self.write_layout(&state);
         } else if self.keep {
-            self.persist();
+            let _ = self.persist();
         } else {
             if let Some(path) = &self.saved {
                 let _ = std::fs::remove_file(path);
             }
-            // Ended on purpose: its extensions' logs go with its layout.
+            // Ended on purpose: its extensions' logs go with its layout,
+            // and what they kept by its id.
             forget_logs(&self.socket, &self.name);
+            forget_records(session_id());
+            if ID_LOCK.get().is_some() {
+                let_go_id(session_id());
+            }
         }
     }
 
@@ -3929,13 +4582,27 @@ impl Session {
             Msg::Info { replies } => {
                 let _ = replies.try_send(Reply::Info(self.info()));
             }
-            Msg::Kill { layout } => self.kill(layout),
+            Msg::Kill { layout, replies } => {
+                // Refused: said to the one who asked, the last word on its
+                // connection; ended: its connection closes with the rest.
+                if let (Err(why), Some(replies)) = (self.kill(layout), replies) {
+                    let _ = replies.try_send(Reply::Control(Err(why)));
+                }
+            }
             Msg::Control {
                 control: Control::Call { method, params },
                 replies,
             } => self.call(&method, &params, replies),
             Msg::Control { control, replies } => {
                 let _ = replies.try_send(Reply::Control(self.control(control)));
+            }
+            Msg::ControlAs {
+                control,
+                token,
+                replies,
+            } => self.control_as(control, &token, replies),
+            Msg::RoleOf { token, replies } => {
+                let _ = replies.try_send(self.joining(String::new(), Some(&token)).1);
             }
             Msg::Data => {}
             Msg::Join {
@@ -3966,6 +4633,55 @@ impl Session {
     /// Calls kernel method `method` for a control request: a service's
     /// answer comes later, through [`Session::kernel_turn`]; the host's
     /// at once.
+    /// `control` from an extension's program, its `token` naming it: held
+    /// to the role its manifest gives it (a token none holds: a
+    /// viewer's), as its own link is. An admin's runs as the owner's.
+    fn control_as(&mut self, control: Control, token: &str, replies: mpsc::SyncSender<Reply>) {
+        let (_, role) = self.joining(String::new(), Some(token));
+        if role >= imux_kernel::Role::Admin {
+            match control {
+                Control::Call { method, params } => self.call(&method, &params, replies),
+                control => {
+                    let _ = replies.try_send(Reply::Control(self.control(control)));
+                }
+            }
+            return;
+        }
+        let needs = control.least_role();
+        if role < needs {
+            let _ = replies.try_send(Reply::Control(Err(format!(
+                "needs the {} role; this extension is {}",
+                needs.name(),
+                role.name()
+            ))));
+            return;
+        }
+        if let Control::Call { method, params } = control {
+            self.next_call += 1;
+            let id = self.next_call;
+            if self.kernel.call_as(id, &method, params.clone(), Some(role)) {
+                self.calls.insert(id, Pending::Control(replies));
+                return;
+            }
+            let host = imux_kernel::HostCall {
+                from: imux_kernel::HOST,
+                id,
+                method: method.clone(),
+                params,
+                role,
+            };
+            let answer = crate::api::allowed(&method, role)
+                .and_then(|()| self.answer_host_call(&host, Some(role)));
+            let _ = replies.try_send(Reply::Control(answer));
+            return;
+        }
+        // Its command lines (`imux run`) held to its role as a call's are.
+        let before = self.caller.replace(role);
+        let answer = self.control(control);
+        self.caller = before;
+        let _ = replies.try_send(Reply::Control(answer));
+    }
+
     fn call(&mut self, method: &str, params: &serde_json::Value, replies: mpsc::SyncSender<Reply>) {
         self.next_call += 1;
         let id = self.next_call;
@@ -4043,10 +4759,11 @@ impl Session {
         self.runs.owned.push((owner, pane));
     }
 
-    /// The kernel's turn, after the session's: what changed published,
-    /// the calls for the host answered, the answers for control requests
-    /// sent, failed services made again, services' programs kept up.
-    fn kernel_turn(&mut self) {
+    /// What changed since the last look published (`pane.focused`,
+    /// `pane.opened`, ...): once a turn, and around a script's command
+    /// and call, so that what one causes is heard in its chain
+    /// ([`script::causing`]).
+    fn observe(&mut self) {
         let manager = &self.manager;
         let focused = manager.tree().focused().map(ctm::PaneId::get);
         // The count first: a title set after it is found next turn.
@@ -4076,6 +4793,13 @@ impl Session {
             },
             (&self.active, focused),
         );
+    }
+
+    /// The kernel's turn, after the session's: what changed published,
+    /// the calls for the host answered, the answers for control requests
+    /// sent, failed services made again, services' programs kept up.
+    fn kernel_turn(&mut self) {
+        self.observe();
         // An answer may bring another call: as deep as this, no deeper.
         for _ in 0..16 {
             let calls = self.kernel.take_host_calls();
@@ -4156,6 +4880,14 @@ impl Session {
             ));
         }
         may_run_parsed(call.role, &stored)?;
+        // Pressed, a key runs as the owner: one bound below admin runs
+        // ctm's own commands only, never a host line (a trigger, a
+        // script's or an extension's command) its binder could not.
+        if call.role < imux_kernel::Role::Admin && runs_host(&stored) {
+            return Err(format!(
+                "\"command\": {command}: a key bound below admin runs the session's own commands only (it runs as the owner)"
+            ));
+        }
         let held = self.manager.config().binding_chord(chord)?.to_string();
         let (keys, command) = (chord.to_string(), line);
         // In a mode of its own (made when there is none), or the
@@ -4368,18 +5100,30 @@ impl Session {
     /// the terminals' events, a new focus, then the scripts' actions
     /// (which may tell them more), and what went wrong, said.
     fn scripts(&mut self, shell: &Shell) {
+        // Each terminal's pane looked up once a turn, however many
+        // notices it told (a lookup reads every pane's report).
+        let mut panes: HashMap<u64, Option<ctm::PaneId>> = HashMap::new();
+        // What a terminal a script opened or typed into does is heard in
+        // that one's chain ([`Self::in_cause`]).
         for event in shell.take_events() {
             match event {
                 TermEvent::Output {
+                    id,
                     program,
                     pattern,
                     line,
-                    ..
-                } => script::output(&pattern, &line, &program),
-                TermEvent::Key { pane, key } => {
+                } => self.in_cause(self.terminal_cause(id), |_| {
+                    script::output(&pattern, &line, &program);
+                }),
+                // In the cause of what typed it: a script's, heard one
+                // deeper in its chain.
+                TermEvent::Key { pane, key, cause } => {
                     if self.kernel.heard("pane.key") {
-                        self.kernel
-                            .publish("pane.key", serde_json::json!({ "pane": pane, "key": key }));
+                        self.publish(
+                            "pane.key",
+                            serde_json::json!({ "pane": pane, "key": key }),
+                            cause,
+                        );
                     }
                 }
                 TermEvent::Failed {
@@ -4389,7 +5133,9 @@ impl Session {
                     from,
                 } => {
                     if self.kernel.heard("pane.failed") {
-                        self.failed(id, &program, code, &from);
+                        self.in_cause(self.terminal_cause(id), |session| {
+                            session.failed(id, &program, code, &from);
+                        });
                     }
                 }
                 TermEvent::Notice {
@@ -4399,14 +5145,25 @@ impl Session {
                     text,
                     from,
                 } => {
-                    let pane = self.pane_of_terminal(id);
-                    self.manager.notify(level, title, &text, pane, &from);
+                    let pane = *panes.entry(id).or_insert_with(|| self.pane_of_terminal(id));
+                    self.in_cause(self.terminal_cause(id), |session| {
+                        session.manager.notify(level, title, &text, pane, &from);
+                    });
                 }
-                TermEvent::Exited { id, program, code } => {
-                    script::emit("pane-exit", &program);
-                    if self.kernel.heard("pane.exited") {
-                        self.exited(id, &program, code);
-                    }
+                TermEvent::Exited {
+                    id,
+                    program,
+                    code,
+                    signal,
+                } => {
+                    let cause = self.terminal_cause(id);
+                    self.shell.causes.forget(id);
+                    self.in_cause(cause, |session| {
+                        script::emit("pane-exit", &program);
+                        if session.kernel.heard("pane.exited") {
+                            session.exited(id, &program, code, signal.as_deref());
+                        }
+                    });
                 }
             }
         }
@@ -4420,13 +5177,7 @@ impl Session {
         for (pattern, n) in shell.take_skipped() {
             script::skipped(&pattern, n);
         }
-        let focused = self.manager.tree().focused();
-        if focused != self.focused {
-            self.focused = focused;
-            if let Some(title) = focused.and_then(|id| self.manager.pane_title(id)) {
-                script::emit("focus", &title);
-            }
-        }
+        self.focus_hooks();
         self.script_actions();
         self.listen_topics();
         // Only the patterns new since the last turn: the shell's list is
@@ -4440,6 +5191,9 @@ impl Session {
         self.tell_notes();
         self.tell_chat();
         self.tell_prefetch();
+        // Every publish of the scripts' services was routed by now: one
+        // not heard (refused, dropped) leaves no mark on the next turn.
+        script::turn_over();
         let mut warnings = std::mem::take(&mut self.warnings);
         warnings.extend(
             script::take_errors()
@@ -4480,7 +5234,7 @@ impl Session {
         for notice in &posted {
             let title = notice.pane.and_then(|pane| self.manager.pane_title(pane));
             if self.kernel.heard("notice.posted") {
-                self.kernel.publish(
+                self.publish(
                     "notice.posted",
                     serde_json::json!({
                         "id": notice.id,
@@ -4492,6 +5246,7 @@ impl Session {
                         "from": notice.from,
                         "at_ms": notice.at_ms,
                     }),
+                    None,
                 );
             }
             if !looking && !notice.seen && self.manager.config().desktop_notices {
@@ -4519,7 +5274,7 @@ impl Session {
     /// and the weight it has now.
     fn failed(&mut self, id: u64, program: &str, code: u32, from: &str) {
         let pane = self.pane_of_terminal(id);
-        self.kernel.publish(
+        self.publish(
             "pane.failed",
             serde_json::json!({
                 "pane": pane.map(ctm::PaneId::get),
@@ -4530,23 +5285,26 @@ impl Session {
                 "errors": pane.map(|pane| self.manager.pane_errors(pane)),
                 "workspace": pane.and_then(|pane| self.manager.tree().workspace_of(pane)),
             }),
+            None,
         );
     }
 
     /// Publishes that terminal `id`'s program `program` ended with exit
     /// code `code`, naming its pane.
-    fn exited(&mut self, id: u64, program: &str, code: Option<u32>) {
+    fn exited(&mut self, id: u64, program: &str, code: Option<u32>, signal: Option<&str>) {
         let pane = self.pane_of_terminal(id);
         let title = pane.and_then(|pane| self.manager.pane_title(pane));
-        self.kernel.publish(
+        self.publish(
             "pane.exited",
             serde_json::json!({
                 "pane": pane.map(ctm::PaneId::get),
                 "terminal": id,
                 "program": program,
                 "code": code,
+                "signal": signal,
                 "title": title,
             }),
+            None,
         );
     }
 
@@ -4609,49 +5367,56 @@ impl Session {
         match action {
             // Checked as a call's command line is, before it runs: what it
             // binds or defines runs later with no caller to hold it to.
-            Action::Command(line)
+            Action::Command(line, _)
                 if let Some(role) = role
                     && let Err(why) = self
                         .manager
                         .resolve(&line)
                         .map_err(|err| err.to_string())
-                        .and_then(|parsed| may_run_parsed(role, &parsed)) =>
+                        .and_then(|parsed| self.may_run_here(role, &parsed)) =>
             {
                 self.manager.say(format!("script: {why}"));
             }
-            Action::Command(line) => {
-                if let Err(err) = self.command(&line) {
+            // In the chain it was asked in: a `trigger` in it is as deep,
+            // and so is what it changes (`focus right`'s `pane.focused`),
+            // heard one deeper, so listeners answering it stop.
+            Action::Command(line, chain) => {
+                if let Err(err) = self.caused(chain, |session| session.command(&line)) {
                     self.manager.say(format!("script: {err}"));
                 }
             }
-            Action::Open(command) => {
+            Action::Open(command, chain) => self.caused(chain, |session| {
                 let spawn = Spawn {
                     command,
                     ..Spawn::default()
                 };
-                if self
+                if session
                     .manager
                     .open_saved(term::NAME, &spawn.to_saved())
                     .is_none()
                 {
-                    let why = self.not_opened();
-                    self.manager.say(format!("script: {why}"));
+                    let why = session.not_opened();
+                    session.manager.say(format!("script: {why}"));
                 }
-            }
-            Action::Send(text) => {
-                let _ = self
+            }),
+            // What the terminal does next (its output, its exit) is heard
+            // in the chain: the terminal keeps it, as it does whatever
+            // types into it ([`Self::terminal_cause`]).
+            Action::Send(text, chain) => self.caused(chain, |session| {
+                let _ = session
                     .manager
                     .command(&format!("pane send {}", shell::escape(&text)));
-            }
+            }),
             Action::Say(text) => self.manager.say(text),
-            Action::Notice(level, text) => {
-                if let Err(err) = self.post_notice(&level, None, &text, None, "script") {
-                    self.manager.say(format!("script: {err}"));
+            // Its `notice.posted` heard one deeper in the chain.
+            Action::Notice(level, text, chain) => self.caused(chain, |session| {
+                if let Err(err) = session.post_notice(&level, None, &text, None, "script") {
+                    session.manager.say(format!("script: {err}"));
                 }
-            }
+            }),
             // As the session, but never under its own topics: a script
             // tells of its own things.
-            Action::Publish(topic, _)
+            Action::Publish(topic, ..)
                 if imux_kernel::HOST_TOPICS
                     .iter()
                     .any(|prefix| topic.starts_with(prefix)) =>
@@ -4659,12 +5424,119 @@ impl Session {
                 self.manager
                     .say(format!("script: {topic} is the session's own topic"));
             }
-            Action::Publish(topic, data) => self.kernel.publish(&topic, data),
-            Action::Call { method, params, id } => self.script_call(&method, params, id, role),
-            Action::Trigger(name, params, depth) => {
-                if let Err(why) = self.trigger_at(&name, params, role, depth) {
+            // Heard one deeper in the chain it was published in: only
+            // here, where it goes out, so one refused or dropped leaves no
+            // mark on the next of its topic.
+            Action::Publish(topic, data, chain) => self.publish(&topic, data, Some(chain)),
+            Action::Call {
+                method,
+                params,
+                id,
+                chain,
+            } => self.caused(chain, |session| {
+                session.script_call(&method, params, id, role);
+            }),
+            Action::Trigger(name, params, chain) => {
+                if let Err(why) = self.trigger_at(&name, params, role, chain) {
                     self.manager.say(format!("script: {why}"));
                 }
+            }
+        }
+    }
+
+    /// `run` done for a script, in the chain it asked in: what it
+    /// changes in the session is published in that chain, its listeners
+    /// one deeper ([`script::causing`]); what changed before it, a
+    /// person's doing, is published first, outside it.
+    fn caused<T>(&mut self, chain: script::Chain, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.in_cause(Some(chain), |session| {
+            script::in_chain(chain, || run(session))
+        })
+    }
+
+    /// The one way the session tells the kernel and the scripts what
+    /// happened in a chain: `run` done as caused by `cause`, a script's
+    /// chain, if one caused it (none: a person's doing, the session's
+    /// own, or whatever cause is in effect around it). Everything it
+    /// publishes meanwhile, every script hook and watcher it runs, is
+    /// heard one deeper in that chain ([`script::causing`]), so a
+    /// listener answering what it hears stops at [`script::MOST_DEPTH`]:
+    ///
+    /// - what was left to tell later before it (a person's notice, the
+    ///   focus a person moved) is told first, outside it;
+    /// - what it leaves to tell later (the notices it posted, its chat
+    ///   lines, the panes it opened and the focus it moved) is told
+    ///   before it ends, in it ([`Self::tell_deferred`]): a queue of what
+    ///   to tell later belongs in there, or what fills it in a chain is
+    ///   heard in none, and a listener answering it never stops;
+    /// - the terminals it opens are kept with it: their output and their
+    ///   exit, however late, are heard in it ([`Self::terminal_cause`]).
+    ///
+    /// Every publish goes through [`Self::publish`], which goes through
+    /// here: none calls the kernel's own (a test holds it so).
+    fn in_cause<T>(&mut self, cause: Option<script::Chain>, run: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(chain) = cause else {
+            return run(self);
+        };
+        self.tell_deferred();
+        let before = self.open_panes();
+        script::causing(chain, || {
+            let done = run(self);
+            self.tell_deferred();
+            self.terminals_opened(chain, &before);
+            done
+        })
+    }
+
+    /// What the session keeps to tell later, told now, in whatever cause
+    /// is in effect ([`Self::in_cause`]): what changed (`pane.focused`,
+    /// `pane.opened`, ...), the `focus` hooks, the notices posted, the
+    /// chat's lines.
+    fn tell_deferred(&mut self) {
+        self.observe();
+        self.focus_hooks();
+        self.tell_notices();
+        self.tell_chat();
+    }
+
+    /// The session publishes `topic`, caused by `cause` ([`Self::in_cause`]).
+    /// The only call of the kernel's `publish`.
+    fn publish(&mut self, topic: &str, data: serde_json::Value, cause: Option<script::Chain>) {
+        self.in_cause(cause, |session| session.kernel.publish(topic, data));
+    }
+
+    /// The panes open now and not `before` (opened in `chain`): their
+    /// terminals kept with it.
+    fn terminals_opened(&self, chain: script::Chain, before: &std::collections::HashSet<u32>) {
+        for pane in self.manager.all_panes() {
+            if !before.contains(&pane.get())
+                && let Some(terminal) = self.terminal_of(pane)
+            {
+                self.shell.causes.opened(terminal, chain);
+            }
+        }
+    }
+
+    /// The terminal pane `pane` shows, by number.
+    fn terminal_of(&self, pane: ctm::PaneId) -> Option<u64> {
+        self.manager.pane_report(pane)?["terminal"].as_u64()
+    }
+
+    /// The chain what terminal `id` does now is caused in, if a script
+    /// caused it: kept by the terminal, whatever typed into it
+    /// ([`crate::term::Causes::of`]).
+    fn terminal_cause(&self, id: u64) -> Option<script::Chain> {
+        self.shell.causes.of(id)
+    }
+
+    /// The scripts' `focus` hooks told when the focus moved since they
+    /// were last: in the chain of what moved it, when a script did.
+    fn focus_hooks(&mut self) {
+        let focused = self.manager.tree().focused();
+        if focused != self.focused {
+            self.focused = focused;
+            if let Some(title) = focused.and_then(|id| self.manager.pane_title(id)) {
+                script::emit("focus", &title);
             }
         }
     }
@@ -4710,25 +5582,37 @@ impl Session {
         params: serde_json::Value,
         role: Option<imux_kernel::Role>,
     ) -> Result<serde_json::Value, String> {
-        self.trigger_at(name, params, role, 0)
+        // As deep as the script asking, if one is (its command line, its
+        // call): 0, a chain of its own, from anyone else.
+        self.trigger_at(name, params, role, script::chain())
     }
 
-    /// [`Self::trigger`], `depth` triggers deep: what its listeners
-    /// trigger is one deeper ([`script::Action::Trigger`]).
+    /// [`Self::trigger`], in `chain`: what its listeners trigger is one
+    /// deeper in it ([`script::Action::Trigger`]).
     fn trigger_at(
         &mut self,
         name: &str,
         params: serde_json::Value,
         role: Option<imux_kernel::Role>,
-        depth: usize,
+        chain: script::Chain,
     ) -> Result<serde_json::Value, String> {
+        if chain.depth >= script::MOST_DEPTH {
+            return Err(format!(
+                "{name}: refused {} triggers deep (a listener triggering what it hears?)",
+                script::MOST_DEPTH
+            ));
+        }
         let params = script::may_trigger(name, params, role)?;
         let topic = format!("action.{name}");
+        // Heard one deeper in its chain, as its listeners are.
         if self.kernel.heard(&topic) {
-            self.kernel
-                .publish(&topic, serde_json::Value::Object(params.clone()));
+            self.publish(
+                &topic,
+                serde_json::Value::Object(params.clone()),
+                Some(chain),
+            );
         }
-        let heard = script::fire(name, &params, role, depth);
+        let heard = script::fire(name, &params, role, chain);
         Ok(serde_json::json!({ "action": name, "listeners": heard }))
     }
 
@@ -4810,6 +5694,8 @@ impl Session {
                 .or_else(|| self.areas.values().next())
                 .map(|area| (area.width, area.height)),
             started: self.started,
+            pid: std::process::id(),
+            id: session_id().to_owned(),
         }
     }
 
@@ -4824,16 +5710,26 @@ impl Session {
         self.metrics.sample(panes, self.clients.len(), publish)
     }
 
+    /// `session.metrics`' answer: a sample, the session's id with it
+    /// (what its records, dag runs and agents, are kept by), and its name
+    /// now (what `imux -t` reaches it by, after a rename too).
+    fn metrics_reply(&mut self) -> serde_json::Value {
+        let mut sample = self.sample(false);
+        sample["session_id"] = serde_json::Value::from(session_id());
+        sample["session"] = serde_json::Value::from(self.name.as_str());
+        sample
+    }
+
     /// Publishes a metrics sample, when one is due.
     fn sample_due(&mut self) {
         if self.metrics.due() {
             let sample = self.sample(true);
-            self.kernel.publish("metrics.sample", sample);
+            self.publish("metrics.sample", sample, None);
             self.typing_stats();
             // How each pane, key and command is used, for the store.
             if self.kernel.heard("usage.panes") {
                 let usage = self.manager.usage_report();
-                self.kernel.publish("usage.panes", usage);
+                self.publish("usage.panes", usage, None);
             }
             // The person's actions since the last, for the store: never
             // what is typed into a program.
@@ -4841,15 +5737,16 @@ impl Session {
                 let events = self.manager.take_operator_events();
                 if !events.is_empty() {
                     let report = self.manager.operator_report();
-                    self.kernel.publish(
+                    self.publish(
                         "operator.events",
                         serde_json::json!({ "events": events, "next": report["next"], "accuracy": report["accuracy"] }),
+                        None,
                     );
                 }
             }
         }
         if let Some(spans) = self.metrics.spans_due(&self.name) {
-            self.kernel.publish("perf.spans", spans);
+            self.publish("perf.spans", spans, None);
         }
     }
 
@@ -5052,12 +5949,182 @@ fn cropped<A: ctm::App>(manager: &mut ctm::Manager<A>, full: Rect, frame: &mut r
     }
 }
 
+/// `request`, from an extension's program with `token`, held to the role
+/// its manifest gives it (a token none holds: a viewer's): a stream
+/// written to, or read waiting ([`crate::streams::WAIT`]: its pane held
+/// back while it is behind), takes an operator; an attach below admin
+/// only watches; a kill takes an admin (refused, said); a control is
+/// checked as [`Request::ControlAs`]; a service joins with this token,
+/// whatever token the request inside names.
+/// None: refused (said, where the request waits for an answer).
+fn held_to_role(
+    request: Request,
+    token: String,
+    msgs: &mpsc::SyncSender<Msg>,
+    stream: &mut Stream,
+) -> Option<Request> {
+    use imux_kernel::Role;
+    let (replies, answer) = mpsc::sync_channel(1);
+    msgs.send(Msg::RoleOf {
+        token: token.clone(),
+        replies,
+    })
+    .ok()?;
+    let role = answer.recv_timeout(Duration::from_secs(10)).ok()?;
+    let mut refused = |why: String| {
+        let _ = proto::send_reply(stream, &Reply::Control(Err(why)));
+        None
+    };
+    match request {
+        // The envelope's token, never one the request inside names: no
+        // service joins, nor control runs, as another extension (or, a
+        // token left out, as the owner).
+        Request::Service { name, .. } => Some(Request::Service {
+            name,
+            token: Some(token),
+        }),
+        Request::Control(control) | Request::ControlAs { control, .. } if role < Role::Admin => {
+            Some(Request::ControlAs { control, token })
+        }
+        request if role >= Role::Admin => Some(request),
+        Request::Stream { name, send, .. }
+            if role < Role::Operator
+                && (send
+                    || !crate::streams::read_only(&name)
+                    || name.ends_with(crate::streams::WAIT)) =>
+        {
+            let what = if send || !crate::streams::read_only(&name) {
+                format!("writing to a pane's {name}")
+            } else {
+                format!("reading a pane's {name} (its pane held back while behind)")
+            };
+            refused(format!(
+                "{what} needs the operator role; this extension is {}",
+                role.name()
+            ))
+        }
+        Request::Kill | Request::KillKeeping => refused(format!(
+            "ending the session needs the admin role; this extension is {}",
+            role.name()
+        )),
+        // An envelope in an envelope: refused.
+        Request::As { .. } => None,
+        Request::Attach {
+            cols,
+            rows,
+            caps,
+            view,
+            ..
+        } => Some(Request::Attach {
+            cols,
+            rows,
+            read_only: true,
+            caps,
+            view,
+        }),
+        request => Some(request),
+    }
+}
+
+/// Writes connection `writer`'s replies as they come, a frame counted off
+/// `written` as it goes, until the last word of a question (its answer)
+/// or a write that fails: then the connection is closed.
+fn write_replies(writer: &mut Stream, outbox: &mpsc::Receiver<Reply>, written: &AtomicUsize) {
+    for reply in outbox {
+        let last = matches!(
+            reply,
+            Reply::Exit(_) | Reply::Info(_) | Reply::Control(_) | Reply::Switch(_)
+        );
+        let frame = matches!(reply, Reply::Output(_));
+        let sent = proto::send_reply(writer, &reply).is_ok();
+        if frame {
+            written.fetch_sub(1, Ordering::AcqRel);
+        }
+        if !sent || last {
+            break;
+        }
+    }
+    let _ = writer.shutdown(std::net::Shutdown::Both);
+}
+
+/// How long a connection has, all told, to send its first request: one
+/// that sends nothing, or trickles it a byte at a time, holds its thread
+/// no longer.
+const FIRST_REQUEST_WAIT: Duration = Duration::from_secs(10);
+
+/// A connection read until `until`, all told: each read waits only as
+/// long as is left, so no read's bytes put the end off.
+struct ByDeadline<'a> {
+    stream: &'a Stream,
+    until: Instant,
+}
+
+impl io::Read for ByDeadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a Read passed on; its reader (read_exact) reads an interrupted read again"
+        )]
+        io::Read::read(&mut &*self.stream, buf)
+    }
+}
+
+/// The first request on `stream`, sent whole within `wait` (none: the
+/// client gone first); the stream waiting on reads as long as they take
+/// again after.
+fn first_request(stream: &Stream, wait: Duration) -> io::Result<Option<Request>> {
+    let asked = proto::read_request(&mut ByDeadline {
+        stream,
+        until: Instant::now() + wait,
+    });
+    stream.set_read_timeout(None)?;
+    asked
+}
+
+/// What a connection turned away before anything it asked was read or
+/// done is told, as its first reply: the reason, as a refusal of its own
+/// ([`Reply::Refused`]), so a client asks again only then, never after
+/// an answer of what ran.
+fn refusal(why: &str) -> Vec<u8> {
+    let mut frame = Vec::new();
+    let _ = proto::send_reply(&mut frame, &Reply::Refused(why.to_owned()));
+    frame
+}
+
 /// Serves connection `stream` as client `id`: its replies written on a
 /// thread of their own, its requests read here and handed to the loop.
-fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) {
+///
+/// Its first request is what the connection is for: a question (answered,
+/// then closed), a kill, a stream, a service, or an attach, after which
+/// it carries that client's keys, mouse and resizes and nothing else.
+/// Nothing later on it asks for more than its first did: a request held
+/// to an extension's role, or an attach that only watches, is never
+/// followed by a kill or a control with the owner's rights.
+///
+/// Until that first request, it holds `waiting`, a place among the
+/// connections yet to say what they are for; given up once it has, so a
+/// connection that lasts (a client, a stream, a service) never keeps
+/// another out.
+fn serve(id: u64, stream: Stream, waiting: Waiting, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) {
     let mut reader = stream;
+    let asked = match first_request(&reader, FIRST_REQUEST_WAIT) {
+        // An extension's program: held to its role first.
+        Ok(Some(Request::As { token, request })) => {
+            let Some(request) = held_to_role(*request, token, msgs, &mut reader) else {
+                return;
+            };
+            Ok(Some(request))
+        }
+        asked => asked,
+    };
+    drop(waiting);
     // A stream's connection is the stream's from its first request on.
-    let first = match proto::read_request(&mut reader) {
+    let first = match asked {
         Ok(Some(Request::Stream {
             pane,
             name,
@@ -5080,75 +6147,77 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
     let (replies, outbox) = mpsc::sync_channel::<Reply>(BACKLOG);
     let unsent = Arc::new(AtomicUsize::new(0));
     let written = Arc::clone(&unsent);
-    std::thread::spawn(move || {
-        for reply in outbox {
-            let last = matches!(
-                reply,
-                Reply::Exit(_) | Reply::Info(_) | Reply::Control(_) | Reply::Switch(_)
-            );
-            let frame = matches!(reply, Reply::Output(_));
-            let sent = proto::send_reply(&mut writer, &reply).is_ok();
-            if frame {
-                written.fetch_sub(1, Ordering::AcqRel);
-            }
-            if !sent || last {
-                break;
-            }
-        }
-        let _ = writer.shutdown(std::net::Shutdown::Both);
-    });
-    let mut attached = false;
-    let mut first = Some(first);
-    loop {
-        let request = match first.take() {
-            Some(first) => Ok(Some(first)),
-            None => proto::read_request(&mut reader),
-        };
-        let msg = match request {
-            Ok(Some(Request::Attach {
+    // No thread to write its replies (the system out of them): the
+    // connection told so and closed, never the server ended.
+    if std::thread::Builder::new()
+        .spawn(move || write_replies(&mut writer, &outbox, &written))
+        .is_err()
+    {
+        let _ = io::Write::write_all(&mut reader, &refusal(NO_THREAD));
+        return;
+    }
+    let msg = match first {
+        Request::Attach {
+            cols,
+            rows,
+            read_only,
+            caps,
+            view,
+        } => {
+            let Ok(closer) = reader.try_clone() else {
+                return;
+            };
+            Msg::Attach {
+                id,
                 cols,
                 rows,
                 read_only,
-                caps,
                 view,
-            })) if !attached => {
-                let Ok(closer) = reader.try_clone() else {
-                    break;
-                };
-                attached = true;
-                Msg::Attach {
-                    id,
-                    cols,
-                    rows,
-                    read_only,
-                    view,
-                    caps,
-                    link: Link {
-                        replies: replies.clone(),
-                        unsent: Arc::clone(&unsent),
-                        closer,
-                    },
-                }
+                caps,
+                link: Link {
+                    replies: replies.clone(),
+                    unsent: Arc::clone(&unsent),
+                    closer,
+                },
             }
-            Ok(Some(Request::Event(event))) if attached => Msg::Event { id, event },
-            Ok(Some(Request::PasteTooLarge(bytes))) if attached => Msg::PasteTooLarge { id, bytes },
-            // A question and its answer are a connection of their own (the
-            // answer its last word, closing it): one asked on an attached
-            // connection is not taken, never answered by cutting the
-            // client off.
-            Ok(Some(Request::Info)) if !attached => Msg::Info {
-                replies: replies.clone(),
-            },
-            Ok(Some(Request::Kill)) => Msg::Kill {
-                layout: KillLayout::Forget,
-            },
-            Ok(Some(Request::KillKeeping)) => Msg::Kill {
-                layout: KillLayout::Keep,
-            },
-            Ok(Some(Request::Control(control))) if !attached => Msg::Control {
-                control,
-                replies: replies.clone(),
-            },
+        }
+        // A question and its answer are a connection of their own (the
+        // answer its last word, closing it): nothing after it is read.
+        Request::Info => Msg::Info { replies },
+        Request::Kill => Msg::Kill {
+            layout: KillLayout::Forget,
+            replies: Some(replies),
+        },
+        Request::KillKeeping => Msg::Kill {
+            layout: KillLayout::Keep,
+            replies: Some(replies),
+        },
+        Request::Control(control) => Msg::Control { control, replies },
+        Request::ControlAs { control, token } => Msg::ControlAs {
+            control,
+            token,
+            replies,
+        },
+        // An attached client's own (an event, a paste too large) with no
+        // attach before it, or an envelope in an envelope: nothing.
+        _ => return,
+    };
+    let attached = matches!(msg, Msg::Attach { .. });
+    if msgs.send(msg).is_err() || !attached {
+        return;
+    }
+    serve_attached(id, &mut reader, msgs);
+}
+
+/// Serves attached client `id`'s connection past its attach: its keys,
+/// mouse, pastes and resizes alone (a question asked on it is not taken,
+/// never answered by cutting the client off; a kill or a second attach
+/// is not its to send), until it ends.
+fn serve_attached(id: u64, reader: &mut Stream, msgs: &mpsc::SyncSender<Msg>) {
+    loop {
+        let msg = match proto::read_request(reader) {
+            Ok(Some(Request::Event(event))) => Msg::Event { id, event },
+            Ok(Some(Request::PasteTooLarge(bytes))) => Msg::PasteTooLarge { id, bytes },
             Ok(Some(_)) => continue,
             Ok(None) | Err(_) => break,
         };
@@ -5156,9 +6225,7 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
             return;
         }
     }
-    if attached {
-        let _ = msgs.send(Msg::Gone { id });
-    }
+    let _ = msgs.send(Msg::Gone { id });
 }
 
 /// The session's side of its terminals, once it is made: what a
@@ -5261,8 +6328,11 @@ fn connect_stream(
                     return false;
                 }
             }
-            // What the program writes, and what happens: not written to.
-            crate::streams::OUTPUT | crate::streams::EVENTS => {}
+            // What the pane writes (its output, its events, a split
+            // pane's stdout and stderr, `:wait` said or not): not written
+            // to by its readers. Only a split pane's own writer (`send`,
+            // which takes an operator: its wrapper) writes stdout, stderr.
+            _ if crate::streams::read_only(name) && !split => {}
             _ => streams.publish(terminal, name, chunk, from),
         }
         // A split stream's writer is read to its end; the rest stop
@@ -5404,9 +6474,49 @@ fn made_now(
     Some(pane)
 }
 
-/// Takes connections on `listener`, each served on a thread of its own.
+/// The most connections at once yet to send their first request: one
+/// past them is refused, so many that never say anything (each a thread,
+/// for [`FIRST_REQUEST_WAIT`] at most) never take the server's memory or
+/// threads, nor its socket from the rest. A connection that has said
+/// what it is for (an attached client, a stream, a service) is not
+/// counted, however many there are and however long they last.
+const MOST_WAITING: usize = 128;
+
+/// What a connection refused for [`MOST_WAITING`] is told.
+const TOO_MANY: &str = "too many connections are yet to say what they are for: try again shortly";
+
+/// What a connection no thread could be made for is told.
+const NO_THREAD: &str = "the server could start no thread for this connection: try again shortly";
+
+/// One of the connections yet to send their first request, counted off
+/// when it has (or ends).
+struct Waiting(Arc<AtomicUsize>);
+
+impl Waiting {
+    /// A place among the connections counted by `count`, if one is free.
+    fn take(count: &Arc<AtomicUsize>) -> Option<Self> {
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+                (now < MOST_WAITING).then_some(now + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(count)))
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Takes connections on `listener`, each served on a thread of its own:
+/// one past [`MOST_WAITING`], or one no thread can be made for, is told
+/// why and closed, and the next taken (this thread never ends while the
+/// server runs, or its socket would answer no one).
 fn accept(listener: Listener, msgs: mpsc::SyncSender<Msg>, shell: Shared) {
     std::thread::spawn(move || {
+        let waiting = Arc::new(AtomicUsize::new(0));
         let mut next = 0;
         loop {
             let Ok(incoming) = listener.accept() else {
@@ -5415,16 +6525,30 @@ fn accept(listener: Listener, msgs: mpsc::SyncSender<Msg>, shell: Shared) {
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             };
+            let Some(place) = Waiting::take(&waiting) else {
+                incoming.refuse(&refusal(TOO_MANY));
+                continue;
+            };
             next += 1;
             let id = next;
             let msgs = msgs.clone();
             let shell = Arc::clone(&shell);
+            // Handed over through a slot, so that, no thread made, it is
+            // still here to be told why.
+            let slot = Arc::new(std::sync::Mutex::new(Some(incoming)));
+            let taken = Arc::clone(&slot);
             // Let in (on Windows, its secret read) on its own thread.
-            std::thread::spawn(move || {
-                if let Ok(stream) = incoming.admit() {
-                    serve(id, stream, &msgs, &shell);
+            let made = std::thread::Builder::new().spawn(move || {
+                let incoming = taken.lock().ok().and_then(|mut slot| slot.take());
+                if let Some(stream) = incoming.and_then(|incoming| incoming.admit().ok()) {
+                    serve(id, stream, place, &msgs, &shell);
                 }
             });
+            if made.is_err()
+                && let Some(incoming) = slot.lock().ok().and_then(|mut slot| slot.take())
+            {
+                incoming.refuse(&refusal(NO_THREAD));
+            }
         }
     });
 }
@@ -5440,13 +6564,13 @@ impl Drop for Bound {
         if std::fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
             let _ = std::fs::remove_file(log);
         }
-        // The panes `imux mcp` claimed for a command (`{socket}.mcp-pane-N`).
-        let (Some(dir), Some(name)) = (self.0.parent(), self.0.file_name()) else {
+        // The panes `imux mcp` claimed for a command: named for this
+        // server's process, never the session's name, which a rename
+        // changes (`.imux-PID.mcp-pane-N`).
+        let Some(dir) = self.0.parent() else {
             return;
         };
-        let mut prefix = name.to_os_string();
-        prefix.push(".mcp-pane-");
-        let prefix = prefix.to_string_lossy().into_owned();
+        let prefix = crate::mcp::claims_prefix(std::process::id());
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let file = entry.file_name();
             let claimed = file.to_str().and_then(|file| file.strip_prefix(&prefix));
@@ -5463,12 +6587,70 @@ pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
     crate::transport::bind(socket)
 }
 
+/// The most text a copy puts on a client's clipboard (OSC 52): more,
+/// as base64 in one frame, could pass what a frame may carry and cost
+/// the client its connection, and many terminals drop it anyway.
+const CLIPBOARD_MOST: usize = 1024 * 1024;
+
+/// The OSC 52 that puts `text` on a terminal's clipboard, or, past
+/// [`CLIPBOARD_MOST`], why it is not put there: never cut short, half a
+/// copy pasted could run half a command.
+fn clipboard_frame(text: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    if text.len() > CLIPBOARD_MOST {
+        return Err(format!(
+            "not on the clipboard: {} MiB, past the {} MiB it takes; the paste buffer keeps it",
+            text.len().div_ceil(1024 * 1024),
+            CLIPBOARD_MOST / (1024 * 1024)
+        ));
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    Ok(format!("\x1b]52;c;{encoded}\x07").into_bytes())
+}
+
+/// Each terminal's pane in `manager`, read once (a lookup reads every
+/// pane's report): for naming the panes of many entries at a time.
+fn panes_of_terminals(manager: &Manager) -> HashMap<u64, ctm::PaneId> {
+    manager
+        .all_panes()
+        .into_iter()
+        .filter_map(|pane| {
+            let terminal = manager.pane_report(pane)?["terminal"].as_u64()?;
+            Some((terminal, pane))
+        })
+        .collect()
+}
+
 /// `text` as it is put back on a prompt, never run: a whole-line copy's
 /// line end taken off (a snippet `V` kept ends in one), so not even a
 /// program that reads no bracketed paste runs it before Enter.
 fn on_the_prompt(text: &str) -> &str {
-    text.strip_suffix('\n')
-        .map_or(text, |rest| rest.strip_suffix('\r').unwrap_or(rest))
+    // A line end is `\n`, `\r\n` or (a terminal's paste) a lone `\r`.
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix(['\n', '\r']))
+        .unwrap_or(text)
+}
+
+/// What of `text` (already [`on_the_prompt`]) can be put back on a
+/// prompt without a line of it run: all of it when the program asked for
+/// bracketed paste (`bracketed`) or it is one line; else its first line
+/// with text (a line's end, `\n` or `\r`, would be Enter: the ones
+/// before it are skipped), and how many lines were left out.
+fn put_back_safely(text: &str, bracketed: bool) -> (&str, usize) {
+    if bracketed {
+        return (text, 0);
+    }
+    let text = text.trim_start_matches(['\n', '\r']);
+    match text.find(['\n', '\r']) {
+        None => (text, 0),
+        Some(end) => {
+            let left = text[end..]
+                .split(['\n', '\r'])
+                .filter(|line| !line.is_empty())
+                .count();
+            (&text[..end], left)
+        }
+    }
 }
 
 /// The key bindings services made (`keys.bind`): a config line each, in
@@ -5536,8 +6718,44 @@ impl Start {
 }
 
 /// The layout a session starts from: the one saved under its name,
-/// unless it starts afresh or with a command of its own.
+/// unless it starts afresh or with a command of its own; the session's
+/// id chosen by it ([`begin_session_id`]).
+///
+/// A pane restored waiting at its gate is opened or closed by what
+/// keeps its record (dag, agents), and records are kept by the session's
+/// id: brought back under another id (the layout's held by a live
+/// session, a copy's), or under its own once `imux forget` took its
+/// layout (the records gone with it: forget deletes the layout, then the
+/// records under the id's lock, and the id is taken only after), no
+/// record names it, and it runs its program instead, as one imported
+/// does ([`ungated`]).
 fn restoring(options: &Options, named: bool) -> Start {
+    let mut start = layout_to_start(options, named);
+    let kept = begin_session_id(&start);
+    if let Start::Restore(state) = &mut start
+        && !gates_kept(kept, options.saved.as_deref(), session_id())
+    {
+        ungated(state);
+    }
+    start
+}
+
+/// Whether a session restored keeps its panes' gates ([`restoring`]):
+/// it `kept` its layout's id, and its layout, read again once the id is
+/// held, is at `saved` still and names id `id`.
+fn gates_kept(kept: bool, saved: Option<&Path>, id: &str) -> bool {
+    kept && saved.and_then(layout_id).is_some_and(|named| named == id)
+}
+
+/// The id saved layout `path` keeps, when it reads and keeps one.
+pub(crate) fn layout_id(path: &Path) -> Option<String> {
+    let text = imux_kernel::dirs::read_kept(path).ok()?;
+    let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
+    saved["id"].as_str().map(str::to_owned)
+}
+
+/// [`restoring`]'s layout.
+fn layout_to_start(options: &Options, named: bool) -> Start {
     // Afresh: what its extensions wrote in a session before goes too.
     if options.fresh {
         forget_logs(&options.socket, &options.name);
@@ -5644,6 +6862,11 @@ fn kernel_of(
     kernel.add_local(Box::new(move || {
         Box::new(crate::chat::Listener(Arc::clone(&heard_by)))
     }));
+    kernel.set_reserved(
+        crate::api::RESERVED
+            .iter()
+            .map(|(prefix, owner)| ((*prefix).to_owned(), (*owner).to_owned())),
+    );
     kernel.set_host_methods(
         crate::api::METHODS
             .iter()
@@ -5738,6 +6961,80 @@ fn forget_logs(socket: &Path, name: &str) {
     }
 }
 
+/// What imux's own extensions kept by session id `id`, deleted: dag's
+/// runs left (`dag/runs/ID/`) and agents' record (`agents/ID.json`),
+/// kept for the session brought back from its layout. A session ended on
+/// purpose, its layout forgotten, never comes back to them. A run folder
+/// one of whose runs still runs (its lock held) is left as it is. Called
+/// with the id's lock held (or none to be had), its own layout deleted:
+/// nothing is deleted while another saved layout (a copy) names the id,
+/// as it would come back to them.
+fn forget_records(id: &str) {
+    if let Some(state) = imux_kernel::dirs::state_home().map(|home| home.join("imux")) {
+        forget_records_in(&state, id);
+    }
+}
+
+/// [`forget_records`] in state folder `state`.
+fn forget_records_in(state: &Path, id: &str) {
+    if !plainly_an_id(id) || named_by_a_layout(state, id) {
+        return;
+    }
+    // A folder of this user's, never a link followed.
+    let runs = state.join("dag/runs").join(id);
+    if std::fs::symlink_metadata(&runs).is_ok_and(|meta| meta.is_dir()) && !runs_held(&runs) {
+        let _ = std::fs::remove_dir_all(&runs);
+    }
+    let _ = std::fs::remove_file(state.join("agents").join(format!("{id}.json")));
+}
+
+/// Whether a saved layout in state folder `state` names session id `id`.
+fn named_by_a_layout(state: &Path, id: &str) -> bool {
+    crate::paths::saved_sessions(state)
+        .iter()
+        .any(|name| layout_id(&crate::paths::saved(state, name)).is_some_and(|named| named == id))
+}
+
+/// Whether a run in dag's run folder `runs` still runs: one of its locks
+/// (`RUN.lock`) held.
+fn runs_held(runs: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(runs) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path.extension().is_some_and(|ext| ext == "lock")
+            && std::fs::File::open(&path)
+                .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    })
+}
+
+/// `imux forget`'s: what imux's own extensions kept by the forgotten
+/// layout's id `id` ([`forget_records`]), deleted, unless a live session
+/// holds that id or another saved layout (a copy) names it: whether
+/// they could be. Called once the layout is deleted: the id's lock taken
+/// here, a session starting from that layout either holds the id first
+/// (nothing is deleted) or takes it after and finds its layout gone
+/// ([`restoring`]), so it never waits on a gate whose record went.
+pub(crate) fn forget_kept(id: &str) -> bool {
+    if !plainly_an_id(id) {
+        return false;
+    }
+    match hold_id(id) {
+        IdLock::Taken => false,
+        IdLock::Held(lock) => {
+            forget_records(id);
+            let_go_id(id);
+            drop(lock);
+            true
+        }
+        IdLock::Unlocked => {
+            forget_records(id);
+            true
+        }
+    }
+}
+
 /// `extensions` whose names no plugin's service running holds: one read
 /// again (a manifest written, the config reloaded) that takes a plugin's
 /// name, or the namespace of a plugin's method (`foo` when a plugin
@@ -5783,6 +7080,237 @@ fn watched(path: PathBuf) -> (PathBuf, Option<SystemTime>) {
         .and_then(|meta| meta.modified())
         .ok();
     (path, seen)
+}
+
+/// The session's id, once it is chosen ([`begin_session_id`]).
+static SESSION_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The session's id ([`Info::id`]): random, made as it starts afresh,
+/// the saved one when it is brought back from its layout, kept through
+/// renames. What its extensions keep their records by (dag's runs,
+/// agents), so a session restored after a crash finds what it left.
+fn session_id() -> &'static str {
+    SESSION_ID.get_or_init(|| crate::ext::token("session"))
+}
+
+/// Chooses the session's id as it starts: the one its saved layout
+/// kept, when it is restored from one that kept one that reads as an
+/// id and no live session holds, else a new one. The id is held
+/// ([`hold_id`]) for the server's life, so two sessions never share one
+/// (a layout copied under another name and started): the second starts
+/// with an id of its own, never adopting nor forgetting the first's
+/// runs. A server is one session: chosen once. Whether it kept the
+/// layout's.
+fn begin_session_id(start: &Start) -> bool {
+    let kept = kept_session_id(start).and_then(|id| match hold_id(&id) {
+        IdLock::Taken => None,
+        IdLock::Held(lock) => Some((id, Some(lock))),
+        IdLock::Unlocked => Some((id, None)),
+    });
+    let layout_s = kept.is_some();
+    let (id, lock) = kept.unwrap_or_else(|| {
+        let id = crate::ext::token("session");
+        let lock = match hold_id(&id) {
+            IdLock::Held(lock) => Some(lock),
+            IdLock::Taken | IdLock::Unlocked => None,
+        };
+        (id, lock)
+    });
+    let chosen = SESSION_ID.set(id).is_ok();
+    if chosen && let Some(lock) = lock {
+        let _ = ID_LOCK.set(lock);
+    }
+    layout_s && chosen
+}
+
+/// The lock on the session's id ([`hold_id`]), held while the server
+/// lives: let go as it ends, crashed or not.
+static ID_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// Whether `id` is plainly an id, as the extensions take one: letters
+/// and digits, at most 64.
+fn plainly_an_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The id a session restored from its layout keeps: the layout's, when
+/// it is plainly an id.
+fn kept_session_id(start: &Start) -> Option<String> {
+    let Start::Restore(state) = start else {
+        return None;
+    };
+    state.id.clone().filter(|id| plainly_an_id(id))
+}
+
+/// A session id's lock, tried ([`hold_id`]).
+enum IdLock {
+    /// Held now, by this process.
+    Held(std::fs::File),
+    /// Held by a live session.
+    Taken,
+    /// None could be made (no state folder, or it is not writable).
+    Unlocked,
+}
+
+/// Session id `id`'s lock file: `$XDG_STATE_HOME/imux/ids/ID.lock`.
+fn id_lock_path(id: &str) -> Option<PathBuf> {
+    imux_kernel::dirs::state_home().map(|home| home.join("imux/ids").join(format!("{id}.lock")))
+}
+
+/// Takes session id `id`'s lock, unless a live session holds it.
+fn hold_id(id: &str) -> IdLock {
+    id_lock_path(id).map_or(IdLock::Unlocked, |path| hold_lock(&path))
+}
+
+/// Takes lock file `path` ([`hold_id`]).
+fn hold_lock(path: &Path) -> IdLock {
+    // A lock removed between its opening and its taking ([`let_go_id`])
+    // is no lock: taken again on the file there now.
+    for _ in 0..3 {
+        let Ok(file) = imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Append)
+        else {
+            return IdLock::Unlocked;
+        };
+        match file.try_lock() {
+            Ok(()) if same_file(&file, path) => return IdLock::Held(file),
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return IdLock::Taken,
+            Err(std::fs::TryLockError::Error(_)) => return IdLock::Unlocked,
+        }
+    }
+    IdLock::Unlocked
+}
+
+/// Whether open `file` is the one at `path` still.
+#[cfg(unix)]
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(open), Ok(there)) => open.dev() == there.dev() && open.ino() == there.ino(),
+        _ => false,
+    }
+}
+
+/// Whether open `file` is the one at `path` still: a file open is never
+/// removed on Windows.
+#[cfg(not(unix))]
+fn same_file(_: &std::fs::File, _: &Path) -> bool {
+    true
+}
+
+/// Session id `id`'s lock file removed, the id forgotten: held still
+/// until the lock is dropped, so a session taking it meanwhile takes the
+/// file made anew.
+fn let_go_id(id: &str) {
+    if let Some(path) = id_lock_path(id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::{
+        IdLock, forget_records_in, gates_kept, hold_lock, runs_held, shareable_panes, ungated_panes,
+    };
+
+    #[test]
+    fn a_layout_exported_or_imported_keeps_no_gate() {
+        let spawn = crate::term::Spawn {
+            command: vec!["sh".to_owned()],
+            gate: true,
+            restore_gated: true,
+            ..crate::term::Spawn::default()
+        };
+        let pane = serde_json::json!({
+            "component": crate::term::NAME, "label": null, "state": spawn.to_saved(),
+            "model": { "start": {}, "transitions": {}, "emissions": {}, "tried": 0, "hit": 0, "at": null },
+        });
+        let pane: ctm::PaneState =
+            serde_json::from_value(pane).unwrap_or_else(|err| panic!("{err}"));
+        let mut exported = pane.clone();
+        shareable_panes(std::iter::once(&mut exported));
+        let out = exported.state.to_string();
+        assert!(!out.contains("gate") && out.contains("\"sh\""), "{out}");
+        let mut imported = pane;
+        ungated_panes(std::iter::once(&mut imported));
+        let out = imported.state.to_string();
+        assert!(!out.contains("gate") && out.contains("\"sh\""), "{out}");
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("imux-id-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        dir
+    }
+
+    #[test]
+    fn a_session_id_held_is_taken_by_no_other_session() {
+        let dir = folder("held");
+        let path = dir.join("ids/abc.lock");
+        let IdLock::Held(first) = hold_lock(&path) else {
+            panic!("the first takes it");
+        };
+        assert!(matches!(hold_lock(&path), IdLock::Taken), "a second never");
+        // Forgotten while held: the next takes the file made anew.
+        assert!(std::fs::remove_file(&path).is_ok());
+        assert!(matches!(hold_lock(&path), IdLock::Held(_)));
+        drop(first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_folder_with_a_lock_held_is_one_still_running() {
+        let dir = folder("runs");
+        assert!(std::fs::write(dir.join("left.lock"), "").is_ok());
+        assert!(!runs_held(&dir), "a lock let go");
+        let held = std::fs::File::create(dir.join("plan.lock"));
+        let held = held.unwrap_or_else(|err| panic!("{err}"));
+        assert!(held.try_lock().is_ok());
+        assert!(runs_held(&dir));
+        drop(held);
+        assert!(!runs_held(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restore_keeps_gates_only_under_the_id_its_layout_still_names() {
+        let dir = folder("gates");
+        let layout = dir.join("a.json");
+        assert!(std::fs::write(&layout, r#"{"id":"abc"}"#).is_ok());
+        assert!(gates_kept(true, Some(&layout), "abc"));
+        assert!(!gates_kept(false, Some(&layout), "abc"), "another id taken");
+        assert!(!gates_kept(true, Some(&layout), "xyz"), "named another");
+        assert!(!gates_kept(true, None, "abc"), "no layout to read");
+        // Forgotten as the session started: its records gone with it.
+        assert!(std::fs::remove_file(&layout).is_ok());
+        assert!(!gates_kept(true, Some(&layout), "abc"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn records_are_kept_while_another_saved_layout_names_their_id() {
+        let state = folder("records");
+        let agents = state.join("agents/abc.json");
+        let runs = state.join("dag/runs/abc");
+        assert!(std::fs::create_dir_all(&runs).is_ok());
+        assert!(std::fs::create_dir_all(state.join("agents")).is_ok());
+        assert!(std::fs::write(&agents, "{}").is_ok());
+        assert!(std::fs::write(state.join("copy.json"), r#"{"id":"abc"}"#).is_ok());
+        assert!(std::fs::write(state.join("other.json"), r#"{"id":"def"}"#).is_ok());
+        forget_records_in(&state, "abc");
+        assert!(
+            agents.exists() && runs.is_dir(),
+            "the copy comes back to them"
+        );
+        assert!(std::fs::remove_file(state.join("copy.json")).is_ok());
+        forget_records_in(&state, "abc");
+        assert!(
+            !agents.exists() && !runs.exists(),
+            "named by none: forgotten"
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    }
 }
 
 /// Makes the session: its scripts run, ctm made over their config, and
@@ -5852,7 +7380,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         caller: None,
         refused: None,
         saved: restoring.saves_to(options.saved),
-        last_saved: String::new(),
+        last_saved: LastSaved::default(),
         keep: false,
         socket: options.socket,
         shell: Arc::clone(&shell),
@@ -5982,7 +7510,8 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
         if saved_at.elapsed() >= SAVE {
             saved_at = Instant::now();
             let phase = session.metrics.phases.start("imux.save");
-            session.persist();
+            // A failure is told on the bar by the write itself.
+            let _ = session.persist();
             session.watch();
             session.sweep();
             session.metrics.phases.add(phase);
@@ -6054,13 +7583,157 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
     for client in session.clients.values() {
         let _ = client.send(Reply::Exit(why.clone()));
     }
-    // The writers send the last word before the server goes.
-    std::thread::sleep(Duration::from_millis(100));
+    forget_records_once_ended(session, shell);
     Ok(())
+}
+
+/// How long a server ended on purpose waits for the runs still running
+/// to let go of their records ([`forget_records_once_ended`]).
+const RUNS_END: Duration = Duration::from_secs(3);
+
+/// `session` and its `shell` let go of (its programs, extensions and
+/// panes, told to end) once its clients' writers have sent the last
+/// word, and, when it ended on purpose, what a run still
+/// running kept by its id, left as it was by [`Session::finish`],
+/// forgotten ([`forget_records`]) once no run in its run folder holds its
+/// lock, [`RUNS_END`] at most: the id held still meanwhile.
+fn forget_records_once_ended(session: Session, shell: Arc<Shell>) {
+    std::thread::sleep(Duration::from_millis(100));
+    let forgets = !session.keep;
+    drop(session);
+    drop(shell);
+    if !forgets {
+        return;
+    }
+    let id = session_id();
+    let Some(state) = imux_kernel::dirs::state_home().map(|home| home.join("imux")) else {
+        return;
+    };
+    let runs = state.join("dag/runs").join(id);
+    let since = Instant::now();
+    while runs_held(&runs) && since.elapsed() < RUNS_END {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    forget_records_in(&state, id);
+}
+
+#[cfg(test)]
+mod layout_file_tests {
+    use super::{LAYOUT_MAX, layout_or_nothing, read_layout_file, shareable_panes};
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("imux-layout-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        dir
+    }
+
+    #[test]
+    fn a_layout_shared_carries_no_pane_s_environment() {
+        let spawn = crate::term::Spawn {
+            command: vec!["sh".to_owned()],
+            env: vec![("API_TOKEN".to_owned(), "s3cret".to_owned())],
+            ..crate::term::Spawn::default()
+        };
+        let pane = serde_json::json!({
+            "component": crate::term::NAME, "label": null, "state": spawn.to_saved(),
+            "model": { "start": {}, "transitions": {}, "emissions": {}, "tried": 0, "hit": 0, "at": null },
+        });
+        let mut pane: ctm::PaneState =
+            serde_json::from_value(pane).unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            pane.state.get("env").is_some(),
+            "the session's own keeps it"
+        );
+        shareable_panes(std::iter::once(&mut pane));
+        let out = pane.state.to_string();
+        assert!(
+            !out.contains("s3cret") && !out.contains("API_TOKEN"),
+            "{out}"
+        );
+        assert!(out.contains("\"sh\""), "the rest kept: {out}");
+    }
+
+    #[test]
+    fn only_a_layout_or_nothing_is_written_over() {
+        assert!(layout_or_nothing(""));
+        assert!(layout_or_nothing("  \n"));
+        assert!(layout_or_nothing(
+            r#"{"version": 1, "tree": {}, "panes": {}}"#
+        ));
+        assert!(!layout_or_nothing("export PATH=$HOME/bin:$PATH\n"));
+        assert!(!layout_or_nothing(r#"{"name": "a package"}"#));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_layout_file_is_read_only_when_it_is_a_regular_file_of_a_sane_size() {
+        let dir = folder("read");
+        assert!(matches!(read_layout_file(&dir.join("none")), Ok(None)));
+        let fifo = dir.join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if made.is_ok_and(|made| made.success()) {
+            // Refused at once, never waited on for a writer.
+            let read = read_layout_file(&fifo);
+            assert!(read.is_err(), "{read:?}");
+        }
+        assert!(read_layout_file(&dir).is_err(), "a folder");
+        let big = dir.join("big");
+        let sized = std::fs::File::create(&big).unwrap_or_else(|err| panic!("{err}"));
+        assert!(sized.set_len(LAYOUT_MAX + 1).is_ok());
+        assert!(read_layout_file(&big).is_err(), "too big");
+        let fine = dir.join("fine");
+        assert!(std::fs::write(&fine, "{}").is_ok());
+        assert_eq!(
+            read_layout_file(&fine).ok().flatten().as_deref(),
+            Some("{}")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_first_request_trickled_in_is_given_up_at_its_deadline_all_told()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+        use std::time::{Duration, Instant};
+        let (mut client, server) = std::os::unix::net::UnixStream::pair()?;
+        let mut frame = vec![1];
+        frame.extend_from_slice(&6u32.to_be_bytes());
+        frame.extend_from_slice(br#""Info""#);
+        // Sent whole: read.
+        client.write_all(&frame)?;
+        let read = super::first_request(&server, Duration::from_millis(500))?;
+        assert!(
+            matches!(read, Some(crate::proto::Request::Info)),
+            "{read:?}"
+        );
+        // A byte each 100 ms, each read well within 500 ms, the whole
+        // past it: given up when the time is up, never when it is sent.
+        let trickle = std::thread::spawn(move || {
+            for byte in frame {
+                std::thread::sleep(Duration::from_millis(100));
+                if client.write_all(&[byte]).is_err() {
+                    break;
+                }
+            }
+        });
+        let since = Instant::now();
+        let read = super::first_request(&server, Duration::from_millis(500));
+        assert!(read.is_err(), "{read:?}");
+        assert!(
+            since.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            since.elapsed()
+        );
+        drop(server);
+        trickle.join().map_err(|_| "the trickle panicked")?;
+        Ok(())
+    }
+
     #[test]
     fn every_host_command_offered_says_what_it_does_and_setting_is_hidden() {
         for name in super::Parts::host_commands() {
@@ -6099,8 +7772,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("imux-bound-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let socket = dir.join("work");
-        let files = ["work", "work.mcp-pane-3", "work.mcp-pane-12"];
-        let kept = ["work.mcp-pane-x", "other.mcp-pane-3", "work2.mcp-pane-1"];
+        let ours = crate::mcp::claims_prefix(std::process::id());
+        let (three, twelve, x) = (format!("{ours}3"), format!("{ours}12"), format!("{ours}x"));
+        let files = ["work", three.as_str(), twelve.as_str()];
+        let kept = [x.as_str(), ".imux-1.mcp-pane-3", "work.mcp-pane-1"];
         for name in files.iter().chain(&kept) {
             if std::fs::write(dir.join(name), "").is_err() {
                 return; // No temporary folder to write in.
@@ -6183,11 +7858,84 @@ mod tests {
     }
 
     #[test]
+    fn input_history_entries_are_named_their_pane_from_one_read_of_the_panes() {
+        let shell = Arc::new(Shell::new(Waker::default(), Vec::new(), 100));
+        let parts = Parts {
+            shell,
+            warm: crate::speculate::Warm::default(),
+        };
+        let mut m = ctm::Manager::new(ctm::Config::default(), Box::new(parts));
+        if m.command(&format!("open {}", term::NAME)).is_err() {
+            return;
+        }
+        let Some(pane) = m.tree().focused() else {
+            return;
+        };
+        let panes = panes_of_terminals(&m);
+        let Some((&terminal, &found)) = panes.iter().next() else {
+            panic!("the terminal's pane is found: {panes:?}");
+        };
+        assert_eq!((panes.len(), found), (1, pane));
+        let mut history = crate::typed::History::default();
+        for n in 0..4999 {
+            history.paste(terminal, &format!("x{n}"), 1000);
+        }
+        history.paste(terminal + 1, "elsewhere", 2000);
+        let entries = history.search("", None, usize::MAX);
+        let named: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|entry| Session::typed_json(entry, &panes))
+            .collect();
+        assert_eq!(named.len(), 5000);
+        assert_eq!(named[0]["pane"], serde_json::Value::Null, "no such pane");
+        assert!(named[1..].iter().all(|entry| entry["pane"] == pane.get()));
+    }
+
+    #[test]
+    fn a_copy_too_large_for_the_clipboard_is_said_never_sent_cut() {
+        let Ok(osc) = clipboard_frame("hi") else {
+            panic!("a small copy goes on the clipboard");
+        };
+        assert_eq!(osc, b"\x1b]52;c;aGk=\x07");
+        assert!(clipboard_frame(&"x".repeat(CLIPBOARD_MOST)).is_ok());
+        // 48 MiB as base64 is past what a frame carries: none sent.
+        let said = clipboard_frame(&"x".repeat(48 * 1024 * 1024));
+        assert_eq!(
+            said,
+            Err(
+                "not on the clipboard: 48 MiB, past the 1 MiB it takes; the paste buffer keeps it"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn a_line_put_back_on_the_prompt_never_ends_in_enter() {
         assert_eq!(on_the_prompt("rm -rf build\n"), "rm -rf build");
         assert_eq!(on_the_prompt("rm -rf build\r\n"), "rm -rf build");
         assert_eq!(on_the_prompt("a\nb\n"), "a\nb", "its own lines kept");
         assert_eq!(on_the_prompt("ls"), "ls");
+        assert_eq!(
+            on_the_prompt("echo one\r"),
+            "echo one",
+            "a paste's lone \\r"
+        );
+        assert_eq!(on_the_prompt("a\rb\r"), "a\rb");
+    }
+
+    #[test]
+    fn lines_put_back_unbracketed_are_cut_to_the_first_never_run() {
+        assert_eq!(
+            put_back_safely("echo RAN1\necho RAN2", false),
+            ("echo RAN1", 1)
+        );
+        assert_eq!(put_back_safely("a\r\nb\rc", false), ("a", 2));
+        assert_eq!(put_back_safely("ls -la", false), ("ls -la", 0));
+        // Line ends first: the first line with text put back.
+        assert_eq!(put_back_safely("\necho a\necho b", false), ("echo a", 1));
+        assert_eq!(put_back_safely("\r\n\n", false), ("", 0));
+        // Bracketed, a line's end is text: all of it put back.
+        assert_eq!(put_back_safely("a\nb", true), ("a\nb", 0));
     }
 
     #[cfg(unix)]
@@ -6233,10 +7981,41 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_copy_goes_to_the_copier_s_view_and_never_to_a_watcher() {
+        let watch = |view: &str, typing| {
+            Some(Follow {
+                view: view.to_owned(),
+                typing,
+            })
+        };
+        assert!(client(false, None).takes_copy("main"));
+        assert!(client(false, watch("pair", true)).takes_copy("pair"));
+        assert!(!client(false, None).takes_copy("pair"), "another view");
+        assert!(
+            !client(false, watch("pair", true)).takes_copy("main"),
+            "following another"
+        );
+        assert!(!client(true, None).takes_copy("main"), "attached to watch");
+        assert!(
+            !client(false, watch("main", false)).takes_copy("main"),
+            "following to watch"
+        );
+    }
+
+    #[test]
     fn a_size_a_terminal_does_not_know_is_a_usual_one() {
         assert_eq!(usable((0, 0)), (80, 24));
         assert_eq!(usable((120, 0)), (120, 24));
         assert_eq!(usable((1, 1)), (1, 1));
+    }
+
+    #[test]
+    fn a_size_past_any_screen_s_is_drawn_at_the_most() {
+        assert_eq!(usable((60_000, 60_000)), (MOST_COLS, MOST_ROWS));
+        assert_eq!(usable((u16::MAX, 40)), (MOST_COLS, 40));
+        assert_eq!(usable((0, u16::MAX)), (80, MOST_ROWS));
+        assert_eq!(usable((MOST_COLS, MOST_ROWS)), (MOST_COLS, MOST_ROWS));
     }
 
     #[test]
@@ -6245,6 +8024,33 @@ mod tests {
         assert_eq!(super::exec_line(r#""echo" "hi""#), r#""echo" "hi""#);
         assert_eq!(super::exec_line("uptime"), "uptime");
         assert_eq!(super::exec_line(r#""echo \"hi\"""#), r#"echo \"hi\""#);
+    }
+
+    #[test]
+    fn a_timer_s_line_is_a_host_line_a_key_bound_below_admin_may_not_run() {
+        let parsed = |line: &str| {
+            line.parse::<ctm::Command>()
+                .unwrap_or_else(|_| panic!("{line}: not a command"))
+        };
+        for line in [
+            "timer +1s touch /tmp/x",
+            "timer touch /tmp/x",
+            "split v; timer +1s touch /tmp/x",
+            "bind $mod+x timer +1s touch /tmp/x",
+            "define later timer +1s touch /tmp/x",
+            "bind $mod+x split v; timer +1s touch /tmp/x",
+            "pane later",
+        ] {
+            assert!(runs_host(&parsed(line)), "{line}");
+        }
+        for line in [
+            "timer",
+            "timer +5m",
+            "timer cancel",
+            "split v; layout cards",
+        ] {
+            assert!(!runs_host(&parsed(line)), "{line}");
+        }
     }
 
     #[test]
@@ -6258,6 +8064,8 @@ mod tests {
             "bind $mod+x exit",
             "define bye exit",
             "bind $mod+x host kill-session",
+            "set editor sh -c evil",
+            "bind $mod+x set editor evil",
         ] {
             let parsed: ctm::Command = line.parse().unwrap_or(ctm::Command::Nop);
             assert!(may_run_parsed(Role::Operator, &parsed).is_err(), "{line}");
@@ -6268,9 +8076,23 @@ mod tests {
             "kill-session",
             "split v; host reload",
             "  detach",
+            "host setting exec-service pwn /tmp/evil",
+            "set hints off",
         ] {
             assert!(may_run(Role::Operator, line).is_err(), "{line}");
         }
+        let read: ctm::Command = "set hints".parse().unwrap_or(ctm::Command::Nop);
+        assert!(
+            may_run_parsed(Role::Viewer, &read).is_ok(),
+            "a setting read"
+        );
+        // What a key bound below admin may not run: a host line.
+        let host = ctm::Command::Chain(vec![
+            ctm::Command::Nop,
+            ctm::Command::Host("trigger flip".to_owned()),
+        ]);
+        assert!(runs_host(&host));
+        assert!(!runs_host(&ctm::Command::Nop));
         assert!(may_run(Role::Admin, "host kill-session").is_ok());
         // As parsed: what a line turns into is what is checked.
         assert!("kill-session".parse::<ctm::Command>().is_err());
@@ -6288,6 +8110,29 @@ mod tests {
         assert_eq!(checked("split v; layout cards"), Ok(()));
         // An admin word smuggled in the keys is no chord.
         assert!("$mod+k host kill-session".parse::<ctm::Chord>().is_err());
+    }
+
+    /// Every publish goes through [`Session::publish`], and so through
+    /// [`Session::in_cause`]: one calling the kernel's own would be heard
+    /// in no chain when a script caused it.
+    #[test]
+    fn the_session_publishes_through_one_way_only() {
+        let source: String = include_str!("server.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        // Not written out whole: `api`'s test reads each `publish(` here.
+        let raw = |of: &str| {
+            source
+                .matches(&[of, ".kernel.publish", "("].concat())
+                .count()
+        };
+        assert_eq!(raw("self"), 0, "self.kernel.publish: use self.publish");
+        assert_eq!(
+            raw("session"),
+            1,
+            "session.kernel.publish: use self.publish"
+        );
     }
 
     #[test]
@@ -6324,7 +8169,8 @@ mod tests {
         let (msgs, inbox) = mpsc::sync_channel(1);
         assert!(
             msgs.try_send(Msg::Kill {
-                layout: KillLayout::Forget
+                layout: KillLayout::Forget,
+                replies: None,
             })
             .is_ok()
         );
@@ -6388,20 +8234,33 @@ mod drawn {
 }
 
 /// Config `text` with setting `name` given `value`: its own line at the
-/// top level (unindented, uncommented, the name its first word) changed
-/// in place, any later one of it taken out; none there, the line added
-/// at the end.
+/// top level (outside every block, as the config's reading tells them:
+/// `os win {` and a `hints on` in it unindented are the block's;
+/// uncommented, the name its first word) changed in place, any later one
+/// of it taken out; none there, the line added at the end. Read as the
+/// config is: a byte-order mark first is no part of the first line, and
+/// is written back as it was; a file of CRLF lines stays one.
 pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
+    let (mark, text) = text
+        .strip_prefix('\u{feff}')
+        .map_or(("", text), |rest| ("\u{feff}", rest));
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let line = format!("{name} {value}");
     let mut out: Vec<String> = Vec::new();
     let mut placed = false;
+    // How deep in blocks the line is.
+    let mut depth = 0_usize;
     for kept in text.lines() {
+        let at_top = depth == 0;
+        if ctm::config::opens_a_block(kept) {
+            depth += 1;
+        } else if ctm::config::closes_block(kept) {
+            depth = depth.saturating_sub(1);
+        }
         // Its line, not a block it opens (`os win {`, `os win {  # keys`):
         // told by its words, a comment after them taken off.
         let words: Vec<&str> = ctm::uncommented(kept).split_whitespace().collect();
-        let own = !kept.starts_with(char::is_whitespace)
-            && words.first() == Some(&name)
-            && words.last() != Some(&"{");
+        let own = at_top && words.first() == Some(&name) && words.last() != Some(&"{");
         if !own {
             out.push(kept.to_owned());
         } else if !placed {
@@ -6412,9 +8271,34 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
     if !placed {
         out.push(line);
     }
-    let mut written = out.join("\n");
-    written.push('\n');
+    let mut written = format!("{mark}{}", out.join(end));
+    written.push_str(end);
     written
+}
+
+/// Where setting `name` is set last in config `path` with its includes,
+/// other than its own line at the top level of `path` itself (the one
+/// [`with_setting_line`] writes): `FILE line N`, for `:set` to name
+/// what read its line over. None when no other line sets it.
+fn setting_read_over(path: &Path, name: &str) -> Option<String> {
+    let read = ctm::include::expand(path, imux_kernel::dirs::home().as_deref()).ok()?;
+    let mut depth = 0_usize;
+    let mut last = None;
+    for (index, line) in read.text.lines().enumerate() {
+        let (file, at) = read.origin(index + 1)?;
+        let at_top = depth == 0;
+        if ctm::config::opens_a_block(line) {
+            depth += 1;
+        } else if ctm::config::closes_block(line) {
+            depth = depth.saturating_sub(1);
+        }
+        let words: Vec<&str> = ctm::uncommented(line).split_whitespace().collect();
+        let sets = words.first() == Some(&name) && words.last() != Some(&"{");
+        if sets && !(at_top && file == path) {
+            last = Some(format!("{} line {at}", file.display()));
+        }
+    }
+    last
 }
 
 #[cfg(test)]
@@ -6458,6 +8342,72 @@ mod setting_tests {
         assert_eq!(
             with_setting_line("os win  # at work\n", "os", "mac"),
             "os mac\n"
+        );
+    }
+
+    #[test]
+    fn a_setting_read_over_is_named_where_it_is() {
+        let dir = std::env::temp_dir().join(format!("imux-read-over-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let main = dir.join("config");
+        let part = dir.join("part");
+        assert!(std::fs::write(&main, "hints on\ninclude part\n").is_ok());
+        assert!(std::fs::write(&part, "theme tron\nhints off\n").is_ok());
+        assert_eq!(
+            super::setting_read_over(&main, "hints"),
+            Some(format!("{} line 2", part.display()))
+        );
+        // Its own line alone: nothing read it over.
+        assert_eq!(super::setting_read_over(&main, "lines"), None);
+        assert!(std::fs::write(&main, "hints on\nos linux {\n  hints off\n}\n").is_ok());
+        assert_eq!(
+            super::setting_read_over(&main, "hints"),
+            Some(format!("{} line 3", main.display()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marked_or_crlf_config_is_read_as_the_config_is_and_kept_so() {
+        // A byte-order mark before `os win {`: the block still opens, its
+        // line not the setting's; the mark written back.
+        assert_eq!(
+            with_setting_line("\u{feff}os win {\n    hints on\n}\n", "hints", "off"),
+            "\u{feff}os win {\n    hints on\n}\nhints off\n"
+        );
+        assert_eq!(
+            with_setting_line("\u{feff}theme tron\n", "theme", "ocean"),
+            "\u{feff}theme ocean\n"
+        );
+        // CRLF lines stay CRLF, the added one too.
+        assert_eq!(
+            with_setting_line("theme tron\r\nhints on\r\n", "hints", "off"),
+            "theme tron\r\nhints off\r\n"
+        );
+        assert_eq!(
+            with_setting_line("theme tron\r\n", "lines", "edge"),
+            "theme tron\r\nlines edge\r\n"
+        );
+    }
+
+    #[test]
+    fn a_block_s_unindented_line_is_the_block_s_not_the_setting_s() {
+        // `hints on` in the os block, unindented: the block's; the top
+        // level's `hints off` is the one changed.
+        assert_eq!(
+            with_setting_line("os win {\nhints on\n}\nhints off\n", "hints", "on"),
+            "os win {\nhints on\n}\nhints on\n"
+        );
+        // A block in an os block closes, the os block still open.
+        assert_eq!(
+            with_setting_line("os mac {\nmode \"x\" {\n}\nhints off\n}\n", "hints", "on"),
+            "os mac {\nmode \"x\" {\n}\nhints off\n}\nhints on\n"
+        );
+        // An indented line at the top level is the setting's all the same,
+        // and a line that only ends in `{` opens nothing.
+        assert_eq!(
+            with_setting_line("bindsym $mod+b exec echo {\n  hints off\n", "hints", "on"),
+            "bindsym $mod+b exec echo {\nhints on\n"
         );
     }
 

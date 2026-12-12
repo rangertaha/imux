@@ -445,7 +445,7 @@ impl<A: App> Manager<A> {
             numbers: false,
         };
         let mut shot = Buffer::empty(area);
-        let _span = crate::trace::span_with("ctm.shot", || name.clone());
+        let _span = crate::trace::span_with("ctm.shot", || format!("pane {id}"));
         pane.instance.render(area, &mut shot, &view);
         Some(shot)
     }
@@ -573,8 +573,7 @@ impl<A: App> Manager<A> {
             // ctm's, never a row past the program's screen.
             self.hits
                 .inside(placed.pane, body, pane.instance.margin(body, &view));
-            let _span =
-                crate::trace::span_with("ctm.pane", || format!("{name} ({})", pane.component));
+            let _span = crate::trace::span_with("ctm.pane", || placed.pane.to_string());
             if let Some(big) = cropped {
                 let (from, cursor) =
                     draw_cropped(&mut *pane.instance, &view, (big, body, pan), buf);

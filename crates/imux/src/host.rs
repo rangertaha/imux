@@ -257,6 +257,16 @@ fn told_of(method: &str, params: &Value) -> Option<Result<Control, String>> {
     told().transpose()
 }
 
+/// `pane.open`'s `"room"`: `tabs` (room made as tabs when there is
+/// none), or not given.
+fn room_as_tabs(params: &Value) -> Result<bool, String> {
+    match imux_kernel::params::text(params, "room")?.as_deref() {
+        None => Ok(false),
+        Some("tabs") => Ok(true),
+        Some(other) => Err(format!("\"room\": {other}? tabs is the one way")),
+    }
+}
+
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.
 pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String> {
@@ -313,9 +323,11 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
             name: text("name")?,
             split: flag("split")?,
             gate: flag("gate")?,
+            restore_gated: flag("restore_gated")?,
             no_echo: flag("no_echo")?,
             size: params::given(params, "size", crate::term::SIZE, crate::term::size_of)?,
             kind: text("kind")?,
+            room_as_tabs: room_as_tabs(params)?,
         },
         "pane.popup" => Control::Popup {
             command: words("command")?,

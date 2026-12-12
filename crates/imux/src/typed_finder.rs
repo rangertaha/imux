@@ -200,6 +200,7 @@ mod tests {
     fn entry(id: u64, kind: Kind, text: &str, status: Option<u32>) -> Found {
         Found {
             entry: Entry {
+                cause: None,
                 id,
                 at_ms: 1000 * id,
                 terminal: Some(1),

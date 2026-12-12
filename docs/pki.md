@@ -85,8 +85,25 @@ on the allow list may connect. Then:
   certificate name and serial.
 
 This loosens T1 (deny by default) for the handshake only: strangers can
-finish one, then are dropped. A node that listens where strangers can
-reach it should also use `pnet`.
+finish one, then are dropped. Meanwhile the node tells them nothing and
+gives them nothing: every protocol but calls (Kademlia, gossip events
+and the topics it subscribes to, identify, relaying, hole punching) is
+held shut on a stranger's connection, nothing read from it and nothing
+sent, until its chain checks out (or mesh.toml, reloaded, names it);
+then all of it goes on, on the connection it has. A stranger is never
+put in the routing table, so no other peer's lookup is given it. Its
+calls are refused by the guard, `mesh.cert` alone taken. Taking `[ca]`
+away by `mesh.reload` waits for a restart, as the answer says: until
+then strangers may still connect, and are still told nothing.
+
+A peer's addresses in the routing table are the ones it told last (at
+most 16): first those it is connected from, then those held already
+that it still tells, then public before private before loopback and
+link-local, so a peer of many interfaces keeps the one it is reached
+at. A peer revoked, expired or taken out of mesh.toml (a peer, a
+bootstrap node or a relay) is taken out of it, never handed to a
+lookup again. A node that listens where strangers can reach it should also use
+`pnet`.
 
 ## Revocation, expiry, renewal
 
@@ -133,7 +150,9 @@ development and CI.
    that checks out is added to the node's peers under its certificate's
    name (`alice@xxxxxx` when the name is taken by another key) until its
    certificate ends; the allow list is off with `[ca]`, a peer not proven
-   within `wait` seconds closed. Tests with a hostile peer:
+   within `wait` seconds closed. A peer mesh.toml lists too is held to
+   the narrower of the two from the call it presents for on (its
+   connection kept). Tests with a hostile peer:
    - no chain, or a chain for another key;
    - an expired chain, or a revoked one;
    - a session certificate past its user's.
@@ -162,4 +181,10 @@ development and CI.
    peer whose key or any certificate of whose chain it names (a person
    revoked takes their sessions with them), and gossips it on
    `revocations`, which every node takes from any peer: the CA's
-   signature is what counts.
+   signature is what counts. A peer it closes stays barred for as long
+   as the node runs, whatever lets it in otherwise (mesh.toml's entry,
+   a bootstrap node's or relay's line, a reload, a chain presented
+   anew); one revoked by key stays barred across restarts too (the list
+   is kept), one revoked by a certificate's serial until the node
+   restarts (it knows the key by the chain it presented: revoke the key
+   too, `ca revoke ID`, to bar it for good).

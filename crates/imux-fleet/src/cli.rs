@@ -46,12 +46,13 @@ struct Cli {
 }
 
 /// How a node's part of a run is going.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Part {
     /// Its command runs.
     Running,
-    /// Its command ended: its exit code, when known.
-    Ended(Option<u32>),
+    /// Its command ended: its exit code, when known, and the signal that
+    /// killed it, when one did.
+    Ended(Option<u32>, Option<String>),
 }
 
 /// A command run across nodes.
@@ -60,40 +61,81 @@ struct Run {
     /// Each node's pane, and its exit code once it ended.
     nodes: BTreeMap<String, (u32, Part)>,
     started: Instant,
+    /// When its last node ended: how long it took stays that long.
+    ended: Option<Instant>,
     told: bool,
+}
+
+impl Run {
+    /// How long it has run: begun to its last node's end, or to now
+    /// while one runs.
+    fn seconds(&self) -> u64 {
+        self.ended
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(self.started)
+            .as_secs()
+    }
 }
 
 /// The most runs kept for `fleet.result`.
 const MOST_RUNS: usize = 100;
 
-/// Run `number`'s name.
-fn run_name(number: u32) -> String {
-    format!("run{number}")
+/// The name of the run that began at `millis` (since 1970): unique
+/// across the extension's restarts, as a count from one would not be.
+fn run_name(millis: u64) -> String {
+    format!("run-{millis}")
 }
 
-/// The number of the run named `name`.
-fn run_number(name: &str) -> Option<u32> {
-    name.strip_prefix("run")?.parse().ok()
+/// When the run named `name` began.
+fn run_number(name: &str) -> Option<u64> {
+    name.strip_prefix("run-")?.parse().ok()
 }
+
+/// A number for a run beginning now, after `last`: the time in
+/// milliseconds, one more than the last when two begin within one.
+fn next_run(last: Option<u64>) -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        });
+    last.map_or(now, |last| now.max(last.saturating_add(1)))
+}
+
+/// How many gates are opened at once (each a short `imux stream`).
+const GATES_AT_ONCE: usize = 16;
 
 /// The extension.
 struct Extension {
     session: Session,
     fleet: Fleet,
     inventory: Option<PathBuf>,
-    /// The runs by number (`run7` is 7): in the order they began, so the
-    /// last is the newest, as a name's order (`run10` before `run9`)
-    /// would not keep them. At most [`MOST_RUNS`], the oldest let go.
-    runs: BTreeMap<u32, Run>,
-    next: u32,
+    /// The runs by when they began (`run-1765432100000`), so the last is
+    /// the newest. At most [`MOST_RUNS`], the oldest let go.
+    runs: BTreeMap<u64, Run>,
+    /// The imux program and the session: what gates are opened with.
+    streams: imux_kernel::stream::Streams,
 }
 
 impl Extension {
-    /// Opens a pane running `command`, named `name`, held when `hold`.
-    fn pane(&mut self, command: &[String], name: &str, hold: bool) -> Result<u32, String> {
+    /// Opens a pane running `command`, named `name`, held when `hold`,
+    /// its program waiting at a gate when `gate`, beside pane `beside`
+    /// when given. With no room, the session makes room as tabs
+    /// (`"room": "tabs"`): never refused for want of room alone.
+    fn pane(
+        &mut self,
+        command: &[String],
+        name: &str,
+        hold: bool,
+        gate: bool,
+        beside: Option<u32>,
+    ) -> Result<u32, String> {
         let opened = self.session.call(
             "pane.open",
-            json!({ "command": command, "name": name, "hold": hold }),
+            json!({
+                "command": command, "name": name, "hold": hold, "gate": gate,
+                "beside": beside, "room": "tabs",
+            }),
         )?;
         opened["pane"]
             .as_u64()
@@ -101,8 +143,30 @@ impl Extension {
             .ok_or_else(|| "pane.open gave no pane".to_owned())
     }
 
+    /// Opens a node's pane of a run, its program at its gate: the first
+    /// (`last` none) in a deck of cards of its own, each next after the
+    /// last opened;
+    /// one the deck has no room for turns the deck into tabs, which hold
+    /// any number (the session's to do: [`Self::pane`]).
+    fn run_pane(&mut self, ssh: &[String], name: &str, last: Option<u32>) -> Result<u32, String> {
+        let opened = self.pane(ssh, name, true, true, last)?;
+        if last.is_none() {
+            // The run's panes in a deck of their own.
+            let _ = self
+                .session
+                .call("command.run", json!({ "line": "split v" }));
+            let _ = self
+                .session
+                .call("command.run", json!({ "line": "layout cards" }));
+        }
+        Ok(opened)
+    }
+
     /// `fleet.run`: `command` on every node `nodes` selects, a held pane
-    /// each, as cards.
+    /// each, as cards (as tabs, when more than fit). Every pane opens at
+    /// its gate first: one that cannot open closes the rest, and the
+    /// command runs nowhere; once all are open the run is recorded, and
+    /// only then are the gates opened.
     fn run(&mut self, nodes: &str, command: &str) -> Result<Value, String> {
         if command.trim().is_empty() {
             return Err("fleet.run: what command?".to_owned());
@@ -114,37 +178,34 @@ impl Extension {
             .iter()
             .map(|name| Ok((name, self.fleet.reach(name, Some(command), true)?)))
             .collect::<Result<Vec<_>, String>>()?;
-        self.next += 1;
-        let number = self.next;
+        let number = next_run(self.runs.keys().next_back().copied());
         let run = run_name(number);
         let mut panes = BTreeMap::new();
+        let mut last = None;
         for (at, (name, ssh)) in commands.into_iter().enumerate() {
-            let pane = match self.pane(&ssh, &format!("{name}: {command}"), true) {
-                Ok(pane) => pane,
+            match self.run_pane(&ssh, &format!("{name}: {command}"), last) {
+                Ok(pane) => {
+                    last = Some(pane);
+                    panes.insert(name.clone(), (pane, Part::Running));
+                }
                 Err(err) => {
-                    // The run does not start: what it opened is closed.
+                    // Nothing ran: every pane waits at its gate still.
                     for (pane, _) in panes.values() {
                         let _ = self.session.call("pane.close", json!({ "pane": pane }));
                     }
-                    return Err(err);
+                    return Err(format!(
+                        "{err} (node {name}, {at} of {} open): the command ran on no node",
+                        names.len()
+                    ));
                 }
-            };
-            if at == 0 {
-                // The run's panes in a deck of their own.
-                let _ = self
-                    .session
-                    .call("command.run", json!({ "line": "split v" }));
-                let _ = self
-                    .session
-                    .call("command.run", json!({ "line": "layout cards" }));
             }
-            panes.insert(name.clone(), (pane, Part::Running));
         }
         let shown: BTreeMap<&String, u32> = panes
             .iter()
             .map(|(name, (pane, _))| (name, *pane))
             .collect();
         let answer = json!({ "run": run, "panes": shown });
+        let gates: Vec<u32> = panes.values().map(|(pane, _)| *pane).collect();
         while self.runs.len() >= MOST_RUNS {
             self.runs.pop_first();
         }
@@ -154,9 +215,34 @@ impl Extension {
                 command: command.to_owned(),
                 nodes: panes,
                 started: Instant::now(),
+                ended: None,
                 told: false,
             },
         );
+        // Recorded first: whatever the gates come to, the run is kept.
+        // A gate that cannot be opened closes its pane, and the node
+        // ends as one closed does.
+        let streams = &self.streams;
+        let shut: Vec<u32> = std::thread::scope(|scope| {
+            gates
+                .chunks(gates.len().div_ceil(GATES_AT_ONCE).max(1))
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .copied()
+                            .filter(|&pane| streams.open_gate(pane).is_err())
+                            .collect::<Vec<u32>>()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect()
+        });
+        for pane in shut {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+        }
         self.bar();
         Ok(answer)
     }
@@ -167,21 +253,24 @@ impl Extension {
             .nodes
             .iter()
             .map(|(node, (pane, part))| {
-                let (state, code) = match part {
-                    Part::Running => ("running", None),
-                    Part::Ended(Some(0)) => ("ok", Some(0)),
-                    Part::Ended(code) => ("failed", *code),
+                let (state, code, signal) = match part {
+                    Part::Running => ("running", None, None),
+                    // Killed: its exit code is no code of its own.
+                    Part::Ended(_, Some(signal)) => ("killed", None, Some(signal)),
+                    Part::Ended(Some(0), None) => ("ok", Some(0), None),
+                    Part::Ended(code, None) => ("failed", *code, None),
                 };
-                (
-                    node,
-                    json!({ "pane": pane, "state": state, "exit_code": code }),
-                )
+                let mut about = json!({ "pane": pane, "state": state, "exit_code": code });
+                if let Some(signal) = signal {
+                    about["signal"] = Value::from(signal.as_str());
+                }
+                (node, about)
             })
             .collect();
         json!({
             "run": name,
             "command": run.command,
-            "seconds": run.started.elapsed().as_secs(),
+            "seconds": run.seconds(),
             "nodes": nodes,
         })
     }
@@ -205,7 +294,7 @@ impl Extension {
                 let node = text("node")?;
                 let command = given(params, "command")?;
                 let ssh = self.fleet.reach(&node, command.as_deref(), true)?;
-                let pane = self.pane(&ssh, &node, false)?;
+                let pane = self.pane(&ssh, &node, false, false, None)?;
                 Ok(json!({ "node": node, "pane": pane }))
             }
             "fleet.attach" => {
@@ -215,7 +304,7 @@ impl Extension {
                     None => "imux".to_owned(),
                 };
                 let ssh = self.fleet.reach(&node, Some(&remote), true)?;
-                let pane = self.pane(&ssh, &format!("{node} imux"), false)?;
+                let pane = self.pane(&ssh, &format!("{node} imux"), false, false, None)?;
                 Ok(json!({ "node": node, "pane": pane }))
             }
             "fleet.run" => {
@@ -251,11 +340,13 @@ impl Extension {
             (text[..end].to_owned(), text[end..].trim_start().to_owned())
         };
         let (verb, after) = word(line);
-        let (first, rest) = word(&after);
+        // The selector (or node) as `split_selector` tells it: `web1,
+        // db1` one selector, `"my host"` one name.
+        let (first, rest) = crate::split_selector(&after);
         let rest = rest.trim_end();
         match verb.as_str() {
             "run" => {
-                let started = self.run(&first, rest)?;
+                let started = self.run(first, rest)?;
                 Ok(Value::from(format!(
                     "{}: {} on {} nodes",
                     started["run"].as_str().unwrap_or_default(),
@@ -264,12 +355,12 @@ impl Extension {
                 )))
             }
             "open" => self
-                .call("fleet.open", &json!({ "node": first }))
+                .call("fleet.open", &json!({ "node": crate::unquoted(first) }))
                 .map(|_| Value::Null),
             "attach" => self
                 .call(
                     "fleet.attach",
-                    &json!({ "node": first, "session": rest.split_whitespace().next() }),
+                    &json!({ "node": crate::unquoted(first), "session": rest.split_whitespace().next() }),
                 )
                 .map(|_| Value::Null),
             "nodes" => Ok(Value::from(
@@ -286,18 +377,19 @@ impl Extension {
         }
     }
 
-    /// A pane's program ended: its node's exit code kept; a run all of
-    /// whose nodes ended is told of.
-    fn exited(&mut self, pane: u32, code: Option<u32>) {
+    /// A pane's program ended: its node's exit code (or the signal that
+    /// killed it) kept; a run all of whose nodes ended is told of.
+    fn exited(&mut self, pane: u32, code: Option<u32>, signal: Option<&str>) {
         let mut finished = Vec::new();
         for (number, run) in &mut self.runs {
             for (node_pane, part) in run.nodes.values_mut() {
                 if *node_pane == pane && *part == Part::Running {
-                    *part = Part::Ended(code);
+                    *part = Part::Ended(code, signal.map(str::to_owned));
                 }
             }
             if !run.told && run.nodes.values().all(|(_, part)| *part != Part::Running) {
                 run.told = true;
+                run.ended = Some(Instant::now());
                 finished.push(*number);
             }
         }
@@ -312,23 +404,25 @@ impl Extension {
 
     /// The bar's segment: the last run, how its nodes did.
     fn bar(&mut self) {
-        let Some((&number, run)) = self.runs.iter().next_back() else {
+        let Some(run) = self.runs.values().next_back() else {
             return;
         };
         let ok = run
             .nodes
             .values()
-            .filter(|(_, part)| *part == Part::Ended(Some(0)))
+            .filter(|(_, part)| *part == Part::Ended(Some(0), None))
             .count();
         let failed = run
             .nodes
             .values()
-            .filter(|(_, part)| matches!(part, Part::Ended(code) if *code != Some(0)))
+            .filter(|(_, part)| {
+                matches!(part, Part::Ended(..)) && *part != Part::Ended(Some(0), None)
+            })
             .count();
         let total = run.nodes.len();
         let text = if ok + failed == total {
             format!(
-                "fleet run{number}: {ok}/{total} ok{}",
+                "fleet run: {ok}/{total} ok{}",
                 if failed > 0 {
                     format!(", {failed} FAILED")
                 } else {
@@ -336,7 +430,7 @@ impl Extension {
                 }
             )
         } else {
-            format!("fleet run{number}: {}/{total} done", ok + failed)
+            format!("fleet run: {}/{total} done", ok + failed)
         };
         let _ = self
             .session
@@ -382,7 +476,7 @@ impl Extension {
                         .as_u64()
                         .and_then(|pane| u32::try_from(pane).ok())
                     {
-                        self.exited(pane, None);
+                        self.exited(pane, None, None);
                     }
                 }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.exited" => {
@@ -393,7 +487,9 @@ impl Extension {
                         let code = data["code"]
                             .as_u64()
                             .and_then(|code| u32::try_from(code).ok());
-                        self.exited(pane, code);
+                        // Killed by a signal, when the session says so.
+                        let signal = data["signal"].as_str();
+                        self.exited(pane, code, signal);
                     }
                 }
                 Some(_) => {}
@@ -423,12 +519,14 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             "fleet",
             &["pane.exited", "pane.closed"],
         )?;
+        let streams =
+            imux_kernel::stream::Streams::new(&imux_program(cli.imux.clone()), target.as_deref());
         let mut extension = Extension {
             session,
             fleet,
             inventory,
             runs: BTreeMap::new(),
-            next: 0,
+            streams,
         };
         extension.serve()
     };
@@ -438,5 +536,68 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             eprintln!("imux fleet: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_runs_name_is_when_it_began_and_never_repeats() {
+        let first = next_run(None);
+        // Begun after a restart: named by the time, not counted from one.
+        assert!(first > 1_700_000_000_000, "{first}");
+        assert_eq!(run_number(&run_name(first)), Some(first));
+        // Two within a millisecond: still two names.
+        let second = next_run(Some(first));
+        assert!(second > first);
+        let ahead = next_run(Some(u64::MAX - 1));
+        assert_eq!(ahead, u64::MAX);
+        assert_eq!(run_number("run1"), None);
+    }
+
+    #[test]
+    fn a_node_killed_by_a_signal_is_said_killed_not_given_a_code() {
+        let run = Run {
+            command: "deploy".to_owned(),
+            nodes: [
+                (
+                    "a".to_owned(),
+                    (2, Part::Ended(Some(1), Some("Killed".to_owned()))),
+                ),
+                ("b".to_owned(), (3, Part::Ended(Some(1), None))),
+                ("c".to_owned(), (4, Part::Ended(Some(0), None))),
+            ]
+            .into(),
+            started: Instant::now(),
+            ended: None,
+            told: false,
+        };
+        let result = Extension::result("run-1", &run);
+        assert_eq!(result["nodes"]["a"]["state"], "killed");
+        assert_eq!(result["nodes"]["a"]["signal"], "Killed");
+        assert_eq!(result["nodes"]["a"]["exit_code"], Value::Null);
+        assert_eq!(result["nodes"]["b"]["state"], "failed");
+        assert_eq!(result["nodes"]["b"]["exit_code"], 1);
+        assert_eq!(result["nodes"]["c"]["state"], "ok");
+    }
+
+    #[test]
+    fn a_finished_runs_seconds_stop_at_its_end() {
+        let started = Instant::now()
+            .checked_sub(Duration::from_secs(9))
+            .unwrap_or_else(Instant::now);
+        let mut run = Run {
+            command: "uptime".to_owned(),
+            nodes: [("a".to_owned(), (2, Part::Ended(Some(0), None)))].into(),
+            started,
+            ended: Some(started + Duration::from_secs(2)),
+            told: true,
+        };
+        assert_eq!(Extension::result("run-1", &run)["seconds"], 2);
+        // Still running: counted to now.
+        run.ended = None;
+        assert!(run.seconds() >= 9, "{}", run.seconds());
     }
 }

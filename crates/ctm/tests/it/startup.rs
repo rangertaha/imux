@@ -15,7 +15,8 @@ use crate::support::ok;
 /// The scripts each pane was asked to run.
 type Ran = Rc<RefCell<Vec<String>>>;
 
-struct Shell(Ran);
+/// A shell, in its folder when it says one.
+struct Shell(Ran, Option<std::path::PathBuf>);
 
 impl Component for Shell {
     fn title(&self) -> Cow<'_, str> {
@@ -28,9 +29,13 @@ impl Component for Shell {
         self.0.borrow_mut().push(script.to_owned());
         true
     }
+
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        self.1.clone()
+    }
 }
 
-struct Parts(Ran);
+struct Parts(Ran, Option<std::path::PathBuf>);
 
 impl Components for Parts {
     fn names(&self) -> Vec<String> {
@@ -46,15 +51,21 @@ impl Components for Parts {
     }
 
     fn create(&mut self, name: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
-        (name == "shell").then(|| Box::new(Shell(Rc::clone(&self.0))) as Box<dyn Component>)
+        (name == "shell")
+            .then(|| Box::new(Shell(Rc::clone(&self.0), self.1.clone())) as Box<dyn Component>)
     }
 }
 
 fn manager(ran: &Ran) -> Manager {
+    manager_in(ran, None)
+}
+
+/// A manager whose shells are in folder `dir`.
+fn manager_in(ran: &Ran, dir: Option<std::path::PathBuf>) -> Manager {
     let Ok(config) = Config::parse("") else {
         panic!("the config reads");
     };
-    Manager::new(config, Box::new(Parts(Rc::clone(ran))))
+    Manager::new(config, Box::new(Parts(Rc::clone(ran), dir)))
 }
 
 /// Two panes: `dev` with a startup script, `logs` without.
@@ -153,4 +164,30 @@ fn a_layout_pane_not_made_is_left_out_and_the_rest_run_their_scripts() {
     assert_eq!(made, vec![2]);
     assert_eq!(*added.borrow(), vec!["~/bin/dev.sh".to_owned()]);
     assert_eq!(other.state().panes.len(), 2, "the pane open and dev");
+}
+
+#[test]
+fn a_relative_script_path_is_kept_whole_so_a_cd_never_loses_it() {
+    let dir = std::env::temp_dir().join(format!("ctm-startup-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("dev.sh"), "echo hi\n");
+    let ran = Ran::default();
+    let mut m = manager_in(&ran, Some(dir.clone()));
+    ok(m.command("open"), "open");
+    // A file in the pane's folder: kept as its whole path.
+    ok(m.command("startup dev.sh"), "startup");
+    let stored = |m: &Manager| {
+        m.state()
+            .panes
+            .values()
+            .find_map(|pane| pane.startup.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(stored(&m), dir.join("dev.sh").display().to_string());
+    // No such file, or lines: kept as they are.
+    ok(m.command("startup make dev"), "startup");
+    assert_eq!(stored(&m), "make dev");
+    ok(m.command("startup none.sh"), "startup");
+    assert_eq!(stored(&m), "none.sh");
+    let _ = std::fs::remove_dir_all(&dir);
 }

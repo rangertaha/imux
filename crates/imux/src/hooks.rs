@@ -42,6 +42,10 @@ if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then
   typeset -g _imux_t="$(<$IMUX_HOOK_FILE)"
   command rm -f -- "$IMUX_HOOK_FILE"
 fi
+# Never exported, even under allexport (which exports each one set): a
+# program the shell runs could read it and say what the shell says.
+_imux_noexport() { typeset -g +x _imux_t _imux_e _imux_ran _imux_sp; }
+_imux_noexport
 unset IMUX_HOOK_FILE
 [[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
 if [[ -o interactive && -n ${_imux_t-} ]]; then
@@ -56,6 +60,7 @@ if [[ -o interactive && -n ${_imux_t-} ]]; then
     _imux_ran=1
     _imux_enc "$1"
     printf '\e]133;C;imux_token=%s;cmdline_url=%s\a' "$_imux_t" "$_imux_e"
+    _imux_noexport
   }
   _imux_precmd() {
     local s=$?
@@ -75,6 +80,7 @@ if [[ -o interactive && -n ${_imux_t-} ]]; then
     fi
     _imux_enc "$PWD"
     printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOST-}" "$_imux_e"
+    _imux_noexport
   }
   # zsh's own PROMPT_SP turned off once the person's files have set it
   # (a function of its own: localoptions would put it back).
@@ -103,9 +109,14 @@ fi
 /// and, a string, `PROMPT_COMMAND`, but no secret: it says once,
 /// unsigned, that a prompt of its own is drawn (`133;A`), so the pane
 /// knows the hooked shell no longer speaks, and nothing more (an array
-/// is never handed on: that bash says nothing). Tracing is off while it
-/// runs; every variable read is one it may find unset (`set -u`).
-const BASH: &str = r#"() { local s=$? x=$-; set +x; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; fi; [[ $x == *x* ]] && set -x; return $s; }"#;
+/// is never handed on: that bash says nothing). Its variables are never
+/// exported, even under `set -a` (which exports each one set): a program
+/// it runs could read the secret and say what the shell says (the one
+/// `PS0` sets as a command starts is an array, which bash never hands
+/// on). Tracing
+/// is off while it runs; every variable read is one it may find unset
+/// (`set -u`).
+const BASH: &str = r#"() { local s=$? x=$-; set +x; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x == *x* ]] && set -x; return $s; }"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -529,6 +540,34 @@ mod tests {
             array.contains(r#"PROMPT_COMMAND=([0]="_imux_hook" [1]="true" [2]="")"#),
             "{array:?}"
         );
+    }
+
+    /// Under `set -a` (zsh's allexport), which exports each variable set,
+    /// the hooks' own are never exported: a program run reads no secret,
+    /// and a bash `exec`ed takes none with it.
+    #[test]
+    fn the_hooks_variables_are_never_exported_under_allexport() {
+        let script = "true\nenv | grep '^_imux' || echo none-$((1+1))\n";
+        if let Some(out) = hooked(
+            Shell::Bash,
+            "bash",
+            &["--norc", "-i"],
+            &format!("set -a\n{script}exec bash --norc -i\ntrue\nexit\n"),
+        ) {
+            assert!(out.contains("none-2"), "{out:?}");
+            assert!(only_in_marks(&out), "{out:?}");
+            // The new bash says once that it has no secret.
+            assert_eq!(out.matches("\x1b]133;A\x07").count(), 1, "{out:?}");
+        }
+        if let Some(out) = hooked(
+            Shell::Zsh,
+            "zsh",
+            &["-i"],
+            &format!("setopt allexport\n{script}exit\n"),
+        ) {
+            assert!(out.contains("none-2"), "{out:?}");
+            assert!(only_in_marks(&out), "{out:?}");
+        }
     }
 
     #[test]

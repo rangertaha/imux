@@ -401,6 +401,17 @@ impl std::error::Error for Invalid {}
 /// ([`Tree::nesting`]).
 pub const MAX_NESTING: usize = 10;
 
+/// How deep a stored tree may go, each container in the one above it
+/// a level: past [`MAX_NESTING`] by far (a file an older build wrote, or
+/// one written by hand, still reads), short of what would make every
+/// command slow, or a walk down it overflow ([`Tree::check`]).
+pub const MAX_DEPTH: usize = 64;
+
+/// How many nodes a stored tree may hold, its floating panes counted
+/// too: far more panes than a screen shows, short of what would starve
+/// the session ([`Tree::check`]).
+pub const MAX_NODES: usize = 4096;
+
 /// The tree: every workspace's nodes in one arena, and which workspace is
 /// showing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1671,6 +1682,7 @@ impl Tree {
 
     /// Whether the tree is one its own methods could have made:
     ///
+    /// * it is within [`MAX_NODES`] and [`MAX_DEPTH`] ([`Self::check_size`]);
     /// * the workspace showing exists, and every root is a split container with
     ///   no parent;
     /// * every node of the arena is in exactly one workspace's tree, and
@@ -1690,6 +1702,7 @@ impl Tree {
     /// The first of these that does not hold.
     pub fn check(&self) -> Result<(), Invalid> {
         let bad = |why: String| Err(Invalid(why));
+        self.check_size()?;
         if !self.workspaces.contains_key(&self.current) {
             return bad(format!(
                 "workspace {} is showing but does not exist",
@@ -1714,7 +1727,7 @@ impl Tree {
             {
                 return bad(format!("workspace {n}'s root is not a split"));
             }
-            self.check_node(ws.root, true, &mut seen, &mut panes)?;
+            self.check_node(ws.root, &mut seen, &mut panes)?;
             self.check_workspace(*n, ws, &mut panes)?;
         }
         if seen.len() != self.nodes.len() {
@@ -1737,42 +1750,84 @@ impl Tree {
         Ok(())
     }
 
+    /// Whether the tree is small enough to walk: at most [`MAX_NODES`]
+    /// nodes and floating panes, and no node more than [`MAX_DEPTH`]
+    /// containers below its workspace's root. Walked with a stack of its
+    /// own, never down the call stack, and each node once (a node two
+    /// containers name, or a loop, stops it), so a tree read from a file
+    /// can be checked before anything else walks it, however it was
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// The tree is too big or too deep.
+    pub fn check_size(&self) -> Result<(), Invalid> {
+        let floats: usize = self.workspaces.values().map(|ws| ws.floating.len()).sum();
+        if self.nodes.len().saturating_add(floats) > MAX_NODES {
+            return Err(Invalid(format!(
+                "it holds more than {MAX_NODES} nodes and floating panes"
+            )));
+        }
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<(NodeId, usize)> =
+            self.workspaces.values().map(|ws| (ws.root, 0)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            if depth > MAX_DEPTH {
+                return Err(Invalid(format!(
+                    "it goes more than {MAX_DEPTH} containers deep"
+                )));
+            }
+            if !seen.insert(id) {
+                return Err(Invalid("a node is in the tree twice".to_owned()));
+            }
+            if let Some(con) = self.container(id) {
+                stack.extend(con.children.iter().map(|child| (*child, depth + 1)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The tree under `root` meets [`Self::check`]'s rules, walked with a
+    /// stack of its own (a stored tree is not trusted to be shallow).
     fn check_node(
         &self,
-        id: NodeId,
-        is_root: bool,
+        root: NodeId,
         seen: &mut BTreeSet<NodeId>,
         panes: &mut BTreeSet<PaneId>,
     ) -> Result<(), Invalid> {
         let bad = |why: &str| Err(Invalid(why.to_owned()));
-        let Some(node) = self.nodes.get(id) else {
-            return bad("a child is not in the arena");
-        };
-        if !seen.insert(id) {
-            return bad("a node is in the tree twice");
-        }
-        if !node.weight.is_finite() || !(Self::MIN_WEIGHT..=Self::MAX_WEIGHT).contains(&node.weight)
-        {
-            return bad("a weight is out of bounds");
-        }
-        match &node.kind {
-            Kind::Pane(pane) => {
-                if !panes.insert(*pane) {
-                    return bad("a pane is in the tree twice");
-                }
+        let mut stack = vec![(root, true)];
+        while let Some((id, is_root)) = stack.pop() {
+            let Some(node) = self.nodes.get(id) else {
+                return bad("a child is not in the arena");
+            };
+            if !seen.insert(id) {
+                return bad("a node is in the tree twice");
             }
-            Kind::Container(con) => {
-                if con.children.is_empty() && !is_root {
-                    return bad("a container below the root is empty");
-                }
-                if con.focus >= con.children.len().max(1) {
-                    return bad("a container's focus is past its children");
-                }
-                for child in &con.children {
-                    if self.parent(*child) != Some(id) {
-                        return bad("a child does not name its container as its parent");
+            if !node.weight.is_finite()
+                || !(Self::MIN_WEIGHT..=Self::MAX_WEIGHT).contains(&node.weight)
+            {
+                return bad("a weight is out of bounds");
+            }
+            match &node.kind {
+                Kind::Pane(pane) => {
+                    if !panes.insert(*pane) {
+                        return bad("a pane is in the tree twice");
                     }
-                    self.check_node(*child, false, seen, panes)?;
+                }
+                Kind::Container(con) => {
+                    if con.children.is_empty() && !is_root {
+                        return bad("a container below the root is empty");
+                    }
+                    if con.focus >= con.children.len().max(1) {
+                        return bad("a container's focus is past its children");
+                    }
+                    for child in con.children.iter().rev() {
+                        if self.parent(*child) != Some(id) {
+                            return bad("a child does not name its container as its parent");
+                        }
+                        stack.push((*child, false));
+                    }
                 }
             }
         }
@@ -1851,6 +1906,53 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tree whose first workspace holds `depth` containers, each in the
+    /// one above it, and one pane at the bottom.
+    fn chain(depth: usize) -> Tree {
+        let mut tree = Tree::new();
+        let pane = tree.new_pane();
+        let root = tree.ensure_workspace(1);
+        let mut at = root;
+        for level in 0..depth {
+            let layout = if level % 2 == 0 {
+                Layout::SplitV
+            } else {
+                Layout::SplitH
+            };
+            let con = tree.new_container(layout, None);
+            tree.attach(at, 0, con);
+            at = con;
+        }
+        let leaf = tree.new_leaf(pane);
+        tree.attach(at, 0, leaf);
+        tree
+    }
+
+    #[test]
+    fn a_tree_too_deep_or_too_big_is_refused_and_the_check_itself_holds() {
+        assert_eq!(chain(MAX_DEPTH - 1).check(), Ok(()), "deep, but within");
+        let deep = chain(1000).check();
+        assert!(
+            deep.as_ref()
+                .is_err_and(|why| why.0.contains("containers deep")),
+            "{deep:?}"
+        );
+        // Far past what a walk down the call stack would survive.
+        assert!(chain(200_000).check().is_err());
+        let mut wide = Tree::new();
+        let root = wide.ensure_workspace(1);
+        for _ in 0..MAX_NODES {
+            let pane = wide.new_pane();
+            let leaf = wide.new_leaf(pane);
+            wide.attach(root, usize::MAX, leaf);
+        }
+        let big = wide.check();
+        assert!(
+            big.as_ref().is_err_and(|why| why.0.contains("nodes")),
+            "{big:?}"
+        );
+    }
 
     #[test]
     fn an_arrangement_taken_leaves_the_maps_pin_behind() {

@@ -18,7 +18,9 @@
 //! beside the session's socket, the claim of any `imux mcp` of the
 //! person's, let go if it dies) for as long as its command is waited on.
 
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -105,32 +107,380 @@ fn command_of(args: &Value) -> Result<String, String> {
     Ok(command)
 }
 
-/// Pane `pane` of the session at `socket` claimed for one command: held
-/// until dropped (or the process ends).
-struct Claim(std::fs::File);
+/// The panes this process holds claimed for its own commands: each
+/// one's session (its claims' place) and number.
+static CLAIMED: Mutex<Vec<(Claims, u32)>> = Mutex::new(Vec::new());
 
-/// Claims pane `pane`, or says who has it.
-fn claim(socket: &Path, pane: u32) -> Result<Claim, String> {
-    let mut name = socket.as_os_str().to_owned();
-    name.push(format!(".mcp-pane-{pane}"));
-    let path = std::path::PathBuf::from(name);
-    let file = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
-        .map_err(|err| format!("pane {pane} could not be claimed: {err}"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Claim(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-            "pane {pane} runs another agent's command: wait for it, or ask for new_pane"
-        )),
-        Err(std::fs::TryLockError::Error(err)) => {
-            Err(format!("pane {pane} could not be claimed: {err}"))
-        }
+/// The panes claimed here, locked.
+fn claimed() -> std::sync::MutexGuard<'static, Vec<(Claims, u32)>> {
+    CLAIMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What the claim files on a session's panes are named for: its
+/// server's process, `.imux-PID.mcp-pane-` (the pane's number after),
+/// so a rename of the session (its socket's name) never lifts a claim.
+/// Named with a dot first, as no session's file is.
+pub(crate) fn claims_prefix(server: u32) -> String {
+    format!(".imux-{server}.mcp-pane-")
+}
+
+/// Where the claims on the panes of one session are: files in its
+/// socket's folder, named for its server ([`claims_prefix`]), or for its
+/// socket where the server does not say its process (an older build).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Claims {
+    folder: PathBuf,
+    prefix: String,
+}
+
+impl Claims {
+    /// The claims of the session at `socket`, as its server says what it
+    /// is: none when it cannot be asked (not running, or not answering),
+    /// where nothing written reaches it either.
+    fn of(socket: &Path) -> Option<Self> {
+        let folder = socket.parent()?.to_owned();
+        let prefix = match client::info(socket) {
+            Ok(info) if info.pid != 0 => claims_prefix(info.pid),
+            Ok(_) => format!("{}.mcp-pane-", socket.file_name()?.to_string_lossy()),
+            Err(_) => return None,
+        };
+        Some(Self { folder, prefix })
     }
+
+    /// The claims of the session at `socket`, which must answer.
+    fn at(socket: &Path) -> Result<Self, String> {
+        Self::of(socket).ok_or_else(|| "the session did not say what it is".to_owned())
+    }
+
+    /// The file pane `pane` is claimed by: locked by its claimer, which
+    /// writes its process id in it.
+    fn path(&self, pane: u32) -> PathBuf {
+        self.folder.join(format!("{}{pane}", self.prefix))
+    }
+
+    /// Whether pane `pane` is claimed by this process.
+    fn ours(&self, pane: u32) -> bool {
+        claimed().iter().any(|(at, id)| at == self && *id == pane)
+    }
+}
+
+/// Who holds the claim file at `path`, as said in a refusal.
+fn owner(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .map_or_else(
+            || "another agent's `imux mcp`".to_owned(),
+            |pid| format!("another agent's `imux mcp` (process {pid})"),
+        )
+}
+
+/// Whether `file` is still the one at `path`: a claim let go removes its
+/// file, so one locked after that is no claim.
+#[cfg(unix)]
+fn still_there(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(held), Ok(named)) => held.dev() == named.dev() && held.ino() == named.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn still_there(_: &std::fs::File, path: &Path) -> bool {
+    path.exists()
+}
+
+/// Pane `pane` of a session claimed for one command: held until dropped
+/// (or the process ends), its file removed as it is let go.
+struct Claim {
+    file: std::fs::File,
+    path: PathBuf,
+    claims: Claims,
+    pane: u32,
+}
+
+/// Claims pane `pane` of the session whose claims are `claims`, or says
+/// who has it: this agent (its own command still waited on), or another
+/// `imux mcp`.
+fn claim(claims: &Claims, pane: u32) -> Result<Claim, String> {
+    // Held while claiming: two calls of this agent's never both take it.
+    let mut ours = claimed();
+    if ours.iter().any(|(at, id)| at == claims && *id == pane) {
+        return Err(format!(
+            "pane {pane} still runs this agent's command: wait for its answer, or ask for new_pane"
+        ));
+    }
+    let path = claims.path(pane);
+    let failed = |err: &dyn std::fmt::Display| format!("pane {pane} could not be claimed: {err}");
+    // A file locked just as its claimer let it go and removed it is no
+    // claim: taken again, from the file there now.
+    for _ in 0..8 {
+        let mut file = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
+            .map_err(|err| failed(&err))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "pane {pane} runs a command of {}: wait for it, or ask for new_pane",
+                    owner(&path)
+                ));
+            }
+            Err(std::fs::TryLockError::Error(err)) => return Err(failed(&err)),
+        }
+        if !still_there(&file, &path) {
+            continue;
+        }
+        let _ = file.set_len(0);
+        let _ = writeln!(file, "{}", std::process::id());
+        ours.push((claims.clone(), pane));
+        return Ok(Claim {
+            file,
+            path,
+            claims: claims.clone(),
+            pane,
+        });
+    }
+    Err(failed(&"its claim file keeps changing"))
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        claimed().retain(|(at, id)| !(*at == self.claims && *id == self.pane));
+        // Removed while still locked: whoever opened it meanwhile finds
+        // it gone once it has the lock, and claims anew.
+        let _ = std::fs::remove_file(&self.path);
+        let _ = self.file.unlock();
     }
+}
+
+/// Refused when pane `pane` (of the session whose claims are `claims`)
+/// is claimed by another agent's `imux mcp` for its command: typing into
+/// it would be taken for that command's, or end it. This agent's own
+/// claim lets it type (an answer the command asks for).
+fn unclaimed(claims: &Claims, pane: u32) -> Result<(), String> {
+    if claims.ours(pane) {
+        return Ok(());
+    }
+    let path = claims.path(pane);
+    let Ok(file) = std::fs::File::open(&path) else {
+        return Ok(());
+    };
+    match file.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "pane {pane} is claimed by {} for a command run_shell_command waits on: wait for it to end, or use another pane",
+            owner(&path)
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A terminal pane's commands (`pane.run`, `pane send`) that type into
+/// it, paste, or forget what it showed.
+const PANE_WRITES: [&str; 5] = ["send", "key", "paste", "buffers", "clear"];
+
+/// Whether pane command `line` (`send echo hi`) writes to its pane.
+fn pane_line_writes(line: &str) -> bool {
+    let word = line.split_whitespace().next().unwrap_or_default();
+    PANE_WRITES.contains(&word)
+}
+
+/// Whether `part`, one command of a line, is more than one word. The
+/// session reads a part of one word as a pane's own command first
+/// (`define zz …`), or a quitting word (`q`, `qa`): what it runs is
+/// known only there, never by reading the part here.
+fn several_words(part: &str) -> bool {
+    part.split_whitespace().nth(1).is_some()
+}
+
+/// Whether ctm's `command` only moves the focus, arranges the layout or
+/// scrolls: never types into a pane, closes one, or ends the session.
+fn harmless(command: &ctm::Command) -> bool {
+    use ctm::{Command, ErrorsArg};
+    match command {
+        Command::Focus(_)
+        | Command::Move(_)
+        | Command::MoveToWorkspace(_)
+        | Command::Workspace(_)
+        | Command::Split(_)
+        | Command::Layout(_)
+        | Command::Resize(..)
+        | Command::ResizeEven
+        | Command::FloatingToggle
+        | Command::FullscreenToggle
+        | Command::Scroll(..)
+        | Command::Tab(_)
+        | Command::Explode(_)
+        | Command::Numbers(_)
+        | Command::Matches(_)
+        | Command::Rank { .. }
+        | Command::Errors(ErrorsArg::Next | ErrorsArg::Previous) => true,
+        Command::Chain(commands) => commands.iter().all(harmless),
+        _ => false,
+    }
+}
+
+/// Whether every command of command line `line` is [`harmless`], read
+/// as the session reads it (cut where it cuts it, each part of more than
+/// one word, so no pane's own command or host's one-word command is
+/// taken for ctm's). Anything else (`pane send`, `kill`, `exit`, `qa`,
+/// `host …`, a name defined, a line not read here) may write to any
+/// pane or end the session.
+fn harmless_line(line: &str) -> bool {
+    let parts = ctm::command::parts(line);
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            several_words(part) && part.parse::<ctm::Command>().is_ok_and(|c| harmless(&c))
+        })
+}
+
+/// The panes something asked of the session writes to or closes.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Writes {
+    /// Each pane, none for the focused one.
+    panes: Vec<Option<u32>>,
+    /// Any pane, or the session itself: a command line not known to be
+    /// harmless, an action triggered.
+    any: bool,
+}
+
+/// Methods not read here (a service's, or the host's that come to no
+/// request of their own) known to write to no pane and end nothing: an
+/// agent opened in a pane of its own, agents read; the bar's text, a key
+/// bound or a command added (run only when the person runs them).
+const WRITES_NOTHING: [&str; 7] = [
+    "agent.spawn",
+    "agent.list",
+    "agent.read",
+    "agent.result",
+    "bar.set",
+    "keys.bind",
+    "command.register",
+];
+
+/// What `control` writes to or closes, added to `writes`: nothing for
+/// what only reads or moves the focus. One list for every tool: a call by
+/// method name, a command line, a tool's own.
+fn written(control: &Control, writes: &mut Writes) {
+    match control {
+        Control::Type { pane, .. } | Control::Keys { pane, .. } | Control::Replay { pane, .. } => {
+            writes.panes.push(*pane);
+        }
+        Control::Close { pane } => writes.panes.push(Some(*pane)),
+        Control::Pane { pane, line } if pane_line_writes(line) => writes.panes.push(*pane),
+        // One word: a pane's own command (`define`), a quitting word.
+        Control::Pane { line, .. } if !several_words(line) => writes.any = true,
+        Control::Call { method, params } => match crate::host::control_of(method, params) {
+            Ok(control) => written(&control, writes),
+            // A service's method (`agent.answer` types into its agent's
+            // pane, `agent.remove` closes it), or one not read here: what
+            // it does is the service's, so any pane, unless it only reads
+            // (a viewer's) or is known to write to none.
+            Err(_) => {
+                if !(control.reads_only() || WRITES_NOTHING.contains(&method.as_str())) {
+                    writes.any = true;
+                }
+            }
+        },
+        Control::Command(line) if !harmless_line(line) => writes.any = true,
+        // An action's steps run any command, type into any pane. A rename
+        // moves the socket every claimer's command is waited on through;
+        // a service started or stopped opens or closes its panes, a
+        // reload restarts the scripts, which type into any.
+        Control::Trigger { .. } | Control::Rename(_) | Control::Run { .. } | Control::Reload => {
+            writes.any = true;
+        }
+        _ => {}
+    }
+}
+
+/// Refused when any pane of the session at `socket` is claimed by
+/// another agent's `imux mcp` for its command: for what may write to any
+/// pane or end the session (a command line not known to be harmless, an
+/// action, `kill_session`).
+pub(super) fn no_claim(socket: &Path) -> Result<(), String> {
+    Claims::of(socket).map_or(Ok(()), |claims| none_claimed(&claims))
+}
+
+/// Refused when any pane is claimed in `claims` by another agent's.
+fn none_claimed(claims: &Claims) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(&claims.folder) else {
+        return Ok(());
+    };
+    let mut panes: Vec<u32> = entries
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name();
+            name.to_str()?.strip_prefix(&claims.prefix)?.parse().ok()
+        })
+        .collect();
+    panes.sort_unstable();
+    for pane in panes {
+        if claims.ours(pane) {
+            continue;
+        }
+        let path = claims.path(pane);
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        if let Err(std::fs::TryLockError::WouldBlock) = file.try_lock_shared() {
+            return Err(format!(
+                "pane {pane} is claimed by {} for a command run_shell_command waits on, and this may write to any pane, end the session or rename it: wait for it to end (focus, move, split, layout, resize, scroll and workspace commands, and what only reads, are let be)",
+                owner(&path)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refused when `control` writes to (types, presses, pastes, runs a
+/// pane's writing command) or closes a pane another agent's `imux mcp`
+/// claimed for its command ([`unclaimed`]): by every tool, by any name
+/// (`type_text`, `call_method` `pane.type`, `run_command` `pane send`).
+/// What may write to any pane, end the session or rename it (a command
+/// line not known to be harmless, whatever the focus or a name defined
+/// makes of it; an action; a service's method) is refused while any
+/// pane is claimed ([`none_claimed`]). A session that cannot be asked
+/// what it is takes nothing written either.
+pub(super) fn may_write(socket: &Path, control: &Control) -> Result<(), String> {
+    let mut writes = Writes::default();
+    written(control, &mut writes);
+    if !writes.any && writes.panes.is_empty() {
+        return Ok(());
+    }
+    let Some(claims) = Claims::of(socket) else {
+        return Ok(());
+    };
+    // The focused pane, for none named.
+    let focused = || -> Result<Option<u32>, String> {
+        match row_of(socket, None)?.and_then(|row| row["pane"].as_u64()) {
+            Some(pane) => Ok(Some(
+                u32::try_from(pane).map_err(|_| "a pane without a number")?,
+            )),
+            None => Ok(None),
+        }
+    };
+    let mut panes = Vec::new();
+    for pane in &writes.panes {
+        match pane {
+            Some(pane) => panes.push(*pane),
+            None => panes.extend(focused()?),
+        }
+    }
+    writes_allowed(&claims, writes.any, &panes)
+}
+
+/// Refused when `any` pane is written to while one is claimed by another
+/// agent's, or one of `panes` is.
+fn writes_allowed(claims: &Claims, any: bool, panes: &[u32]) -> Result<(), String> {
+    if any {
+        none_claimed(claims)?;
+    }
+    for pane in panes {
+        unclaimed(claims, *pane)?;
+    }
+    Ok(())
 }
 
 /// `run_shell_command {command, session?, pane?, new_pane?, cwd?,
@@ -148,7 +498,7 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         crate::host::pane_number(args.get("pane"))?
     };
     let (pane, _) = pane_of(&socket, pane)?;
-    let _claim = claim(&socket, pane)?;
+    let _claim = claim(&Claims::at(&socket)?, pane)?;
     // Looked at once claimed: no other agent's command starts after.
     let (pane, status) = pane_of(&socket, Some(pane))?;
     let shell = &status["shell"];
@@ -158,16 +508,16 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
             status["running"].as_str().unwrap_or("a command")
         ));
     }
-    let hooked = shell["hooked"] == true;
+    // Hooked as it starts: its marks signed by imux's hooks. A shell not
+    // given them is taken at its word only for a command it says started
+    // after this one was typed ([`said_ended`]): a mark a file held, shown
+    // before (`cat`), says nothing of this command.
+    let hooked = shell["hooked"] == true && shell["signed"] == true;
     let before_ended = shell["ended"].as_u64().unwrap_or(0);
-    let marks = shell["marks"].as_u64().unwrap_or(0);
+    let said_before = Before::of(shell);
     // Whatever was left typed on its line cleared first (to its end, then
     // all before it), so the command is not run joined to it.
-    let cleared = crate::host::control_of(
-        "pane.keys",
-        &json!({ "pane": pane, "keys": ["Ctrl+e", "Ctrl+u"] }),
-    )?;
-    client::control(&socket, cleared)?;
+    press(&socket, pane, &["Ctrl+e", "Ctrl+u"])?;
     let before = read(&socket, pane, READ_BACK)?;
     let typed = crate::host::control_of(
         "pane.type",
@@ -175,31 +525,33 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     )?;
     client::control(&socket, typed)?;
     let since = Instant::now();
-    let waited = match wait(&socket, pane, (before_ended, marks), hooked, timeout) {
+    let waited = match wait(&socket, pane, said_before, hooked, timeout) {
         // The client cancelled: the command it asked for interrupted.
         Err(why) if why == super::CANCELLED => {
-            let interrupt =
-                crate::host::control_of("pane.keys", &json!({ "pane": pane, "keys": ["Ctrl+c"] }))?;
-            let _ = client::control(&socket, interrupt);
+            let _ = press(&socket, pane, &["Ctrl+c"]);
             return Err(why);
         }
         waited => waited?,
     };
     let mut answer = json!({ "pane": pane, "command": command, "done": waited.done });
     let mut notes = Vec::new();
-    // Between the marks when they make a span; else what the pane added.
-    let marked = if waited.done && waited.hooked && !waited.closed {
-        between_marks(&socket, pane, &waited.shell).transpose()
-    } else {
-        None
+    let record = ended_record(&waited, before_ended, &mut notes);
+    if record
+        .as_ref()
+        .is_some_and(|record| record["unsaid"] == true)
+    {
+        ended_unsaid(&socket, pane, &mut notes)?;
+    }
+    let typed = Typed {
+        before: before.as_str(),
+        command: command.as_str(),
+        done: waited.done,
+        alternate: shell["alternate"] == true,
     };
     let output = if waited.closed {
         Err("it closed".to_owned())
     } else {
-        marked.unwrap_or_else(|| {
-            read(&socket, pane, READ_BACK)
-                .map(|after| (output_of(&before, &after, &command, waited.done), 0))
-        })
+        output(&socket, pane, record.as_ref(), typed, &mut notes)
     };
     match output {
         Ok((output, lost)) => {
@@ -223,8 +575,9 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         }
     }
     if waited.done && waited.hooked {
-        answer["exit_code"] = waited.shell["last_exit"].clone();
-        answer["duration_ms"] = waited.shell["last_ms"].clone();
+        let record = record.unwrap_or(Value::Null);
+        answer["exit_code"] = record["exit_code"].clone();
+        answer["duration_ms"] = record["ms"].clone();
     } else {
         answer["duration_ms"] = json!(u64::try_from(since.elapsed().as_millis()).unwrap_or(0));
     }
@@ -244,14 +597,115 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     Ok(answer.to_string())
 }
 
+/// A command as it was typed: what its pane showed `before` (on the
+/// `alternate` screen or not), the `command`, and whether it is `done`.
+#[derive(Clone, Copy)]
+struct Typed<'a> {
+    before: &'a str,
+    command: &'a str,
+    done: bool,
+    alternate: bool,
+}
+
+/// The output of a command `typed` into pane `pane`, its shell's
+/// `record` of it when it said it ended: between its marks when they
+/// make a span, else what the pane added. Ended on the alternate screen,
+/// what it wrote there is in no row of the main screen's: what that
+/// screen shows is, after what it wrote on the main one before; noted
+/// when its first lines scrolled off it, which keeps none.
+fn output(
+    socket: &Path,
+    pane: u32,
+    record: Option<&Value>,
+    typed: Typed<'_>,
+    notes: &mut Vec<String>,
+) -> Result<(String, u64), String> {
+    let marked = match record {
+        Some(record) => between_marks(socket, pane, &record["output_rows"])?,
+        None => None,
+    };
+    let alternate = record.map_or(typed.alternate, |record| record["alternate"] == true);
+    if alternate || marked.is_none() {
+        let after = read(socket, pane, READ_BACK)?;
+        if alternate && scrolled_off(typed, &after) {
+            notes.push("the alternate screen it ran on keeps no scrollback, and its first lines are no longer on it (scrolled off its top, or cleared): they are lost (send the output to a file to keep it whole)".to_owned());
+        }
+        let shown = output_of(typed.before, &after, typed.command, typed.done);
+        if record.is_some_and(|record| record["alternate"] == true) {
+            notes.push("it ended on the alternate screen (a full-screen program left open): its output is what that screen shows".to_owned());
+            return Ok(with_shown(marked.unwrap_or_default(), &shown));
+        }
+        if marked.is_none() {
+            return Ok((shown, 0));
+        }
+    }
+    Ok(marked.unwrap_or_default())
+}
+
+/// Whether a command `typed` on the alternate screen, which shows
+/// `after` it, wrote past the screen's bottom: its own line is no longer
+/// shown, scrolled off the top with its first lines. (One the alternate
+/// screen was opened by shows no line of it: not known.)
+fn scrolled_off(typed: Typed<'_>, after: &str) -> bool {
+    let squashed = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    typed.alternate && !squashed(after).contains(&squashed(typed.command))
+}
+
+/// The command waited on in pane `pane` ended with its shell never
+/// saying so (`exec bash`, a prompt drawn first): noted, its exit code
+/// unknown; the shell in its place given a moment to draw its prompt, so
+/// the next command's output is not taken for it.
+fn ended_unsaid(socket: &Path, pane: u32, notes: &mut Vec<String>) -> Result<(), String> {
+    notes.push("its shell never said how it ended: the shell was replaced (exec), a new prompt came first, or (a shell imux did not hook) it went quiet with its shell idle; its exit code is unknown".to_owned());
+    settled(socket, pane, PROMPT_WAIT, PROMPT_QUIET).map(|_| ())
+}
+
+/// Keys `keys` pressed in pane `pane`.
+fn press(socket: &Path, pane: u32, keys: &[&str]) -> Result<(), String> {
+    let asked = crate::host::control_of("pane.keys", &json!({ "pane": pane, "keys": keys }))?;
+    client::control(socket, asked).map(|_| ())
+}
+
+/// The record of the command waited on (`before` had ended before it)
+/// when its shell said it ended: its own, by its number, so another
+/// ending right after it (typed ahead, typed by another) is never taken
+/// for it; noted when it is no longer kept, or others ended after it.
+fn ended_record(waited: &Waited, before: u64, notes: &mut Vec<String>) -> Option<Value> {
+    if !(waited.done && waited.hooked && !waited.closed) {
+        return None;
+    }
+    let record = own_record(&waited.shell, before);
+    let after = waited.shell["ended"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_sub(before + 1);
+    if record.is_none() {
+        notes.push("another command ran in the pane right after it: its exit code is not known, and its output may hold the other's".to_owned());
+    } else if after > 0 {
+        notes.push(format!(
+            "{after} more command(s) ended in the pane right after it (typed ahead): not in this answer"
+        ));
+    }
+    record
+}
+
+/// The record of the command that ended after `before` had (`ended`
+/// `before + 1` in `shell.recent`): none when the pane no longer keeps
+/// it (more ended after it than it keeps).
+fn own_record(shell: &Value, before: u64) -> Option<Value> {
+    shell["recent"]
+        .as_array()?
+        .iter()
+        .find(|record| record["ended"].as_u64() == Some(before + 1))
+        .cloned()
+}
+
 /// The output a hooked shell's command wrote: the rows between its marks
-/// (`shell.output_rows`, as its end was seen), once the next prompt is
-/// drawn; and how many of them are no longer kept. None when the marks
-/// make no span (one missing, its end before its start: the screen was
-/// cleared or scrolled oddly between them): what the pane added is read
-/// instead.
-fn between_marks(socket: &Path, pane: u32, shell: &Value) -> Result<Option<(String, u64)>, String> {
-    let rows = &shell["output_rows"];
+/// (`rows`, its record's `output_rows`), once the next prompt is drawn;
+/// and how many of them are no longer kept. None when the marks make no
+/// span (one missing, its end before its start: the screen was cleared
+/// or scrolled oddly between them): what the pane added is read instead.
+fn between_marks(socket: &Path, pane: u32, rows: &Value) -> Result<Option<(String, u64)>, String> {
     if !spans(rows) {
         return Ok(None);
     }
@@ -263,22 +717,53 @@ fn between_marks(socket: &Path, pane: u32, shell: &Value) -> Result<Option<(Stri
     )))
 }
 
+/// A command's output that ended on the alternate screen: what it wrote
+/// on the main screen before (`main`, between its marks, and how many
+/// of its rows are lost), then what the alternate screen `shown` shows of
+/// it.
+fn with_shown((main, lost): (String, u64), shown: &str) -> (String, u64) {
+    let text = match (main.is_empty(), shown.is_empty()) {
+        (true, _) => shown.to_owned(),
+        (false, true) => main,
+        (false, false) => format!("{main}\n{shown}"),
+    };
+    (text, lost)
+}
+
 /// Whether `rows` (`shell.output_rows`) make a span: both said, the end
 /// not before the start.
 fn spans(rows: &Value) -> bool {
     matches!((rows[0].as_u64(), rows[1].as_u64()), (Some(from), Some(to)) if from <= to)
 }
 
-/// `output` cut to [`MOST_OUTPUT`] characters, its end kept, said so.
+/// `output` cut to [`MOST_OUTPUT`] characters as JSON writes them (a
+/// quote in two), so the answer is never cut again: its end kept, from a
+/// line's start (where one is), said so.
 fn cut_output(output: &str) -> String {
-    let count = output.chars().count();
-    if count <= MOST_OUTPUT {
+    let size: usize = output.chars().map(super::shape::written).sum();
+    if size <= MOST_OUTPUT {
         return output.to_owned();
     }
-    let kept: String = output.chars().skip(count - MOST_OUTPUT).collect();
+    // Room for the note too.
+    let over = size - MOST_OUTPUT + 100;
+    let (mut gone, mut at) = (0, output.len());
+    for (index, c) in output.char_indices() {
+        if gone >= over {
+            at = index;
+            break;
+        }
+        gone += super::shape::written(c);
+    }
+    // From the next line's start, when one is near.
+    let kept = match output[at..].find('\n') {
+        Some(end) if end < 4096 && at > 0 && !output[..at].ends_with('\n') => {
+            &output[at + end + 1..]
+        }
+        _ => &output[at..],
+    };
+    let cut = output.chars().count() - kept.chars().count();
     format!(
-        "[{} earlier characters cut: send the output to a file and read what you need]\n{kept}",
-        count - MOST_OUTPUT
+        "[{cut} earlier characters cut: send the output to a file and read what you need]\n{kept}"
     )
 }
 
@@ -333,17 +818,47 @@ struct Waited {
     shell: Value,
 }
 
+/// What a pane's shell had said before a command was typed into it: how
+/// many commands it said ended, and started.
+#[derive(Clone, Copy)]
+struct Before {
+    ended: u64,
+    started: u64,
+}
+
+impl Before {
+    /// What pane status `shell` says.
+    fn of(shell: &Value) -> Self {
+        Self {
+            ended: shell["ended"].as_u64().unwrap_or(0),
+            started: shell["started"].as_u64().unwrap_or(0),
+        }
+    }
+}
+
+/// Whether pane status `shell` says the command typed after `before` was
+/// said: its shell `hooked` as it was typed (its marks signed), or one
+/// said started since (a shell of its own integration, a remote's).
+/// Then whether it said it ended: one more ended than before.
+fn said_ended(shell: &Value, before: Before, hooked: bool) -> (bool, bool) {
+    let marked = hooked || shell["started"].as_u64().unwrap_or(0) > before.started;
+    let ended = marked && shell["ended"].as_u64().unwrap_or(0) > before.ended;
+    (marked, ended)
+}
+
 /// Waits for the command typed into pane `pane` to end: until its shell
-/// says one more ended than `before.0`; a shell writing no mark since
-/// `before.1` (not hooked), until its screen stays the same for
-/// [`QUIET`]. A shell `hooked` as the command started is waited on for
-/// its signed end alone: a mark a program prints (`read`'s prompt, a
-/// file shown) never makes it be waited on as one not hooked. Its pane
-/// closing (`exit`) ends the wait, done.
+/// says one more ended than `before`; a shell that says nothing of it
+/// (not hooked, and no command said started since it was typed: a mark
+/// a file shown held, a program's `printf` of one, says nothing), until
+/// its screen stays the same for [`QUIET`]. A shell `hooked` as the
+/// command started is waited on for its signed end alone: a mark a
+/// program prints (`read`'s prompt, a file shown) never makes it be
+/// waited on as one not hooked. Its pane closing (`exit`) ends the
+/// wait, done.
 fn wait(
     socket: &Path,
     pane: u32,
-    (before, marks): (u64, u64),
+    before: Before,
     hooked: bool,
     timeout: Duration,
 ) -> Result<Waited, String> {
@@ -361,11 +876,8 @@ fn wait(
         };
         let status = &row["status"];
         let shell = status["shell"].clone();
-        // Hooked as it started, or says so now (a shell not hooked that
-        // writes marks of its own).
-        let marked =
-            hooked || shell["hooked"] == true || shell["marks"].as_u64().unwrap_or(0) > marks;
-        if shell["ended"].as_u64().unwrap_or(0) > before {
+        let (marked, ended) = said_ended(&shell, before, hooked);
+        if ended {
             return Ok(Waited {
                 done: true,
                 hooked: true,
@@ -544,6 +1056,302 @@ mod tests {
         assert_eq!(output_of(before, &after, "echo one", true), "one");
         let after = format!("{before} true\nctx-line\n$");
         assert_eq!(output_of(before, &after, "true", true), "");
+    }
+
+    /// A shell imux did not hook is taken at its word only for a command
+    /// it said started after this one was typed: a mark a file held,
+    /// shown before (`cat`), or one in the command's own output that says
+    /// only an end, never makes the call wait on marks.
+    #[test]
+    fn a_shell_not_hooked_is_waited_on_by_marks_only_once_it_said_a_start() {
+        let before = Before {
+            ended: 3,
+            started: 2,
+        };
+        // A stray end: "hooked" by it, but nothing said started.
+        let stray = json!({ "hooked": true, "signed": false, "ended": 4, "started": 2 });
+        assert_eq!(said_ended(&stray, before, false), (false, false));
+        // Its own integration said this command started, then ended.
+        let started = json!({ "hooked": true, "signed": false, "ended": 3, "started": 3 });
+        assert_eq!(said_ended(&started, before, false), (true, false));
+        let ended = json!({ "hooked": true, "signed": false, "ended": 4, "started": 3 });
+        assert_eq!(said_ended(&ended, before, false), (true, true));
+        // A shell imux hooked as it was typed: its signed end alone.
+        let signed = json!({ "hooked": true, "signed": true, "ended": 4, "started": 2 });
+        assert_eq!(said_ended(&signed, before, true), (true, true));
+    }
+
+    /// The command waited on is found by its number among those ended,
+    /// never the one ended after it; none when no longer kept.
+    #[test]
+    fn a_command_s_own_record_is_its_own() {
+        let shell = json!({ "ended": 8, "recent": [
+            { "ended": 7, "exit_code": 5, "ms": 1003, "output_rows": [3, 4] },
+            { "ended": 8, "exit_code": 0, "ms": 0, "output_rows": [5, 6] },
+        ]});
+        assert_eq!(
+            own_record(&shell, 6).map(|r| r["exit_code"].clone()),
+            Some(json!(5))
+        );
+        assert!(own_record(&shell, 2).is_none());
+        let waited = Waited {
+            done: true,
+            hooked: true,
+            closed: false,
+            shell,
+        };
+        let mut notes = Vec::new();
+        let record = ended_record(&waited, 6, &mut notes);
+        assert_eq!(record.map(|r| r["ms"].clone()), Some(json!(1003)));
+        assert!(notes[0].contains("1 more command"), "{notes:?}");
+        let mut notes = Vec::new();
+        assert!(ended_record(&waited, 1, &mut notes).is_none());
+        assert!(notes[0].contains("not known"), "{notes:?}");
+    }
+
+    /// Output too long is cut once, in the characters JSON writes it in
+    /// (a quote two), from a line's start, the count right.
+    #[test]
+    fn long_output_is_cut_once_with_the_count_right() {
+        use std::fmt::Write as _;
+        let quotes = "\"".repeat(70_000);
+        let cut = cut_output(&quotes);
+        let kept = cut.split_once('\n').map_or("", |(_, kept)| kept);
+        let size: usize = kept.chars().map(super::super::shape::written).sum();
+        assert!(size <= MOST_OUTPUT, "{size}");
+        assert!(
+            cut.starts_with(&format!(
+                "[{} earlier characters cut: send the output to a file",
+                70_000 - kept.len()
+            )),
+            "{}",
+            &cut[..80]
+        );
+        let line = "x".repeat(303);
+        let mut lines = String::new();
+        for n in 0..400 {
+            let _ = writeln!(lines, "{n:03}{line}");
+        }
+        let cut = cut_output(&lines);
+        let kept = cut.split_once('\n').map_or("", |(_, kept)| kept);
+        assert!(
+            kept.len().is_multiple_of(307) && lines.ends_with(kept),
+            "a whole line first: {}",
+            &kept[..20]
+        );
+        assert_eq!(cut_output("short"), "short");
+    }
+
+    /// The claims of a session served from `dir`, its server's process
+    /// 4243 (none runs: the files are all there is).
+    fn claims_in(dir: &Path) -> Claims {
+        Claims {
+            folder: dir.to_owned(),
+            prefix: claims_prefix(4243),
+        }
+    }
+
+    /// What `may_write` says of `control`, its panes named.
+    fn checked(claims: &Claims, control: &Control) -> Result<(), String> {
+        let mut writes = Writes::default();
+        written(control, &mut writes);
+        let panes: Vec<u32> = writes.panes.iter().flatten().copied().collect();
+        writes_allowed(claims, writes.any, &panes)
+    }
+
+    /// A claim is named for the session's server, never its name: what a
+    /// rename changes leaves it where every agent looks.
+    #[test]
+    fn a_claim_is_named_for_the_server_not_the_session_s_name() {
+        let claims = claims_in(Path::new("/run/imux"));
+        assert_eq!(
+            claims.path(3),
+            PathBuf::from("/run/imux/.imux-4243.mcp-pane-3")
+        );
+        assert!(!crate::paths::valid_name(".imux-4243"), "no session's name");
+    }
+
+    /// A pane claimed: again by this agent, said to be its own command;
+    /// its file gone once let go; another's claim refuses typing.
+    #[test]
+    fn a_claim_is_said_as_whose_it_is_and_cleaned_up() {
+        let dir = std::env::temp_dir().join(format!("imux-claim-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = claims_in(&dir);
+        let held = claim(&socket, 3);
+        assert!(held.is_ok(), "{:?}", held.as_ref().err());
+        let again = claim(&socket, 3);
+        assert!(again.is_err_and(|why| why.contains("this agent's command")));
+        assert!(unclaimed(&socket, 3).is_ok(), "its own may type");
+        drop(held);
+        assert!(!socket.path(3).exists(), "its file removed");
+        // Another agent's (a lock taken outside this agent's claims).
+        let path = socket.path(4);
+        assert!(std::fs::write(&path, "4242\n").is_ok());
+        let Ok(other) = std::fs::File::open(&path) else {
+            panic!("the claim file opens");
+        };
+        assert!(other.lock().is_ok());
+        assert!(unclaimed(&socket, 4).is_err_and(|why| why.contains("process 4242")));
+        assert!(claim(&socket, 4).is_err_and(|why| why.contains("another agent")));
+        assert!(other.unlock().is_ok());
+        assert!(unclaimed(&socket, 4).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another agent's claimed pane is refused writing by every way: a
+    /// method called by name, a pane's command, a command line; focus
+    /// and reading are let be.
+    #[test]
+    fn every_way_of_writing_to_a_claimed_pane_is_refused() {
+        let dir = std::env::temp_dir().join(format!("imux-writes-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = claims_in(&dir);
+        let path = socket.path(4);
+        assert!(std::fs::write(&path, "4242\n").is_ok());
+        let Ok(other) = std::fs::File::open(&path) else {
+            panic!("the claim file opens");
+        };
+        assert!(other.lock().is_ok());
+        let call = |method: &str, params: Value| Control::Call {
+            method: method.to_owned(),
+            params,
+        };
+        for refused in [
+            call("pane.type", json!({"pane": 4, "text": "echo INJ\n"})),
+            call("pane.keys", json!({"pane": 4, "keys": ["Ctrl+c"]})),
+            call("pane.run", json!({"pane": 4, "line": "send echo INJ"})),
+            call("pane.run", json!({"pane": 4, "line": "clear"})),
+            call("pane.close", json!({"pane": 4})),
+            call("input.replay", json!({"pane": 4, "id": 1})),
+            Control::Close { pane: 4 },
+        ] {
+            assert!(
+                checked(&socket, &refused).is_err_and(|why| why.contains("process 4242")),
+                "{refused:?}"
+            );
+        }
+        for let_be in [
+            call("pane.run", json!({"pane": 4, "line": "scroll up"})),
+            call("pane.focus", json!({"pane": 4})),
+            call("pane.read", json!({"pane": 4})),
+            call("pane.type", json!({"pane": 5, "text": "x"})),
+            call("agent.list", json!({})),
+            call("agent.spawn", json!({"cli": "claude"})),
+            call("notice.list", json!({})),
+            call("session.metrics", json!({})),
+        ] {
+            assert!(checked(&socket, &let_be).is_ok(), "{let_be:?}");
+        }
+        // A command line, an action: refused while any pane is claimed,
+        // whatever the focus, unless it only moves, arranges or scrolls.
+        for refused in [
+            "focus left; pane send echo INJ1",
+            "host input put \"echo INJ3\"",
+            "input put \"echo INJ3\"",
+            "define zz pane send echo DEF",
+            "zz",
+            "qa",
+            "exit",
+            "kill",
+            "close workspace",
+            "split v; kill",
+            "pane key Ctrl+c",
+            "scroll",
+            "no such command here",
+        ] {
+            let line = Control::Command(refused.to_owned());
+            assert!(
+                checked(&socket, &line).is_err_and(|why| why.contains("process 4242")),
+                "{refused}"
+            );
+            let called = call("command.run", json!({ "line": refused }));
+            assert!(checked(&socket, &called).is_err(), "{refused}");
+        }
+        for refused in [
+            call("action.trigger", json!({"name": "deploy"})),
+            // A rename moves the socket the claimer waits through.
+            call("session.rename", json!({"name": "u"})),
+            Control::Rename("u".to_owned()),
+            // A service stopped closes its panes; a service's method may
+            // type into any (an agent answered, removed).
+            Control::Run {
+                name: "agents".to_owned(),
+                on: Some(false),
+            },
+            call("agent.answer", json!({"agent": "a", "text": "y"})),
+            call("agent.remove", json!({"agent": "a"})),
+            call("some.service.method", json!({})),
+            call("pane.run", json!({"pane": 5, "line": "zz"})),
+            call("pane.run", json!({"pane": 5, "line": "qa"})),
+        ] {
+            assert!(checked(&socket, &refused).is_err(), "{refused:?}");
+        }
+        for let_be in [
+            "focus left",
+            "split v",
+            "workspace 2",
+            "layout tabbed; focus right",
+            "resize grow width",
+            "scroll up 3",
+        ] {
+            let line = Control::Command(let_be.to_owned());
+            assert!(checked(&socket, &line).is_ok(), "{let_be}");
+        }
+        assert!(other.unlock().is_ok());
+        // No claim: as before, the person's session is the agent's to run.
+        for line in ["qa", "host input put x", "pane send x"] {
+            assert!(checked(&socket, &Control::Command(line.to_owned())).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A command ended on the alternate screen: what that screen shows,
+    /// after what it wrote on the main one; never the main screen's rows
+    /// from before it, as the marks (counted on the main screen) are
+    /// none of its there.
+    #[test]
+    fn output_ended_on_the_alternate_screen_is_what_it_shows() {
+        // What the pane showed before (the main screen, earlier commands'
+        // output), then the alternate screen: its text, the prompt drawn
+        // after it left out.
+        let before = "$ ls\nold\n$ make\nbuilt\n$";
+        let shown = output_of(before, "INALT\n$", "printf '\\e[?1049h'; echo INALT", true);
+        assert_eq!(shown, "INALT");
+        assert_eq!(
+            with_shown((String::new(), 0), &shown),
+            ("INALT".to_owned(), 0)
+        );
+        assert_eq!(
+            with_shown(("pre".to_owned(), 1), "INALT"),
+            ("pre\nINALT".to_owned(), 1)
+        );
+        assert_eq!(with_shown(("pre".to_owned(), 0), ""), ("pre".to_owned(), 0));
+        // The next command on the still alternate screen: what it added.
+        let before = "INALT\n$";
+        let after = "INALT\n$ echo x\nx\n$";
+        assert_eq!(output_of(before, after, "echo x", true), "x");
+    }
+
+    /// On the alternate screen, which keeps no scrollback, output that
+    /// took the command's own line off the top is said to have lost its
+    /// first lines; output that fits, or a command on the main screen
+    /// (its scrollback counted apart), is not.
+    #[test]
+    fn output_scrolled_off_the_alternate_screen_is_said_lost() {
+        let typed = |alternate| Typed {
+            before: "INALT\n$",
+            command: "seq 1 100",
+            done: true,
+            alternate,
+        };
+        let after: Vec<String> = (59..=100).map(|n| n.to_string()).collect();
+        let after = format!("{}\n$", after.join("\n"));
+        assert!(scrolled_off(typed(true), &after));
+        assert!(!scrolled_off(typed(false), &after));
+        assert!(!scrolled_off(typed(true), "INALT\n$ seq 1 100\n1\n2\n$"));
+        // A command wrapped onto a second line still shows.
+        assert!(!scrolled_off(typed(true), "$ seq 1 1\n00\n1\n$"));
     }
 
     #[test]

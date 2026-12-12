@@ -22,27 +22,111 @@ services with what the kernel measured of each, and the agents. A shell
 command it runs with `run_shell_command`, which types the line, waits for
 the shell to say the command ended (the OSC 133 marks imux's shell hooks
 write), and answers with its output, exit code and time. The output is
-the rows between those marks, read from the main screen (an editor left
-open shows another); where the command cleared the screen, reset it
-(`ESC c`) or sent the cursor up, from the screen's top. A mark a program
-prints (`cat` of a file holding one) is not the shell's and is passed
-over: a hooked shell's command is waited on until the shell itself says
-it ended. Where the marks make no span, what the pane added is read
-instead. In a shell not hooked, it waits for the output to settle and
+the rows between those marks, read from the main screen; where the
+command cleared the screen, reset it (`ESC c`) or sent the cursor up,
+from the screen's top. A command that ends on the alternate screen (a
+full-screen program left open, `printf '\e[?1049h'`) wrote there in no
+row of the main screen's: its output is what it wrote on the main screen
+first, then what the alternate screen shows of it (the next prompt left
+out), said in a note; the alternate screen keeps no scrollback, so where
+the command's own line scrolled off it (output longer than the screen),
+its first lines are lost, said so too. One begun there and ended back on
+the main screen is what it wrote once back. Never the main screen's rows from before it
+began. A mark a program prints (`cat` of a file holding one, a prompt
+mark too, or the shell's own `printf` of one) is not the shell's and is
+passed over: a hooked shell's command is waited on until the shell
+itself says it ended. A prompt mark not signed by the hooks is taken to
+mean the shell was replaced only while a command runs and the shell is
+no longer the program that said things signed (it ran `exec`); still
+that one, the command goes on however long it waits (`read`), and at a
+prompt it is your own integration's mark (p10k, `PROMPT_COMMAND`) and
+passed over. Where the system does not tell (no `/proc`), it is taken so
+once nothing signed follows it and the pane has stayed quiet for most of
+a second with the shell idle in front.
+Where the marks make no span, what the pane added is read instead. A
+shell not given the hooks (its own integration, a remote's) is waited on
+by its marks only once it said this command started (133;C) after the
+line was typed: an end, or a start, a file held and `cat` showed
+before, never makes the call wait for an end that will not come. A
+start a shell not given the hooks said, with the pane then quiet for two
+seconds and the shell idle in front, is taken to be stale: what it said
+running ends there, unsaid, so the pane is not refused as running a
+command for good. That holds only while its marks have never said an
+end with an exit code for a command they said started: once they
+have (`ssh` to a host with an integration, always idle in front), its
+starts are its integration's, and a quiet command (`sleep 60` on the
+remote) runs until its end is said or its next prompt is drawn. An end
+alone (a file shown holding one) says nothing of the kind, and a prompt
+drawn while a start runs with its end unsaid takes it back (a shell
+that says no ends took over). An end said with no command running adds
+no record, unless the marks never said a start: an integration that
+says only ends and prompts has each end recorded, code and failure, with
+no time.
+In a shell not hooked, it waits for the output to settle and
 says the code is unknown; the output is what the pane added after the
 command's line, the new prompt left out (as many lines as the prompt it
 was typed at, none for an empty one). A command that closes its pane
-(`exit`) is done, its output gone with the pane, said so.
+(`exit`) is done, its output gone with the pane, said so. Its exit
+code, time and output are its own: the pane keeps the last eight
+commands ended, each by its number, so a line typed ahead that ends
+right after it is never taken for it (said in a note; where even its
+record is gone, its exit code is null, said so). A command whose shell
+never says it ended (`exec bash`, `exec zsh`, `eval exec bash`, a
+function or alias that runs `exec`: the shell is replaced; or a new
+prompt drawn first) is done as the shell is replaced or its prompt has
+stood quiet: its exit code null, said so, and the pane free for the
+next. Where the system tells (`/proc`), the shell is looked at about
+once a second while its command runs, so however the `exec` was written
+it is seen within a second or so; `exec` that only redirects (`exec
+3>/dev/null`) replaces nothing, and its line runs on to its end. Where
+the system does not tell, a line starting `exec` followed by a program
+is taken to replace the shell at once.
+
+imux's hooks keep their own variables, the secret their marks are
+signed with among them, out of the environment of what the shell runs,
+under `set -a` (zsh's `allexport`) too: a program cannot read it to
+forge the shell's word.
 
 A pane runs one agent's command at a time: `run_shell_command` claims
-it (a lock on a file beside the session's socket, let go if the agent's
-`imux mcp` dies) while it waits, and a second asking for that pane is
-refused, as is a pane already running a command: `new_pane` gives one
-of its own. Whatever was left typed on the pane's line is cleared first
-(`Ctrl+e`, `Ctrl+u`). A command holding a control character (a tab, an
+it (a lock on a file beside the session's socket, named for the
+session's server process so a rename never lifts it, holding the
+claiming `imux mcp`'s process id, removed when let go, let go if that
+process dies) while it waits, and a second asking for that pane is refused
+(this agent's own command still running there, or another's), as is a
+pane already running a command: `new_pane` gives one of its own. While
+it is claimed, another agent's writing to it is refused too, by any
+tool: `type_text`, `press_keys`, `close_pane`, `call_method` (`pane.type`,
+`pane.keys`, `pane.run` of `send`, `key`, `paste`, `buffers` or `clear`,
+`pane.close`, `input.replay`); the claiming agent's own go in (an
+answer its command asks for). Focusing it or reading it is not refused.
+While any pane of the session is claimed by another agent, what may
+write to any pane or end the session is refused too, whichever pane
+has the focus: `trigger_action` (`action.trigger`), `kill_session`,
+`session.rename` (the session's socket is renamed under the waiting
+command), `start_service` and `stop_service` (a service's panes opened
+or closed with it), `session.reload`, the agents' `answer_agent`,
+`stop_agent` and `remove_agent`, any `call_method` of a service's method
+(what it does is the service's to say) unless it only reads (a viewer's
+method) or is known to write to no pane (`agent.spawn`, `agent.list`,
+`agent.read`, `agent.result`, `bar.set`, `keys.bind`,
+`command.register`), a `pane.run` of one word, and a `run_command` line (or `call_method`
+`command.run`) unless every command in it only moves the focus,
+arranges or scrolls (`focus …`, `move …`, `workspace …`, `split …`,
+`layout …`, `resize …`, `fullscreen toggle`, `floating toggle`,
+`scroll …`, `tab …`, `explode …`, `numbers …`, `matches …`, `rank …`,
+`errors next|previous`). So `pane send`, `kill`, `close workspace`,
+`exit`, `qa`, `host …`, the host's commands (`input put`, `exec`,
+`trigger`, a script's), a name a pane defined and any one word alone
+(what it runs is known only to the session) wait for the claim to go.
+Not held back: a script's own listener typing into the focused pane
+(`imux::send`), which runs in the session, not through `imux mcp`; an
+extension started; and a script's command named as one of those let
+be, which the session runs as the script's. Whatever was left typed on
+the pane's line is cleared first (`Ctrl+e`, `Ctrl+u`). A command holding a control character (a tab, an
 escape) is refused: the terminal would take it as keys. It waits
 `timeout_ms` (two minutes by default, five at most); the output is cut
-to its last `max_lines` (200) and 50,000 characters, said so.
+to its last `max_lines` (200) and 50,000 characters as JSON writes
+them (a quote or a newline in two), from a line's start, said so.
 
 Every tool carries a title and hints (read-only, destructive, idempotent,
 reaching other machines), so a client can ask before the ones that
@@ -77,7 +161,7 @@ session's overview.
 | `session_overview` | a session at once: panes and what runs in them, failures, unseen notices, services, agents |
 | `run_shell_command` | a command line run in a pane (`new_pane` for one of its own, `cwd`): its output, exit code and time |
 | `list_methods`, `call_method` | every method there is, the session's and each service's, and any of them called (`method`, `params`) |
-| `list_services`, `start_service`, `stop_service` | the services (imux's own, extensions, Rune plugins'), each with its state and measurements; started or stopped in this session (`start_service` answers once the service gives its methods, or it is `failing` or stopped, or after 5 seconds, `ready` saying which) |
+| `list_services`, `start_service`, `stop_service` | the services (imux's own, extensions, Rune plugins', the session's own: `chat`, `scripts`, of `kind` `session` and `switchable` false, as they run as long as the session), each with its state and measurements; started or stopped in this session (`start_service` answers once the service gives its methods, or it is `failing` or stopped, or after 5 seconds, `ready` saying which) |
 | `list_sessions` | the running sessions                                             |
 | `start_session` | start one in the background (`session`, `command`, `cwd`, `fresh`) |
 | `kill_session`  | end one, its saved layout kept or forgotten (`layout`, required) |
@@ -85,7 +169,7 @@ session's overview.
 | `read_pane`     | what a pane shows, as text (`scrollback` lines before it)        |
 | `type_text`     | type into a pane's program (`enter` presses Return after)        |
 | `press_keys`    | keys by name: `Return`, `Ctrl+c`, `Up`, `F5`, `Alt+b`            |
-| `wait_for`      | until a pane shows `text`, or its output settles; then its text  |
+| `wait_for`      | until a pane shows `text`, or its output settles; then its text (`fresh`: only text new since it began, below where the cursor was) |
 | `open_pane`     | a terminal beside the focused pane (`command`, `cwd`)            |
 | `focus_pane`, `close_pane` | as named                                              |
 | `run_command`   | a `line` of the command line: `split v`, `layout tabbed`, `workspace 2` |
@@ -94,6 +178,20 @@ session's overview.
 | `input_history` | what the person typed and pasted, the commands their shells ran (with how each ended), their snippets: `text`, `kind`, `limit` |
 | `list_actions`  | the actions the session's [Rune scripts](scripting.md#actions-messages-with-parameters) registered: each one's name, description, parameters and their types, and the script's name |
 | `trigger_action` | one of them triggered (`name`, `params`): its parameters checked as the script declared them, its listeners run; it acts, so it needs an operator's session |
+
+`wait_for` looks for text in a terminal's main screen by its rows, so
+`fresh` finds new text however much scrolls away meanwhile. In a hooked
+shell the rows of each command's prompt and line are left out: a line
+typed (`sleep 1; echo READY`) is not what it waits for, its output is.
+The prompt shown counts once it is still a prompt a look later (a line
+entered there becomes a command's a moment after); the last 256
+commands' lines are known, as long as they are still on the screen or
+in its scrollback. `fresh` text is new from where the main screen's
+cursor was as the wait began, whichever screen showed then: text printed
+as a program's alternate screen ends is found, and so is text on an
+alternate screen shown after the wait began. In a shell not hooked, or a program on the
+alternate screen, the line typed is text like any other: wait for text
+it does not hold (`echo DO""NE`), or use `run_shell_command`.
 
 A pane is named by its number; left out, the focused one (`focus_pane`
 and `close_pane` need one). A session left out is the only one running

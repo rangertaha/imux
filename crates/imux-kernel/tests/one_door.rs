@@ -64,7 +64,13 @@ fn folders_and_private_files_are_reached_only_by_dirs() {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        // Up to the tests (`#[cfg(test)]`, `#[cfg(all(test, unix))]`).
+        let tests = ["#[cfg(test)]", "#[cfg(all(test"]
+            .iter()
+            .filter_map(|mark| text.find(mark))
+            .min()
+            .unwrap_or(text.len());
+        let code = &text[..tests];
         for (at, line) in code.lines().enumerate() {
             if let Some(way) = OTHER_WAYS.iter().find(|way| line.contains(**way)) {
                 other_ways.push(format!("{}:{}: {way}", file.display(), at + 1));

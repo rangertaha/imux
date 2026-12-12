@@ -14,8 +14,15 @@
 //! said and nothing read. A file already read is not read again, so two
 //! files that include each other end. What it reads is [`Expanded`]: the
 //! text, and where each of its lines came from, for an error to name.
+//! A file over [`LARGEST`] bytes, or includes that come to more, is an
+//! error: no config is that big, and each change reads it again.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+/// The most bytes a config file, and all it includes together, may
+/// hold: 4 MiB.
+pub const LARGEST: u64 = 4 * 1024 * 1024;
 
 /// How deep includes nest before the reading stops: a chain this long
 /// is a mistake.
@@ -26,8 +33,12 @@ const DEEPEST: usize = 16;
 pub struct Expanded {
     /// The lines, the included ones in their place.
     pub text: String,
-    /// Each line's file and number there (from 1), by the line's index.
-    origins: Vec<(PathBuf, usize)>,
+    /// Every file read, the first (the one asked for) first.
+    paths: Vec<PathBuf>,
+    /// Each line's file (its index in `paths`) and number there (from
+    /// 1), by the line's index: no path per line, so a long file costs
+    /// a few bytes a line.
+    origins: Vec<(u32, u32)>,
     /// What was said and left out: an include that found nothing.
     pub warnings: Vec<String>,
 }
@@ -37,21 +48,15 @@ impl Expanded {
     /// [`Self::text`] came from.
     #[must_use]
     pub fn origin(&self, line: usize) -> Option<(&Path, usize)> {
-        self.origins
-            .get(line.checked_sub(1)?)
-            .map(|(path, at)| (path.as_path(), *at))
+        let (file, at) = self.origins.get(line.checked_sub(1)?)?;
+        let path = self.paths.get(usize::try_from(*file).ok()?)?;
+        Some((path.as_path(), usize::try_from(*at).ok()?))
     }
 
     /// Every file read, the first (the one asked for) first.
     #[must_use]
     pub fn files(&self) -> Vec<&Path> {
-        let mut files: Vec<&Path> = Vec::new();
-        for (path, _) in &self.origins {
-            if !files.contains(&path.as_path()) {
-                files.push(path);
-            }
-        }
-        files
+        self.paths.iter().map(PathBuf::as_path).collect()
     }
 }
 
@@ -83,7 +88,8 @@ pub fn included(line: &str) -> Option<&str> {
 /// # Errors
 ///
 /// `path` does not read, an included file named outright does not read,
-/// or includes nest past [`DEEPEST`].
+/// includes nest past [`DEEPEST`], or a file or all of them together
+/// hold more than [`LARGEST`] bytes.
 pub fn expand(path: &Path, home: Option<&Path>) -> Result<Expanded, String> {
     let mut expanded = Expanded::default();
     let mut seen = Vec::new();
@@ -109,13 +115,20 @@ fn read_into(
         return Ok(());
     }
     seen.push(known);
-    let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let text = read_bounded(path, LARGEST.saturating_sub(out.text.len() as u64))?;
+    // A file saved by Notepad and its kin starts with a byte-order mark:
+    // no part of its first line.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let folder = path.parent().unwrap_or_else(|| Path::new("."));
+    let file = u32::try_from(out.paths.len()).map_err(|_| "too many files".to_owned())?;
+    out.paths.push(path.to_path_buf());
     for (index, line) in text.lines().enumerate() {
         let Some(pattern) = included(line) else {
             out.text.push_str(line);
             out.text.push('\n');
-            out.origins.push((path.to_path_buf(), index + 1));
+            // Under `LARGEST` bytes, so under `u32::MAX` lines.
+            out.origins
+                .push((file, u32::try_from(index + 1).unwrap_or(u32::MAX)));
             continue;
         };
         let files = matching(&resolved(pattern, folder, home));
@@ -131,6 +144,32 @@ fn read_into(
         }
     }
     Ok(())
+}
+
+/// `path`'s text, an error if it holds more than `room` bytes: its size
+/// asked first, and the reading stopped past `room` all the same, so a
+/// file that grows (or a device) is no bigger.
+fn read_bounded(path: &Path, room: u64) -> Result<String, String> {
+    let too_big = || {
+        format!(
+            "{}: over {} MiB: too big for a config (with what it includes)",
+            path.display(),
+            LARGEST / (1024 * 1024)
+        )
+    };
+    let named = |err: std::io::Error| format!("{}: {err}", path.display());
+    let file = std::fs::File::open(path).map_err(named)?;
+    if file.metadata().map_err(named)?.len() > room {
+        return Err(too_big());
+    }
+    let mut text = String::new();
+    file.take(room.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(named)?;
+    if text.len() as u64 > room {
+        return Err(too_big());
+    }
+    Ok(text)
 }
 
 /// `pattern` as a path: `~` the home folder, a relative one in `folder`.
@@ -263,6 +302,19 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_is_no_part_of_the_first_line() {
+        let dir = folder("bom");
+        let main = dir.join("config");
+        write(&main, "\u{feff}theme tron\r\ninclude part\n");
+        write(&dir.join("part"), "\u{feff}hints off\n");
+        let Ok(read) = expand(&main, None) else {
+            panic!("it reads");
+        };
+        assert_eq!(read.text, "theme tron\nhints off\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_pattern_reads_every_file_that_fits_in_name_order_and_none_is_said() {
         let dir = folder("glob");
         let main = dir.join("config");
@@ -301,6 +353,32 @@ mod tests {
             panic!("it reads");
         };
         assert_eq!(read.text, "mine\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_too_big_is_refused_and_lines_cost_no_path_each() {
+        let dir = folder("big");
+        let main = dir.join("config");
+        let big = usize::try_from(LARGEST).unwrap_or(usize::MAX) + 1;
+        write(&main, &"\n".repeat(big));
+        let Err(err) = expand(&main, None) else {
+            panic!("a file over the cap is refused");
+        };
+        assert!(err.contains("too big"), "{err}");
+        // Two files under the cap each but over it together.
+        let half = usize::try_from(LARGEST / 2).unwrap_or(0) + 1;
+        write(&main, "include a\ninclude b\n");
+        write(&dir.join("a"), &"\n".repeat(half));
+        write(&dir.join("b"), &"\n".repeat(half));
+        assert!(expand(&main, None).is_err(), "together over the cap");
+        // Under it: every line still names its file.
+        write(&dir.join("b"), "last\n");
+        let Ok(read) = expand(&main, None) else {
+            panic!("it reads");
+        };
+        assert_eq!(read.origin(half + 1), Some((dir.join("b").as_path(), 1)));
+        assert_eq!(read.files().len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

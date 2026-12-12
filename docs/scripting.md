@@ -82,7 +82,7 @@ when it was given: a viewer's command that set a timer sets a viewer's.
 | `imux::config(line)`                  | a config line, in i3's grammar (while starting)   |
 | `imux::bind(keys, \|\| ...)`            | binds keys to a function (while starting)         |
 | `imux::define(name, \|args\| ...)`      | a command for the command line: `:name args` (none of imux's own: `reload`, `kill`, `split` and the like are refused) |
-| `imux::segment(name, \|pane\| ...)`     | a status-line segment, named in the config's `statusline`: the text it shows for `pane` (`#{ pane, title, component, cwd, focused }`), `()` for none |
+| `imux::segment(name, \|pane\| ...)`     | a status-line segment, named in the config's `statusline`: the text it shows for `pane` (`#{ pane, title, component, cwd, focused }`), `()` for none; it runs at every draw and only gives its text: whatever it asks for or changes (`imux::send`, a command, a call, a publish, a timer or its cancel, a program or a write, send, close or kill of one, `imux::progress` and `imux::done`, a listener, hook or other registration) is refused, and said |
 | `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program), `rename` (the session's new name; `imux::session()` says it from then on) |
 | `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
 | `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name` (not `terminal`, `chat` or `feed`, imux's own) |
@@ -221,10 +221,90 @@ its listeners never run. Triggering needs an operator (an action runs
 code); listing them (`action.list`, `list_actions`) a viewer.
 
 A listener may trigger again, 8 triggers deep at most: deeper is
-refused and said, so a listener triggering what it hears stops. At most
+refused and said, so a listener triggering what it hears stops. The
+depth goes along every way a trigger can come back: a timer made in a
+listener (`imux::after`, which then waits at least 50 ms, and each tick
+of an `imux::every`), an `imux::call("action.trigger", ...)` and its
+answer, `imux::command`, a program started in a listener (its lines,
+its `on_line`, `on_exit`, and `imux::run`'s function, however late),
+and a program told an action (what it triggers within a second is one
+deeper than what it was told), and a topic a script publishes
+(`imux::publish`, a program's `publish` line, and a service's
+publish): its listeners, and a script service's `event` function, run
+one deeper than the publish, so a listener publishing what it hears
+stops too, and so do a listener and a service answering each other
+(the service's `event` refused 8 deep, and said). A publish the
+session refuses (one of its own topics, a caller below an operator, a
+topic kept for another extension such as `dag.`) or drops (too many waiting) is never heard, and leaves no mark on the next
+event of its topic. The session's own events that a script's
+`imux::command`, `imux::call`, `imux::open`, `imux::send`,
+`imux::notice` or `imux::trigger` causes (the `pane.focused` after a
+`focus right`, the `pane.opened` after a `split` or an `imux::open`,
+the `notice.posted` of its notice, the `chat.say` of a `chat` line, the
+`action.NAME` of its trigger) are heard one deeper than that command
+too, and so are the `imux::on` hooks they set off (`focus`,
+`pane-open`), so a listener of `pane.focused` that moves the
+focus again stops at 8 deep, said, instead of moving it for ever; the
+same events caused by a person start at 0 again. A terminal a script
+opened, or typed into, is that script's doing too, however it typed
+(`imux::send`, `imux::command("pane send ...")` or `pane key`,
+`imux::call("pane.type")` or `pane.keys`, a plugin service's
+`pane.type`, a startup script): the terminal keeps what typed into it last. Its
+`on_output` watchers, its `pane-exit` hook, its `pane.exited`,
+`pane.failed`, notices and `input.history` entries are heard one deeper
+than what typed, so a watcher or a listener that types what it hears
+stops at 8 deep as well. Where its shell says how its commands run
+(imux's hooks, OSC 133), what a running command does is heard in the
+chain that started it: text typed while it runs is an answer to it (a
+watcher typing `y` at each `overwrite?`), heard no deeper, so an
+auto-answer answers every question of one command, up to 64 answers
+typed by scripts (counted again from each new command, and from a
+person typing to it); past those each answer goes one deeper, so a
+watcher typing what it watches for into a shell or REPL the command
+runs (`bash`, `ssh`, `python3`) stops at the depth too. What the
+command's end makes (its `pane.failed`) is heard in its chain however
+long it ran, while nothing was typed after it ended; its
+`input.history` entry is heard in that chain whatever was typed after,
+as each entry is heard in what caused it when it was
+kept, not in whatever is in effect when it is told. A snippet kept by a
+script's `imux::call("input.snippet")` is heard one deeper than the
+call, so a listener of `input.history` keeping one for each entry it
+hears stops at 8 deep too. Text that starts a new command goes one deeper. A shell that says nothing of its commands
+is held to what typed into it in the last second. A key typed into a
+feed pane is that typer's doing too: its `pane.key` is heard one
+deeper. A program told an action or a topic
+keeps the deepest it was told in the last second: something
+shallower heard meanwhile never starts its count again. Only what nothing in
+a script set off starts at 0: a script's load, a person's or a shell's
+trigger, a timer made at load time, a topic published from outside, a
+program started at load time saying something on its own. Each of
+those begins a chain of its own, and all it sets off carries it. A
+timer whose function is refused a trigger for its depth is cancelled,
+with the timers it set to run again. A timer that runs again and again
+(an `imux::every`, an `imux::after` made by a timer's function) made in
+a listener while a shallower one made in a listener of the same chain
+runs is refused, and the shallower ones cancelled, and that said: each
+of their ticks would make another. Another chain's timers are never
+touched, so periodic work goes on for good when made at load time or
+by a listener of a person's trigger, whatever other plugins' triggers
+make.
+
+Under all that, each listener, hook, service `event` function and
+program told events runs 1,000 times at once at most, and 200 times a
+second on and on; each `on_output` watcher 4,096 times at once and
+2,048 a second. Past that its runs are skipped till it slows, and that
+is said (once a minute at most): a loop the depth missed runs no faster.
+A function's run counts only if it did something (asked for a
+command, a send, a notice, a call, a trigger or a publish, made a
+timer, started or wrote to a program): one that only counts or keeps
+what it hears cannot loop, and hears every line of
+`seq 3000 | imux publish build.log`. A program told events counts each.
+A person's typing, the session's own events, and a script's burst (a
+trigger for each of a few hundred panes) never come near it. At most
 4,096 of what the scripts ask (triggers, commands, calls) wait to be
 done, and the session does 1,024 a turn, the rest the next: past that
-they are dropped, counted and said.
+they are dropped, counted and said; a call dropped is answered all the
+same, its function hearing `dropped`.
 
 A trigger also publishes `action.NAME` with the parameters, so an
 extension hears it (`imux subscribe action.deploy`); only the session
