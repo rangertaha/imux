@@ -983,3 +983,21 @@ fn explode_outlines_each_group_with_a_gap_and_a_click_on_it_selects_it() {
     press(&mut m, "A $mod+semicolon");
     assert_eq!(tiling(crate::support::screen(&mut m, 80, 24)), flat);
 }
+
+#[test]
+fn a_click_runs_a_waiting_sequence_s_first_key_where_the_focus_was() {
+    // `]` alone and `] e`: `]` waits; a click is another key.
+    let mut m = manager_with(
+        "timeoutlen 0\nbindsym bracketright focus right\nbindsym bracketright e kill\n",
+    );
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    ok(m.command("focus left"), "focus left");
+    ok(m.command("focus left"), "focus left");
+    let (one, two) = (pane(&m, 1), pane(&m, 2));
+    assert_eq!(m.tree().focused(), Some(one));
+    press(&mut m, "bracketright");
+    // Pane 2's middle, three panes side by side in 80 columns.
+    click(&mut m, 40, 10);
+    let _ = m.tick();
+    assert_eq!(m.tree().focused(), Some(two), "] from 1, then the click");
+}
