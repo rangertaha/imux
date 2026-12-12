@@ -93,23 +93,16 @@ impl Rows {
 
     /// Takes `records`, a whole fresh read, as the changes it comes to:
     /// rows gone deleted, rows changed (by value) or new upserted, the
-    /// rest left as they are. The first read into no rows is a reset.
+    /// rest left as they are. A read of rows into none is a reset; of
+    /// none into none, nothing.
     pub fn merge(&mut self, records: Vec<Record>) -> Vec<Applied> {
         if self.records.is_empty() {
+            if records.is_empty() {
+                return Vec::new();
+            }
             return vec![self.apply(Change::Reset(records))];
         }
-        let fresh: std::collections::HashSet<&str> =
-            records.iter().map(|record| &*record.id).collect();
-        let gone: Vec<Arc<str>> = self
-            .records
-            .iter()
-            .filter(|record| !fresh.contains(&*record.id))
-            .map(|record| Arc::clone(&record.id))
-            .collect();
-        let mut applied: Vec<Applied> = gone
-            .into_iter()
-            .map(|id| self.apply(Change::Delete(id)))
-            .collect();
+        let mut applied = self.delete_gone(&records);
         for record in records {
             let same = self
                 .get(&record.id)
@@ -118,6 +111,30 @@ impl Rows {
                 applied.push(self.apply(Change::Upsert(record)));
             }
         }
+        applied
+    }
+
+    /// The rows `fresh` has not, deleted at once: each said as its own
+    /// delete would say it (where it was once those before it went), the
+    /// rows kept and found again once, not after each (a read whose ids
+    /// all changed is linear in the rows, never their square).
+    fn delete_gone(&mut self, fresh: &[Record]) -> Vec<Applied> {
+        let fresh: std::collections::HashSet<&str> =
+            fresh.iter().map(|record| &*record.id).collect();
+        let mut applied = Vec::new();
+        let mut gone = 0usize;
+        for (at, record) in self.records.iter().enumerate() {
+            if !fresh.contains(&*record.id) {
+                applied.push(Applied::Deleted(at - gone));
+                gone += 1;
+            }
+        }
+        if gone == 0 {
+            return applied;
+        }
+        self.records.retain(|record| fresh.contains(&*record.id));
+        self.reindex(0);
+        self.version = self.version.wrapping_add(gone as u64);
         applied
     }
 
@@ -206,6 +223,60 @@ mod tests {
             rows.get("c")
                 .zip(kept.as_ref())
                 .is_some_and(|(now, then)| now.same(then))
+        );
+    }
+
+    #[test]
+    fn rows_gone_are_said_as_deletes_one_after_another_would_say_them() {
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let mut rows = Rows::default();
+        rows.merge(names.iter().map(|n| row(n, n)).collect());
+        let version = rows.version();
+        // a, c, d and f gone: each where it was once those before it went.
+        let applied = rows.merge(vec![row("b", "b"), row("e", "e")]);
+        assert_eq!(
+            applied,
+            [
+                Applied::Deleted(0),
+                Applied::Deleted(1),
+                Applied::Deleted(1),
+                Applied::Deleted(2)
+            ]
+        );
+        assert_eq!(rows.version(), version + 4, "one change a delete");
+        assert_eq!(
+            rows.get("e").map(|r| r.id.to_string()),
+            Some("e".to_owned())
+        );
+        assert_eq!(rows.records().len(), 2);
+    }
+
+    #[test]
+    fn no_rows_read_into_none_changes_nothing() {
+        let mut rows = Rows::default();
+        for _ in 0..3 {
+            assert_eq!(rows.merge(Vec::new()), []);
+        }
+        assert_eq!(rows.version(), 0);
+    }
+
+    #[test]
+    fn a_read_of_every_id_new_is_linear_in_the_rows() {
+        let read = |from: usize| -> Vec<Record> {
+            (from..from + 40_000)
+                .map(|n| row(&n.to_string(), "x"))
+                .collect()
+        };
+        let mut rows = Rows::default();
+        rows.merge(read(0));
+        let began = std::time::Instant::now();
+        let applied = rows.merge(read(40_000));
+        assert_eq!(applied.len(), 80_000);
+        assert_eq!(rows.records().len(), 40_000);
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
         );
     }
 

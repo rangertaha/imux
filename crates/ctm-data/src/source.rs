@@ -182,9 +182,11 @@ async fn run(source: Arc<dyn Source>, held: Arc<Mutex<Held>>, pace: Arc<Pace>, e
         {
             continue;
         }
+        // Not drawn, it waits to be, failed or not: a feed works not at
+        // all while no one sees it.
         let wait = match pace.take() {
-            _ if failed => Some(every.failed),
             Seen::Unseen => None,
+            _ if failed => Some(every.failed),
             Seen::Shown => Some(every.shown),
             Seen::Focused => Some(every.focused),
         };
@@ -393,6 +395,34 @@ mod tests {
         until(&feed, |feed| feed.rows().len() == 1);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(source.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// A source that always fails, and counts its reads.
+    struct Down(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl Source for Down {
+        async fn read(&self) -> Result<Vec<Record>, Failure> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(Failure("down".to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_failing_source_never_drawn_waits_to_be_before_it_tries_again() {
+        let runtime = runtime();
+        let source = Arc::new(Down(std::sync::atomic::AtomicUsize::new(0)));
+        let quick = Every {
+            focused: Duration::from_millis(10),
+            failed: Duration::from_millis(10),
+            ..Every::default()
+        };
+        let feed = Feed::start(source.clone(), runtime.handle(), quick);
+        until(&feed, |feed| matches!(feed.status(), Status::Failed(_)));
+        std::thread::sleep(Duration::from_millis(300));
+        // Read as it started, and once more: then parked, never drawn.
+        let reads = source.0.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(reads <= 2, "{reads} reads");
     }
 
     /// A source that follows with what a test pushes, failures too.
