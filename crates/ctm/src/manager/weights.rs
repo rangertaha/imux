@@ -54,14 +54,32 @@ impl<A: App> Manager<A> {
     }
 
     /// Workspace `n`'s weight of `signal`: the sum of its panes',
-    /// floating too.
+    /// floating too, a pane shown there by a place its pane's.
     #[must_use]
     pub fn workspace_weight(&self, n: u16, signal: Signal) -> u64 {
-        self.panes
-            .keys()
-            .filter(|id| self.tree.workspace_of(**id) == Some(n))
-            .map(|id| self.pane_weight(*id, signal))
+        self.shown_on(Some(n))
+            .into_iter()
+            .map(|id| self.pane_weight(id, signal))
             .sum()
+    }
+
+    /// What this view's tree shows on workspace `n` (none: on any), as
+    /// the tree has them: each pane once, by the first of its own id and
+    /// its places shown there. The one list a sum or a visit over a
+    /// workspace reads, so a pane shown by a place is in it (its own id
+    /// shown in another view, or nowhere) and one shown twice counts once.
+    pub(crate) fn shown_on(&self, n: Option<u16>) -> Vec<PaneId> {
+        let mut seen = std::collections::HashSet::new();
+        self.tree
+            .panes()
+            .into_iter()
+            .filter(|id| {
+                self.tree
+                    .workspace_of(*id)
+                    .is_some_and(|ws| n.is_none_or(|n| n == ws))
+            })
+            .filter(|id| seen.insert((self.tree.workspace_of(*id), self.panes.pane_of(*id))))
+            .collect()
     }
 
     /// Pane `id`'s weight of danger: its failures not cleared and the
@@ -188,12 +206,13 @@ impl<A: App> Manager<A> {
             Signal::Errors => self.pane_danger(id),
             signal => self.pane_weight(id, signal),
         };
+        // In this view's tree: one shown only elsewhere is not gone to; one
+        // shown by a place is gone to there.
         let mut panes: Vec<(u16, usize, PaneId)> = self
-            .all_panes()
+            .shown_on(None)
             .into_iter()
             .enumerate()
             .filter(|(_, id)| weight(*id) > 0)
-            // In this view's tree: one shown only elsewhere is not gone to.
             .filter_map(|(at, id)| Some((self.tree.workspace_of(id)?, at, id)))
             .collect();
         panes.sort_unstable();

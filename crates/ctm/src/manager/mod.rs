@@ -4666,10 +4666,17 @@ impl<A: App> Manager<A> {
         let trees: Vec<&Tree> = std::iter::once(&state.tree)
             .chain(state.views.values())
             .collect();
+        // A pane held deleted is shown by no tree, and is no placeless one.
+        let deleted: Vec<PaneId> = state
+            .deleted
+            .iter()
+            .flat_map(crate::ops::Shape::panes)
+            .collect();
         self.panes.restore_places(&state.places, &|pane| {
-            trees
-                .iter()
-                .any(|tree| tree.leaf(pane).is_some() || tree.float(pane).is_some())
+            deleted.contains(&pane)
+                || trees
+                    .iter()
+                    .any(|tree| tree.leaf(pane).is_some() || tree.float(pane).is_some())
         });
         // The view's state starts anew over the session restored: nothing
         // keyed by the replaced session's panes is kept, and new panes

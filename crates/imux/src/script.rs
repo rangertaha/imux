@@ -6161,12 +6161,25 @@ mod tests {
                     .unwrap_or(kept.at);
             });
         });
+        let began = Instant::now();
         for _ in 0..most {
             heard("noise", &serde_json::json!({}));
         }
         let rate = usize::try_from(RUNS.rate).unwrap_or(usize::MAX);
         let ran = take_actions().len();
-        assert!((rate..rate + 5).contains(&ran), "{ran}");
+        // The budget refills as they are heard: a loaded machine hears
+        // them slowly, more coming back meanwhile.
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a few runs of a small rate"
+        )]
+        let refilled = (began.elapsed().as_secs_f64() * RUNS.rate as f64).ceil() as usize;
+        assert!(
+            (rate..rate + 5 + refilled).contains(&ran),
+            "{ran} (refilled {refilled})"
+        );
     }
 
     #[test]

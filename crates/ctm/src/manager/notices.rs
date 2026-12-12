@@ -167,15 +167,26 @@ impl<A: App> Manager<A> {
     pub fn pane_notices(&self, id: PaneId) -> u64 {
         self.notices
             .iter()
-            .filter(|notice| !notice.seen && notice.pane == Some(id))
+            .filter(|notice| !notice.seen && self.notice_on(notice, id))
             .map(Notice::weight)
             .sum()
     }
 
-    /// Pane `id`'s notices seen.
+    /// Whether `notice` is about pane `id`: about the pane it shows,
+    /// told by its own id or by any place showing it (a notice is the
+    /// pane's, never one place's).
+    fn notice_on(&self, notice: &Notice, id: PaneId) -> bool {
+        notice
+            .pane
+            .is_some_and(|pane| self.panes.pane_of(pane) == self.panes.pane_of(id))
+    }
+
+    /// Pane `id`'s notices seen (by its own id or a place's).
     pub(crate) fn see_notices(&mut self, id: PaneId) {
+        let panes = &self.panes;
+        let id = panes.pane_of(id);
         for notice in &mut self.notices {
-            if notice.pane == Some(id) {
+            if notice.pane.is_some_and(|pane| panes.pane_of(pane) == id) {
                 notice.seen = true;
             }
         }
@@ -199,10 +210,9 @@ impl<A: App> Manager<A> {
     pub fn workspace_progress(&self, n: u16) -> Option<crate::component::Progress> {
         use crate::component::Progress;
         let all: Vec<Progress> = self
-            .panes
-            .keys()
-            .filter(|id| self.tree.workspace_of(**id) == Some(n))
-            .filter_map(|id| self.pane_progress(*id))
+            .shown_on(Some(n))
+            .into_iter()
+            .filter_map(|id| self.pane_progress(id))
             .collect();
         let rank = |p: &Progress| match p {
             Progress::Error(_) => (0, 0),
