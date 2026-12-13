@@ -15,6 +15,8 @@
 //!
 //! * **the mesh's records**: its configuration, revocations, peers'
 //!   state and doors (`mesh.rs`), the mesh's files only a fallback.
+//! * **the context channels** as a session last changed them
+//!   (`fdc3.channels.saved`), given to each session as its store starts.
 //!
 //! Methods: `store.mesh.*` (`mesh.rs`), `store.search`, `store.typed`, `store.notes`, `store.chat`,
 //! `store.events`, `store.runs`, `store.run`, `store.watch`,
@@ -44,7 +46,8 @@ use pane::{CHUNK, Flush, Pane, pieces};
 /// memory whole (an archive row up to 8 KiB).
 const MOST_ROWS: usize = 1000;
 
-const TOPICS: [&str; 19] = [
+const TOPICS: [&str; 20] = [
+    "fdc3.channels.saved",
     mesh::PEER_TOPIC,
     "perf.spans",
     "chat.say",
@@ -256,6 +259,11 @@ impl Store {
             // Spans and the graph they grow: not an event each.
             perf::Perf::keep(&self.db, data);
             self.spans.wrote(&self.db);
+            return;
+        }
+        if topic == "fdc3.channels.saved" {
+            // The channels as the session changed them, every session's.
+            self.db.keep_channels(data);
             return;
         }
         if topic == "note.saved" || topic == "note.deleted" {
@@ -654,6 +662,24 @@ impl Store {
         }
     }
 
+    /// The context channels kept, given to the session, which takes them
+    /// in place of the config's (unless it changed its own already: then
+    /// it says them again, and they are kept). None kept: nothing said.
+    fn give_channels(&mut self) {
+        match self.db.channels() {
+            Ok(Value::Array(channels)) if !channels.is_empty() => {
+                if let Err(err) = self
+                    .session
+                    .call("fdc3.channel.load", json!({ "channels": channels }))
+                {
+                    eprintln!("imux store: the channels kept: {err}");
+                }
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("imux store: the channels kept: {err}"),
+        }
+    }
+
     /// Its last turn, however it ends (its session gone, or asked to end
     /// by `SIGTERM`, the usual way): what panes wrote is kept, and what
     /// this session's node said of its peers is forgotten (none is
@@ -711,6 +737,7 @@ impl Store {
             json!({ "name": "output", "help": "searches the archive of panes' output: output TEXT" }),
         )?;
         self.keep_notes();
+        self.give_channels();
         loop {
             match self.session.next(Duration::from_millis(500)) {
                 Some(FromKernel::Call {

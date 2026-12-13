@@ -274,3 +274,47 @@ fn events_and_output_are_kept_and_found() {
     assert!(samples[0]["frames"].is_u64(), "{samples}");
     assert!(samples[0]["at"].is_string(), "{samples}");
 }
+
+#[test]
+fn the_channels_a_session_changed_are_the_next_sessions() {
+    let session = session("channels");
+    assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
+    session.until("store.events", "{}", serde_json::Value::is_array);
+    let added = session.call_in(
+        "store",
+        "fdc3.channel.add",
+        r##"{"channel": "desk", "name": "Rates desk", "colour": "#123456"}"##,
+    );
+    assert!(added.is_ok(), "{added:?}");
+    let kept_ids = r#"{"query": "SELECT id FROM fdc3_channel ORDER BY place"}"#;
+    session.until("store.query", kept_ids, |rows| {
+        rows.as_array()
+            .and_then(|rows| rows.last())
+            .is_some_and(|row| row["id"] == "desk")
+    });
+    assert!(session.imux(&["kill", "-t", "store"]).status.success());
+    // The next session is given them as its store starts.
+    assert!(session.imux(&["new", "-s", "other", "-d"]).status.success());
+    let channels = session.until_in("other", "fdc3.channels", "{}", |answer| {
+        answer["channels"]
+            .as_array()
+            .is_some_and(|channels| channels.iter().any(|channel| channel["id"] == "desk"))
+    });
+    let desk = channels["channels"]
+        .as_array()
+        .and_then(|channels| channels.iter().find(|channel| channel["id"] == "desk"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        (&desk["name"], &desk["colour"]),
+        (
+            &serde_json::json!("Rates desk"),
+            &serde_json::json!("#123456")
+        )
+    );
+    // Reset: the config's again, none kept.
+    assert!(session.call_in("other", "fdc3.channel.reset", "{}").is_ok());
+    session.until_in("other", "store.query", kept_ids, |rows| {
+        rows.as_array().is_some_and(Vec::is_empty)
+    });
+}
