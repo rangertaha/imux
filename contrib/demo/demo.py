@@ -515,6 +515,16 @@ def kinds():
 
 def markets():
     c = "Markets"
+    if not MARKET:
+        # Run without the workspaces chapter: its own workspace built.
+        name, tree = WORKSPACES[10]
+        step(f"workspace 10: {name}", c)
+        keys(workspace_key(10), pause=0.6)
+        first = focused()
+        if first is not None:
+            call("pane.focus", {"pane": build(tree, first, root=True)})
+            start_market()
+            wait(2.5)
     keys("0", pause=0.8)
     quotes = MARKET.get("quotes")
     if not quotes:
@@ -528,6 +538,26 @@ def markets():
     step("j k move on the rows; only they scroll, the headings stay", c)
     keys("j", "j", "j", "j", "j", "j", "j", "j", "j", "j", "j", pause=0.25)
     keys("g", pause=0.8)
+    step("the colour code: a price that ticks shows ▲ green or ▼ red, and flashes", c)
+    wait(4.0)
+    step("Chg % by its sign; Bid in the buy tone, Ask in the sell tone", c)
+    wait(3.0)
+    step("a p: a price alert, above 99999: watched, its row turns blue", c)
+    keys("j", pause=0.4)
+    keys("a", pause=0.8)
+    keys("p", pause=0.8)
+    typed("99999", 0.6, enter=False)
+    keys("C-s", pause=2.5)
+    step("one below 99999 is hit at once: white on red, an alert to act on", c)
+    keys("j", pause=0.4)
+    keys("a", pause=0.6)
+    keys("p", pause=0.6)
+    keys("Tab", pause=0.3)
+    typed("99999", 0.6, enter=False)
+    keys("C-s", pause=3.5)
+    step("amber: a move of 3% on the day (FX and crypto too, in their tabs)", c)
+    wait(2.0)
+    keys("g", pause=0.6)
     step("k from the first row goes up to the headings: l to Chg %, s sorts", c)
     keys("k", pause=0.6)
     keys("l", "l", "l", "l", "l", pause=0.35)
@@ -546,12 +576,23 @@ def markets():
     step("filled: an alert here, a trade in the blotter, a position", c)
     keys("M-i", pause=0.5)
     keys("f", pause=1.5)
+    trades = MARKET.get("trades")
+    if trades:
+        call("pane.focus", {"pane": trades})
+        step("the blotter by side: buys green, sells red, your own fill blue", c)
+        wait(3.0)
+    book = MARKET.get("book")
+    if book:
+        call("pane.focus", {"pane": book})
+        step("the order book: bids green, asks red, the inside market blue", c)
+        wait(3.0)
     positions = MARKET.get("positions")
     if positions:
         # The new position: the last row (G), in sight.
         call("pane.focus", {"pane": positions})
+        step("positions: quantity, P&L and P&L % by sign; one down 5% turns amber", c)
         keys("i", "G", pause=0.4)
-        keys("M-i", pause=2.0)
+        keys("M-i", pause=2.5)
     step("FDC3: the quotes and the order book share the red channel (their borders)", c)
     call("pane.focus", {"pane": quotes})
     wait(2.0)
