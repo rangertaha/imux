@@ -354,7 +354,9 @@ impl Component for ChannelsPane {
             buf.set_string(hint_x, area.y, hint, Style::default().fg(Color::DarkGray));
         }
         let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
-        tables.shown().render(body, buf);
+        let table = tables.shown();
+        table.show_bar(view.focused);
+        table.render(body, buf);
     }
 
     fn raw_keys(&self) -> bool {

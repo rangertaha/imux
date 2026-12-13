@@ -157,6 +157,8 @@ pub struct Table {
     events: Vec<Event>,
     /// Where typing goes, when a form's field takes it.
     typing: Option<Position>,
+    /// Whether its bar is drawn: a pane not focused draws its rows only.
+    bar: bool,
     /// The trend cells flashing, by row and column: when each began
     /// ([`colours::FLASH`]). Empty with no trend column: nothing to do.
     flashes: HashMap<(String, String), Instant>,
@@ -181,7 +183,15 @@ impl Table {
             typing: None,
             flashes: HashMap::new(),
             flash_ends: None,
+            bar: true,
         }
+    }
+
+    /// Whether its bar (title, status, where the cursor is, the keys) is
+    /// drawn along its bottom: a pane draws it only while it has the
+    /// focus, and the row it leaves goes to the table's rows.
+    pub const fn show_bar(&mut self, shown: bool) {
+        self.bar = shown;
     }
 
     /// Whether it would look different drawn now than when last drawn

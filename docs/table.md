@@ -206,6 +206,18 @@ The pane's `events` stream:
 
 A row picked with a `context` broadcasts it on the pane's channel.
 
+## How it looks
+
+The headings sit on a slate band across the table's top, bold and
+light on it, as a desk's blotter draws its header strip; the band runs
+to the `M` (the menu) whatever the columns' width. Under it come the
+rows, on the terminal's own ground.
+
+The bar along the bottom (the title, the status, where the cursor is,
+the sort, the alerts, the keys) is drawn only while the pane has the
+focus: a table not focused gives that row to its rows, so a desk of
+tables side by side shows data, not bars.
+
 ## Keys
 
 In INPUT (a click on the pane puts it there):

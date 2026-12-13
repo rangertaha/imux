@@ -3,7 +3,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use serde_json::json;
 
-use super::{Event, Tab, Table};
+use super::{Event, Tab, Table, colours};
 use crate::input::Value;
 
 fn press(table: &mut Table, keys: &str) {
@@ -382,4 +382,28 @@ fn red_up_draws_gains_red_as_eastern_markets_do() {
     let (lines, _) = screen(&mut table, 40, 6);
     let chg = u16::try_from(lines[0].find("Chg").unwrap_or_default()).unwrap_or_default() + 2;
     assert_eq!(cell_at(&mut table, chg, 1).1, colours::DOWN, "{lines:?}");
+}
+
+#[test]
+fn the_headings_sit_on_a_band_and_a_pane_not_focused_draws_no_bar() {
+    let mut table = prices();
+    // The headings' band runs to the marks, past the last heading.
+    for x in [0, 30] {
+        let (_, fg, bg) = cell_at(&mut table, x, 0);
+        assert_eq!(bg, colours::HEADING_GROUND, "at {x}");
+        if x == 0 {
+            assert_eq!(fg, colours::HEADING);
+        }
+    }
+    // Not focused: no bar, its row given to the rows.
+    table.show_bar(false);
+    let (lines, _) = screen(&mut table, 40, 4);
+    assert!(lines[3].starts_with("GOOG"), "{lines:?}");
+    assert!(
+        !lines.iter().any(|line| line.contains("Prices")),
+        "{lines:?}"
+    );
+    table.show_bar(true);
+    let (lines, _) = screen(&mut table, 40, 4);
+    assert!(lines[3].contains("Prices"), "{lines:?}");
 }
