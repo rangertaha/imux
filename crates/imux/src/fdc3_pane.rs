@@ -14,7 +14,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
-use ctm_widgets::input::Value as Input;
 use ctm_widgets::table::{Event, Table};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -112,7 +111,7 @@ impl ChannelsPane {
                 } => {
                     let values: Map<String, Value> = values
                         .into_iter()
-                        .map(|(name, value)| (name, input_json(value)))
+                        .map(|(name, value)| (name, value.to_json()))
                         .collect();
                     self.tell(json!({
                         "event": "action", "tab": TABS[tab], "action": action.to_string(),
@@ -120,6 +119,8 @@ impl ChannelsPane {
                     }));
                 }
                 Event::Say(text) => pane.say(text),
+                // It sets no sources: none is asked for.
+                Event::Source { .. } => {}
             }
         }
     }
@@ -253,16 +254,6 @@ pub(crate) fn view(
         })
         .collect();
     json!({ "channels": channels, "intents": intents })
-}
-
-/// A form's value as JSON.
-fn input_json(value: Input) -> Value {
-    match value {
-        Input::Text(text) | Input::Choice(text) => json!(text),
-        Input::Number(number) => json!(number),
-        Input::Bool(on) => json!(on),
-        Input::Empty => Value::Null,
-    }
 }
 
 /// The Channels table's columns and actions.

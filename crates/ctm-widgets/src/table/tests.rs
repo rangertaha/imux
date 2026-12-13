@@ -450,3 +450,99 @@ fn an_action_s_form_takes_clicks_on_its_fields_and_buttons() {
     assert!(!table.has_popup());
     assert_eq!(table.take_events(), Vec::new());
 }
+
+#[test]
+fn the_input_tab_lists_its_sources_and_asks_for_one_s_pane_or_script() {
+    let mut table = prices();
+    table.set_input(vec!["JSON lines to: feed".to_owned()]);
+    table.set_sources(vec![
+        super::Source {
+            name: "tail".to_owned(),
+            detail: "pid 7".to_owned(),
+            script: None,
+            in_pane: false,
+        },
+        super::Source {
+            name: "market.py".to_owned(),
+            detail: "pid 9 · in a pane".to_owned(),
+            script: Some("/src/market.py".to_owned()),
+            in_pane: true,
+        },
+    ]);
+    table.open_menu(Tab::Input);
+    let (lines, _) = screen(&mut table, 80, 16);
+    let all = lines.join("\n");
+    assert!(all.contains("Inputs (Enter: its pane"), "{all}");
+    assert!(all.contains("● market.py"), "{all}");
+    assert!(all.contains("/src/market.py"), "{all}");
+    press(&mut table, "e");
+    assert_eq!(
+        table.take_events(),
+        vec![Event::Say("tail runs no script file".to_owned())]
+    );
+    press(&mut table, "j e");
+    assert_eq!(
+        table.take_events(),
+        vec![Event::Source {
+            source: 1,
+            edit: true
+        }]
+    );
+    table.open_menu(Tab::Input);
+    // A click on the first source's row (under the line, a blank, the
+    // heading), then Enter: it runs in no pane.
+    let Some(row) = lines.iter().position(|line| line.contains("○ tail")) else {
+        panic!("tail listed: {all}");
+    };
+    let Some(x) = lines[row]
+        .find("○ tail")
+        .map(|at| lines[row][..at].chars().count())
+    else {
+        panic!("its cells");
+    };
+    table.click(Position::new(
+        u16::try_from(x).unwrap_or(0),
+        u16::try_from(row).unwrap_or(0),
+    ));
+    press(&mut table, "Return");
+    assert_eq!(
+        table.take_events(),
+        vec![Event::Say("tail runs in no pane here".to_owned())]
+    );
+}
+
+#[test]
+fn a_table_without_its_menu_actions_and_status_draws_and_takes_none() {
+    let mut holders = std::mem::replace(&mut prices(), Table::new(Theme::default()))
+        .with_menu(false)
+        .with_actions(false)
+        .with_status(false);
+    // As the source's schema says it.
+    let mut sourced = Table::new(Theme::default());
+    let schema = json!({"schema": {
+        "columns": [{"key": "ticker", "name": "Ticker"}],
+        "menu": false,
+        "actions": false,
+        "status": false,
+    }});
+    assert_eq!(sourced.apply(&schema, "09:30:00"), Ok(()));
+    let rows = json!({"rows": [{"key": "a", "ticker": "AAPL"}]});
+    assert_eq!(sourced.apply(&rows, "09:30:00"), Ok(()));
+    for table in [&mut holders, &mut sourced] {
+        press(table, "j");
+        let (lines, _) = screen(table, 40, 6);
+        assert!(!lines[0].ends_with('M'), "no menu's mark: {lines:?}");
+        assert!(!lines[1].ends_with('A'), "no action's mark: {lines:?}");
+        assert!(
+            lines.iter().all(|line| !line.contains("hjkl")),
+            "no status bar, focused as it is: {lines:?}"
+        );
+        assert!(!table.key(Chord::plain(ctm::Key::Char('m'))), "m not its");
+        assert!(!table.key(Chord::plain(ctm::Key::Char('a'))), "a not its");
+        table.open_menu(Tab::Columns);
+        table.click(Position::new(39, 0));
+        table.click(Position::new(39, 1));
+        assert!(!table.has_popup(), "nothing opens");
+        assert_eq!(table.take_events(), Vec::new());
+    }
+}

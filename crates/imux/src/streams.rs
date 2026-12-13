@@ -16,6 +16,8 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
+pub(crate) mod senders;
+
 /// The streams every terminal has.
 pub(crate) const OUTPUT: &str = "output";
 pub(crate) const INPUT: &str = "input";
@@ -263,6 +265,40 @@ pub(crate) struct Hub {
     /// from the terminal being gone. Locked after `writing`.
     ended: Mutex<HashMap<(u64, String), LastWords>>,
     next: AtomicU64,
+    /// Who writes each terminal's `feed` ([`senders`]), by the
+    /// connection: a table's menu lists them. Locked alone.
+    senders: Mutex<HashMap<u64, Senders>>,
+    /// Counted up as a sender comes or goes: a pane listing them looks
+    /// again only when it moved.
+    senders_moved: AtomicU64,
+}
+
+/// A terminal's senders, each by its connection.
+type Senders = Vec<(u64, Arc<senders::Sender>)>;
+
+/// A writer of a terminal's `feed`, connected ([`Hub::sending`]): listed
+/// while it is, gone when dropped.
+pub(crate) struct Sending<'a> {
+    hub: &'a Hub,
+    term: u64,
+    conn: u64,
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        let mut senders = self
+            .hub
+            .senders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(list) = senders.get_mut(&self.term) {
+            list.retain(|(conn, _)| *conn != self.conn);
+            if list.is_empty() {
+                senders.remove(&self.term);
+            }
+        }
+        self.hub.senders_moved.fetch_add(1, Ordering::Release);
+    }
 }
 
 /// A writer of a terminal's split stream, connected ([`Hub::writer`]):
@@ -629,6 +665,40 @@ impl Hub {
                 Err(_) => return false,
             }
         }
+    }
+
+    /// `sender` writes terminal `term`'s `feed` while what this gives is
+    /// held.
+    pub(crate) fn sending(&self, term: u64, sender: senders::Sender) -> Sending<'_> {
+        let conn = self.next.fetch_add(1, Ordering::Relaxed);
+        self.senders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(term)
+            .or_default()
+            .push((conn, Arc::new(sender)));
+        self.senders_moved.fetch_add(1, Ordering::Release);
+        Sending {
+            hub: self,
+            term,
+            conn,
+        }
+    }
+
+    /// How often a sender came or went: a pane listing them looks again
+    /// ([`Self::senders`]) only when this moved.
+    pub(crate) fn senders_moved(&self) -> u64 {
+        self.senders_moved.load(Ordering::Acquire)
+    }
+
+    /// Who writes terminal `term`'s `feed`, the first connected first.
+    pub(crate) fn senders(&self, term: u64) -> Vec<Arc<senders::Sender>> {
+        self.senders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&term)
+            .map(|list| list.iter().map(|(_, sender)| Arc::clone(sender)).collect())
+            .unwrap_or_default()
     }
 
     /// Terminal `term`'s streams with readers, and how many each has.

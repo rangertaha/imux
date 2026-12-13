@@ -2,8 +2,9 @@
 //! them, Submit and Cancel.
 //!
 //! [`Form`] is the model: its fields, each an input of [`crate::input`]
-//! (a line of text, lines, a number, a toggle, one of some options), the one the cursor is on (the buttons after the
-//! fields), and each field's error after a submit. A field may be
+//! (a line of text, lines, a number, a toggle, one of some options, a
+//! passphrase, a slider, a radio row, checkboxes, a day), the one the
+//! cursor is on (the buttons after the fields), and each field's error after a submit. A field may be
 //! required, a number held to a range (or held only one way), a text
 //! checked by a function of the caller's, and say its own words when it
 //! is wrong ([`Field::message`]); a lines field takes text of several
@@ -11,10 +12,12 @@
 //! each field's error on it and the cursor on the first. [`FormView`]
 //! draws it: labels lined up (`*` the required), the values, the errors
 //! under their fields, the buttons. [`FormWidget`] is a pane part: it
-//! types into the field (Space flips a toggle, `←` `→` change an option),
-//! Tab / Shift+Tab or ↓ ↑ move, Enter goes on (on a button: presses it),
-//! Ctrl+s submits, Esc cancels, and a click goes to a field or presses
-//! a button ([`Form::click`], the buttons [`crate::button`]'s); its
+//! types into the field (Space flips a toggle or checks a box, `←` `→`
+//! change an option or move a slider, `PageUp` / `PageDown` step a day or a
+//! slider), Tab / Shift+Tab or ↓ ↑ move, Enter goes on (on a button:
+//! presses it), Ctrl+s submits, Esc cancels, and a click goes to a field
+//! (and chooses the option, flips the toggle, sets the slider under it)
+//! or presses a button ([`Form::click`], the buttons [`crate::button`]'s); its
 //! answer is taken with [`FormWidget::take_answer`].
 //!
 //! ```
@@ -41,7 +44,8 @@ use unicode_width::UnicodeWidthStr;
 
 pub use crate::input::{Check, LINES, Value};
 use crate::input::{
-    FieldInput, Input, LinesInput, NumberInput, SelectInput, TextInput, ToggleInput,
+    ChecksInput, DateInput, FieldInput, Input, LinesInput, NumberInput, PasswordInput, RadioInput,
+    SelectInput, SliderInput, TextInput, ToggleInput,
 };
 
 /// One field: a name, a label, and its input ([`crate::input`]).
@@ -104,6 +108,54 @@ impl Field {
         Self::of(name, label, Input::Select(SelectInput::new(options)))
     }
 
+    /// A passphrase, typed hidden (Ctrl+r shows it), of at least
+    /// `least` characters.
+    #[must_use]
+    pub fn password(name: &str, label: &str, least: usize) -> Self {
+        Self::of(
+            name,
+            label,
+            Input::Password(PasswordInput::new().least(least)),
+        )
+    }
+
+    /// A number from `min` to `max` by `step` on a slider, at `at`.
+    #[must_use]
+    pub fn slider(name: &str, label: &str, (min, max, step): (f64, f64, f64), at: f64) -> Self {
+        Self::of(
+            name,
+            label,
+            Input::Slider(SliderInput::new(min, max, step).at(at)),
+        )
+    }
+
+    /// One of `options`, all shown in a row, the first at first.
+    #[must_use]
+    pub fn radio<S: Into<String>>(
+        name: &str,
+        label: &str,
+        options: impl IntoIterator<Item = S>,
+    ) -> Self {
+        Self::of(name, label, Input::Radio(RadioInput::new(options)))
+    }
+
+    /// Any of `options`, checkboxes in a row, none checked at first:
+    /// required, at least one.
+    #[must_use]
+    pub fn checks<S: Into<String>>(
+        name: &str,
+        label: &str,
+        options: impl IntoIterator<Item = S>,
+    ) -> Self {
+        Self::of(name, label, Input::Checks(ChecksInput::new(options)))
+    }
+
+    /// A day, typed or stepped from `today` (days since 1970-01-01).
+    #[must_use]
+    pub fn date(name: &str, label: &str, today: i64) -> Self {
+        Self::of(name, label, Input::Date(DateInput::new(today)))
+    }
+
     /// Required: it may not be left empty.
     #[must_use]
     pub const fn required(mut self) -> Self {
@@ -129,24 +181,34 @@ impl Field {
         self
     }
 
-    /// `text` in it at first (a line, a number, lines).
+    /// `text` in it at first (a line, a number, lines, a day; a
+    /// slider's number).
     #[must_use]
     pub fn with_text(mut self, text: &str) -> Self {
         self.input = match self.input {
             Input::Text(input) => Input::Text(input.with_text(text)),
             Input::Number(input) => Input::Number(input.with_text(text)),
             Input::Lines(_) => Input::Lines(LinesInput::new(text)),
+            Input::Date(input) => Input::Date(input.with_text(text)),
+            Input::Slider(input) => match text.trim().parse::<f64>() {
+                Ok(at) => Input::Slider(input.at(at)),
+                Err(_) => Input::Slider(input),
+            },
             other => other,
         };
         self
     }
 
-    /// A select on option `option` at first, when it has it.
+    /// A select or a radio row on option `option` at first, when it has
+    /// it; checkboxes with it checked.
     #[must_use]
     pub fn with_option(mut self, option: &str) -> Self {
-        if let Input::Select(input) = self.input {
-            self.input = Input::Select(input.with_option(option));
-        }
+        self.input = match self.input {
+            Input::Select(input) => Input::Select(input.with_option(option)),
+            Input::Radio(input) => Input::Radio(input.with_option(option)),
+            Input::Checks(input) => Input::Checks(input.with_checked([option])),
+            other => other,
+        };
         self
     }
 
@@ -256,8 +318,16 @@ impl Form {
             });
         }
         let (field, _) = drawn.fields.iter().find(|(_, rect)| rect.contains(at))?;
-        self.go_to(*field);
-        Some(Clicked::Field(*field))
+        let field = *field;
+        self.go_to(field);
+        if let Some((_, area)) = drawn.inputs.iter().find(|(n, _)| *n == field)
+            && area.contains(at)
+            && let Some(clicked) = self.fields.get_mut(field)
+            && clicked.input.click(at, *area)
+        {
+            clicked.error = None;
+        }
+        Some(Clicked::Field(field))
     }
 
     /// Tab / Shift+Tab: the next (or last) field or button, round.
@@ -280,13 +350,17 @@ impl Form {
         self.field().is_some_and(|field| field.key(chord))
     }
 
-    /// Types `c`: into a text or number field; Space flips a toggle.
+    /// Types `c`: into a typed field (a line, a number, lines, a
+    /// passphrase, a day); Space into any other (a toggle flipped, a box
+    /// checked, the next option).
     pub fn type_char(&mut self, c: char) {
-        let key = if c == ' ' { Key::Space } else { Key::Char(c) };
-        if let Some(field) = self.field()
-            && (field.input.typed() || matches!(field.input, Input::Toggle(_)))
-        {
-            field.key(Chord::plain(key));
+        if let Some(field) = self.field() {
+            if field.input.typed() {
+                let key = if c == ' ' { Key::Space } else { Key::Char(c) };
+                field.key(Chord::plain(key));
+            } else if c == ' ' {
+                field.key(Chord::plain(Key::Space));
+            }
         }
     }
 
@@ -375,6 +449,8 @@ pub struct Drawn {
     pub cursor: Option<Position>,
     /// Each field's lines, label to value.
     pub fields: Vec<(usize, Rect)>,
+    /// Each field's input: the cells a click is handed to it in.
+    pub inputs: Vec<(usize, Rect)>,
     /// The buttons.
     pub buttons: crate::button::Hits,
 }
@@ -396,6 +472,11 @@ impl Drawn {
             cursor: self.cursor,
             fields: self
                 .fields
+                .iter()
+                .map(|(n, rect)| (*n, back(rect)))
+                .collect(),
+            inputs: self
+                .inputs
                 .iter()
                 .map(|(n, rect)| (*n, back(rect)))
                 .collect(),
@@ -467,9 +548,9 @@ impl<'a> FormView<'a> {
             };
             crate::put_in(buf, area, (area.x, y), &label, labels, label_style);
             let lines = field.height().min(area.bottom() - y);
-            let shown = field
-                .input
-                .draw(Rect::new(value_x, y, room, lines), theme, here, buf);
+            let input = Rect::new(value_x, y, room, lines);
+            let shown = field.input.draw(input, theme, here, buf);
+            drawn.inputs.push((at, input));
             if here {
                 drawn.cursor = shown;
             }
@@ -575,6 +656,12 @@ impl<A: ctm::App> FormWidget<A> {
                     Bind::act("Left", "left", "left; the option before"),
                     Bind::act("Right", "right", "right; the next option"),
                     Bind::act("Backspace", "backspace", "delete before the cursor"),
+                    Bind::act("Home", "key Home", "the start; a slider's least"),
+                    Bind::act("End", "key End", "the end; a slider's most"),
+                    Bind::act("PageUp", "key PageUp", "a day on; a slider ten steps"),
+                    Bind::act("PageDown", "key PageDown", "a day back; a slider ten steps"),
+                    Bind::act("Shift+PageUp", "key Shift+PageUp", "a month on"),
+                    Bind::act("Shift+PageDown", "key Shift+PageDown", "a month back"),
                     Bind::act("Enter", "enter", "the next field; a button pressed"),
                     Bind::act("Ctrl+s", "submit", "submit it"),
                     Bind::act("Esc", "cancel", "cancel it"),
@@ -595,6 +682,11 @@ impl<A: ctm::App> FormWidget<A> {
             "previous" => form.next(false),
             "left" | "right" => form.sideways(act.action == "right"),
             "backspace" => form.backspace(),
+            key if key.starts_with("key ") => {
+                if let Ok(chord) = key["key ".len()..].parse::<Chord>() {
+                    form.key(chord);
+                }
+            }
             "enter" if form.newline() => {}
             "enter" if form.on_button(1) => {
                 self.answer = Some(FormAnswer::Cancelled);
@@ -833,6 +925,68 @@ mod tests {
             Some(Clicked::Cancel)
         );
         assert_eq!(form.click(&drawn, Position::new(39, 11)), None);
+    }
+
+    #[test]
+    fn the_other_inputs_take_space_clicks_and_page_keys_in_a_form() {
+        let today = ctm::time::days_from_civil(2026, 12, 13);
+        let mut form = Form::new(vec![
+            Field::password("pass", "Passphrase", 2),
+            Field::slider("vol", "Volume", (0.0, 10.0, 1.0), 5.0),
+            Field::radio("size", "Size", ["S", "M", "L"]).with_option("M"),
+            Field::checks("by", "By", ["Email", "SMS"]).required(),
+            Field::date("due", "Due", today),
+        ]);
+        form.type_str("a b");
+        form.next(true);
+        form.sideways(true);
+        form.key(Chord::plain(Key::End));
+        form.next(true);
+        form.sideways(false);
+        form.next(true);
+        assert!(form.submit().is_err(), "a box checked is needed");
+        form.go_to(3);
+        form.type_char(' ');
+        form.go_to(4);
+        form.key(Chord::plain(Key::PageUp));
+        let Ok(values) = form.submit() else {
+            panic!("all good");
+        };
+        assert_eq!(
+            values
+                .iter()
+                .map(|(_, value)| value.to_json())
+                .collect::<Vec<_>>(),
+            [
+                serde_json::json!("a b"),
+                serde_json::json!(10.0),
+                serde_json::json!("S"),
+                serde_json::json!(["Email"]),
+                serde_json::json!("2026-12-14"),
+            ]
+        );
+        // A click lands in the input: a radio option chosen, a box checked.
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 50, 12);
+        let mut buf = Buffer::empty(area);
+        let drawn = FormView::new(&form, &theme).drawn(area, &mut buf);
+        let Some((_, size)) = drawn.inputs.iter().find(|(n, _)| *n == 2) else {
+            panic!("the radio row drawn");
+        };
+        // "( ) S  ( ) M  (•) L": L from 14.
+        form.click(&drawn, Position::new(size.x + 15, size.y));
+        let Some((_, by)) = drawn.inputs.iter().find(|(n, _)| *n == 3) else {
+            panic!("the boxes drawn");
+        };
+        form.click(&drawn, Position::new(by.x + 12, by.y));
+        let Ok(values) = form.submit() else {
+            panic!("still good");
+        };
+        assert_eq!(values[2].1, Value::Choice("L".to_owned()));
+        assert_eq!(
+            values[3].1,
+            Value::Choices(vec!["Email".to_owned(), "SMS".to_owned()])
+        );
     }
 
     #[test]

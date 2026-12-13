@@ -2790,10 +2790,19 @@ impl Session {
     /// is left.
     fn reveal(&mut self, rest: &str) -> Result<(), String> {
         let (number, line) = rest.split_once(' ').unwrap_or((rest, ""));
-        let number: u32 = number
-            .parse()
-            .map_err(|_| format!("reveal: {number} is no pane number"))?;
-        let id = self.pane(Some(number))?;
+        // `terminal:ID`: the pane its terminal is (a table's source's).
+        let id = if let Some(terminal) = number.strip_prefix("terminal:") {
+            terminal
+                .parse()
+                .ok()
+                .and_then(|terminal| self.pane_of_terminal(terminal))
+                .ok_or_else(|| format!("reveal: no pane has terminal {terminal}"))?
+        } else {
+            let number: u32 = number
+                .parse()
+                .map_err(|_| format!("reveal: {number} is no pane number"))?;
+            self.pane(Some(number))?
+        };
         self.manager.bring_into_view(id)?;
         if line.is_empty() {
             return Ok(());
@@ -6442,6 +6451,10 @@ fn connect_stream(
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
+    // Who writes a table's lines: known by the socket's other end.
+    let feeding = (send && name == "feed")
+        .then(|| crate::transport::peer_pid(&stream))
+        .flatten();
     let (pane, terminal) = match (found, shell.get()) {
         (Ok(found), Some(_)) => found,
         (Err(why), _) => {
@@ -6491,6 +6504,9 @@ fn connect_stream(
         reading
     });
     let from = reading.as_ref().map(crate::streams::Reading::conn);
+    // Listed on its table's menu while it writes.
+    let _sending =
+        feeding.map(|pid| streams.sending(terminal, crate::streams::senders::Sender::of(pid)));
     let mut reader = stream;
     let _ = imux_kernel::read::each_chunk(&mut reader, 16 * 1024, |chunk| {
         match name {

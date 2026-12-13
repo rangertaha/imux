@@ -351,6 +351,8 @@ impl NuPane {
                     }
                 }
                 Event::Say(text) => pane.say(text),
+                // It sets no sources: none is asked for.
+                Event::Source { .. } => {}
             }
         }
         Outcome::Handled
@@ -458,7 +460,12 @@ fn table_of(list: &[Value], actions: &[Action]) -> Table {
         .iter()
         .map(|action| json!({ "key": action.key.to_string(), "name": action.name, "intent": action.intent }))
         .collect();
-    let mut table = Table::new(Theme::default());
+    // No menu nor actions for now, and never a status bar: a value is
+    // looked at, not worked, and its block says what it is.
+    let mut table = Table::new(Theme::default())
+        .with_menu(false)
+        .with_actions(false)
+        .with_status(false);
     let _ = table.apply(
         &json!({ "schema": { "columns": schema, "actions": actions } }),
         "",

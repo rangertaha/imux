@@ -1,8 +1,12 @@
 //! Field inputs: a line of text, a number, lines of text, one of some
-//! options, a toggle. Each is a model that takes keys and checks its
-//! value, and draws itself in the room it is given: a form is made of
-//! them ([`crate::form`]), and anything else that wants one field (a
-//! prompt, a cell edited in place, a search box) takes it alone.
+//! options, a toggle; a passphrase typed hidden ([`PasswordInput`]), a
+//! number on a slider ([`SliderInput`]), a radio row of options
+//! ([`RadioInput`]), checkboxes of which any are chosen
+//! ([`ChecksInput`]), a day typed or stepped ([`DateInput`]). Each is a
+//! model that takes keys and clicks and checks its value, and draws
+//! itself in the room it is given: a form is made of them
+//! ([`crate::form`]), and anything else that wants one field (a prompt,
+//! a cell edited in place, a search box) takes it alone.
 //!
 //! The text inputs edit as every line in ctm does: a line is
 //! [`ctm::LineEdit`] (readline's keys: words with Ctrl+Left/Right or
@@ -27,9 +31,22 @@ use ctm::{Chord, Key, LineEdit, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
 use crate::choice::Look;
 use crate::textarea::{Motion, TextArea, TextAreaView};
+
+mod checks;
+mod date;
+mod password;
+mod radio;
+mod slider;
+
+pub use checks::ChecksInput;
+pub use date::DateInput;
+pub use password::PasswordInput;
+pub use radio::RadioInput;
+pub use slider::SliderInput;
 
 /// A check of a text input's value: why it is wrong, or nothing.
 pub type Check = fn(&str) -> Result<(), String>;
@@ -48,8 +65,25 @@ pub enum Value {
     Bool(bool),
     /// An option chosen.
     Choice(String),
+    /// The options chosen, of several (checkboxes).
+    Choices(Vec<String>),
     /// Left empty.
     Empty,
+}
+
+impl Value {
+    /// As JSON, as a form's values are sent: text and a choice a
+    /// string, choices a list of them, empty null.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Text(text) | Self::Choice(text) => serde_json::json!(text),
+            Self::Number(number) => serde_json::json!(number),
+            Self::Bool(on) => serde_json::json!(on),
+            Self::Choices(chosen) => serde_json::json!(chosen),
+            Self::Empty => serde_json::Value::Null,
+        }
+    }
 }
 
 /// What every field input does.
@@ -77,6 +111,24 @@ pub trait FieldInput {
     /// Draws it in `area`: where the cursor goes, when it is focused and
     /// typed in.
     fn draw(&self, area: Rect, theme: &Theme, focused: bool, buf: &mut Buffer) -> Option<Position>;
+
+    /// A click at `at`, in the `area` it was drawn in: whether it changed
+    /// it (a toggle flipped, an option chosen, a slider set). None of
+    /// the typed inputs take one: the click gives them the focus.
+    fn click(&mut self, at: Position, area: Rect) -> bool {
+        let _ = (at, area);
+        false
+    }
+}
+
+/// The style a choosing input (not typed) is drawn in: the focus's
+/// colour when focused.
+fn chosen_style(theme: &Theme, focused: bool) -> Style {
+    if focused {
+        Theme::coloured(theme.focused)
+    } else {
+        theme.plain()
+    }
 }
 
 /// The style a typed input is drawn in: underlined, the room it has
@@ -93,14 +145,27 @@ fn draw_line(
     focused: bool,
     buf: &mut Buffer,
 ) -> Option<Position> {
+    let cursor = line.text()[..line.cursor()].chars().count();
+    draw_typed(line.text(), cursor, area, theme, focused, buf)
+}
+
+/// Draws `text` as typed in `area`'s first row, the cursor `cursor`
+/// characters in and in sight.
+fn draw_typed(
+    text: &str,
+    cursor: usize,
+    area: Rect,
+    theme: &Theme,
+    focused: bool,
+    buf: &mut Buffer,
+) -> Option<Position> {
     if area.width == 0 || area.height == 0 {
         return None;
     }
     let room = usize::from(area.width);
     let style = typed_style(theme);
     buf.set_stringn(area.x, area.y, " ".repeat(room), room, style);
-    let cursor = line.text()[..line.cursor()].chars().count();
-    let (visible, x) = crate::in_sight(line.text(), cursor, room);
+    let (visible, x) = crate::in_sight(text, cursor, room);
     crate::put_in(buf, area, (area.x, area.y), &visible, room, style);
     focused.then(|| Position::new(area.x + u16::try_from(x).unwrap_or(0), area.y))
 }
@@ -368,12 +433,21 @@ impl FieldInput for SelectInput {
         Ok(Value::Choice(self.chosen().to_owned()))
     }
 
+    /// `‹` (or anywhere left of the option's middle) the one before, the
+    /// rest the next.
+    fn click(&mut self, at: Position, area: Rect) -> bool {
+        let wide = 4 + self.chosen().width();
+        let middle = area.x + u16::try_from(wide / 2).unwrap_or(0);
+        let shown = area.x + u16::try_from(wide).unwrap_or(u16::MAX);
+        if at.x >= shown {
+            return false;
+        }
+        self.step(at.x >= middle);
+        true
+    }
+
     fn draw(&self, area: Rect, theme: &Theme, focused: bool, buf: &mut Buffer) -> Option<Position> {
-        let style = if focused {
-            Theme::coloured(theme.focused)
-        } else {
-            theme.plain()
-        };
+        let style = chosen_style(theme, focused);
         let room = usize::from(area.width);
         crate::put_in(
             buf,
@@ -409,13 +483,18 @@ impl FieldInput for ToggleInput {
         Ok(Value::Bool(self.on))
     }
 
+    /// Flips it, a click on its switch.
+    fn click(&mut self, at: Position, area: Rect) -> bool {
+        if at.x >= area.x + 2 {
+            return false;
+        }
+        self.on = !self.on;
+        true
+    }
+
     fn draw(&self, area: Rect, theme: &Theme, focused: bool, buf: &mut Buffer) -> Option<Position> {
         let ascii = theme.glyphs.cursor.is_ascii();
-        let style = if focused {
-            Theme::coloured(theme.focused)
-        } else {
-            theme.plain()
-        };
+        let style = chosen_style(theme, focused);
         let room = usize::from(area.width);
         crate::put_in(
             buf,
@@ -442,6 +521,16 @@ pub enum Input {
     Select(SelectInput),
     /// On or off.
     Toggle(ToggleInput),
+    /// A passphrase, typed hidden.
+    Password(PasswordInput),
+    /// A number on a slider.
+    Slider(SliderInput),
+    /// One of some options, all shown in a row.
+    Radio(RadioInput),
+    /// Any of some options, checkboxes in a row.
+    Checks(ChecksInput),
+    /// A day, typed or stepped.
+    Date(DateInput),
 }
 
 impl Input {
@@ -452,6 +541,11 @@ impl Input {
             Self::Lines(input) => input,
             Self::Select(input) => input,
             Self::Toggle(input) => input,
+            Self::Password(input) => input,
+            Self::Slider(input) => input,
+            Self::Radio(input) => input,
+            Self::Checks(input) => input,
+            Self::Date(input) => input,
         }
     }
 
@@ -462,13 +556,22 @@ impl Input {
             Self::Lines(input) => input,
             Self::Select(input) => input,
             Self::Toggle(input) => input,
+            Self::Password(input) => input,
+            Self::Slider(input) => input,
+            Self::Radio(input) => input,
+            Self::Checks(input) => input,
+            Self::Date(input) => input,
         }
     }
 
-    /// Whether it takes typing (a line, a number, lines).
+    /// Whether it takes typing (a line, a number, lines, a passphrase, a
+    /// day).
     #[must_use]
     pub const fn typed(&self) -> bool {
-        matches!(self, Self::Text(_) | Self::Number(_) | Self::Lines(_))
+        matches!(
+            self,
+            Self::Text(_) | Self::Number(_) | Self::Lines(_) | Self::Password(_) | Self::Date(_)
+        )
     }
 }
 
@@ -491,6 +594,10 @@ impl FieldInput for Input {
 
     fn draw(&self, area: Rect, theme: &Theme, focused: bool, buf: &mut Buffer) -> Option<Position> {
         self.as_dyn().draw(area, theme, focused, buf)
+    }
+
+    fn click(&mut self, at: Position, area: Rect) -> bool {
+        self.as_dyn_mut().click(at, area)
     }
 }
 

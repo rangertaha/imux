@@ -4,7 +4,9 @@
 //!
 //! The source sends JSON objects ([`Model::apply`]). Its first is its
 //! **schema**: `{"schema": {"title", "columns": [{"key", "name", "type"}],
-//! "actions": [...]}}`, the columns' types `string`, `number` or `bool`;
+//! "actions": [...], "menu"}}`, the columns' types `string`, `number` or
+//! `bool`; `"menu": false`, `"actions": false` and `"status": false`
+//! leave the table's menu, actions and status bar out;
 //! no row is taken before it, and a later one replaces the columns and
 //! actions (the rows kept). Then each says one or more of `title`,
 //! `status`, `rows` (all of them, in place of those there), `upsert` (by
@@ -139,6 +141,34 @@ pub enum FieldKind {
     },
     /// One of these.
     Choice(Vec<String>),
+    /// On or off.
+    Bool,
+    /// A passphrase, typed hidden, of at least `least` characters.
+    Password {
+        /// The fewest characters it may have.
+        least: usize,
+    },
+    /// A number from `min` to `max` by `step`, on a slider.
+    Slider {
+        /// Its least.
+        min: f64,
+        /// Its most.
+        max: f64,
+        /// Its step (0: a hundredth of the range).
+        step: f64,
+    },
+    /// One of these, all shown in a row.
+    Radio(Vec<String>),
+    /// Any of these, checkboxes in a row.
+    Checks(Vec<String>),
+    /// A day, `2026-12-13`, from `first` to `last` if given (days since
+    /// 1970-01-01).
+    Date {
+        /// The first day it may be.
+        first: Option<i64>,
+        /// The last day it may be.
+        last: Option<i64>,
+    },
 }
 
 /// A field of an action's form.
@@ -200,6 +230,19 @@ pub struct Stats {
     pub mean: f64,
 }
 
+/// What a table's source left out of it, in its schema.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Its menu (`"menu": false`).
+    pub menu: bool,
+    /// Its actions (`"actions": false` in place of a list): no `A`, none
+    /// run.
+    pub actions: bool,
+    /// Its status bar (`"status": false`): the row it would take is the
+    /// rows'.
+    pub status: bool,
+}
+
 /// A table's model.
 #[derive(Debug, Default)]
 pub struct Model {
@@ -236,6 +279,8 @@ pub struct Model {
     /// Red for up and green for down (`"colours": "red-up"`), as markets
     /// in China, Japan and Korea draw them.
     pub red_up: bool,
+    /// What its source left out of the table: its menu, its actions.
+    pub left_out: LeftOut,
     /// Whether the source sent its schema.
     schema: bool,
 }
@@ -326,10 +371,18 @@ impl Model {
         let object = schema.as_object().ok_or("the schema is an object")?;
         let columns = object.get("columns").ok_or("the schema has columns")?;
         self.set_columns(columns)?;
+        self.left_out.actions = object.get("actions") == Some(&Value::Bool(false));
         match object.get("actions") {
-            None | Some(Value::Null) => self.actions.clear(),
+            None | Some(Value::Null | Value::Bool(false)) => self.actions.clear(),
             Some(actions) => self.set_actions(actions)?,
         }
+        let left_out = |key: &str| match object.get(key) {
+            None | Some(Value::Null | Value::Bool(true)) => Ok(false),
+            Some(Value::Bool(false)) => Ok(true),
+            Some(other) => Err(format!("the schema's {key} {other}: true or false")),
+        };
+        self.left_out.menu = left_out("menu")?;
+        self.left_out.status = left_out("status")?;
         if let Some(title) = object.get("title") {
             self.title = text_of(title);
         }
@@ -975,20 +1028,55 @@ fn field_of(field: &Value) -> Result<FieldSpec, String> {
             min: number("min"),
             max: number("max"),
         },
-        "choice" => {
+        kind @ ("choice" | "radio" | "checks") => {
             let options: Vec<String> = object
                 .get("options")
                 .and_then(Value::as_array)
                 .map(|options| options.iter().filter_map(text_of_ref).collect())
                 .unwrap_or_default();
             if options.is_empty() {
-                return Err(format!("field {name} is a choice of no options"));
+                return Err(format!("field {name} is a {kind} of no options"));
             }
-            FieldKind::Choice(options)
+            match kind {
+                "radio" => FieldKind::Radio(options),
+                "checks" => FieldKind::Checks(options),
+                _ => FieldKind::Choice(options),
+            }
+        }
+        "bool" => FieldKind::Bool,
+        "password" => FieldKind::Password {
+            least: object
+                .get("least")
+                .and_then(Value::as_u64)
+                .and_then(|least| usize::try_from(least).ok())
+                .unwrap_or(0),
+        },
+        "slider" => {
+            let (Some(min), Some(max)) = (number("min"), number("max")) else {
+                return Err(format!("field {name} is a slider: it has a min and a max"));
+            };
+            FieldKind::Slider {
+                min,
+                max,
+                step: number("step").unwrap_or(0.0),
+            }
+        }
+        "date" => {
+            let day = |key: &str| match object.get(key).and_then(Value::as_str) {
+                None => Ok(None),
+                Some(text) => crate::datepick::parse_day(text)
+                    .map(Some)
+                    .map_err(|why| format!("field {name}'s {key}: {why}")),
+            };
+            FieldKind::Date {
+                first: day("min")?,
+                last: day("max")?,
+            }
         }
         other => {
             return Err(format!(
-                "field {name}'s type {other}: string, text, number or choice"
+                "field {name}'s type {other}: string, text, number, choice, bool, password, \
+                 slider, radio, checks or date"
             ));
         }
     };
