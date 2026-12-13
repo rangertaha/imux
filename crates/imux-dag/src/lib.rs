@@ -999,8 +999,18 @@ impl Scheduler {
         let idle = self.running() == 0;
         let mut out: Vec<Vec<String>> = Vec::new();
         for (_, group) in ready {
+            // A task tried again whose group runs still takes its group's
+            // place: its readers hold the room it needs and wait for it,
+            // so waiting for room would never end (a group larger than
+            // `parallel`, started alone).
+            let mates_run = matches!(group, [name]
+            if matches!(self.states.get(name), Some(State::Retrying { .. }))
+                && self.groups.of(name).iter().any(|mate| {
+                    mate != name
+                        && matches!(self.states.get(mate), Some(State::Running { .. }))
+                }));
             // A group larger than the room starts alone, when nothing runs.
-            if group.len() <= room || (idle && out.is_empty()) {
+            if group.len() <= room || (idle && out.is_empty()) || mates_run {
                 room = room.saturating_sub(group.len());
                 out.push(group.to_vec());
             }
@@ -1602,6 +1612,29 @@ mod tests {
         run.started("c", 3);
         assert_eq!(run.not_started("c"), Vec::<String>::new());
         assert!(matches!(run.states()["c"], State::Running { .. }));
+    }
+
+    #[test]
+    fn a_source_tried_again_starts_while_its_readers_hold_all_the_room() {
+        // One task at a time, a group of two started alone: its source
+        // failing waits for no room its own reader holds.
+        let Ok(plan) = Plan::load(
+            "[settings]\nparallel = 1\n\
+             [task.p]\nrun = \"false\"\nretry = 1\n\
+             [task.c]\nrun = \"cat\"\n\
+             [[pipe]]\nfrom = \"p.stdout\"\nto = \"c.input\"\neof = true\n",
+        ) else {
+            panic!("the plan reads");
+        };
+        let mut run = Scheduler::new(plan);
+        assert_eq!(run.ready(), vec![vec!["c".to_owned(), "p".to_owned()]]);
+        run.started("c", 2);
+        run.started("p", 1);
+        assert_eq!(
+            run.ended(1, Some(1), false),
+            Some(("p".to_owned(), Ended::Retry(2)))
+        );
+        assert_eq!(run.ready(), vec![vec!["p".to_owned()]]);
     }
 
     #[test]
