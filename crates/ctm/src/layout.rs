@@ -476,6 +476,7 @@ fn node_short(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> u32 {
 /// Lays workspace `n` of `tree` out in `area`, each pane at least its
 /// minimum (`mins`).
 pub(crate) fn place(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> Placement {
+    let _span = crate::trace::span("ctm.place");
     let mut out = Placement::default();
     let Some(ws) = tree.workspace(n) else {
         return out;
