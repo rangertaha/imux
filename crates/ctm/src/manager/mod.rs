@@ -302,6 +302,10 @@ pub(crate) struct Pane<A: App = NoApp> {
     /// Its line numbers set on or off (`numbers`); none: as the config's
     /// `numbers` says.
     pub(crate) numbers: Option<bool>,
+    /// The size the person resized it to (RESIZE, a border dragged),
+    /// where that is under its minimum: its minimum then, so a layout
+    /// keeps what they chose. None: its own minimum.
+    pub(crate) sized: Option<(u16, u16)>,
     /// The context channel it is on (FDC3's user channel), by id; none:
     /// on none.
     pub(crate) channel: Option<String>,
@@ -380,6 +384,7 @@ impl<A: App> Pane<A> {
             mode,
             bar: None,
             numbers: None,
+            sized: None,
             channel: None,
             own_keys: Vec::new(),
             own_commands: Vec::new(),
@@ -757,6 +762,9 @@ pub struct Manager<A: App = NoApp> {
     /// Whether the tree is drawn exploded (`explode`): every container
     /// outlined, a gap inside it, each pane boxed.
     pub(crate) exploded: bool,
+    /// The person is resizing: every pane's minimum is a cell, for the
+    /// one step ([`Self::sized_by_person`]).
+    pub(crate) resizing: bool,
     /// Whether the monitor shows (`monitor`): a row for each pane in
     /// progress, at the tiling's top right.
     pub(crate) monitor: bool,
@@ -865,6 +873,7 @@ impl<A: App> Manager<A> {
             panel_since: None,
             edge_flash: None,
             exploded: false,
+            resizing: false,
             monitor: false,
             tasks: Vec::new(),
             smooth: false,
@@ -1179,12 +1188,86 @@ impl<A: App> Manager<A> {
     /// Pane `id`'s minimum inside, width by height: the more of its
     /// component's and the config's for its kind (`pane "terminal" {
     /// min_width 40 }`, else `min_width` for every pane).
+    /// A size the person chose under it (RESIZE, a border dragged) is
+    /// its minimum in its place; while they resize, every pane's is a
+    /// cell.
     pub(crate) fn min_size(&self, id: PaneId) -> (u16, u16) {
+        if self.resizing {
+            return (1, 1);
+        }
+        let (w, h) = self.own_min_size(id);
+        match self.panes.get(&id).and_then(|pane| pane.sized) {
+            Some((sw, sh)) => (w.min(sw), h.min(sh)),
+            None => (w, h),
+        }
+    }
+
+    /// Pane `id`'s own minimum: its component's and its kind's.
+    fn own_min_size(&self, id: PaneId) -> (u16, u16) {
         self.panes.get(&id).map_or((1, 1), |pane| {
             let (w, h) = pane.instance.min_size();
             let (cw, ch) = self.config.pane_min_size(&pane.component);
             (w.max(cw), h.max(ch))
         })
+    }
+
+    /// `change` to the panes' sizes, the person's own (RESIZE, a border
+    /// dragged, the settings' size): it may take a pane under its
+    /// minimum, down to a cell, and what it leaves under one is that
+    /// pane's minimum from then on ([`Pane::sized`]). Refused, put back,
+    /// only where a pane would have less than a cell.
+    ///
+    /// # Errors
+    ///
+    /// No room: said as every resize refused says it.
+    pub(crate) fn sized_by_person<T>(
+        &mut self,
+        change: impl FnOnce(&mut crate::tree::Tree) -> T,
+    ) -> Result<T, String> {
+        self.resizing = true;
+        let done = self.in_room(change);
+        if done.is_ok() {
+            self.keep_sizes();
+        }
+        self.resizing = false;
+        done
+    }
+
+    /// Each tiled pane on the workspace showing that is under its own
+    /// minimum, as laid out now, keeps its size as its minimum; one that
+    /// is not has its own again.
+    fn keep_sizes(&mut self) {
+        let Some(tiling) = self.tiling else {
+            return;
+        };
+        let placement = crate::layout::place(&self.tree, self.tree.current(), tiling, self);
+        let sized: Vec<(PaneId, Option<(u16, u16)>)> = placement
+            .panes
+            .iter()
+            .filter(|placed| !placed.floating)
+            .map(|placed| {
+                let (w, h) = self.own_min_size(placed.pane);
+                let inside = (
+                    placed
+                        .area
+                        .width
+                        .saturating_sub(crate::layout::BORDER)
+                        .max(1),
+                    placed
+                        .area
+                        .height
+                        .saturating_sub(crate::layout::BORDER)
+                        .max(1),
+                );
+                let kept = (w.min(inside.0), h.min(inside.1));
+                (placed.pane, (kept != (w, h)).then_some(kept))
+            })
+            .collect();
+        for (pane, size) in sized {
+            if let Some(found) = self.panes.get_mut(&pane) {
+                found.sized = size;
+            }
+        }
     }
 }
 
@@ -2166,18 +2249,8 @@ impl<A: App> Manager<A> {
             }
             return;
         }
-        match (mouse.kind, gesture) {
-            (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Float(pane, from, float))) => {
-                self.drag_float((pane, from, float), at);
-                return;
-            }
-            (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Pick(pane))) => {
-                self.drag(pane, at);
-                return;
-            }
-            // The rest of a press ctm took: its own.
-            (MouseEventKind::Drag(_) | MouseEventKind::Up(_), Some(_)) => return,
-            _ => {}
+        if self.held_drag(mouse.kind, gesture, at) {
+            return;
         }
         if let Some(id) = self.offer_to_pane(mouse, at) {
             if let MouseEventKind::Down(_) = mouse.kind {
@@ -2203,7 +2276,7 @@ impl<A: App> Manager<A> {
             MouseEventKind::ScrollUp => Some(false),
             _ => return,
         };
-        if down.is_none() && self.grab_float(target, at) {
+        if down.is_none() && (self.grab_float(target, at) || self.grab_border(target, at)) {
             return;
         }
         if down.is_none()
@@ -2222,6 +2295,35 @@ impl<A: App> Manager<A> {
             return;
         }
         self.left_click(target, at);
+    }
+
+    /// The rest of a press ctm holds (a floating pane by its top, a
+    /// pick, a line between panes): a drag moves it. Whether it was one.
+    fn held_drag(&mut self, kind: MouseEventKind, gesture: Option<Gesture>, at: Position) -> bool {
+        match (kind, gesture) {
+            (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Float(pane, from, float))) => {
+                self.drag_float((pane, from, float), at);
+                true
+            }
+            (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Pick(pane))) => {
+                self.drag(pane, at);
+                true
+            }
+            (
+                MouseEventKind::Drag(MouseButton::Left),
+                Some(Gesture::Border {
+                    before,
+                    after,
+                    across,
+                }),
+            ) => {
+                self.drag_border(before, after, across, at);
+                true
+            }
+            // The rest of a press ctm took: its own.
+            (MouseEventKind::Drag(_) | MouseEventKind::Up(_), Some(_)) => true,
+            _ => false,
+        }
     }
 
     /// Over a place too small for its pane, the wheel sideways (or with
@@ -3472,6 +3574,140 @@ impl<A: App> Manager<A> {
         self.tree.set_focus(pane);
         self.after();
         true
+    }
+
+    /// A press on the line between two tiled panes (a pane's right line,
+    /// or the top line of one below another): held, for a drag to move
+    /// it ([`Self::drag_border`]). Whether it was one.
+    fn grab_border(&mut self, target: Option<Target>, at: Position) -> bool {
+        let Some(Target::Pane(pane)) = target else {
+            return false;
+        };
+        if self.tree.float_of(pane).is_some() {
+            return false;
+        }
+        let Some(tiling) = self.tiling else {
+            return false;
+        };
+        let placement = crate::layout::place(&self.tree, self.tree.current(), tiling, self);
+        let Some(area) = placement
+            .panes
+            .iter()
+            .find(|placed| placed.pane == pane && !placed.floating)
+            .map(|placed| placed.area)
+        else {
+            return false;
+        };
+        // Its right line, with a pane right of it; else its top line,
+        // with one above it.
+        let across = if at.x + 1 == area.right() && area.right() < tiling.right() {
+            true
+        } else if at.y == area.y && area.y > tiling.y {
+            false
+        } else {
+            return false;
+        };
+        let Some(leaf) = self.tree.leaf(pane) else {
+            return false;
+        };
+        let split = if across {
+            crate::tree::Layout::SplitH
+        } else {
+            crate::tree::Layout::SplitV
+        };
+        // The nearest container split that way where the pane's side has
+        // a sibling past the line: the two that share it.
+        let mut branch = leaf;
+        while let Some((parent, at_place)) = self.tree.place(branch) {
+            let Some(con) = self.tree.container(parent) else {
+                return false;
+            };
+            if con.layout == split {
+                let pair = if across {
+                    con.children.get(at_place + 1).map(|after| (branch, *after))
+                } else {
+                    at_place
+                        .checked_sub(1)
+                        .and_then(|before| con.children.get(before))
+                        .map(|before| (*before, branch))
+                };
+                if let Some((before, after)) = pair {
+                    self.mouse_held = Some(Gesture::Border {
+                        before,
+                        after,
+                        across,
+                    });
+                    return true;
+                }
+            }
+            branch = parent;
+        }
+        false
+    }
+
+    /// The line held between `before` and `after` dragged to `at`: the
+    /// two share their cells so the line is where the mouse is, the rest
+    /// of their container as it was. The person's size: under a pane's
+    /// minimum too, kept as its minimum ([`Self::sized_by_person`]).
+    fn drag_border(
+        &mut self,
+        before: crate::tree::NodeId,
+        after: crate::tree::NodeId,
+        across: bool,
+        at: Position,
+    ) {
+        let Some(tiling) = self.tiling else {
+            return;
+        };
+        let placement = crate::layout::place(&self.tree, self.tree.current(), tiling, self);
+        // Each side's cells along the axis: its panes' span.
+        let span = |node: crate::tree::NodeId| -> Option<(u16, u16)> {
+            let panes = self.tree.panes_under(node);
+            let areas: Vec<Rect> = placement
+                .panes
+                .iter()
+                .filter(|placed| !placed.floating && panes.contains(&placed.pane))
+                .map(|placed| placed.area)
+                .collect();
+            let (start, end) = if across {
+                (
+                    areas.iter().map(|a| a.x).min()?,
+                    areas.iter().map(|a| a.right()).max()?,
+                )
+            } else {
+                (
+                    areas.iter().map(|a| a.y).min()?,
+                    areas.iter().map(|a| a.bottom()).max()?,
+                )
+            };
+            Some((start, end))
+        };
+        let (Some((start, _)), Some((_, end))) = (span(before), span(after)) else {
+            return;
+        };
+        let weight = |node| self.tree.node(node).map_or(1.0, |node| node.weight);
+        let (was_before, was_after) = (weight(before), weight(after));
+        let length = f32::from(end.saturating_sub(start).max(1));
+        // The line is the last cell of `before` (a right line), or the
+        // first of `after` (a top line).
+        let line = if across { at.x + 1 } else { at.y };
+        let cells = line.clamp(
+            start.saturating_add(2),
+            end.saturating_sub(2).max(start + 2),
+        );
+        let share = f32::from(cells - start) / length;
+        let total = was_before + was_after;
+        let (now_before, now_after) = (share * total, (1.0 - share) * total);
+        if (now_before - was_before).abs() < f32::EPSILON {
+            return;
+        }
+        let done = self.sized_by_person(|tree| {
+            tree.resize_node(before, now_before - was_before);
+            tree.resize_node(after, now_after - was_after);
+        });
+        if done.is_ok() {
+            self.after();
+        }
     }
 
     /// A drag of a floating pane held by its top border to `at`: it
@@ -4963,6 +5199,14 @@ enum Gesture {
     /// A floating pane held by its top border: it, where the button went
     /// down, and where it was then.
     Float(PaneId, Position, crate::tree::Float),
+    /// The line between two tiled siblings, held: `before` (the node left
+    /// of it or above it) and `after` share their place as it moves, the
+    /// cells along `across` (true: a line down, moved left and right).
+    Border {
+        before: crate::tree::NodeId,
+        after: crate::tree::NodeId,
+        across: bool,
+    },
     /// ctm otherwise (a click, a pick, an overlay): no program hears the
     /// rest.
     Ctm,

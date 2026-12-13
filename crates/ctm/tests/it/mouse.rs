@@ -827,15 +827,15 @@ mod gestures {
         press(&mut m, "Return Return");
         seen.borrow_mut().no_mouse = true;
         // Column 39 is the line between the two: no place of a
-        // component's to pick from.
+        // component's to pick from (a drag there moves the line).
         mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 39, 10);
         mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 55, 10);
         mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 55, 10);
         assert_eq!(seen.borrow().picks, [] as [usize; 0]);
         assert_eq!(seen.borrow().released, [] as [usize; 0]);
-        // Inside a pane, a drag picks.
-        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 50, 10);
-        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 55, 10);
+        // Inside a pane, a drag picks (the line dragged to 55 above).
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 65, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 70, 10);
         assert_eq!(seen.borrow().picks, vec![2]);
     }
 
@@ -1013,4 +1013,83 @@ fn a_click_runs_a_waiting_sequence_s_first_key_where_the_focus_was() {
     click(&mut m, 40, 10);
     let _ = m.tick();
     assert_eq!(m.tree().focused(), Some(two), "] from 1, then the click");
+}
+
+#[test]
+fn a_drag_on_the_line_between_panes_resizes_them_past_their_minimums() {
+    // Every pane at least 30 across: the line dragged goes past that.
+    let mut m = manager_with("min_width 30\n");
+    press(&mut m, "$mod+Return $mod+Return");
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = terminal(&mut m, 80, 24);
+    let widths = |m: &ctm::Manager| -> Vec<u16> {
+        let mut shown = m.shown(area);
+        shown.sort_by_key(|(_, area)| area.x);
+        shown.iter().map(|(_, area)| area.width).collect()
+    };
+    // The left pane focused: the focused pane opens wide while
+    // compacting is on, whatever the line says.
+    click(&mut m, 5, 5);
+    let before = widths(&m);
+    assert_eq!(before.len(), 2);
+    // The left pane's right line, half way down.
+    let line = before[0] - 1;
+    click(&mut m, line, 12);
+    let held = |kind, column| MouseEvent {
+        kind,
+        column,
+        row: 12,
+        modifiers: KeyModifiers::NONE,
+    };
+    m.update(Event::Mouse(held(
+        MouseEventKind::Drag(MouseButton::Left),
+        59,
+    )));
+    m.update(Event::Mouse(held(
+        MouseEventKind::Up(MouseButton::Left),
+        59,
+    )));
+    let _ = terminal(&mut m, 80, 24);
+    let after = widths(&m);
+    assert_eq!(after[0], 60, "the line where the mouse let go: {after:?}");
+    assert!(after[1] < 30, "the right pane under its minimum: {after:?}");
+    // Kept, drawn again.
+    let _ = terminal(&mut m, 80, 24);
+    assert_eq!(widths(&m), after);
+    // A pane below another (the left one split): its top line moves up
+    // and down.
+    click(&mut m, 5, 5);
+    press(&mut m, "$mod+v $mod+Return");
+    let _ = terminal(&mut m, 80, 24);
+    let mut shown = m.shown(area);
+    shown.sort_by_key(|(_, area)| (area.x, area.y));
+    let lower = shown
+        .iter()
+        .filter(|(_, area)| area.x == 0)
+        .max_by_key(|(_, area)| area.y)
+        .map_or_else(|| panic!("a pane below: {shown:?}"), |(_, area)| *area);
+    click(&mut m, 10, lower.y);
+    let held = |kind, row| MouseEvent {
+        kind,
+        column: 10,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    m.update(Event::Mouse(held(
+        MouseEventKind::Drag(MouseButton::Left),
+        lower.y + 4,
+    )));
+    m.update(Event::Mouse(held(
+        MouseEventKind::Up(MouseButton::Left),
+        lower.y + 4,
+    )));
+    let _ = terminal(&mut m, 80, 24);
+    let moved = m
+        .shown(area)
+        .iter()
+        .filter(|(_, area)| area.x == 0)
+        .map(|(_, area)| area.y)
+        .max()
+        .unwrap_or(0);
+    assert_eq!(moved, lower.y + 4, "the line moved down 4");
 }

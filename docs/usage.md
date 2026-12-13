@@ -187,9 +187,15 @@ the `$mod` layer's, Escape included; `$mod+Esc` comes back (`$mod+i` too, for a
 terminal that sends `$mod+Esc` as two Escapes), and so does moving the
 focus. **VISUAL** (`v`) moves along the tree as Neovim moves along text,
 copies, deletes and puts its nodes, and goes into a terminal's
-scrollback. **RESIZE** (`r`) grows and shrinks the focused node (a step
-that would leave panes shorter of their least size than they are is
-refused: "no room"); Escape,
+scrollback. **RESIZE** (`r`) grows and shrinks the focused node, past
+a pane's least size too (a terminal's 40 cells across, `min_width`):
+your size wins, down to a cell, and a pane you made smaller than its
+least size keeps that size as its least from then on, so a split or a
+pane opened beside it does not undo it (a step with nothing left to shrink
+is refused: "Nothing to resize that way"). The mouse resizes as RESIZE
+does, from any mode: drag the line between two panes (a pane's right
+line, or the top line of one below another) and they share their place
+where you let go; Escape,
 Return or `r` again leave it, `i` to INPUT, as VISUAL is left. The
 `$mod` layer is i3's keys (`$mod+h`, `$mod+1`, `$mod+Shift+q`; `$mod+b`
 splits beside, as i3's `$mod+h`), the same from any mode, as in i3; in
