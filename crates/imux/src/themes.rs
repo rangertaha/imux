@@ -4,8 +4,8 @@
 //!
 //! The first time imux starts with no `themes` folder, it makes one with
 //! every theme below and lists them in the config, commented out, to
-//! uncomment one; a config not there yet is made holding that list
-//! alone. A folder already there is never written to, nor is the config
+//! uncomment one (the config imux writes when there is none,
+//! [`crate::example_config`], holds the list already). A folder already there is never written to, nor is the config
 //! again: a theme changed or taken away stays as it was left.
 
 use std::path::Path;
@@ -22,7 +22,7 @@ pub(crate) const THEMES: [(&str, &str); 7] = [
 ];
 
 /// The lines the config is given: every theme, commented out.
-fn listed() -> String {
+pub(crate) fn listed() -> String {
     let mut text = String::from(
         "\n# Themes: the files in themes/, read in place by include (as i3's).\n\
          # Uncomment one; a client.<role> line after it changes any colour.\n",
