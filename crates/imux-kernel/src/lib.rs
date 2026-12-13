@@ -124,7 +124,7 @@ impl std::str::FromStr for Role {
 /// operator passes off a message as a verified peer's (`mesh.event.chat.say`);
 /// and `action.`, a script's action triggered, published only once its
 /// parameters were checked, so none is passed off as triggered.
-pub const HOST_TOPICS: [&str; 14] = [
+pub const HOST_TOPICS: [&str; 15] = [
     "session.",
     "client.",
     "pane.",
@@ -139,6 +139,7 @@ pub const HOST_TOPICS: [&str; 14] = [
     "perf.",
     "mesh.",
     "action.",
+    "fdc3.",
 ];
 
 /// What a service tells the kernel.

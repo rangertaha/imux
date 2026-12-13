@@ -1,0 +1,105 @@
+# FDC3: context channels and intents
+
+imux has a small FDC3 desktop agent. Panes share **contexts** (a JSON
+object with a `type`, such as an instrument) over **channels**. They
+also raise **intents** (`ViewChart`) that another pane, or a program,
+handles. A table pane takes part without any setup. Any program can
+take part through `imux fdc3`, the `fdc3.*` methods, or the bus.
+
+Nothing runs until something uses it. A session that never touches
+FDC3 does no work for it.
+
+## Channels
+
+The config's `channel` blocks define the channels (name, colour,
+description). Without any, imux uses FDC3's eight. A pane is on one
+channel or on none. The pane is kept on it with the session, and its
+idle border takes the channel's colour. `$mod+c` opens the pane's
+settings, where a channel is picked from a list.
+
+```sh
+$ imux fdc3 channels                 # each with its id, name, colour and panes
+$ imux fdc3 join red                 # this pane (or -p N) on the red channel
+$ imux fdc3 broadcast '{"type": "fdc3.instrument", "id": {"ticker": "AAPL"}}'
+$ imux fdc3 context                  # the channel's newest context
+$ imux fdc3 context fdc3.instrument  # its newest of one type
+$ imux fdc3 listen                   # what this pane is told, a JSON line each
+$ imux fdc3 leave
+```
+
+A broadcast is kept as the channel's newest context of its type. It is
+told to every *other* pane on the channel. A pane that joins later is
+told the channel's newest context, as FDC3's joining does.
+
+## Intents
+
+A handler declares the intents it takes, and for which context types.
+A handler is a pane, or an app (a service or script, by name). A raise
+goes to the one handler that takes the intent with that context's type.
+If several do, the raise is refused and names them; name one with
+`--to-pane` or `--to-app`. The raiser gets the raise's id at once. The
+handler's result comes later.
+
+```sh
+$ imux fdc3 add ViewChart fdc3.instrument          # this pane handles it
+$ imux fdc3 add --app charts ViewChart             # app "charts" handles it, any type
+$ imux fdc3 intents --type fdc3.instrument         # who takes what
+$ imux fdc3 raise ViewChart '{"type": "fdc3.instrument", "id": {"ticker": "MSFT"}}' --wait 10
+$ imux fdc3 result 7 '{"shown": true}'             # the handler answers raise 7
+$ imux fdc3 raised 7                               # a raise as it stands
+```
+
+A pane's intents go when the pane closes. A raise's result is kept for
+ten minutes.
+
+## How a pane is told
+
+Everything a pane is told comes on its `events` stream, as one JSON
+line per message (`imux stream -p N events`):
+
+| kind | when | with |
+|------|------|------|
+| `context` | a context was broadcast on its channel, or it joined one | `channel`, `context`, `from` (the pane that broadcast it, or null) |
+| `intent` | an intent was raised to it | `id`, `intent`, `context`, `from` |
+| `raised` | an intent its table row raised was taken | `id`, `handler` |
+| `unraised` | an intent its table row raised was not taken | `intent`, `why` |
+
+Each line is `{"event": "fdc3", "kind": …, "pane": N, …}`. The same line
+is published on `fdc3.pane.N` when something subscribes to that topic.
+A pane's component that says `"fdc3": true` in its report is also told
+by its command `fdc3 JSON`.
+
+An app is told its intents on `fdc3.app.NAME`. Each channel's contexts
+also go out on `fdc3.context.CHANNEL`, and each result on
+`fdc3.result.ID`. Only the session publishes `fdc3.*` topics.
+
+## Tables
+
+A [table pane](table.md) takes part with no setup:
+
+* Enter on a row with a `context` broadcasts it on the pane's channel.
+* An action with an `intent` raises it with the row's context. Its
+  source is told how that went (`raised` or `unraised`). The source
+  still gets the `action` event, so it can do the work itself when
+  nothing handles the intent.
+
+`examples/market/market.py` puts its quote tables and order book on the
+red channel, and makes the order book the handler of `fdc3.ViewChart`.
+A quote picked turns the book over the channel, and Chart (`a w`) turns
+it through the intent. `make demo` shows both.
+
+## The methods
+
+`fdc3.channels`, `fdc3.join`, `fdc3.leave`, `fdc3.current`,
+`fdc3.broadcast`, `fdc3.context`, `fdc3.intent.add`,
+`fdc3.intent.remove`, `fdc3.intents`, `fdc3.raise`, `fdc3.result` and
+`fdc3.raised`. Their parameters are in [extending](extending.md) and in
+`imux call --list`. A call about a pane names it with `pane`, or with
+`terminal` (a program's `IMUX_TERMINAL`). Without either, the call is
+about the focused pane.
+
+## Limits
+
+A channel keeps its newest 64 context types. The agent holds at most
+1024 declared intents and 256 raises' results. A context is at most
+1 MiB of JSON.

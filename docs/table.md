@@ -64,7 +64,7 @@ keeps the rows.
   (`options`). `required`, `message` (what a refused value says) and
   `default` are optional.
 * An action's `intent` is the FDC3 intent it raises with the row's
-  context.
+  context ([FDC3](fdc3.md)).
 
 After the schema, each line says one or more of these:
 
@@ -105,6 +105,9 @@ The pane's `events` stream:
 | `{"event": "action"}` | an action run on a row | `action` (its key), `name`, `intent`, `values` (its form's, by field name), `row`, `cells`, `context` |
 | `{"event": "key"}` | a key the table does not take | `key` |
 | `{"event": "resize"}` | its size changes | `cols`, `rows` |
+| `{"event": "fdc3"}` | a context on its channel, an intent raised to it, how a row's intent went | `kind`: `context`, `intent`, `raised`, `unraised` ([FDC3](fdc3.md)) |
+
+A row picked with a `context` broadcasts it on the pane's channel.
 
 ## Keys
 

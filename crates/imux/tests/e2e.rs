@@ -3859,7 +3859,8 @@ not json
         .unwrap()
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
-        .filter(|event: &serde_json::Value| event["event"] != "resize")
+        // Its size, and how its intent went (no handler takes it).
+        .filter(|event: &serde_json::Value| event["event"] != "resize" && event["event"] != "fdc3")
         .collect();
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!(
@@ -3889,4 +3890,217 @@ not json
     assert!(text.find("MSFT") < text.find("AAPL"), "{text}");
     let _ = events.kill();
     let _ = events.wait();
+}
+
+/// The events told on a pane's `events` stream so far, as JSON.
+fn events_told(said: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(said)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// A table pane `name` with one row, AAPL, its context an instrument and
+/// its action `w` raising `ViewChart`.
+fn table_of_aapl(session: &Session, name: &str) -> u64 {
+    let opened = session.call(
+        "pane.open",
+        &format!(r#"{{"kind":"table","name":"{name}"}}"#),
+    );
+    let pane = opened["pane"].as_u64().unwrap();
+    let mut source = session
+        .command(&[
+            "stream",
+            "--send",
+            "-t",
+            &session.name,
+            "-p",
+            &pane.to_string(),
+            "feed",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = source.stdin.take().unwrap();
+        stdin
+            .write_all(
+                br#"{"schema": {"columns": [{"key": "ticker", "name": "Ticker"}], "actions": [{"key": "w", "name": "Chart", "intent": "ViewChart"}]}}
+{"rows": [{"key": "a", "ticker": "AAPL", "context": {"type": "fdc3.instrument", "id": {"ticker": "AAPL"}}}]}
+"#,
+            )
+            .unwrap();
+    }
+    assert!(source.wait().unwrap().success());
+    wait_for("the row", || {
+        session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#))["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("AAPL")
+    });
+    pane
+}
+
+/// Follows pane `pane`'s `events`, once its reader is there.
+fn follow_events(session: &Session, pane: u64) -> (Child, PathBuf) {
+    let followed = session.follow(pane, "events");
+    wait_for("the events read", || {
+        let open = session.call("pane.streams", &format!(r#"{{"pane":{pane}}}"#));
+        open["open"]
+            .as_array()
+            .is_some_and(|open| open.iter().any(|stream| stream["stream"] == "events"))
+    });
+    followed
+}
+
+/// Presses `keys` in pane `pane`, as `pane.run "key KEYS"` does.
+fn press(session: &Session, pane: u64, keys: &str) {
+    session.call(
+        "pane.run",
+        &format!(r#"{{"pane":{pane},"line":"key {keys}"}}"#),
+    );
+}
+
+#[test]
+fn contract_fdc3_channels_carry_a_picked_rows_context_to_the_other_panes_on_them() {
+    let session = Session::start("fdc3");
+    let quotes = table_of_aapl(&session, "quotes");
+    let chart = session.call("pane.open", r#"{"kind":"table","name":"chart"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let late = session.call("pane.open", r#"{"kind":"table","name":"late"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let (mut chart_events, chart_said) = follow_events(&session, chart);
+    let channels = session.call("fdc3.channels", "{}");
+    let red = channels["channels"][0]["id"].as_str().unwrap().to_owned();
+    for pane in [quotes, chart] {
+        session.call(
+            "fdc3.join",
+            &format!(r#"{{"pane":{pane},"channel":"{red}"}}"#),
+        );
+    }
+    let current = session.call("fdc3.current", &format!(r#"{{"pane":{chart}}}"#));
+    assert_eq!(current["channel"], red.as_str());
+    // Picked: its context to the other pane on the channel, not back.
+    press(&session, quotes, "j Return");
+    wait_for("the context told on the channel", || {
+        events_told(&chart_said)
+            .iter()
+            .any(|event| event["event"] == "fdc3" && event["kind"] == "context")
+    });
+    let told = events_told(&chart_said);
+    let context = told
+        .iter()
+        .find(|event| event["kind"] == "context")
+        .unwrap();
+    assert_eq!(context["context"]["id"]["ticker"], "AAPL");
+    assert_eq!(context["from"], quotes);
+    assert_eq!(context["channel"], red.as_str());
+    let kept = session.call("fdc3.context", &format!(r#"{{"channel":"{red}"}}"#));
+    assert_eq!(kept["context"]["id"]["ticker"], "AAPL");
+    // A pane joining later finds the channel's newest context.
+    let late = late.to_string();
+    let out = session.imux(&["fdc3", "-t", "fdc3", "-p", &late, "join", &red]);
+    assert!(out.status.success(), "{out:?}");
+    let out = session.imux(&["fdc3", "-t", "fdc3", "-p", &late, "context"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("AAPL"),
+        "{out:?}"
+    );
+    // A context without a type is refused, saying why.
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "fdc3",
+        "fdc3.broadcast",
+        &format!(r#"{{"pane":{quotes},"context":{{"id":1}}}}"#),
+    ]);
+    assert!(!out.status.success(), "a context needs a type: {out:?}");
+    let _ = chart_events.kill();
+    let _ = chart_events.wait();
+}
+
+#[test]
+fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
+    let session = Session::start("intents");
+    let quotes = table_of_aapl(&session, "quotes");
+    let chart = session.call("pane.open", r#"{"kind":"table","name":"chart"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let (mut chart_events, chart_said) = follow_events(&session, chart);
+    let (mut quotes_events, quotes_said) = follow_events(&session, quotes);
+    let intents_told = || {
+        events_told(&chart_said)
+            .into_iter()
+            .filter(|event| event["kind"] == "intent")
+            .collect::<Vec<_>>()
+    };
+    // No handler: the source hears its intent went unraised.
+    press(&session, quotes, "j a w");
+    wait_for("the intent unraised", || {
+        events_told(&quotes_said)
+            .iter()
+            .any(|event| event["kind"] == "unraised" && event["intent"] == "ViewChart")
+    });
+    // The chart pane handles it: raised to it, its result kept.
+    session.call(
+        "fdc3.intent.add",
+        &format!(r#"{{"pane":{chart},"intent":"ViewChart","contexts":["fdc3.instrument"]}}"#),
+    );
+    let found = session.call("fdc3.intents", r#"{"type":"fdc3.instrument"}"#);
+    assert_eq!(found["intents"], serde_json::json!(["ViewChart"]));
+    press(&session, quotes, "a w");
+    wait_for("the intent raised to its handler", || {
+        intents_told().len() == 1
+    });
+    let raised = &intents_told()[0];
+    assert_eq!(raised["intent"], "ViewChart");
+    assert_eq!(raised["context"]["id"]["ticker"], "AAPL");
+    let id = raised["id"].as_u64().unwrap();
+    wait_for("the source told it was raised", || {
+        events_told(&quotes_said)
+            .iter()
+            .any(|event| event["kind"] == "raised" && event["id"] == id)
+    });
+    session.call(
+        "fdc3.result",
+        &format!(r#"{{"id":{id},"result":{{"shown":true}}}}"#),
+    );
+    let done = session.call("fdc3.raised", &format!(r#"{{"id":{id}}}"#));
+    assert_eq!(done["done"], true);
+    assert_eq!(done["result"]["shown"], true);
+    // Raised from the command line, its result waited for.
+    let waiting = session
+        .command(&[
+            "fdc3",
+            "-t",
+            "intents",
+            "raise",
+            "ViewChart",
+            r#"{"type": "fdc3.instrument", "id": {"ticker": "MSFT"}}"#,
+            "--wait",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for("the second raise told", || intents_told().len() == 2);
+    let second = intents_told()[1]["id"].clone();
+    session.call(
+        "fdc3.result",
+        &format!(r#"{{"id":{second},"result":"charted MSFT"}}"#),
+    );
+    let out = waiting.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#""charted MSFT""#
+    );
+    for child in [&mut chart_events, &mut quotes_events] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }

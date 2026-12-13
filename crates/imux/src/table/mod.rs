@@ -42,11 +42,20 @@ struct Fed {
     /// Lines read, and the last that did not apply, and why.
     lines: u64,
     last_error: Option<String>,
-    /// Its pane's number, as last drawn (what `imux stream -p` takes).
+    /// Its pane's number, as last drawn or typed in (what `imux stream
+    /// -p` takes, and the FDC3 agent is told it is).
     pane: u32,
 }
 
 impl Fed {
+    /// The pane is numbered `pane`: its Input tab says so.
+    fn numbered(&mut self, pane: u32) {
+        if pane != self.pane {
+            self.pane = pane;
+            self.set_input();
+        }
+    }
+
     /// The menu's Input tab: where the table's lines come from, how many
     /// came, the last that did not read.
     fn set_input(&mut self) {
@@ -230,6 +239,18 @@ impl TablePane {
         self.shell.streams.event(self.id, event);
     }
 
+    /// Asks the session's FDC3 agent `method`, as this pane.
+    fn ask_fdc3(&self, method: &'static str, params: Value) {
+        let pane = self.shared.fed().pane;
+        if pane != 0 {
+            self.shell.push(crate::shell::TermEvent::Fdc3 {
+                pane,
+                method,
+                params,
+            });
+        }
+    }
+
     /// What the table did, told to the source; what it said, said.
     fn take_events(&mut self, mut pane: Option<&mut PaneCtx<'_>>) {
         if let (Some(said), Some(pane)) = (self.unsaid.take(), pane.as_deref_mut()) {
@@ -242,6 +263,10 @@ impl TablePane {
                     let mut told = row_json(&row);
                     told["event"] = json!("pick");
                     self.tell(&told);
+                    // Its context, to the panes on the pane's channel.
+                    if let Some(context) = row.context {
+                        self.ask_fdc3("fdc3.broadcast", json!({ "context": context }));
+                    }
                 }
                 Event::Action {
                     action,
@@ -260,10 +285,17 @@ impl TablePane {
                             .map(|(name, value)| (name, input_json(value)))
                             .collect::<Map<_, _>>(),
                     );
-                    if let Some(intent) = intent {
+                    if let Some(intent) = &intent {
                         told["intent"] = json!(intent);
                     }
                     self.tell(&told);
+                    // Its intent raised with the row's context.
+                    if let (Some(intent), Some(context)) = (intent, row.context) {
+                        self.ask_fdc3(
+                            "fdc3.raise",
+                            json!({ "intent": intent, "context": context }),
+                        );
+                    }
                 }
                 Event::Say(text) => match pane.as_deref_mut() {
                     Some(pane) => pane.say(text),
@@ -341,10 +373,7 @@ impl Component for TablePane {
             self.tell(&json!({ "event": "resize", "cols": area.width, "rows": area.height }));
         }
         let mut fed = self.shared.fed();
-        if view.id.get() != fed.pane {
-            fed.pane = view.id.get();
-            fed.set_input();
-        }
+        fed.numbered(view.id.get());
         fed.table.render(area, buf);
     }
 
@@ -353,6 +382,8 @@ impl Component for TablePane {
     }
 
     fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        // Its number, for the agent, before it is first drawn.
+        self.shared.fed().numbered(pane.id.get());
         if !self.shared.fed().table.key(chord) {
             // Not the table's: the source's, as a feed pane's keys are.
             self.tell(&json!({ "event": "key", "key": chord.to_string() }));

@@ -36,6 +36,16 @@ pub(crate) enum TermEvent {
         /// one typed it ([`crate::script::cause_now`]), none a person's.
         cause: Option<crate::script::Chain>,
     },
+    /// A pane's component asks the FDC3 agent: a table's row picked
+    /// broadcasts its context, an action raises its intent.
+    Fdc3 {
+        /// The pane, by its number.
+        pane: u32,
+        /// The method (`fdc3.broadcast`, `fdc3.raise`).
+        method: &'static str,
+        /// Its parameters, the pane's own given by the session.
+        params: serde_json::Value,
+    },
     Exited {
         /// The pane.
         id: u64,

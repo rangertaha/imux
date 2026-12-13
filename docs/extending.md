@@ -96,7 +96,7 @@ Every service has a role; each allows what the one before does and more.
 |---|---|
 | `viewer` | subscribe; call methods that read (`pane.list`, `pane.read`) |
 | `operator` | also call methods that act (type, open, close, run commands); publish its own topics; provide methods of its own |
-| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`, `notice.*`, `input.*`, `chat.*`, `note.*`, `metrics.*`, `usage.*`, `operator.*`, `perf.*`, `mesh.*`, `action.*`); provide, and so replace, the session's methods; rename and reload the session |
+| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`, `notice.*`, `input.*`, `chat.*`, `note.*`, `metrics.*`, `usage.*`, `operator.*`, `perf.*`, `mesh.*`, `action.*`, `fdc3.*`); provide, and so replace, the session's methods; rename and reload the session |
 
 A program that joins through the session's socket is its owner's (the
 socket's folder is the owner's alone) and is an `admin`. The host refuses
@@ -158,6 +158,18 @@ segment is an extension's own, so only an extension makes one).
 | `action.trigger` | operator | `{"name", "params"?}` | `{"action", "listeners"}` | triggers a script's action: its parameters checked (each required one given, of its type), action.NAME published with them, the scripts' listeners run; how many listened |
 | `progress.list` | viewer | `{}` | `{"tasks": [{"script", "name", "value", "text", "age_ms"}]}` | what the Rune scripts and their programs say is in progress (imux::progress), as the monitor shows it: value 0 to 100, null while busy with no measure |
 | `kernel.services` | viewer | `{}` | `{"services": [{"id", "name", "remote", "role", "topics", "methods", "protocol", "capabilities"}], "programs", "extensions": [{"name", "role", "description", "command", "autostart", "running", "log"}], "built_ins": [{"name", "on"}]}` | the kernel's services, the programs kept running, the extensions and the built-ins |
+| `fdc3.channels` | viewer | `{}` | `{"channels": [{"id", "name", "colour", "panes"}]}` | FDC3's user channels, as the config defines them (else FDC3's eight), each with the panes on it |
+| `fdc3.join` | operator | `{"channel", "pane"?, "terminal"?}` | `{"pane", "channel"}` | puts a pane on a channel, by its id or name: the pane named, else the one running `terminal` (`IMUX_TERMINAL`), else the focused one; it is told the channel's newest context |
+| `fdc3.leave` | operator | `{"pane"?, "terminal"?}` | `{"pane", "channel"}` | takes a pane off its channel |
+| `fdc3.current` | viewer | `{"pane"?, "terminal"?}` | `{"pane", "channel"}` | the channel a pane is on, null on none |
+| `fdc3.broadcast` | operator | `{"context", "channel"?, "pane"?, "terminal"?}` | `{"channel", "type", "told"}` | broadcasts a context (a JSON object with a `type`, `fdc3.instrument`) on `channel`, else on the pane's: kept as the channel's newest of its type, told to every other pane on it (its `events` stream: `{"event": "fdc3", "kind": "context", ...}`) and on `fdc3.context.CHANNEL`; `told`, the panes told |
+| `fdc3.context` | viewer | `{"channel"?, "type"?, "pane"?, "terminal"?}` | `{"channel", "context"}` | a channel's newest context (of `type`, when named): `channel`, else the pane's; null when there is none |
+| `fdc3.intent.add` | operator | `{"intent", "contexts"?, "app"?, "pane"?, "terminal"?}` | `{"handler", "intent"}` | declares that a pane (or `app`, a service or script by name) handles `intent` for the context types `contexts` (none: any); a pane's go when it closes |
+| `fdc3.intent.remove` | operator | `{"intent"?, "app"?, "pane"?, "terminal"?}` | `{"handler", "removed"}` | a handler no longer takes `intent` (any, unnamed): how many went |
+| `fdc3.intents` | viewer | `{"intent"?, "type"?}` | `{"handlers": [{"pane"?, "app"?, "intent", "contexts"}], "intents"}` | the handlers of `intent` that take context type `type` (either left out: any); with `type`, `intents` lists the intents it can be raised with |
+| `fdc3.raise` | operator | `{"intent", "context", "target_pane"?, "target_app"?, "pane"?, "terminal"?}` | `{"id", "intent", "handler"}` | raises an intent with a context: told to its one handler, or the target named (refused, saying which, when several take it), a pane on its `events` stream (`"kind": "intent"`) and `fdc3.pane.N`, an app on `fdc3.app.NAME`; the result comes by fdc3.result |
+| `fdc3.result` | operator | `{"id", "result"?}` | `{"id", "intent"}` | a handler's result for raise `id`, once: kept for fdc3.raised and published on `fdc3.result.ID` |
+| `fdc3.raised` | viewer | `{"id"}` | `{"id", "intent", "handler", "result", "done"}` | a raise as it stands: its handler, and its result once it came (kept ten minutes) |
 
 | event | data | when |
 |---|---|---|
@@ -183,6 +195,10 @@ segment is an extension's own, so only an extension makes one).
 | `notice.posted` | `{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}` | a notice was posted: by notify (from command), imux notify (cli), a service (service), a script's imux::notice (script), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell) |
 | `action.NAME` | `{"PARAM": value, ...}` | a script's action was triggered (trigger, action.trigger, imux::trigger, a script's program), its parameters checked |
 | `perf.spans` | `{"session", "spans": [{"sid", "parent", "node", "parent_node", "path", "detail", "at_us", "took_us", "thread"}], "dropped"}` | the spans timed since the last batch, each few seconds while :instrument is on |
+| `fdc3.context.CHANNEL` | `{"kind": "context", "channel", "context", "from"}` | a context was broadcast on a channel (fdc3.broadcast, a table's row picked), `from` the pane that did |
+| `fdc3.pane.N` | `{"event": "fdc3", "kind", "pane", ...}` | what pane N is told: a context on its channel (`kind` context: `channel`, `context`, `from`), an intent raised to it (`kind` intent: `id`, `intent`, `context`, `from`) |
+| `fdc3.app.NAME` | `{"kind": "intent", "id", "intent", "context", "from"}` | an intent raised to app NAME (a service or script that declared it), answered by fdc3.result |
+| `fdc3.result.ID` | `{"id", "intent", "result"}` | the result of raise ID came |
 <!-- api:end -->
 
 ## Streams

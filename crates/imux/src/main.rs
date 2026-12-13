@@ -16,6 +16,8 @@ mod client;
 mod copy;
 mod desktop;
 mod ext;
+mod fdc3;
+mod fdc3_cli;
 mod feed;
 mod find;
 mod hooks;
@@ -435,6 +437,20 @@ enum Command {
         /// What it says
         #[arg(required = true, trailing_var_arg = true)]
         text: Vec<String>,
+    },
+    /// FDC3: context channels and intents between panes and programs
+    /// (`imux fdc3 join red`, `broadcast`, `listen`, `raise`). From inside
+    /// a pane, about that pane
+    Fdc3 {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target", global = true)]
+        name: Option<String>,
+        /// The pane, by number [default: the one this runs in, else the
+        /// focused one]
+        #[arg(short, long, global = true)]
+        pane: Option<u32>,
+        #[command(subcommand)]
+        action: fdc3_cli::Fdc3Action,
     },
     /// Searches the input history: what you typed and pasted, the
     /// commands your shell ran, your snippets; the newest last
@@ -2062,6 +2078,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             told(&socket, proto::Control::Reload)
         }
         command @ Command::Notify { .. } => notify(dir, command),
+        Command::Fdc3 { name, pane, action } => fdc3_cli::command(dir, name, pane, action),
         command @ Command::History { .. } => history(dir, command),
         _ => Ok(()),
     }
@@ -2203,6 +2220,7 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Pane { .. }
             | Command::Reload { .. }
             | Command::Notify { .. }
+            | Command::Fdc3 { .. }
             | Command::History { .. }),
         ) => remote(&dir, command),
         // Each taken in `main`, before this.
