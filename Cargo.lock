@@ -1447,29 +1447,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "ctm"
-version = "0.0.2"
-dependencies = [
- "ctm-core",
- "insta",
- "proptest",
- "ratatui",
- "serde",
- "serde_json",
- "tempfile",
- "unicode-width 0.2.3",
-]
-
-[[package]]
 name = "ctm-app"
 version = "0.0.2"
 dependencies = [
  "base64 0.23.1",
  "chrono",
  "crossterm",
- "ctm",
  "ctm-data",
  "ctm-widgets",
+ "imux-ctm",
  "insta",
  "open",
  "ratatui",
@@ -1500,8 +1486,8 @@ name = "ctm-widgets"
 version = "0.0.2"
 dependencies = [
  "argon2",
- "ctm",
  "image",
+ "imux-ctm",
  "password-hash",
  "pulldown-cmark",
  "ratatui",
@@ -3202,10 +3188,10 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm",
- "ctm",
  "ctm-data",
  "ctm-widgets",
  "imux-agents",
+ "imux-ctm",
  "imux-dag",
  "imux-fleet",
  "imux-kernel",
@@ -3234,6 +3220,20 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "imux-ctm"
+version = "0.0.2"
+dependencies = [
+ "ctm-core",
+ "insta",
+ "proptest",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
