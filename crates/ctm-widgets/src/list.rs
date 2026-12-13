@@ -225,14 +225,23 @@ impl ListModel {
     /// The first row in sight for a view of `rows` rows, the cursor kept
     /// in it.
     pub fn keep_in_sight(&mut self, rows: usize) -> usize {
-        let rows = rows.max(1);
-        if self.cursor < self.top {
-            self.top = self.cursor;
-        } else if self.cursor >= self.top + rows {
-            self.top = self.cursor + 1 - rows;
-        }
+        self.top = in_sight(self.top, self.cursor, self.order.len(), rows);
         self.top
     }
+}
+
+/// The first row in sight of `rows` rows from `top`: the cursor in them,
+/// and no blank rows below while rows above are hidden (the list shrunk).
+fn in_sight(top: usize, cursor: usize, len: usize, rows: usize) -> usize {
+    let rows = rows.max(1);
+    let top = if cursor < top {
+        cursor
+    } else if cursor >= top + rows {
+        cursor + 1 - rows
+    } else {
+        top
+    };
+    top.min(len.saturating_sub(rows))
 }
 
 /// Two cells compared: as numbers when both read as one, else as text,
@@ -303,7 +312,8 @@ impl Widget for ListView<'_> {
             x = x.saturating_add(u16::try_from(wide + GAP).unwrap_or(u16::MAX));
         }
         let rows = usize::from(area.height.saturating_sub(1));
-        let top = list.top.min(list.order.len());
+        // The cursor drawn whether or not the caller kept it in sight.
+        let top = in_sight(list.top, list.cursor, list.order.len(), rows);
         for (line, &at) in list.order.iter().enumerate().skip(top).take(rows) {
             let y = area.y + 1 + u16::try_from(line - top).unwrap_or(0);
             let row = &list.rows[at];
@@ -458,6 +468,40 @@ impl<A: ctm::App> ctm::widget::Widget<A> for List<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn numbered(range: std::ops::Range<usize>) -> Vec<(String, Vec<String>)> {
+        range
+            .map(|n| (n.to_string(), vec![format!("row{n}")]))
+            .collect()
+    }
+
+    fn shown(list: &ListModel, height: u16) -> String {
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, height));
+        ListView::new(list, &theme).render(buf.area, &mut buf);
+        buf.content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    #[test]
+    fn a_list_shrunk_shows_the_rows_above_and_the_cursor_is_drawn_unkept() {
+        let mut list = ListModel::new(vec!["n".to_owned()]);
+        list.set_rows(numbered(0..100));
+        list.cursor = 90;
+        let _ = list.keep_in_sight(10);
+        // Shrunk to ten rows, the cursor's kept: all ten in a view of ten.
+        list.set_rows(numbered(85..95));
+        assert_eq!(list.keep_in_sight(10), 0);
+        let text = shown(&list, 11);
+        assert!(text.contains("row85") && text.contains("row94"), "{text}");
+        // Its cursor moved and never kept by the caller: drawn still.
+        let mut list = ListModel::new(vec!["n".to_owned()]);
+        list.set_rows(numbered(0..30));
+        list.cursor = 20;
+        assert!(shown(&list, 5).contains("row20"));
+    }
 
     #[test]
     fn a_column_of_numbers_and_text_sorts_numbers_first_in_one_order() {
