@@ -29,8 +29,10 @@ $ make install                                   # in a clone: to ~/.local/bin
 One program: the mesh, store, fleet, DAG, agents and search are part of
 it (`imux mesh`, `imux store`, …), each off until `imux NAME enable` (every
 session) or `imux NAME start` (this one). `--no-default-features` builds it
-without the mesh and the store (features `mesh` and `store`), buildable
-for the BSDs.
+without the mesh, the store and search's Model2Vec models (features
+`mesh`, `store` and `models`; search then goes by hashed words), which
+need C and C++ a cross build may lack: buildable for the BSDs, and for
+Windows and macOS from Linux.
 
 imux is not on crates.io yet: it builds with patched `vt100` and
 `libp2p-swarm` and `libp2p-stream` (`vendor/`), which a crates.io package cannot carry.

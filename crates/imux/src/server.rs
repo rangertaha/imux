@@ -7844,8 +7844,11 @@ fn forget_records_once_ended(session: Session, shell: Arc<Shell>) {
 
 #[cfg(test)]
 mod layout_file_tests {
-    use super::{LAYOUT_MAX, layout_or_nothing, read_layout_file, shareable_panes};
+    #[cfg(unix)]
+    use super::{LAYOUT_MAX, read_layout_file};
+    use super::{layout_or_nothing, shareable_panes};
 
+    #[cfg(unix)]
     fn folder(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("imux-layout-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

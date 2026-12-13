@@ -67,6 +67,10 @@ const SOCKET_PATH_MOST: usize = if cfg!(any(target_os = "linux", target_os = "an
 /// long for a Unix socket cannot be bound or reached (no limit where
 /// the socket is a file, on Windows). Checked before a session is
 /// started or renamed to the name, never found out after.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "refused only on unix")
+)]
 pub(crate) fn socket_fits(socket: &Path, name: &str) -> Result<(), String> {
     #[cfg(unix)]
     {

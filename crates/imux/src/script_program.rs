@@ -734,11 +734,13 @@ mod tests {
         assert_eq!(process.dropped, 1);
     }
 
+    #[cfg(unix)]
     fn words(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
 
     /// Takes its lines until it ended, `within` at most.
+    #[cfg(unix)]
     fn until_ended(process: &mut Process, within: Duration) -> Ended {
         let since = std::time::Instant::now();
         loop {
