@@ -1,5 +1,5 @@
 [package]
-name = "ctm"
+name = "imux-ctm"
 description = "ctm, the component tile manager: an i3-style tiling framework for terminal interfaces, with its chrome; a host registers components and ctm places them"
 version.workspace = true
 edition.workspace = true
@@ -10,6 +10,11 @@ authors.workspace = true
 readme = "README.md"
 keywords = ["tui", "tiling", "i3", "ratatui", "terminal"]
 categories = ["command-line-interface"]
+
+# Published as imux-ctm (the ctm name on crates.io belongs to another
+# project); the library is still `ctm`, so code keeps `use ctm::...`.
+[lib]
+name = "ctm"
 
 [dependencies]
 # The pure core: the tree, keys, keymaps, the config, the model.
