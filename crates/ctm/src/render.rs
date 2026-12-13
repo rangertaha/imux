@@ -673,6 +673,7 @@ impl<A: App> Manager<A> {
         theme: &Theme,
         buf: &mut Buffer,
     ) {
+        let _span = crate::trace::span("ctm.lines");
         self.join_lines(placement, theme, buf);
         // Before the focus's outline and the weights: they draw over.
         self.draw_channels(placement, tiling, buf);
@@ -700,40 +701,63 @@ impl<A: App> Manager<A> {
         if self.exploded || theme.line_style == crate::config::Lines::Edge {
             return;
         }
-        let mut cells = std::collections::BTreeSet::new();
+        // Each pane's lines, as segments (x0, y0, x1, y1), ends included:
+        // a few per pane, where a set of every cell on them was hundreds.
+        let mut segments: Vec<(u16, u16, u16, u16)> = Vec::new();
         for placed in &placement.panes {
             if placed.floating
                 || matches!(
                     placed.frame,
                     crate::layout::Frame::Bare | crate::layout::Frame::Compact
                 )
+                || placed.area.is_empty()
             {
                 continue;
             }
             let area = placed.area;
             let sides = self.sides(placed);
+            let (right, bottom) = (area.right() - 1, area.bottom() - 1);
             if sides.contains(Borders::TOP) {
-                cells.extend((area.x..area.right()).map(|x| (x, area.y)));
+                segments.push((area.x, area.y, right, area.y));
             }
             if sides.contains(Borders::BOTTOM) {
-                let y = area.bottom().saturating_sub(1);
-                cells.extend((area.x..area.right()).map(|x| (x, y)));
+                segments.push((area.x, bottom, right, bottom));
             }
             if sides.contains(Borders::LEFT) {
-                cells.extend((area.y..area.bottom()).map(|y| (area.x, y)));
+                segments.push((area.x, area.y, area.x, bottom));
             }
             if sides.contains(Borders::RIGHT) {
-                let x = area.right().saturating_sub(1);
-                cells.extend((area.y..area.bottom()).map(|y| (x, y)));
+                segments.push((right, area.y, right, bottom));
             }
         }
+        if segments.is_empty() {
+            return;
+        }
+        let on_line = |x: u16, y: u16| {
+            segments
+                .iter()
+                .any(|&(x0, y0, x1, y1)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y))
+        };
         let arms_at = |x: u16, y: u16| {
-            cells
-                .contains(&(x, y))
+            on_line(x, y)
                 .then(|| buf.cell((x, y)).map(|cell| arms(cell.symbol())))
                 .flatten()
                 .unwrap_or(0)
         };
+        // Panes' areas never overlap, so lines meet only at a segment's
+        // ends: a cell can take an arm only there or beside one.
+        let mut cells: Vec<(u16, u16)> = Vec::with_capacity(segments.len() * 10);
+        for &(x0, y0, x1, y1) in &segments {
+            for (x, y) in [(x0, y0), (x1, y1)] {
+                cells.push((x, y));
+                cells.push((x, y.saturating_sub(1)));
+                cells.push((x, y.saturating_add(1)));
+                cells.push((x.saturating_sub(1), y));
+                cells.push((x.saturating_add(1), y));
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
         let rounded = theme.line_style == crate::config::Lines::Rounded;
         let mut joined = Vec::new();
         for &(x, y) in &cells {
@@ -908,6 +932,7 @@ impl<A: App> Manager<A> {
 
     /// Draws a pane's border and title; gives its inside.
     fn draw_frame(&self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) -> Rect {
+        let _span = crate::trace::span("ctm.frame");
         // Fullscreen: the pane alone, no lines, no number.
         if placed.frame == crate::layout::Frame::Bare {
             return placed.area;
