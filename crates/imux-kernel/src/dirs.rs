@@ -589,15 +589,12 @@ mod tests {
         let zero = base.join("zero");
         assert!(std::os::unix::fs::symlink("/dev/zero", &zero).is_ok());
         let fifo = base.join("fifo");
+        // mkfifo(1): rustix has no mknodat or mkfifoat on macOS.
         assert!(
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                &fifo,
-                rustix::fs::FileType::Fifo,
-                rustix::fs::Mode::from_raw_mode(0o600),
-                0,
-            )
-            .is_ok()
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|status| status.success())
         );
         for there in [zero.as_path(), fifo.as_path(), base.as_path()] {
             assert!(

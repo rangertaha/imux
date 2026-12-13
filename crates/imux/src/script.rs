@@ -4499,6 +4499,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_task_takes_a_name_and_command_the_script_still_holds() {
         run(r#"

@@ -1806,6 +1806,7 @@ impl Terminal {
 
     /// The remote shell the foreground program is (`ssh web1`, `mosh
     /// web1`), when it is one.
+    #[cfg_attr(not(unix), expect(clippy::unused_self, reason = "asked only on unix"))]
     fn foreground_remote(&self) -> Option<Remote> {
         #[cfg(unix)]
         {
@@ -3006,7 +3007,6 @@ fn remote_host(args: &[String]) -> Option<String> {
 
 /// A remote shell: the host it is on, and how to reach it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
 pub(crate) struct Remote {
     /// `web1`, as the pane's place shows it.
     host: String,
@@ -3061,7 +3061,10 @@ fn ssh_kept(flags: &[(char, Option<String>)], autossh: bool) -> Vec<String> {
 
 /// `args`, a command line, as a remote shell (`ssh`, `autossh`, `mosh`,
 /// `et`), when it is one.
-#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "asked only on unix")
+)]
 fn remote_of(args: &[String]) -> Option<Remote> {
     let program = args.first()?;
     let program = program.rsplit('/').next().unwrap_or(program);
@@ -3138,7 +3141,10 @@ fn without_port(at: &str) -> &str {
 }
 
 /// `me@web1`, `ssh://me@web1:22`: `web1`.
-#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "asked only on unix")
+)]
 fn host_of(dest: &str) -> String {
     let dest = dest.strip_prefix("ssh://").unwrap_or(dest);
     let dest = dest.rsplit('@').next().unwrap_or(dest);
@@ -5753,9 +5759,11 @@ mod tests {
 
     /// A program that is process `pid` as it is now: changed, the pane's
     /// program was replaced (an `exec`, as the system tells it).
+    #[cfg(target_os = "linux")]
     #[derive(Debug, Clone)]
     struct PidChild(Arc<std::sync::atomic::AtomicU32>);
 
+    #[cfg(target_os = "linux")]
     impl portable_pty::ChildKiller for PidChild {
         fn kill(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -5766,6 +5774,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     impl portable_pty::Child for PidChild {
         fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
             Ok(None)

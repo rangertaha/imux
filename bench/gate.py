@@ -71,10 +71,11 @@ def main():
         check=True,
     )
     wait("attached", lambda: metrics()["clients"] == 1)
+    # One pane shown at full size, the others in tabs: tabbed first, as
+    # twelve side by side have no room (a terminal's least width).
+    imux("run", "-t", SESSION, "layout tabbed")
     for _ in range(11):
         imux("open", "-t", SESSION, "--", "sh")
-    # One pane shown at full size, the others in tabs.
-    imux("run", "-t", SESSION, "layout tabbed")
     time.sleep(2)
 
     # Idle: twelve shells, nothing happening.

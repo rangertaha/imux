@@ -85,6 +85,7 @@ struct Cli {
 /// What turns text into vectors.
 enum Embedder {
     /// A Model2Vec model.
+    #[cfg(feature = "models")]
     Model(Box<model2vec_rs::model::StaticModel>),
     /// Hashed words and character trigrams, no model: lexical, offline.
     Hash,
@@ -99,14 +100,18 @@ impl Embedder {
         if name == "hash" {
             return Ok(Self::Hash);
         }
-        model2vec_rs::model::StaticModel::from_pretrained(name, None, Some(true), None)
+        #[cfg(feature = "models")]
+        return model2vec_rs::model::StaticModel::from_pretrained(name, None, Some(true), None)
             .map(|model| Self::Model(Box::new(model)))
-            .map_err(|err| format!("model {name}: {err:#}"))
+            .map_err(|err| format!("model {name}: {err:#}"));
+        #[cfg(not(feature = "models"))]
+        Err(format!("model {name}: built without Model2Vec models"))
     }
 
     /// Each of `texts` as a vector of length one.
     fn embed(&self, texts: &[String]) -> Vec<Vec<f32>> {
         match self {
+            #[cfg(feature = "models")]
             Self::Model(model) => model.encode(texts).into_iter().map(unit).collect(),
             Self::Hash => texts.iter().map(|text| unit(hashed(text))).collect(),
         }
@@ -554,6 +559,7 @@ impl Search {
             }
             "search.status" => Ok(json!({
                 "model": match self.embedder {
+                    #[cfg(feature = "models")]
                     Embedder::Model(_) => "model2vec",
                     Embedder::Hash => "hash",
                 },

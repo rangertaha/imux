@@ -36,8 +36,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: make clippy
       - run: rustup target add x86_64-pc-windows-gnu x86_64-apple-darwin
-      - run: cargo clippy -p imux --all-targets --target x86_64-pc-windows-gnu -- -D warnings
-      - run: cargo clippy -p imux --all-targets --target x86_64-apple-darwin -- -D warnings
+      # Without the mesh, the store and model downloads: their crypto (C)
+      # does not cross-build here. The Windows and macOS test jobs build
+      # them natively, warnings refused.
+      - run: cargo clippy -p imux --all-targets --no-default-features --target x86_64-pc-windows-gnu -- -D warnings
+      - run: cargo clippy -p imux --all-targets --no-default-features --target x86_64-apple-darwin -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -61,8 +64,8 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add x86_64-unknown-freebsd x86_64-unknown-netbsd
       - uses: Swatinem/rust-cache@v2
-      # Without the mesh and the store: their crypto (aws-lc, C) does not
-      # cross-build here.
+      # Without the mesh, the store and model downloads: their crypto (C)
+      # does not cross-build here.
       - run: cargo check -p imux --no-default-features --target x86_64-unknown-freebsd
       - run: cargo check -p imux --no-default-features --target x86_64-unknown-netbsd
 
