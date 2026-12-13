@@ -60,6 +60,8 @@ pane in front and its neighbours behind.
   services, progress, calls, actions, timers, programs
 * [Streams](streams.md): programs reading and writing a pane, and
   messages with `imux pub` and `imux sub`
+* [The table pane](table.md): a table a program fills with JSON lines,
+  sorted, its columns arranged, actions with forms, what is done told back
 * [AI agents (MCP)](mcp.md): `imux mcp` and its tools
 * [Systems, terminals and running as a service](platforms.md): symbols
   (`glyphs`), each system's keys (`os`), systemd

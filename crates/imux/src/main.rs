@@ -39,6 +39,7 @@ mod shell;
 mod speculate;
 mod status;
 mod streams;
+mod table;
 mod term;
 mod themes;
 mod transport;

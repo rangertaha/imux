@@ -1,0 +1,468 @@
+//! A table pane: a table a source fills (a script, a plugin, a service,
+//! any program), drawn and worked in imux. The source writes JSON lines
+//! to the pane's `feed` stream, as it would to a feed pane (the lines
+//! [`ctm_widgets::table::Model::apply`] reads: a schema, rows, upserts,
+//! removals, actions, alerts); what is done in the pane comes back as
+//! JSON lines on its `events` stream: a row picked, an action run with
+//! its form's values, a key the table does not take, its size.
+//!
+//! The table itself is ctm-widgets' [`Table`]: its keys, menu, actions
+//! and forms. This is what makes it a pane: the streams, the lines read
+//! and applied on the writer's thread (parsed before the table is
+//! locked, so a frame waits on no parsing; read with no client drawing
+//! it), its view kept with the session.
+
+use std::borrow::Cow;
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ctm::{Chord, Component, Outcome, PaneCtx, PaneView, Theme};
+use ctm_widgets::input::Value as Input;
+use ctm_widgets::table::model::{self, Row};
+use ctm_widgets::table::{Event, Tab, Table};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use serde_json::{Map, Value, json};
+
+use crate::shell::Shell;
+
+/// The component's name, as `pane.open {"kind": "table"}` names it.
+pub(crate) const NAME: &str = "table";
+
+/// The longest line a source may write, in bytes: past it the line is
+/// dropped, and said.
+const LONGEST_LINE: usize = 4 << 20;
+
+/// The table and what is said of its lines: the writer's thread applies
+/// them as they come (a pane is drawn only with a client attached, and
+/// its rows are read without one: `pane.read`, `pane.list`).
+struct Fed {
+    table: Table,
+    /// Lines read, and the last that did not apply, and why.
+    lines: u64,
+    last_error: Option<String>,
+    /// Its pane's number, as last drawn (what `imux stream -p` takes).
+    pane: u32,
+}
+
+impl Fed {
+    /// The menu's Input tab: where the table's lines come from, how many
+    /// came, the last that did not read.
+    fn set_input(&mut self) {
+        let pane = match self.pane {
+            0 => "N".to_owned(),
+            pane => pane.to_string(),
+        };
+        let mut lines = vec![
+            format!("JSON lines to:   imux stream --send -p {pane} feed"),
+            format!("events from:     imux stream -p {pane} events"),
+            format!("lines read:      {}", self.lines),
+        ];
+        if let Some(why) = &self.last_error {
+            lines.push(format!("last refused:    {why}"));
+        }
+        self.table.set_input(lines);
+    }
+
+    /// Lines read, applied.
+    fn apply(&mut self, lines: Vec<Result<Value, String>>) {
+        let now = chrono::Local::now().format("%H:%M:%S").to_string();
+        for line in lines {
+            self.lines += 1;
+            if let Err(why) = line.and_then(|line| self.table.apply(&line, &now)) {
+                self.last_error = Some(why);
+            }
+        }
+        self.set_input();
+    }
+}
+
+/// What the pane and the writes to its `feed` stream share.
+struct Shared {
+    /// The part of a line not yet ended.
+    partial: Mutex<Vec<u8>>,
+    fed: Mutex<Fed>,
+    dirty: AtomicBool,
+}
+
+impl Shared {
+    fn fed(&self) -> MutexGuard<'_, Fed> {
+        self.fed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The pane's `feed` stream: what is written there, read into JSON
+/// lines (before the table is locked: a frame waits for no parsing).
+struct Feeding {
+    shared: Arc<Shared>,
+    shell: Arc<Shell>,
+}
+
+impl Write for Feeding {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let read = read_lines(
+            &mut self
+                .shared
+                .partial
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            bytes,
+        );
+        if !read.is_empty() {
+            self.shared.fed().apply(read);
+            if !self.shared.dirty.swap(true, Ordering::AcqRel) {
+                self.shell.waker.wake();
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The lines `bytes` end, after `partial` (what came before of the
+/// first), each as JSON or why not; what is left of a line kept in
+/// `partial`. A line past [`LONGEST_LINE`] is dropped, and said.
+fn read_lines(partial: &mut Vec<u8>, bytes: &[u8]) -> Vec<Result<Value, String>> {
+    let too_long = || {
+        Err(format!(
+            "a line of more than {} MiB, dropped",
+            LONGEST_LINE >> 20
+        ))
+    };
+    let mut read = Vec::new();
+    let mut rest = bytes;
+    while let Some(end) = rest.iter().position(|b| *b == b'\n') {
+        let (line, after) = rest.split_at(end);
+        rest = &after[1..];
+        let whole = if partial.is_empty() {
+            Cow::Borrowed(line)
+        } else {
+            let mut whole = std::mem::take(partial);
+            whole.extend_from_slice(line);
+            Cow::Owned(whole)
+        };
+        let text = String::from_utf8_lossy(&whole);
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        read.push(if whole.len() > LONGEST_LINE {
+            too_long()
+        } else {
+            serde_json::from_str(text).map_err(|err| format!("a line is not JSON: {err}"))
+        });
+    }
+    if partial.len() + rest.len() > LONGEST_LINE {
+        // Too long to be a line: what came so far dropped.
+        partial.clear();
+        read.push(too_long());
+    } else {
+        partial.extend_from_slice(rest);
+    }
+    read
+}
+
+/// A pane holding a table its source fills.
+pub(crate) struct TablePane {
+    /// Its number among the session's terminals: its streams'.
+    id: u64,
+    /// Its name: its title until the source gives one.
+    name: String,
+    shared: Arc<Shared>,
+    shell: Arc<Shell>,
+    /// Its size as last drawn: a change is told to the source.
+    size: (u16, u16),
+    /// What the table said with no key to say it after (a click's):
+    /// said at the next key.
+    unsaid: Option<String>,
+}
+
+impl TablePane {
+    /// A table pane, its streams made; `saved` its name and view as kept.
+    pub(crate) fn new(saved: Option<&Value>, shell: &Arc<Shell>) -> Self {
+        let mut table = Table::new(Theme::default());
+        if let Some(view) = saved
+            .map(|saved| &saved["view"])
+            .filter(|view| !view.is_null())
+        {
+            table.model_mut().set_view(view);
+        }
+        let mut fed = Fed {
+            table,
+            lines: 0,
+            last_error: None,
+            pane: 0,
+        };
+        fed.set_input();
+        let shared = Arc::new(Shared {
+            partial: Mutex::new(Vec::new()),
+            fed: Mutex::new(fed),
+            dirty: AtomicBool::new(true),
+        });
+        let id = shell.next_id();
+        shell.streams.add_terminal(
+            id,
+            Arc::new(Mutex::new(Box::new(Feeding {
+                shared: Arc::clone(&shared),
+                shell: Arc::clone(shell),
+            }))),
+        );
+        let name = saved
+            .and_then(|saved| saved["name"].as_str())
+            .unwrap_or(NAME)
+            .to_owned();
+        Self {
+            id,
+            name,
+            shared,
+            shell: Arc::clone(shell),
+            size: (0, 0),
+            unsaid: None,
+        }
+    }
+
+    /// Tells the source of `event` on the pane's `events` stream.
+    fn tell(&self, event: &Value) {
+        self.shell.streams.event(self.id, event);
+    }
+
+    /// What the table did, told to the source; what it said, said.
+    fn take_events(&mut self, mut pane: Option<&mut PaneCtx<'_>>) {
+        if let (Some(said), Some(pane)) = (self.unsaid.take(), pane.as_deref_mut()) {
+            pane.say(said);
+        }
+        let events = self.shared.fed().table.take_events();
+        for event in events {
+            match event {
+                Event::Pick(row) => {
+                    let mut told = row_json(&row);
+                    told["event"] = json!("pick");
+                    self.tell(&told);
+                }
+                Event::Action {
+                    action,
+                    name,
+                    intent,
+                    row,
+                    values,
+                } => {
+                    let mut told = row_json(&row);
+                    told["event"] = json!("action");
+                    told["action"] = json!(action.to_string());
+                    told["name"] = json!(name);
+                    told["values"] = Value::Object(
+                        values
+                            .into_iter()
+                            .map(|(name, value)| (name, input_json(value)))
+                            .collect::<Map<_, _>>(),
+                    );
+                    if let Some(intent) = intent {
+                        told["intent"] = json!(intent);
+                    }
+                    self.tell(&told);
+                }
+                Event::Say(text) => match pane.as_deref_mut() {
+                    Some(pane) => pane.say(text),
+                    None => self.unsaid = Some(text),
+                },
+            }
+        }
+    }
+}
+
+/// The table as text: its headings and rows as sorted, a tab between
+/// cells (what `pane.read` and a search read).
+fn as_text(table: &mut Table) -> String {
+    let model = table.model_mut();
+    let keys: Vec<String> = model
+        .shown()
+        .iter()
+        .map(|column| column.key.clone())
+        .collect();
+    let mut text = model
+        .shown()
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect::<Vec<_>>()
+        .join("\t");
+    for row in model.rows(0, MOST_TEXT_ROWS) {
+        text.push('\n');
+        let cells: Vec<String> = keys
+            .iter()
+            .map(|key| model::shown(row.cells.get(key)))
+            .collect();
+        text.push_str(&cells.join("\t"));
+    }
+    text
+}
+
+/// The most rows the pane's text holds (`pane.read`): a table of more is
+/// read in part.
+const MOST_TEXT_ROWS: usize = 10_000;
+
+/// A row as the source knows it: its key, cells and FDC3 context.
+fn row_json(row: &Row) -> Value {
+    json!({ "row": row.key, "cells": row.cells, "context": row.context })
+}
+
+/// A form's value as JSON.
+fn input_json(value: Input) -> Value {
+    match value {
+        Input::Text(text) | Input::Choice(text) => json!(text),
+        Input::Number(number) => json!(number),
+        Input::Bool(on) => json!(on),
+        Input::Empty => Value::Null,
+    }
+}
+
+impl Drop for TablePane {
+    fn drop(&mut self) {
+        self.shell.streams.remove_terminal(self.id);
+    }
+}
+
+impl Component for TablePane {
+    fn title(&self) -> Cow<'_, str> {
+        // The source's title, else its name.
+        match &self.shared.fed().table.model().title {
+            Some(title) => Cow::Owned(title.clone()),
+            None => Cow::Borrowed(&self.name),
+        }
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, view: &PaneView<'_>) {
+        self.shared.dirty.store(false, Ordering::Release);
+        if (area.height, area.width) != self.size && !area.is_empty() {
+            self.size = (area.height, area.width);
+            self.tell(&json!({ "event": "resize", "cols": area.width, "rows": area.height }));
+        }
+        let mut fed = self.shared.fed();
+        if view.id.get() != fed.pane {
+            fed.pane = view.id.get();
+            fed.set_input();
+        }
+        fed.table.render(area, buf);
+    }
+
+    fn raw_keys(&self) -> bool {
+        true
+    }
+
+    fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        if !self.shared.fed().table.key(chord) {
+            // Not the table's: the source's, as a feed pane's keys are.
+            self.tell(&json!({ "event": "key", "key": chord.to_string() }));
+        }
+        self.take_events(Some(pane));
+        Outcome::Handled
+    }
+
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+        use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+        {
+            let table = &mut self.shared.fed().table;
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    table.click(Position::new(mouse.column, mouse.row));
+                }
+                MouseEventKind::ScrollDown => table.scroll(true),
+                MouseEventKind::ScrollUp => table.scroll(false),
+                _ => return false,
+            }
+        }
+        self.take_events(None);
+        true
+    }
+
+    fn stale(&self) -> bool {
+        self.shared.dirty.load(Ordering::Acquire)
+    }
+
+    fn cursor(&self) -> Option<Position> {
+        self.shared.fed().table.typing()
+    }
+
+    fn position(&self) -> Option<String> {
+        Some(self.shared.fed().table.position())
+    }
+
+    fn text(&self, _: usize) -> Option<String> {
+        Some(as_text(&mut self.shared.fed().table))
+    }
+
+    fn report(&self) -> Option<Value> {
+        let fed = self.shared.fed();
+        let model = fed.table.model();
+        Some(json!({
+            "terminal": self.id,
+            "kind": NAME,
+            "title": model.title,
+            "rows": model.len(),
+            "columns": model.columns().len(),
+            "lines": fed.lines,
+            "last_error": fed.last_error,
+        }))
+    }
+
+    fn commands(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "sort <column>".to_owned(),
+                "sort by a column: up, down, off".to_owned(),
+            ),
+            (
+                "hide <column>".to_owned(),
+                "hide a column, or show it again".to_owned(),
+            ),
+            ("menu".to_owned(), "open the table's menu".to_owned()),
+            ("alerts".to_owned(), "open the table's alerts".to_owned()),
+            (
+                "key <keys>".to_owned(),
+                "press keys in the table, as if typed".to_owned(),
+            ),
+        ]
+    }
+
+    fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        if let Some(keys) = line.trim().strip_prefix("key ") {
+            for key in keys.split_whitespace() {
+                match key.parse::<Chord>() {
+                    Ok(chord) => {
+                        self.key(chord, pane);
+                    }
+                    Err(_) => pane.say(format!("no key {key}")),
+                }
+            }
+            return Outcome::Handled;
+        }
+        let mut words = line.split_whitespace();
+        let (verb, column) = (words.next(), words.next());
+        let mut fed = self.shared.fed();
+        let table = &mut fed.table;
+        let model = table.model_mut();
+        match (verb, column) {
+            (Some("sort"), Some(key)) if model.column(key).is_some() => model.step_sort(key),
+            (Some("hide"), Some(key)) if model.column(key).is_some() => model.toggle_hidden(key),
+            (Some("sort" | "hide"), Some(key)) => pane.say(format!("no column {key}")),
+            (Some("menu"), None) => table.open_menu(Tab::Columns),
+            (Some("alerts"), None) => table.open_menu(Tab::Alerts),
+            _ => return Outcome::Ignored,
+        }
+        Outcome::Handled
+    }
+
+    fn min_size(&self) -> (u16, u16) {
+        (8, 3)
+    }
+
+    fn save(&self) -> Value {
+        json!({ "name": self.name, "view": self.shared.fed().table.model().view() })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -538,12 +538,13 @@ struct Parts {
 
 impl Components for Parts {
     fn names(&self) -> Vec<String> {
-        // A feed shows what an extension draws: its to open, by
-        // `pane.open`, never launched empty from the picker.
+        // A feed shows what an extension draws, a table what a source
+        // fills: theirs to open, by `pane.open`, never launched empty
+        // from the picker.
         // An iterm is a terminal's way of showing: offered beside it.
         let mut names: Vec<String> = pane_kinds()
             .into_iter()
-            .filter(|kind| kind != crate::feed::NAME)
+            .filter(|kind| kind != crate::feed::NAME && kind != crate::table::NAME)
             .collect();
         names.insert(1.min(names.len()), crate::iterm::KIND.to_owned());
         names
@@ -682,6 +683,9 @@ impl Components for Parts {
         }
         if name == crate::chat::NAME {
             return Some(Box::new(crate::chat::ChatPane::new(&self.shell)));
+        }
+        if name == crate::table::NAME {
+            return Some(Box::new(crate::table::TablePane::new(saved, &self.shell)));
         }
         if name != term::NAME {
             let pane = script::ScriptPane::new(name)?;
@@ -909,7 +913,12 @@ pub(crate) fn pane_name_refused(name: &str) -> Option<String> {
 
 /// The kinds of pane imux makes itself: no script's pane may take one's
 /// name (`:open chat` would open imux's).
-pub(crate) const OWN_PANES: [&str; 3] = [term::NAME, crate::chat::NAME, crate::feed::NAME];
+pub(crate) const OWN_PANES: [&str; 4] = [
+    term::NAME,
+    crate::chat::NAME,
+    crate::feed::NAME,
+    crate::table::NAME,
+];
 
 /// Every kind of pane there is, imux's own then the scripts': the one list
 /// `:open`, the menu and `pane.open` read.
@@ -3832,6 +3841,7 @@ impl Session {
                 let (component, saved) = match kind.as_deref() {
                     None | Some(term::NAME | crate::iterm::KIND) => (term::NAME, spawn.to_saved()),
                     Some(crate::feed::NAME) => (crate::feed::NAME, json!({ "name": spawn.name })),
+                    Some(crate::table::NAME) => (crate::table::NAME, json!({ "name": spawn.name })),
                     Some(other) => match pane_kinds().into_iter().find(|kind| kind == other) {
                         Some(_) => (other, serde_json::Value::Null),
                         None => {
