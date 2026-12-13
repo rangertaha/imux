@@ -512,8 +512,10 @@ fn rows_of(line: &[char], width: usize) -> Vec<usize> {
     let mut used = 0;
     for (at, c) in line.iter().enumerate() {
         let wide = c.width().unwrap_or(0);
-        if used + wide > width {
-            let start = starts.last().copied().unwrap_or(0);
+        let start = starts.last().copied().unwrap_or(0);
+        // A row's first character wider than a row (a wide one in a row
+        // of one cell): on that row alone, never a second start there.
+        if used + wide > width && at > start {
             // After the row's last space, when the row has one past its
             // start: the word moves down whole.
             let next = line[start..at]
@@ -626,6 +628,7 @@ impl<'a> TextAreaView<'a> {
                 .filter(|(r, _)| *r == row)
                 .map_or(line.len(), |(_, s)| *s);
             let mut x = area.x + u16::try_from(gutter).unwrap_or(0);
+            let mut before: Option<Position> = None;
             for (col, &c) in line.iter().enumerate().take(end).skip(start) {
                 let style = if marked(row, col) {
                     Theme::coloured(self.theme.warning).add_modifier(Modifier::REVERSED)
@@ -635,8 +638,21 @@ impl<'a> TextAreaView<'a> {
                 if row == cursor_row && col == cursor_col {
                     cursor = Some(Position::new(x, y));
                 }
-                buf.set_stringn(x, y, c.to_string(), 2, style);
-                x += u16::try_from(c.width().unwrap_or(0)).unwrap_or(0);
+                let wide = c.width().unwrap_or(0);
+                if wide == 0 {
+                    // A combining mark: joined to the character before,
+                    // as drawn alone it would vanish.
+                    if let Some(cell) = before.and_then(|at| buf.cell_mut(at)) {
+                        let joined = format!("{}{c}", cell.symbol());
+                        cell.set_symbol(&joined);
+                    }
+                    continue;
+                }
+                // Inside the area: a wide character with one cell left
+                // is not drawn half outside it.
+                crate::put_in(buf, area, (x, y), &c.to_string(), 2, style);
+                before = (x < area.right()).then_some(Position::new(x, y));
+                x += u16::try_from(wide).unwrap_or(0);
             }
             if row == cursor_row && cursor_col >= end && (end == line.len()) {
                 cursor.get_or_insert(Position::new(x.min(area.right().saturating_sub(1)), y));
@@ -1048,6 +1064,33 @@ mod tests {
             ]
         );
         assert_eq!(cursor, Some(Position::new(5, 1)), "on the h");
+    }
+
+    #[test]
+    fn a_combining_mark_is_drawn_with_its_letter() {
+        let theme = Theme::default();
+        let text = TextArea::new("e\u{301}x");
+        let mut top = 0;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        let _ = TextAreaView::new(&text, &theme, &mut top).draw(buf.area, &mut buf);
+        assert_eq!(buf[(2, 0)].symbol(), "e\u{301}");
+        assert_eq!(buf[(3, 0)].symbol(), "x");
+    }
+
+    #[test]
+    fn a_wide_character_wider_than_its_row_takes_a_row_and_stays_inside() {
+        let line: Vec<char> = "日本".chars().collect();
+        assert_eq!(rows_of(&line, 1), [0, 1], "one start a character");
+        let theme = Theme::default();
+        let text = TextArea::new("日本");
+        let mut top = 0;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 5, 3));
+        let _ = TextAreaView::new(&text, &theme, &mut top).draw(Rect::new(0, 0, 3, 3), &mut buf);
+        for y in 0..3 {
+            for x in 3..5 {
+                assert_eq!(buf[(x, y)].symbol(), " ", "({x}, {y})");
+            }
+        }
     }
 
     #[test]

@@ -28,9 +28,11 @@ pub fn sparkline(values: &[f64], width: usize) -> String {
     }
     let most = values.iter().copied().fold(0.0_f64, f64::max);
     let cells = width.min(values.len());
-    let per = values.len().div_ceil(cells);
-    let mut line: String = values
-        .chunks(per)
+    // Spread over every cell, never fewer chunks than cells (41 values
+    // in 40 cells as 21 chunks of two, the rest blank).
+    let len = values.len();
+    let mut line: String = (0..cells)
+        .map(|cell| &values[cell * len / cells..(cell + 1) * len / cells])
         .map(|chunk| {
             let value = chunk.iter().copied().fold(0.0_f64, f64::max);
             if value <= 0.0 || most <= 0.0 {
@@ -158,6 +160,10 @@ mod tests {
             "▃▅ █"
         );
         assert_eq!(sparkline(&[1.0], 3), "█  ");
+        // A few more values than cells: every cell drawn, none blank.
+        let line = sparkline(&[1.0; 41], 40);
+        assert_eq!(line, "█".repeat(40));
+        assert_eq!(sparkline(&[1.0; 9], 8), "█".repeat(8));
     }
 
     #[test]

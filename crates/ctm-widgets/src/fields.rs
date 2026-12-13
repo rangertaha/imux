@@ -234,6 +234,26 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_is_cut_to_its_column_and_never_drawn_under_its_value() {
+        let fields = items(&[("a_very_long_field_name", "x")]);
+        let view = FieldView::lay(&fields, 30, Layout::List);
+        let spot = view.spots[0];
+        let theme = ctm::Theme::default();
+        let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 30, 1));
+        ratatui::widgets::Widget::render(
+            FieldsView::new(&fields, &view, &theme),
+            buf.area,
+            &mut buf,
+        );
+        let row: String = (0..30).map(|x| buf[(x, 0)].symbol()).collect();
+        // The name ends at its column; the value after it.
+        let name_end = spot.x + spot.name;
+        let name: String = row.chars().take(name_end).collect();
+        assert!(name.trim_end().ends_with(':'), "{row:?}");
+        assert_eq!(row.chars().nth(name_end), Some('x'), "{row:?}");
+    }
+
+    #[test]
     fn fields_flow_side_by_side_and_wrap_when_the_line_is_full() {
         let fields = items(&[
             ("name", "Ada Okafor"),
@@ -375,9 +395,11 @@ impl ratatui::widgets::Widget for FieldsView<'_> {
             let room = usize::from(area.right() - x);
             let mut taken = 0;
             if spot.name > 0 {
-                let name = format!("{}: ", item.name);
-                buf.set_stringn(x, y, &name, room, reversed(self.theme.dim()));
+                // Within its column: the layout may have narrowed it, and
+                // the value is drawn after the column, never over it.
                 taken = spot.name.min(room);
+                let name = format!("{}: ", ctm::text::fit(item.name, taken.saturating_sub(2)));
+                buf.set_stringn(x, y, &name, taken, reversed(self.theme.dim()));
             }
             let value_x = x + u16::try_from(taken).unwrap_or(0);
             buf.set_stringn(

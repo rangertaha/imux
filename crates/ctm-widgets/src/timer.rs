@@ -549,10 +549,12 @@ impl Widget for TimerView<'_> {
             below += 1;
         }
         if let Some(label) = self.label {
+            // Centred by its cells, a wide character two: kept inside.
             let cut = ctm::text::fit(label, width);
-            buf.set_stringn(
-                centre(cut.chars().count()),
-                below,
+            crate::put_in(
+                buf,
+                area,
+                (centre(ctm::text::width(&cut)), below),
                 &cut,
                 width,
                 self.theme.dim(),
@@ -717,6 +719,23 @@ mod tests {
         (0..height)
             .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
             .collect()
+    }
+
+    #[test]
+    fn a_caption_of_wide_characters_stays_inside_its_area() {
+        let theme = Theme::default();
+        let now = Instant::now();
+        let timer = Timer::countdown(secs(60), now);
+        // Drawn in the left 30 columns of 40: nothing past column 30.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 6));
+        TimerView::new(&timer, &theme, now)
+            .label(&"漢".repeat(15))
+            .render(Rect::new(0, 0, 30, 6), &mut buf);
+        for y in 0..6 {
+            for x in 30..40 {
+                assert_eq!(buf[(x, y)].symbol(), " ", "({x}, {y})");
+            }
+        }
     }
 
     #[test]
