@@ -89,6 +89,19 @@ fn a_click_focuses_the_pane_under_it() {
             .get("p3")
             .is_some_and(|row| row.get("click") == Some(&1))
     );
+    // Another pane clicked is in INPUT, to type in at once, and stays
+    // so as the next click moves on.
+    assert_eq!(m.mode(), "input");
+    click(&mut m, 10, 10);
+    assert_eq!(
+        (now(m.tree()).as_str(), m.mode()),
+        ("h[1* v[2 3]]", "input")
+    );
+    // The pane already focused, clicked: its mode as it was.
+    press(&mut m, "$mod+Escape");
+    assert_eq!(m.mode(), "default");
+    click(&mut m, 10, 10);
+    assert_eq!(m.mode(), "default");
 }
 
 #[test]

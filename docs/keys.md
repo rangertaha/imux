@@ -326,6 +326,8 @@ workspaces. Built: **one menu**, `M` on the bar, opened by a click,
 `Space s m` in COMMAND, or `$mod+o s m` from any mode. It always applies to the active pane;
 a right-click on a pane focuses it and opens the same menu. The
 mark on each pane's title goes, which gives the title its room back.
+A left click on another pane focuses it and puts it in INPUT, to type
+in at once; a click on the pane already focused keeps its mode.
 
 It is made to help someone who knows none of the keys:
 
@@ -416,3 +418,4 @@ It is made to help someone who knows none of the keys:
     `j k l ;`; its panel stays up while it is on. Every key that has
     an arrow twin shows with it on one row in help and the panels
     (`←|h`), and tabs take the letters as they take the arrows.
+12. (2026-12-12) A left click on another pane focuses it in INPUT.

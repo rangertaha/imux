@@ -2259,7 +2259,16 @@ impl<A: App> Manager<A> {
             }
             Some(Target::Pane(pane)) => {
                 self.act("click");
+                let other = self.tree.focused() != Some(pane);
                 self.tree.set_focus(pane);
+                // Another pane clicked: focused and in INPUT, to type in
+                // at once (INPUT's pane the one clicked, so the focus
+                // moving does not end it).
+                if other && self.mode != INPUT_MODE {
+                    self.run(&Command::Mode(INPUT_MODE.to_owned()));
+                } else if other {
+                    self.mode_pane = Some(pane);
+                }
                 self.click_in(pane, at);
             }
             Some(Target::Menu) => {
