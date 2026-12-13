@@ -724,3 +724,119 @@ async fn a_peer_added_by_a_reload_while_connected_is_let_in_on_its_connection() 
         assert!(!status.contains("no certificate in time"), "{told}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_of_the_file_down_once_is_reached_when_it_comes_back() {
+    // A free port for a, taken when it starts later.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (a_key, b_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let (a, b) = (a_key.public().to_peer_id(), b_key.public().to_peer_id());
+    let b_node = node(
+        &format!("[peer.a]\nid = \"{a}\"\naddr = [\"/ip4/127.0.0.1/udp/{port}/quic-v1\"]\n"),
+        b_key,
+        "b",
+    )
+    .await;
+    // a down: the dial fails, and the swarm forgets the address.
+    assert!(call(&b_node, "a").await.is_err());
+    let _a_node = node(
+        &format!("listen = [\"/ip4/127.0.0.1/udp/{port}/quic-v1\"]\n[peer.b]\nid = \"{b}\"\n"),
+        a_key,
+        "a",
+    )
+    .await;
+    let mut answer = Err(String::new());
+    for _ in 0..25 {
+        answer = call(&b_node, "a").await;
+        if answer.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(answer.unwrap()["session"], "a");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_revoked_while_connected_is_told_gone() {
+    // What a's session keeps of its peers: each state told.
+    let (local, mut asked) = mpsc::channel(64);
+    let (told, mut peers) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(asked) = asked.recv().await {
+            match asked {
+                Local::Call { reply, .. } => {
+                    let _ = reply.send(Ok(json!({ "session": "a" })));
+                }
+                Local::Peer(state) => {
+                    let _ = told.send(state);
+                }
+                _ => {}
+            }
+        }
+    });
+    let (a_key, b_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let (a, b) = (a_key.public().to_peer_id(), b_key.public().to_peer_id());
+    let a_node = Node::start(
+        Config::parse(&format!(
+            "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n[peer.b]\nid = \"{b}\"\n"
+        ))
+        .unwrap(),
+        a_key,
+        Here {
+            session: "a".into(),
+            imux: None,
+            trust: imux_mesh::trust::Trust::default(),
+        },
+        local,
+        Audit::open(None).unwrap(),
+    )
+    .await
+    .unwrap();
+    let b_node = node(
+        &format!(
+            "[peer.a]\nid = \"{a}\"\naddr = [\"{}\"]\n",
+            a_node.listening[0]
+        ),
+        b_key,
+        "b",
+    )
+    .await;
+    assert_eq!(call(&b_node, "a").await.unwrap()["session"], "a");
+    let up = next_told(&mut peers).await.unwrap();
+    assert_eq!(
+        (up["name"].as_str(), up["connected"].as_bool()),
+        (Some("b"), Some(true))
+    );
+    let (reply, said) = oneshot::channel();
+    a_node
+        .asks
+        .send(Ask::Revoke {
+            peer: b.to_string(),
+            why: "test".into(),
+            reply,
+        })
+        .await
+        .unwrap();
+    said.await.unwrap().unwrap();
+    // Gone from the file before its connection closed: told gone still.
+    let mut gone = None;
+    while let Some(state) = next_told(&mut peers).await {
+        if state["connected"] == false {
+            gone = Some(state);
+            break;
+        }
+    }
+    assert_eq!(gone.unwrap()["name"], "b");
+}
+
+/// The next state told, five seconds at most.
+async fn next_told(peers: &mut mpsc::UnboundedReceiver<Value>) -> Option<Value> {
+    tokio::time::timeout(Duration::from_secs(5), peers.recv())
+        .await
+        .ok()
+        .flatten()
+}

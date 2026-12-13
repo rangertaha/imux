@@ -1525,7 +1525,9 @@ async fn keep_channel(
                 remote::ask_open(&asks, &peer, "channel", json!({ "topics": topics })).await?;
             eprintln!("imux mesh: channel {} to {peer} open", topics.join(" "));
             match held.as_mut() {
-                Some((_, held)) => crate::node::bridge(held, stream, &publish).await,
+                // Kept: the serving side's end of input is the link's end, to
+                // link again.
+                Some((_, held)) => crate::node::bridge(held, stream, &publish, true).await,
                 None => Err("no session side".to_owned()),
             }
         };

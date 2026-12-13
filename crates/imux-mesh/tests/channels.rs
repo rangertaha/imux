@@ -201,6 +201,25 @@ fn a_channel_carries_its_topics_both_ways_as_far_as_each_may_publish() {
     }
     let heard = std::fs::read_to_string(&a_file).unwrap();
     assert!(!heard.contains("not-for-a"), "{heard}");
+    // `imux mesh channel` with nothing to send (stdin ended at once):
+    // what b publishes still comes, line after line, never one at most.
+    let read = a.dir.join("read");
+    let mut channel = a
+        .command(
+            PathBuf::from(env!("CARGO_BIN_EXE_imux-mesh")),
+            &["channel", "b", "crew.*"],
+        )
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&read).unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for n in 1..=3 {
+        until_heard(&b, "crew.half", &format!("n{n}"), &read, &format!("n{n}"));
+    }
+    assert!(channel.try_wait().unwrap().is_none(), "still reading");
+    let _ = channel.kill();
+    let _ = channel.wait();
     let _ = a_heard.kill();
     let _ = b_heard.kill();
 }

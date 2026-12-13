@@ -850,6 +850,9 @@ pub struct Node {
     /// Peers this node's chain was presented to, or is being: what waits
     /// for that.
     presented: HashMap<PeerId, Option<Vec<Pending>>>,
+    /// The peers last told connected (`mesh.peer`), by the name told:
+    /// one let go before its connection closed is told gone by it.
+    told_connected: HashMap<PeerId, String>,
     /// Chains presented, by their request.
     presenting: HashMap<OutboundRequestId, PeerId>,
     /// Peers connected that are not let in yet: when they connected.
@@ -957,6 +960,7 @@ impl Node {
             lookups: HashMap::new(),
             remotes: HashMap::new(),
             presented: HashMap::new(),
+            told_connected: HashMap::new(),
             presenting: HashMap::new(),
             unproven: HashMap::new(),
             gate,
@@ -1425,13 +1429,21 @@ impl Node {
     /// connected, has an address in mesh.toml, or there is no one to ask;
     /// else after looking it up through the bootstrap nodes.
     fn reach(&mut self, peer: PeerId, then: Pending) {
-        let known = self.swarm.is_connected(&peer)
-            || self.config.bootstrap.is_empty()
-            || self
-                .config
-                .peers
-                .values()
-                .any(|known| known.id == peer && !known.addrs.is_empty());
+        // Its mesh.toml addresses, again: the swarm forgets an address
+        // a dial to failed, and a peer down once would be dialled at
+        // none ever again.
+        let addrs: Vec<libp2p::Multiaddr> = self
+            .config
+            .peers
+            .values()
+            .filter(|known| known.id == peer)
+            .flat_map(|known| known.addrs.iter().cloned())
+            .collect();
+        for addr in &addrs {
+            self.swarm.add_peer_address(peer, addr.clone());
+        }
+        let known =
+            self.swarm.is_connected(&peer) || self.config.bootstrap.is_empty() || !addrs.is_empty();
         if known {
             self.present(peer, then);
             return;
@@ -1469,17 +1481,22 @@ impl Node {
     /// A chain presented was answered (or failed): the other node's own
     /// chain taken, and what waited done.
     fn presented(&mut self, peer: PeerId, answer: Result<String, String>) {
+        let done = answer.is_ok();
         if let Ok(theirs) = answer
             && !theirs.is_empty()
         {
             // Both ways: it may call back.
             let _ = self.admit(peer, &theirs);
         }
-        let waiting = self
-            .presented
-            .insert(peer, None)
-            .flatten()
-            .unwrap_or_default();
+        // Failed (the peer not reached, gone under it): presented again
+        // by the next call, never taken as done.
+        let waiting = if done {
+            self.presented.insert(peer, None)
+        } else {
+            self.presented.remove(&peer)
+        }
+        .flatten()
+        .unwrap_or_default();
         for then in waiting {
             then(self);
         }
@@ -1603,6 +1620,18 @@ impl Node {
                 role.map_or("none", Role::name)
             ),
         }));
+        // Connected before it was admitted, so never told: told now, as
+        // a peer of the file is as it connects.
+        if !self.told_connected.contains_key(&peer) {
+            let addr = self
+                .remotes
+                .get(&peer)
+                .and_then(|remotes| remotes.values().next())
+                .cloned();
+            if let Some(addr) = addr {
+                self.told_peer(peer, Some(&addr));
+            }
+        }
         Ok(name)
     }
 
@@ -2103,9 +2132,22 @@ impl Node {
     /// A peer's state told (`mesh.peer`, kept by the store): connected
     /// at `addr`, or not; admitted until when. Only a peer it knows.
     fn told_peer(&mut self, peer: PeerId, addr: Option<&libp2p::Multiaddr>) {
-        let Some(name) = self.config.name_of(&peer).map(str::to_owned) else {
-            return;
+        // One told connected and let go since (revoked, gone from the
+        // file) before its connection closed: told gone under the name
+        // it was told by, never left connected in the store.
+        let name = match (self.config.name_of(&peer), addr) {
+            (Some(name), _) => name.to_owned(),
+            (None, None) => match self.told_connected.remove(&peer) {
+                Some(name) => name,
+                None => return,
+            },
+            (None, Some(_)) => return,
         };
+        if addr.is_some() {
+            self.told_connected.insert(peer, name.clone());
+        } else {
+            self.told_connected.remove(&peer);
+        }
         let until = self.config.peers.get(&name).and_then(|known| known.until);
         self.tell(Local::Peer(json!({
             "name": name,
@@ -2649,7 +2691,7 @@ impl Node {
                         .await
                         .map_err(|err| err.to_string())?;
                         tokio::select! {
-                            bridged = bridge(held, stream, &publish) => bridged,
+                            bridged = bridge(held, stream, &publish, false) => bridged,
                             _ = stop => Ok(()),
                         }
                     };
@@ -2986,6 +3028,7 @@ pub async fn bridge(
     held: &mut Held,
     stream: libp2p::Stream,
     publish: &[String],
+    half_closed_ends: bool,
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::io::AsyncWriteExt as _;
@@ -3043,10 +3086,18 @@ pub async fn bridge(
         }
     };
     // Either way ending ends this link; the session's side is the
-    // caller's, kept for the next.
-    let ended = tokio::select! {
-        ended = inbound => ended,
-        ended = outbound => ended,
+    // caller's, kept for the next. Serving a peer's channel, its writing
+    // half closed (`imux mesh channel < /dev/null`) leaves what the
+    // session publishes going to it, as the opener reads on.
+    let ended = {
+        tokio::pin!(outbound);
+        tokio::select! {
+            ended = inbound => match ended {
+                Ok(()) if !half_closed_ends => outbound.await,
+                ended => ended,
+            },
+            ended = &mut outbound => ended,
+        }
     };
     let _ = writer.close().await;
     ended
