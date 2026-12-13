@@ -69,7 +69,10 @@ fn the_default_config_has_the_four_modes_and_no_other() {
         (INPUT_MODE, "$mod+i", "mode default"),
         (INPUT_MODE, "$mod+Escape", "mode default"),
         (VISUAL_MODE, "j", "focus sibling next"),
-        ("resize", "j", "resize shrink width"),
+        ("resize", "h", "resize shrink width"),
+        ("resize", "j", "resize grow height"),
+        ("resize", "k", "resize shrink height"),
+        ("resize", "l", "resize grow width"),
     ] {
         assert_eq!(
             config
