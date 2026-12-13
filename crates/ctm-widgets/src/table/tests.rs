@@ -407,3 +407,46 @@ fn the_headings_sit_on_a_band_and_a_pane_not_focused_draws_no_bar() {
     let (lines, _) = screen(&mut table, 40, 4);
     assert!(lines[3].contains("Prices"), "{lines:?}");
 }
+
+#[test]
+fn an_action_s_form_takes_clicks_on_its_fields_and_buttons() {
+    let mut table = prices();
+    press(&mut table, "j a b");
+    let (lines, _) = screen(&mut table, 50, 14);
+    let find = |text: &str| -> Position {
+        lines
+            .iter()
+            .enumerate()
+            .find_map(|(y, line)| {
+                line.find(text).map(|x| {
+                    let x = line[..x].chars().count();
+                    Position::new(
+                        u16::try_from(x).unwrap_or(0) + 2,
+                        u16::try_from(y).unwrap_or(0),
+                    )
+                })
+            })
+            .unwrap_or_else(|| panic!("{text} drawn: {lines:?}"))
+    };
+    let (submit, cancel) = (find("[ Submit ]"), find("[ Cancel ]"));
+    // Submit with Qty empty: refused, the form stays.
+    table.click(submit);
+    assert!(table.has_popup());
+    assert!(matches!(table.take_events()[..], [Event::Say(_)]));
+    // A click on Qty puts typing there; Submit sends it.
+    table.click(find("Qty"));
+    press(&mut table, "3");
+    let _ = screen(&mut table, 50, 14);
+    table.click(submit);
+    assert!(!table.has_popup(), "submitted");
+    assert!(matches!(
+        table.take_events()[..],
+        [Event::Action { action: 'b', .. }]
+    ));
+    // Cancel closes it, nothing sent.
+    press(&mut table, "a b");
+    let _ = screen(&mut table, 50, 14);
+    table.click(cancel);
+    assert!(!table.has_popup());
+    assert_eq!(table.take_events(), Vec::new());
+}

@@ -392,33 +392,6 @@ fn centred(buf: &mut Buffer, inside: Rect, y: u16, text: &str, style: Style) {
     );
 }
 
-/// Buttons at the right of row `y` of `inside`, the `chosen` one marked.
-fn buttons(
-    buf: &mut Buffer,
-    inside: Rect,
-    y: u16,
-    labels: &[&str],
-    chosen: Option<usize>,
-    edge: Style,
-    theme: &Theme,
-) {
-    let labels: Vec<String> = labels.iter().map(|label| format!("[ {label} ]")).collect();
-    let total: usize = labels.iter().map(|label| label.width() + 1).sum();
-    let mut x = inside
-        .right()
-        .saturating_sub(u16::try_from(total).unwrap_or(0))
-        .max(inside.x);
-    for (n, label) in labels.iter().enumerate() {
-        let style = if chosen == Some(n) {
-            edge.add_modifier(Modifier::REVERSED | Modifier::BOLD)
-        } else {
-            theme.plain()
-        };
-        crate::put_in(buf, inside, (x, y), label, label.width(), style);
-        x += u16::try_from(label.width() + 1).unwrap_or(0);
-    }
-}
-
 /// Draws a [`Login`] centred in an area: its form, or while locked out,
 /// the lockout screen. Where the cursor goes is [`LoginView::draw`]'s
 /// answer.
@@ -618,6 +591,13 @@ impl Logout {
         self.button = 1 - self.button;
     }
 
+    /// A click at `at`, in the cells `hits` were drawn in
+    /// ([`LogoutView::drawn`]): the button under it chosen and answered.
+    pub fn click(&mut self, hits: &crate::button::Hits, at: Position) -> Option<LogoutAnswer> {
+        self.button = hits.at(at)?;
+        Some(self.enter())
+    }
+
     /// Enter: the button chosen.
     #[must_use]
     pub const fn enter(&self) -> LogoutAnswer {
@@ -665,8 +645,16 @@ impl<'a> LogoutView<'a> {
 
 impl Widget for LogoutView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let _ = self.drawn(area, buf);
+    }
+}
+
+impl LogoutView<'_> {
+    /// Draws it in `area`: where its buttons went, for a click
+    /// ([`Logout::click`]).
+    pub fn drawn(self, area: Rect, buf: &mut Buffer) -> crate::button::Hits {
         if area.width < 20 || area.height < 7 {
-            return;
+            return crate::button::Hits::default();
         }
         let logout = self.logout;
         let theme = self.theme;
@@ -722,15 +710,21 @@ impl Widget for LogoutView<'_> {
             );
             y += 2;
         }
-        buttons(
-            buf,
-            Rect::new(inside.x, inside.y, inside.width - 1, inside.height),
-            y.min(inside.bottom().saturating_sub(1)),
-            &["Log out", "Stay"],
-            Some(logout.button),
-            edge,
-            theme,
-        );
+        crate::button::Buttons::new(&["Log out", "Stay"])
+            .chosen(Some(logout.button))
+            .styles(edge, theme.plain())
+            .align(crate::button::Align::Right)
+            .draw(
+                buf,
+                Rect::new(
+                    inside.x,
+                    inside.y,
+                    inside.width.saturating_sub(2),
+                    inside.height,
+                ),
+                inside.x,
+                y.min(inside.bottom().saturating_sub(1)),
+            )
     }
 }
 
@@ -874,6 +868,8 @@ pub struct LogoutWidget<A: ctm::App = ctm::NoApp> {
     answer: Option<LogoutAnswer>,
     /// The countdown last drawn.
     shown: Option<String>,
+    /// Where its buttons were drawn, in its own cells.
+    hits: crate::button::Hits,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
 }
 
@@ -886,6 +882,7 @@ impl<A: ctm::App> LogoutWidget<A> {
             theme,
             answer: None,
             shown: None,
+            hits: crate::button::Hits::default(),
             actions: std::rc::Rc::new(Self::actions()),
         }
     }
@@ -920,6 +917,11 @@ impl<A: ctm::App> LogoutWidget<A> {
             "enter" => self.logout.enter(),
             _ => self.logout.escape(),
         };
+        self.answered(answer, pane)
+    }
+
+    /// `answer` given: said, kept for the application.
+    fn answered(&mut self, answer: LogoutAnswer, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
         pane.say(match answer {
             LogoutAnswer::LogOut => "logged out",
             LogoutAnswer::Stay => "staying",
@@ -938,7 +940,17 @@ impl<A: ctm::App> ctm::widget::Widget<A> for LogoutWidget<A> {
             self.answer = Some(LogoutAnswer::LogOut);
         }
         self.shown = self.logout.left(now).map(countdown);
-        LogoutView::new(&self.logout, &self.theme, now).render(area, buf);
+        self.hits = LogoutView::new(&self.logout, &self.theme, now)
+            .drawn(area, buf)
+            .relative_to(Position::new(area.x, area.y));
+    }
+
+    /// A click on a button presses it.
+    fn click(&mut self, at: Position, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
+        match self.logout.click(&self.hits, at) {
+            Some(answer) => self.answered(answer, pane),
+            None => ctm::Outcome::Ignored,
+        }
     }
 
     fn keymaps(&self) -> ctm::Keymaps {

@@ -238,7 +238,10 @@ moves between fields, Enter adds a line in a text field, and Ctrl+s
 sends the form.
 
 The mouse works too: click a heading, a row, the `M` (the menu) or a
-row's `A` (its actions).
+row's `A` (its actions), and in a form a field (typing goes there) or a
+button (`[ Submit ]` sends it, `[ Cancel ]` closes it). Every button in
+ctm-widgets is its `button::Buttons`, one look and one way to click, so
+a dialog's, a logout's and a form's in any pane answer a click the same.
 
 The pane's commands, for `:` or `pane.run`: `sort COLUMN`,
 `hide COLUMN`, `menu`, `alerts`, and `key KEYS` (presses keys in the

@@ -13,8 +13,9 @@
 //! under their fields, the buttons. [`FormWidget`] is a pane part: it
 //! types into the field (Space flips a toggle, `←` `→` change an option),
 //! Tab / Shift+Tab or ↓ ↑ move, Enter goes on (on a button: presses it),
-//! Ctrl+s submits, Esc cancels; its answer is taken with
-//! [`FormWidget::take_answer`].
+//! Ctrl+s submits, Esc cancels, and a click goes to a field or presses
+//! a button ([`Form::click`], the buttons [`crate::button`]'s); its
+//! answer is taken with [`FormWidget::take_answer`].
 //!
 //! ```
 //! use ctm_widgets::form::{Field, Form, Value};
@@ -238,6 +239,27 @@ impl Form {
         self.on == self.fields.len() + n
     }
 
+    /// The cursor to stop `on`: a field, then Submit, then Cancel.
+    pub fn go_to(&mut self, on: usize) {
+        self.on = on.min(self.fields.len() + BUTTONS.len() - 1);
+    }
+
+    /// A click at `at`, in the cells `drawn` says (a [`FormView`]'s): the
+    /// cursor to the field under it, or the button pressed.
+    pub fn click(&mut self, drawn: &Drawn, at: Position) -> Option<Clicked> {
+        if let Some(n) = drawn.buttons.at(at) {
+            self.go_to(self.fields.len() + n);
+            return Some(if n == 0 {
+                Clicked::Submit
+            } else {
+                Clicked::Cancel
+            });
+        }
+        let (field, _) = drawn.fields.iter().find(|(_, rect)| rect.contains(at))?;
+        self.go_to(*field);
+        Some(Clicked::Field(*field))
+    }
+
     /// Tab / Shift+Tab: the next (or last) field or button, round.
     pub const fn next(&mut self, forward: bool) {
         let stops = self.fields.len() + BUTTONS.len();
@@ -335,6 +357,53 @@ impl Form {
     }
 }
 
+/// What a click on a form came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clicked {
+    /// The cursor to this field.
+    Field(usize),
+    /// Submit pressed.
+    Submit,
+    /// Cancel pressed.
+    Cancel,
+}
+
+/// Where a [`FormView`] drew a form's parts: what a click is read in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Drawn {
+    /// Where the typed field's cursor is.
+    pub cursor: Option<Position>,
+    /// Each field's lines, label to value.
+    pub fields: Vec<(usize, Rect)>,
+    /// The buttons.
+    pub buttons: crate::button::Hits,
+}
+
+impl Drawn {
+    /// Read from `origin`: what was drawn on the screen, in its widget's
+    /// own cells (`origin` its top-left, 0, 0).
+    #[must_use]
+    pub fn relative_to(&self, origin: Position) -> Self {
+        let back = |rect: &Rect| {
+            Rect::new(
+                rect.x.saturating_sub(origin.x),
+                rect.y.saturating_sub(origin.y),
+                rect.width,
+                rect.height,
+            )
+        };
+        Self {
+            cursor: self.cursor,
+            fields: self
+                .fields
+                .iter()
+                .map(|(n, rect)| (*n, back(rect)))
+                .collect(),
+            buttons: self.buttons.relative_to(origin),
+        }
+    }
+}
+
 /// Draws a [`Form`]: each field's input on its lines (and its error's
 /// under it), the labels lined up, the buttons last.
 pub struct FormView<'a> {
@@ -363,6 +432,12 @@ impl<'a> FormView<'a> {
 
     /// Draws it in `area`, and gives where a typed field's cursor is.
     pub fn draw(self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+        self.drawn(area, buf).cursor
+    }
+
+    /// Draws it in `area`: where its fields and buttons went, and the
+    /// typed field's cursor.
+    pub fn drawn(self, area: Rect, buf: &mut Buffer) -> Drawn {
         let theme = self.theme;
         let labels = self
             .form
@@ -373,11 +448,11 @@ impl<'a> FormView<'a> {
             .unwrap_or(0);
         let value_x = area.x + u16::try_from(labels + 1).unwrap_or(0);
         let room = area.right().saturating_sub(value_x);
-        let mut cursor = None;
+        let mut drawn = Drawn::default();
         let mut y = area.y;
         for (at, field) in self.form.fields.iter().enumerate() {
             if y >= area.bottom() {
-                return cursor;
+                return drawn;
             }
             let here = self.focused && at == self.form.on;
             let label = if field.required {
@@ -392,12 +467,15 @@ impl<'a> FormView<'a> {
             };
             crate::put_in(buf, area, (area.x, y), &label, labels, label_style);
             let lines = field.height().min(area.bottom() - y);
-            let drawn = field
+            let shown = field
                 .input
                 .draw(Rect::new(value_x, y, room, lines), theme, here, buf);
             if here {
-                cursor = drawn;
+                drawn.cursor = shown;
             }
+            drawn
+                .fields
+                .push((at, Rect::new(area.x, y, area.width, lines)));
             y += lines;
             if let Some(error) = &field.error
                 && y < area.bottom()
@@ -413,27 +491,12 @@ impl<'a> FormView<'a> {
             }
         }
         // The buttons, a blank line after the fields.
-        let y = y + 1;
-        if y < area.bottom() {
-            let mut x = value_x;
-            for (n, label) in BUTTONS.iter().enumerate() {
-                let text = format!("[ {label} ]");
-                let style = if self.focused && self.form.on_button(n) {
-                    Theme::coloured(theme.focused).add_modifier(Modifier::REVERSED | Modifier::BOLD)
-                } else {
-                    theme.plain()
-                };
-                buf.set_stringn(
-                    x,
-                    y,
-                    &text,
-                    usize::from(area.right().saturating_sub(x)),
-                    style,
-                );
-                x += u16::try_from(text.width() + 1).unwrap_or(0);
-            }
-        }
-        cursor
+        let chosen = (0..BUTTONS.len()).find(|n| self.focused && self.form.on_button(*n));
+        drawn.buttons = crate::button::Buttons::new(&BUTTONS)
+            .chosen(chosen)
+            .styles(Theme::coloured(theme.focused), theme.plain())
+            .draw(buf, area, value_x, y + 1);
+        drawn
     }
 
     /// How many lines it takes: each field's and its error's, a blank,
@@ -468,6 +531,8 @@ pub struct FormWidget<A: ctm::App = ctm::NoApp> {
     form: Form,
     theme: Theme,
     at: Option<Position>,
+    /// Where it was last drawn, in its own cells: what a click reads.
+    drawn: Drawn,
     answer: Option<FormAnswer>,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
 }
@@ -480,6 +545,7 @@ impl<A: ctm::App> FormWidget<A> {
             form,
             theme,
             at: None,
+            drawn: Drawn::default(),
             answer: None,
             actions: std::rc::Rc::new(Self::actions()),
         }
@@ -553,9 +619,21 @@ impl<A: ctm::App> FormWidget<A> {
 
 impl<A: ctm::App> ctm::widget::Widget<A> for FormWidget<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
-        self.at = FormView::new(&self.form, &self.theme)
+        let drawn = FormView::new(&self.form, &self.theme)
             .focused(view.focused)
-            .draw(area, buf);
+            .drawn(area, buf);
+        self.at = drawn.cursor;
+        self.drawn = drawn.relative_to(Position::new(area.x, area.y));
+    }
+
+    /// A click on a field puts the cursor there; on a button presses it.
+    fn click(&mut self, at: Position, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
+        match self.form.click(&self.drawn, at) {
+            Some(Clicked::Field(_)) => ctm::Outcome::Handled,
+            Some(Clicked::Submit) => self.key(&ctm::Act::named("submit"), pane),
+            Some(Clicked::Cancel) => self.key(&ctm::Act::named("cancel"), pane),
+            None => ctm::Outcome::Ignored,
+        }
     }
 
     fn height(&self, _width: u16) -> Option<u16> {
@@ -721,6 +799,40 @@ mod tests {
         );
         assert_eq!(cursor.map(|at| at.y), Some(3));
         assert_eq!(FormView::height(&form), 8);
+    }
+
+    #[test]
+    fn a_click_goes_to_a_field_or_presses_a_button() {
+        let theme = Theme::default();
+        let area = Rect::new(2, 1, 40, 12);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 50, 14));
+        let mut form = sample();
+        let drawn = FormView::new(&form, &theme)
+            .focused(true)
+            .drawn(area, &mut buf)
+            .relative_to(Position::new(area.x, area.y));
+        // The third field's line, from the form's own top-left.
+        assert_eq!(
+            form.click(&drawn, Position::new(1, 2)),
+            Some(Clicked::Field(2))
+        );
+        assert_eq!(form.on(), 2);
+        let Some(submit) = drawn.buttons.rect(0) else {
+            panic!("the buttons drawn");
+        };
+        assert_eq!(
+            form.click(&drawn, Position::new(submit.x, submit.y)),
+            Some(Clicked::Submit)
+        );
+        assert!(form.on_button(0));
+        let Some(cancel) = drawn.buttons.rect(1) else {
+            panic!("Cancel drawn");
+        };
+        assert_eq!(
+            form.click(&drawn, Position::new(cancel.right() - 1, cancel.y)),
+            Some(Clicked::Cancel)
+        );
+        assert_eq!(form.click(&drawn, Position::new(39, 11)), None);
     }
 
     #[test]
