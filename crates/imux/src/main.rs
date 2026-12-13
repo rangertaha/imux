@@ -15,6 +15,7 @@ mod chat;
 mod client;
 mod copy;
 mod desktop;
+mod example_config;
 mod ext;
 mod fdc3;
 mod fdc3_cli;
@@ -62,7 +63,7 @@ use ctm::Config;
 use crate::term::Spawn;
 
 /// The keys imux adds to ctm's defaults; a config file is read over them.
-const DEFAULTS: &str = "\
+pub(crate) const DEFAULTS: &str = "\
 # i3's $mod+Shift+c reads the config again; its $mod+Shift+e detaches:
 # the session runs on, `imux attach` comes back to it.
 bindsym $mod+Shift+c host reload
@@ -1043,6 +1044,17 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         .config
         .extend(&format!("os {}\n", caps::Os::server().name()))
         .map_err(|err| format!("imux's defaults: {err}"))?;
+    // The config, the first time: every setting at its default,
+    // commented out (never over a file there, even an empty one).
+    if named.is_none()
+        && let Some(dir) = config_dir()
+        && let Err(err) = example_config::write_if_missing(&dir.join("config"))
+    {
+        settings.warnings.push(format!(
+            "{}: the example config: {err}",
+            dir.join("config").display()
+        ));
+    }
     // The theme files, the first time: themes/NAME beside the config,
     // listed in it commented out (a config made for them if none was).
     if named.is_none()
