@@ -62,6 +62,8 @@ pane in front and its neighbours behind.
   messages with `imux pub` and `imux sub`
 * [The table pane](table.md): a table a program fills with JSON lines,
   sorted, its columns arranged, actions with forms, what is done told back
+* [The candles and ladder panes](charts.md): a candlestick chart and a
+  depth ladder a program fills the same way, orders asked from the ladder
 * [FDC3](fdc3.md): context channels and intents between panes and
   programs, `imux fdc3`
 * [The nushell pane](nu.md): nushell lines in a box, their values as

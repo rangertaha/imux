@@ -544,7 +544,7 @@ impl Components for Parts {
         // An iterm is a terminal's way of showing: offered beside it.
         let mut names: Vec<String> = pane_kinds()
             .into_iter()
-            .filter(|kind| kind != crate::feed::NAME && kind != crate::table::NAME)
+            .filter(|kind| !FED_PANES.contains(&kind.as_str()))
             .collect();
         names.insert(1.min(names.len()), crate::iterm::KIND.to_owned());
         names
@@ -686,6 +686,18 @@ impl Components for Parts {
         }
         if name == crate::table::NAME {
             return Some(Box::new(crate::table::TablePane::new(saved, &self.shell)));
+        }
+        if name == CANDLES {
+            return Some(Box::new(crate::fed_widget::CandlesPane::new(
+                saved,
+                &self.shell,
+            )));
+        }
+        if name == LADDER {
+            return Some(Box::new(crate::fed_widget::LadderPane::new(
+                saved,
+                &self.shell,
+            )));
         }
         if name == crate::nu::NAME {
             return Some(Box::new(crate::nu::NuPane::new(saved, &self.shell)));
@@ -922,14 +934,24 @@ pub(crate) fn pane_name_refused(name: &str) -> Option<String> {
 
 /// The kinds of pane imux makes itself: no script's pane may take one's
 /// name (`:open chat` would open imux's).
-pub(crate) const OWN_PANES: [&str; 6] = [
+pub(crate) const OWN_PANES: [&str; 8] = [
     term::NAME,
     crate::chat::NAME,
     crate::feed::NAME,
     crate::table::NAME,
+    CANDLES,
+    LADDER,
     crate::nu::NAME,
     crate::fdc3_pane::NAME,
 ];
+
+/// The candlestick chart's and the depth ladder's kinds of pane.
+const CANDLES: &str = <ctm_widgets::candles::CandleChart as crate::fed_widget::Fed>::NAME;
+const LADDER: &str = <ctm_widgets::ladder::Ladder as crate::fed_widget::Fed>::NAME;
+
+/// The panes a source fills (by `pane.open` and its `feed` stream):
+/// never launched empty from the picker.
+const FED_PANES: [&str; 4] = [crate::feed::NAME, crate::table::NAME, CANDLES, LADDER];
 
 /// Every kind of pane there is, imux's own then the scripts': the one list
 /// `:open`, the menu and `pane.open` read.
@@ -3855,7 +3877,9 @@ impl Session {
                 let (component, saved) = match kind.as_deref() {
                     None | Some(term::NAME | crate::iterm::KIND) => (term::NAME, spawn.to_saved()),
                     Some(crate::feed::NAME) => (crate::feed::NAME, json!({ "name": spawn.name })),
-                    Some(crate::table::NAME) => (crate::table::NAME, json!({ "name": spawn.name })),
+                    Some(fed @ (crate::table::NAME | CANDLES | LADDER)) => {
+                        (fed, json!({ "name": spawn.name }))
+                    }
                     Some(crate::nu::NAME) => (
                         crate::nu::NAME,
                         json!({ "name": spawn.name, "cwd": spawn.cwd }),

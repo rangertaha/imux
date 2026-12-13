@@ -62,6 +62,14 @@ pub const MUTED: Color = Color::Rgb(0x80, 0x80, 0x80);
 pub const HEADING_GROUND: Color = Color::Rgb(0x26, 0x32, 0x40);
 /// The headings' text on [`HEADING_GROUND`].
 pub const HEADING: Color = Color::Rgb(0xe6, 0xed, 0xf3);
+/// A depth ladder's bid size bar (behind its number).
+pub const BID_BAR: Color = Color::Rgb(0x14, 0x5a, 0x32);
+/// A depth ladder's ask size bar.
+pub const ASK_BAR: Color = Color::Rgb(0x6b, 0x1d, 0x1d);
+/// Volume under candles, up and down: quieter than the candles.
+pub const VOLUME_UP: Color = Color::Rgb(0x1f, 0x6f, 0x46);
+/// Volume under a down candle.
+pub const VOLUME_DOWN: Color = Color::Rgb(0x7f, 0x2a, 0x2a);
 
 /// The text colour of `tone` (up and down swapped when `red_up`).
 #[must_use]

@@ -10,6 +10,8 @@
 //!   hidden, a lockout after wrong tries counting down, a logout
 //!   confirm with a countdown; passphrases kept as Argon2 hashes (the
 //!   `passphrase` feature).
+//! - [`candles`]: a candlestick chart: open, high, low and close per
+//!   period, volume under them, the last price, a crosshair.
 //! - [`chart`]: series as lines or bars, a cursor's tooltip, zoomed and
 //!   panned along x; a histogram.
 //! - [`choice`]: checkboxes, a radio group, toggles, a multi-select
@@ -33,6 +35,9 @@
 //!   one of some options, a toggle.
 //! - [`inspector`]: any JSON (or serde) value as a tree, its path and
 //!   values copied.
+//! - [`ladder`]: a depth ladder (DOM): bid and ask sizes over bars
+//!   around the prices, the inside market, the last trade, your orders;
+//!   buy, sell and cancel at a price.
 //! - [`list`]: rows of cells under headings, a cursor, sorted by a
 //!   column, its columns fitted to the width.
 //! - [`logview`]: a log by level, filtered, following the end, up to a
@@ -66,6 +71,7 @@
 )]
 
 pub mod auth;
+pub mod candles;
 pub mod chart;
 pub mod choice;
 pub mod datepick;
@@ -79,6 +85,7 @@ pub mod highlight;
 pub mod image;
 pub mod input;
 pub mod inspector;
+pub mod ladder;
 pub mod list;
 pub mod logview;
 pub mod miller;

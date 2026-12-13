@@ -2,13 +2,16 @@
 """A simulated market, as table panes: quotes, crypto, FX, an order book,
 a trade blotter and positions, all from one price model, so what is done
 in one shows in the others (a buy in quotes fills in the blotter and
-moves the positions).
+moves the positions); and the book's instrument as a candlestick chart
+and a depth ladder, whose b and s place orders that fill as the price
+reaches them.
 
     examples/market/market.py [TABLE[=PANE] ...]
 
-TABLE is quotes, crypto, fx, book, trades or positions (all of them when
-none is named). With =PANE it fills that table pane; without, it opens a
-table pane of its own. Run it inside an imux session (or with
+TABLE is quotes, crypto, fx, book, trades, positions, chart or ladder
+(all of them when none is named). With =PANE it fills that pane;
+without, it opens a pane of its own (a table, or a candles or ladder
+pane). Run it inside an imux session (or with
 IMUX_SESSION set). The prices are made up: a random walk each, nothing
 fetched. See docs/table.md for the JSON lines a table takes.
 
@@ -27,6 +30,9 @@ import time
 
 TICK = 0.5          # seconds between price moves
 BLOTTER = 200       # trades kept in the blotter
+CANDLE_TICKS = 10   # price moves to a candle
+CANDLES = 150       # candles of history a chart begins with
+LADDER_LEVELS = 15  # levels each side of the ladder
 
 # symbol: (name, price, yearly volatility, lot)
 EQUITIES = {
@@ -63,11 +69,14 @@ class Instrument:
         self.watched = False
         self.hit_until = 0.0
 
-    def step(self):
+    def sigma(self):
+        """A move's spread, as a share of the price."""
         seconds_a_year = 252 * 6.5 * 3600 if self.kind == "equity" else 365 * 24 * 3600
         # Sped up a thousandfold: a demo's minutes are a day's moves.
-        sigma = self.volatility * math.sqrt(TICK * 1000 / seconds_a_year)
-        self.price *= math.exp(random.gauss(0, sigma))
+        return self.volatility * math.sqrt(TICK * 1000 / seconds_a_year)
+
+    def step(self):
+        self.price *= math.exp(random.gauss(0, self.sigma()))
         self.high, self.low = max(self.high, self.price), min(self.low, self.price)
         self.volume += random.randint(100, 5_000)
 
@@ -142,14 +151,18 @@ TRADING_ACTIONS = [
 ]
 
 
+# The panes that are not tables, by name: their kind of pane.
+PANE_KINDS = {"chart": "candles", "ladder": "ladder"}
+
+
 class Table:
     """One table pane: its feed written to, its events read."""
 
-    def __init__(self, market, name, pane):
+    def __init__(self, market, name, pane, kind="table"):
         self.market, self.name = market, name
         if pane is None:
             opened = subprocess.run(
-                ["imux", "call", "pane.open", json.dumps({"kind": "table", "name": name})],
+                ["imux", "call", "pane.open", json.dumps({"kind": kind, "name": name})],
                 capture_output=True, text=True, check=True)
             pane = json.loads(opened.stdout)["pane"]
         self.pane = str(pane)
@@ -173,7 +186,9 @@ class Table:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get("event") in ("pick", "action"):
+            if self.name == "ladder" and event.get("event") in ("order", "cancel"):
+                self.market.heard_ladder(event)
+            elif event.get("event") in ("pick", "action"):
                 self.market.heard(self, event)
             elif event.get("event") == "fdc3":
                 self.market.heard_fdc3(self, event)
@@ -195,6 +210,9 @@ class Market:
         self.trade_number = 0
         self.alerts = {}  # symbol: (above, below)
         self.book_symbol = "AAPL"
+        # The chart's candles, the newest last, and the ladder's orders.
+        self.candles = []
+        self.orders = []
         # Whether the tables are on an FDC3 channel (join_channel).
         self.linked = False
 
@@ -259,6 +277,118 @@ class Market:
             })
         return rows
 
+    def history(self, instrument):
+        """Candles of history ending at the instrument's price: a walk
+        back from it, each candle CANDLE_TICKS moves."""
+        sigma = instrument.sigma()
+        closes = [instrument.price]
+        for _ in range(CANDLES):
+            closes.append(closes[-1] / math.exp(random.gauss(0, sigma * math.sqrt(CANDLE_TICKS))))
+        closes.reverse()
+        now = time.time()
+        candles = []
+        for n in range(1, len(closes)):
+            o, c = closes[n - 1], closes[n]
+            reach = abs(random.gauss(0, sigma * 2))
+            candles.append(self.candle(instrument, now - (len(closes) - n) * CANDLE_TICKS * TICK,
+                                       o, max(o, c) * (1 + reach), min(o, c) * (1 - reach), c,
+                                       random.randint(20, 200) * 1_000))
+        return candles
+
+    def candle(self, instrument, at, o, h, l, c, volume):
+        d = instrument.decimals
+        return {"time": time.strftime("%H:%M:%S", time.localtime(at)), "open": round(o, d),
+                "high": round(h, d), "low": round(l, d), "close": round(c, d), "volume": volume}
+
+    def chart_message(self, instrument):
+        return {"clear": True, "title": f"{instrument.symbol} · {CANDLE_TICKS * TICK:g}s",
+                "decimals": instrument.decimals, "candles": self.candles,
+                "last": round(instrument.price, instrument.decimals)}
+
+    def move_candle(self, instrument, moves):
+        """The newest candle moved to the price; a new one each CANDLE_TICKS."""
+        price = round(instrument.price, instrument.decimals)
+        if moves % CANDLE_TICKS == 0 or not self.candles:
+            self.candles.append(self.candle(instrument, time.time(), price, price, price, price, 0))
+            self.candles = self.candles[-CANDLES * 4:]
+        newest = self.candles[-1]
+        newest["close"] = price
+        newest["high"], newest["low"] = max(newest["high"], price), min(newest["low"], price)
+        newest["volume"] += random.randint(1, 20) * 1_000
+        return {"candle": newest, "last": price}
+
+    @staticmethod
+    def ladder_tick(instrument):
+        """A round price step (1, 2 or 5 of a power of ten) at least the
+        instrument's spread, and a third of a move: a move goes a few
+        rows, so an order away from the market works a while."""
+        spread = max(instrument.spread(), instrument.price * instrument.sigma() / 3)
+        power = 10 ** math.floor(math.log10(spread))
+        for step in (1, 2, 5, 10):
+            if step * power >= spread * 0.999:
+                return round(step * power, 10)
+        return spread
+
+    def ladder_inside(self, instrument):
+        tick = self.ladder_tick(instrument)
+        bid = math.floor(instrument.price / tick) * tick
+        return tick, bid, bid + tick
+
+    def ladder_message(self, instrument):
+        """The book for the ladder: sizes deeper as they go, your orders."""
+        tick, bid, ask = self.ladder_inside(instrument)
+        d = max(instrument.decimals, len(f"{tick:g}".partition(".")[2]))
+        lot = 1 if instrument.kind == "crypto" else (10_000 if instrument.kind == "fx" else 100)
+        side = lambda best, sign: [[round(best + sign * n * tick, d),
+                                    random.randint(1, 10 + n * 4) * lot] for n in range(LADDER_LEVELS)]
+        return {"title": f"Ladder · {instrument.symbol}", "tick": tick, "decimals": d,
+                "bids": side(bid, -1), "asks": side(ask, 1),
+                "last": round(instrument.price, d), "last_size": random.randint(1, 20) * lot,
+                "orders": self.orders}
+
+    def heard_ladder(self, event):
+        """b or s on the ladder: an order at its price, working until the
+        market reaches it; x: your orders at the price cancelled."""
+        with self.lock:
+            instrument = self.instruments[self.book_symbol]
+            price = event.get("price")
+            if event.get("event") == "order":
+                lot = 1 if instrument.kind == "crypto" else (10_000 if instrument.kind == "fx" else 100)
+                self.orders.append({"side": event.get("side"), "price": price, "qty": lot})
+            else:
+                self.orders = [o for o in self.orders if abs(o["price"] - price) > 1e-9]
+            message = self.ladder_message(instrument)
+        self.tables["ladder"].send(message)
+
+    def fill_orders(self, instrument):
+        """The ladder's orders the market reached, filled: at the best
+        price on the other side."""
+        _, bid, ask = self.ladder_inside(instrument)
+        working = []
+        for order in self.orders:
+            if order["side"] == "buy" and order["price"] >= ask:
+                self.fill(instrument.symbol, "Buy", order["qty"], round(ask, 10))
+            elif order["side"] == "sell" and order["price"] <= bid:
+                self.fill(instrument.symbol, "Sell", order["qty"], round(bid, 10))
+            else:
+                working.append(order)
+        filled = len(working) != len(self.orders)
+        self.orders = working
+        return filled
+
+    def fill(self, symbol, side, qty, price):
+        """A fill of yours: the position moved, the blotter told."""
+        held = self.positions.get(symbol, [0, price])
+        signed = qty if side == "Buy" else -qty
+        total = held[0] + signed
+        if total == 0:
+            self.positions.pop(symbol, None)
+        elif (held[0] >= 0) == (signed >= 0):
+            self.positions[symbol] = [total, (held[0] * held[1] + signed * price) / total]
+        else:
+            self.positions[symbol] = [total, held[1] if abs(total) < abs(held[0]) else price]
+        self.trade(symbol, side, qty, price, True)
+
     def position_rows(self):
         rows = []
         for symbol, (qty, cost) in self.positions.items():
@@ -293,7 +423,15 @@ class Market:
     def book_on(self, instrument, why):
         """The order book turned to `instrument`."""
         with self.lock:
+            if instrument.symbol != self.book_symbol:
+                self.orders = []
             self.book_symbol = instrument.symbol
+            self.candles = self.history(instrument)
+            chart, ladder = self.chart_message(instrument), self.ladder_message(instrument)
+        if "chart" in self.tables:
+            self.tables["chart"].send(chart)
+        if "ladder" in self.tables:
+            self.tables["ladder"].send(ladder)
         if "book" in self.tables:
             self.tables["book"].send({"schema": self.schema("book"), "rows": self.book_rows(),
                                       "status": why})
@@ -378,15 +516,7 @@ class Market:
                     table.send({"alert": {"level": "info", "row": key,
                                           "text": f"{side} {qty} {symbol} @ {limit} rests: the market is {price}"}})
                     return
-                signed = qty if side == "Buy" else -qty
-                total = held[0] + signed
-                if total == 0:
-                    self.positions.pop(symbol, None)
-                elif (held[0] >= 0) == (signed >= 0):
-                    self.positions[symbol] = [total, (held[0] * held[1] + signed * price) / total]
-                else:
-                    self.positions[symbol] = [total, held[1] if abs(total) < abs(held[0]) else price]
-                self.trade(symbol, side, qty, price, True)
+                self.fill(symbol, side, qty, price)
             table.send({"alert": {"level": "info", "row": key,
                                   "text": f"filled: {side} {qty} {symbol} @ {price}"}})
             if "positions" in self.tables:
@@ -406,10 +536,16 @@ class Market:
 
     def start(self, wanted):
         for name, pane in wanted:
-            self.tables[name] = Table(self, name, pane)
+            self.tables[name] = Table(self, name, pane, PANE_KINDS.get(name, "table"))
+        book = self.instruments[self.book_symbol]
+        self.candles = self.history(book)
         for name, table in self.tables.items():
             first = {"schema": self.schema(name), "status": "live"}
-            if name in ("quotes", "crypto", "fx"):
+            if name == "chart":
+                first = self.chart_message(book)
+            elif name == "ladder":
+                first = self.ladder_message(book)
+            elif name in ("quotes", "crypto", "fx"):
                 first["rows"] = self.quote_rows({"quotes": "equity"}.get(name, name))
             elif name == "book":
                 first["rows"] = self.book_rows()
@@ -462,6 +598,19 @@ class Market:
                     self.tables[name].send(message)
             if "book" in self.tables:
                 self.tables["book"].send({"rows": self.book_rows()})
+            with self.lock:
+                book = self.instruments[self.book_symbol]
+                if book not in moved:
+                    book.step()
+                candle = self.move_candle(book, moves)
+                filled = self.fill_orders(book)
+                ladder = self.ladder_message(book)
+            if "chart" in self.tables:
+                self.tables["chart"].send(candle)
+            if "ladder" in self.tables:
+                self.tables["ladder"].send(ladder)
+            if filled and "positions" in self.tables:
+                self.tables["positions"].send({"rows": self.position_rows()})
             if "positions" in self.tables and moves % 2 == 0:
                 self.tables["positions"].send({"rows": self.position_rows()})
             if random.random() < 0.6:
@@ -469,7 +618,7 @@ class Market:
 
 
 def main():
-    names = ["quotes", "crypto", "fx", "book", "trades", "positions"]
+    names = ["quotes", "crypto", "fx", "book", "trades", "positions", "chart", "ladder"]
     wanted = []
     for word in sys.argv[1:] or names:
         name, _, pane = word.partition("=")
