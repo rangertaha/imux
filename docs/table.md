@@ -24,6 +24,12 @@ $ imux stream -p 7 events | ./on-events.py
 A table opens through `pane.open` (or a script's `pane open`), never
 empty from the picker: without a source it has nothing to show.
 
+`examples/market/market.py` is a fuller source: a made-up market as six
+tables (equities, crypto, FX, an order book, a trade blotter, positions)
+from one price model. A buy in one table fills in the blotter and moves
+the positions, and picking a quote turns the order book to it. `make demo`
+shows it on its tenth workspace.
+
 ## What the source writes
 
 Each line is one JSON object. The first is the **schema**; no row is
