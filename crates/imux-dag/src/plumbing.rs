@@ -476,8 +476,11 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>, mut carried: impl Fn
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, Matcher, Plumbing};
+    use super::Matcher;
+    #[cfg(unix)]
+    use super::{Kept, Plumbing};
     use crate::{Ended, Plan, Scheduler};
+    #[cfg(unix)]
     use std::collections::HashMap;
 
     #[test]
@@ -508,36 +511,40 @@ mod tests {
         assert_eq!(run.ready().concat(), ["consume"]);
 
         // The group [consume] connected again, in pane 3, as the runner
-        // connects it: an imux whose `stream --send` keeps what it is sent.
-        let dir = std::env::temp_dir().join(format!("imux-dag-retried-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let imux = dir.join("imux");
-        let script = format!(
-            "#!/bin/sh\n# imux stream [--send] -p PANE NAME\n\
-             if [ \"$2\" = --send ]; then cat > {}/send-$4-$5; else sleep 0.2; fi\n",
-            dir.display()
-        );
-        assert!(std::fs::write(&imux, script).is_ok());
+        // connects it: an imux (a shell script, so on Unix) whose `stream
+        // --send` keeps what it is sent.
+        #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::Permissions::from_mode(0o755);
-            assert!(std::fs::set_permissions(&imux, mode).is_ok());
+            let dir = std::env::temp_dir().join(format!("imux-dag-retried-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let imux = dir.join("imux");
+            let script = format!(
+                "#!/bin/sh\n# imux stream [--send] -p PANE NAME\n\
+                 if [ \"$2\" = --send ]; then cat > {}/send-$4-$5; else sleep 0.2; fi\n",
+                dir.display()
+            );
+            assert!(std::fs::write(&imux, script).is_ok());
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::Permissions::from_mode(0o755);
+                assert!(std::fs::set_permissions(&imux, mode).is_ok());
+            }
+            let ends: HashMap<String, u32> = [("consume".to_owned(), 3)].into();
+            let states = run.states().clone();
+            let kept = Kept::default();
+            let mut plumbing = Plumbing::default();
+            let connected = plumbing.connect(&imux, None, &plan.pipes, &ends, &states, &kept);
+            assert_eq!(connected, Ok(()));
+            plumbing.settle(&states);
+            plumbing.finish(std::time::Duration::from_secs(2), &states);
+            drop(plumbing);
+            let sent = std::fs::read(dir.join("send-3-input")).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(
+                sent.contains(&0x04),
+                "consume's second run: its input never ended (no Ctrl+D), so `grep x` waits for ever"
+            );
         }
-        let ends: HashMap<String, u32> = [("consume".to_owned(), 3)].into();
-        let states = run.states().clone();
-        let kept = Kept::default();
-        let mut plumbing = Plumbing::default();
-        let connected = plumbing.connect(&imux, None, &plan.pipes, &ends, &states, &kept);
-        assert_eq!(connected, Ok(()));
-        plumbing.settle(&states);
-        plumbing.finish(std::time::Duration::from_secs(2), &states);
-        drop(plumbing);
-        let sent = std::fs::read(dir.join("send-3-input")).unwrap_or_default();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            sent.contains(&0x04),
-            "consume's second run: its input never ended (no Ctrl+D), so `grep x` waits for ever"
-        );
     }
 
     #[test]

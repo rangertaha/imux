@@ -411,13 +411,15 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
         shown.contains("1. BASENAME: util") && shown.contains("3. FILENAME: util.rs"),
         "{shown}"
     );
-    assert!(
-        shown.contains(&format!(
-            "4. PATH: {}",
-            root.join("src/core/util.rs").display()
-        )),
-        "{shown}"
-    );
+    // The full path, as far as the box shows it (a long temp folder, as
+    // macOS has, is cut at its edge).
+    let path = root.join("src/core/util.rs").display().to_string();
+    let said = shown
+        .lines()
+        .find_map(|line| line.split_once("4. PATH: "))
+        .map(|(_, rest)| rest.split('│').next().unwrap_or_default().trim_end())
+        .unwrap_or_default();
+    assert!(said.len() > 8 && path.starts_with(said), "{shown}");
     // 3: the filename typed into the pane, the explorer gone.
     press(&mut m, "3");
     assert!(!m.overlay_open());
