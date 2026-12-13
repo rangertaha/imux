@@ -730,6 +730,10 @@ impl Extension {
     }
 
     /// The store told where the door is (`open`), or that it is gone.
+    #[cfg_attr(
+        not(unix),
+        expect(clippy::unused_self, reason = "doors are only on unix")
+    )]
     fn tell_door(&mut self, open: bool) {
         #[cfg(unix)]
         if self.stored

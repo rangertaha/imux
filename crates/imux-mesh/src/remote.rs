@@ -124,9 +124,10 @@ where
         .enable_all()
         .build()
         .map_err(|err| err.to_string())?;
+    // This key's node and the store's word on its doors, asked before
+    // the runtime (a call through imux): doors only Unix has.
+    #[cfg(unix)]
     let id = reach.key.public().to_peer_id().to_string();
-    // The store's word, asked before the runtime (a call through imux):
-    // the doors, which only Unix has.
     #[cfg(unix)]
     let known = if reach.door {
         crate::stored::doors(&reach.imux, reach.session.as_deref(), &id)
