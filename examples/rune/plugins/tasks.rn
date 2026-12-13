@@ -1,0 +1,91 @@
+// Tasks and widgets: `:open tasks` shows a pane drawn from widgets, not
+// text. A list of tasks (click one, or j/k), the last runs in a table, a
+// gauge of how many passed, and buttons: Run runs the task chosen beside
+// the session (a progress row while it runs, a notice as it ends), In a
+// pane runs it in a terminal of its own, Clear forgets the runs.
+// `:task NAME` runs one from the command line.
+
+pub fn main() {
+    let state = #{
+        tasks: [
+            #{ name: "build", command: "echo compiling; sleep 2; echo built" },
+            #{ name: "test", command: "echo testing; sleep 1; echo '1 failed'; exit 1" },
+            #{ name: "disk", command: "df -h ." },
+        ],
+        on: 0,
+        runs: [],
+        running: 0,
+    };
+
+    // Runs task `n`: beside the session, its end kept in the runs.
+    let run = |n| {
+        let task = state.tasks[n];
+        state.running += 1;
+        imux::task(#{
+            name: task.name,
+            command: task.command,
+            done: |output, code| {
+                state.running -= 1;
+                // The last line it said, as a table cell shows one line.
+                let last = "";
+                for line in output.trim().split('\n') { last = line; }
+                state.runs.push([task.name, if code == 0 { "ok" } else { "failed" }, `${code}`, last]);
+            },
+        });
+    };
+
+    imux::pane(#{
+        name: "tasks",
+        title: "Tasks",
+        // Drawn again each second while one runs, to show it end.
+        every: 1000,
+        render: |width, height| {
+            let names = [];
+            for task in state.tasks { names.push(task.name); }
+            let passed = 0;
+            for run in state.runs { if run[1] == "ok" { passed += 1; } }
+            let share = if state.runs.len() == 0 { 0 } else { passed * 100 / state.runs.len() };
+            #{ rows: [
+                #{ text: `Tasks: ${state.running} running, ${state.runs.len()} run`, tone: "bold" },
+                #{ cols: [
+                    #{ box: #{ list: names, selected: state.on, id: "tasks" }, title: "Tasks", size: 18 },
+                    #{ box: #{ table: state.runs, headings: ["task", "result", "exit", "said"] }, title: "Runs" },
+                ] },
+                #{ gauge: share, label: "passed", unit: "%", warn: 99, danger: 50 },
+                #{ buttons: ["Run", "In a pane", "Clear"], id: "do" },
+            ] }
+        },
+        click: |id, value| {
+            if id == "tasks" {
+                state.on = value;
+            } else if value == "Run" {
+                run(state.on);
+            } else if value == "In a pane" {
+                let task = state.tasks[state.on];
+                imux::task(#{ name: task.name, command: task.command, pane: true });
+            } else if value == "Clear" {
+                state.runs.clear();
+            }
+        },
+        key: |key| {
+            if key == "j" && state.on + 1 < state.tasks.len() { state.on += 1; }
+            if key == "k" && state.on > 0 { state.on -= 1; }
+            if key == "Return" { run(state.on); }
+        },
+    });
+
+    imux::define("task", |args| {
+        // Found first, then run: `run` changes the state the loop reads.
+        let found = -1;
+        let n = 0;
+        for task in state.tasks {
+            if task.name == args.trim() { found = n; }
+            n += 1;
+        }
+        if found >= 0 {
+            run(found);
+        } else {
+            imux::notify(`no task ${args}: build, test or disk`);
+        }
+    });
+}

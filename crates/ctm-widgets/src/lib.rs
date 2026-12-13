@@ -53,6 +53,9 @@
 //! - [`progress`]: progress bars, alone or in a group, with their rate
 //!   and the time left, and a sweep when the total is not known.
 //! - [`sparks`]: sparklines, a series a line, the biggest total first.
+//! - [`spec`]: a user interface described as JSON (rows, cols, text,
+//!   boxes, gauges, bars, sparklines, lists, tables, buttons), drawn
+//!   from these widgets, where its clickable parts went given back.
 //! - [`spinner`]: work of no known length going on, in a cell.
 //! - [`timer`]: a countdown or a stopwatch in large seven-segment
 //!   digits, signalling zero and the marks set.
@@ -97,6 +100,7 @@ pub mod miller;
 pub mod preview;
 pub mod progress;
 pub mod sparks;
+pub mod spec;
 pub mod spinner;
 pub mod table;
 pub mod tasks;

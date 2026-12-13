@@ -56,8 +56,11 @@ pane in front and its neighbours behind.
 * [Keys: the pattern and the conflicts it avoids](keys.md)
 * [TUI design patterns](tui-patterns.md): modes, the one bar, overlays,
   teaching, the tiling, terminals, registering, drawing
+* [Writing plugins, scripts and services](plugins.md): a step-by-step
+  guide with examples, from a one-line script to panes of widgets,
+  tasks, services and helper programs
 * [Scripting in Rune](scripting.md): config, commands, hooks, panes,
-  services, progress, calls, actions, timers, programs
+  widgets, tasks, services, progress, calls, actions, timers, programs
 * [Streams](streams.md): programs reading and writing a pane, and
   messages with `imux pub` and `imux sub`
 * [The table pane](table.md): a table a program fills with JSON lines,
