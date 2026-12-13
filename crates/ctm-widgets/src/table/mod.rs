@@ -45,7 +45,7 @@ use ratatui::layout::{Position, Rect};
 use serde_json::Value as Json;
 
 use crate::form::{Field, Form};
-use crate::input::Value;
+use crate::input::{DateInput, Input, Value};
 pub use model::Model;
 use model::{Action, FieldKind, FieldSpec, Row};
 
@@ -71,6 +71,29 @@ pub enum Event {
     /// Something to say on the command line (a key that does nothing
     /// where the cursor is: why).
     Say(String),
+    /// One of its sources ([`Table::set_sources`]) asked for from the
+    /// menu's Input tab: its pane focused (Enter), or its script opened
+    /// in an editor (`e`). The holder's to do: the source is not told.
+    Source {
+        /// Which, among those set.
+        source: usize,
+        /// Its script edited, not its pane focused.
+        edit: bool,
+    },
+}
+
+/// What writes a table's lines, as the holder knows it: listed on the
+/// menu's Input tab, its pane focused or its script edited from there.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Source {
+    /// Its name: its script's, or its program's.
+    pub name: String,
+    /// What else is known of it: its process, its pane.
+    pub detail: String,
+    /// Its script's path, when it has one: `e` edits it.
+    pub script: Option<String>,
+    /// Whether it runs in a pane: Enter focuses it.
+    pub in_pane: bool,
 }
 
 /// Where the cursor is: on the headings (a column), or on a row (and a
@@ -102,6 +125,25 @@ impl Tab {
             Self::Input => "Input",
             Self::Columns => "Columns",
             Self::Alerts => "Alerts",
+        }
+    }
+}
+
+/// Which parts a table has, as its holder says ([`Table::with_menu`],
+/// [`Table::with_actions`], [`Table::with_status`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Parts {
+    menu: bool,
+    actions: bool,
+    status: bool,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self {
+            menu: true,
+            actions: true,
+            status: true,
         }
     }
 }
@@ -154,6 +196,8 @@ pub struct Table {
     drawn: Drawn,
     /// What fills it, for the Input tab: the holder's lines.
     input: Vec<String>,
+    /// What writes its lines, for the Input tab: the holder's.
+    sources: Vec<Source>,
     /// Each column's numbers, worked out at the model's generation.
     stats: (u64, Vec<(String, Option<model::Stats>)>),
     events: Vec<Event>,
@@ -161,6 +205,8 @@ pub struct Table {
     typing: Option<Position>,
     /// Whether its bar is drawn: a pane not focused draws its rows only.
     bar: bool,
+    /// Which of its parts it has: its holder's to say.
+    parts: Parts,
     /// The trend cells flashing, by row and column: when each began
     /// ([`colours::FLASH`]). Empty with no trend column: nothing to do.
     flashes: HashMap<(String, String), Instant>,
@@ -180,12 +226,68 @@ impl Table {
             popup: Popup::None,
             drawn: Drawn::default(),
             input: Vec::new(),
+            sources: Vec::new(),
             stats: (u64::MAX, Vec::new()),
             events: Vec::new(),
             typing: None,
             flashes: HashMap::new(),
             flash_ends: None,
             bar: true,
+            parts: Parts::default(),
+        }
+    }
+
+    /// With its menu (`m`, the `M` at the headings' end) or without:
+    /// a table without one draws no `M` and takes no `m` (nor `:menu`,
+    /// `:alerts`). On at first.
+    #[must_use]
+    pub const fn with_menu(mut self, menu: bool) -> Self {
+        self.parts.menu = menu;
+        self
+    }
+
+    /// With its source's actions offered (`a`, the `A` on each row, an
+    /// action's key, its form) or not: a table without them draws no
+    /// `A` and runs none, whatever its schema declares. On at first.
+    #[must_use]
+    pub const fn with_actions(mut self, actions: bool) -> Self {
+        self.parts.actions = actions;
+        self
+    }
+
+    /// With its status bar (its title, status, where the cursor is, its
+    /// keys) or without: a table without one gives that row to its rows,
+    /// focused or not. On at first.
+    #[must_use]
+    pub const fn with_status(mut self, status: bool) -> Self {
+        self.parts.status = status;
+        self
+    }
+
+    /// Whether its bar is drawn now: it has one (by its holder and its
+    /// source) and its pane shows it ([`Self::show_bar`]).
+    pub(super) const fn bar_shown(&self) -> bool {
+        self.bar && self.parts.status && !self.model.left_out.status
+    }
+
+    /// Whether a row's actions are offered: on (by its holder and its
+    /// source), and some declared.
+    fn offers_actions(&self) -> bool {
+        self.parts.actions && !self.model.left_out.actions && !self.model.actions.is_empty()
+    }
+
+    /// Whether it has its menu: on, by its holder and its source.
+    fn has_menu(&self) -> bool {
+        self.parts.menu && !self.model.left_out.menu
+    }
+
+    /// The marks column's place in `width`: its last cell, or past it
+    /// when no `M` nor `A` is drawn (the columns have it).
+    fn marks_column(&self, width: u16) -> u16 {
+        if self.has_menu() || self.offers_actions() {
+            width - 1
+        } else {
+            width
         }
     }
 
@@ -224,6 +326,25 @@ impl Table {
     /// writes, what it was sent).
     pub fn set_input(&mut self, lines: Vec<String>) {
         self.input = lines;
+    }
+
+    /// What writes its lines, listed on the Input tab (Enter focuses
+    /// one's pane, `e` edits its script: [`Event::Source`]).
+    pub fn set_sources(&mut self, sources: Vec<Source>) {
+        if let Popup::Menu {
+            tab: Tab::Input,
+            on,
+        } = &mut self.popup
+        {
+            *on = (*on).min(sources.len().saturating_sub(1));
+        }
+        self.sources = sources;
+    }
+
+    /// Its sources, as last set.
+    #[must_use]
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
     }
 
     /// Takes one message from its source at `now` (`HH:MM:SS`), the
@@ -272,7 +393,9 @@ impl Table {
 
     /// Opens its menu at `tab`.
     pub fn open_menu(&mut self, tab: Tab) {
-        self.popup = Popup::Menu { tab, on: 0 };
+        if self.has_menu() {
+            self.popup = Popup::Menu { tab, on: 0 };
+        }
     }
 
     /// Draws it in `area`.
@@ -437,12 +560,16 @@ impl Table {
                     self.sort_here();
                 }
             }
-            (Key::Char('a'), false) => match self.row_key() {
-                Some(_) if self.model.actions.is_empty() => self.say("this table has no actions"),
-                Some(row) => self.popup = Popup::Actions { row, on: 0 },
-                None => self.say("a opens a row's actions: j down to one"),
-            },
-            (Key::Char('m'), false) => self.open_menu(Tab::Columns),
+            (Key::Char('a'), false) if self.parts.actions && !self.model.left_out.actions => {
+                match self.row_key() {
+                    Some(_) if self.model.actions.is_empty() => {
+                        self.say("this table has no actions");
+                    }
+                    Some(row) => self.popup = Popup::Actions { row, on: 0 },
+                    None => self.say("a opens a row's actions: j down to one"),
+                }
+            }
+            (Key::Char('m'), false) if self.has_menu() => self.open_menu(Tab::Columns),
             (Key::Enter, false) => match self.row_key().and_then(|key| self.row_of(&key)) {
                 Some(row) => self.events.push(Event::Pick(row)),
                 None => self.sort_here(),
@@ -500,7 +627,7 @@ impl Table {
         }
         let (tab, on) = (*tab, *on);
         let lines = match tab {
-            Tab::Input => 0,
+            Tab::Input => self.sources.len(),
             Tab::Columns => self.model.order().len(),
             Tab::Alerts => self.model.alerts.len(),
         };
@@ -552,8 +679,32 @@ impl Table {
                 }
             }
             (Tab::Alerts, Key::Char('c')) => self.model.alerts.clear(),
+            (Tab::Input, Key::Enter | Key::Char('e')) => {
+                self.ask_source(on, chord.key != Key::Enter);
+            }
             _ => {}
         }
+    }
+
+    /// Source `on` asked for: its pane focused, or its script edited
+    /// (`edit`); said why not when it has none.
+    fn ask_source(&mut self, on: usize, edit: bool) {
+        let Some(source) = self.sources.get(on) else {
+            self.say("no source writes to this table");
+            return;
+        };
+        if edit && source.script.is_none() {
+            let why = format!("{} runs no script file", source.name);
+            self.say(&why);
+            return;
+        }
+        if !edit && !source.in_pane {
+            let why = format!("{} runs in no pane here", source.name);
+            self.say(&why);
+            return;
+        }
+        self.popup = Popup::None;
+        self.events.push(Event::Source { source: on, edit });
     }
 
     fn set_menu_line(&mut self, line: usize) {
@@ -654,7 +805,7 @@ impl Table {
             self.cursor.col = col;
         }
         if at.x == self.drawn.marks
-            && !self.model.actions.is_empty()
+            && self.offers_actions()
             && let Some(row) = self.row_key()
         {
             self.popup = Popup::Actions { row, on: 0 };
@@ -708,6 +859,19 @@ impl Table {
                     self.menu_key(Chord::plain(Key::Enter));
                 }
             }
+            Popup::Menu {
+                tab: Tab::Input, ..
+            } => {
+                // The holder's lines, a blank, the heading, then the
+                // sources.
+                let first = self.input.len().max(1) + 2;
+                if let Some(source) = line
+                    .checked_sub(first)
+                    .filter(|source| *source < self.sources.len())
+                {
+                    self.set_menu_line(source);
+                }
+            }
             Popup::Menu { .. } => self.set_menu_line(line),
             _ => {}
         }
@@ -737,6 +901,22 @@ fn field_of(spec: &FieldSpec) -> Field {
             max.unwrap_or(f64::INFINITY),
         ),
         FieldKind::Choice(options) => Field::select(&spec.name, &spec.label, options.clone()),
+        FieldKind::Bool => Field::toggle(
+            &spec.name,
+            &spec.label,
+            spec.default.as_deref() == Some("true"),
+        ),
+        FieldKind::Password { least } => Field::password(&spec.name, &spec.label, *least),
+        FieldKind::Slider { min, max, step } => {
+            Field::slider(&spec.name, &spec.label, (*min, *max, *step), *min)
+        }
+        FieldKind::Radio(options) => Field::radio(&spec.name, &spec.label, options.clone()),
+        FieldKind::Checks(options) => Field::checks(&spec.name, &spec.label, options.clone()),
+        FieldKind::Date { first, last } => Field::of(
+            &spec.name,
+            &spec.label,
+            Input::Date(DateInput::new(crate::datepick::today_utc()).between(*first, *last)),
+        ),
     };
     let field = if spec.required {
         field.required()
@@ -748,7 +928,11 @@ fn field_of(spec: &FieldSpec) -> Field {
         None => field,
     };
     match (&spec.kind, &spec.default) {
-        (FieldKind::Choice(_), Some(default)) => field.with_option(default),
+        (FieldKind::Choice(_) | FieldKind::Radio(_), Some(default)) => field.with_option(default),
+        (FieldKind::Checks(_), Some(default)) => serde_json::from_str::<Vec<String>>(default)
+            .unwrap_or_else(|_| vec![default.clone()])
+            .iter()
+            .fold(field, |field, option| field.with_option(option)),
         (_, Some(default)) => field.with_text(default),
         (_, None) => field,
     }

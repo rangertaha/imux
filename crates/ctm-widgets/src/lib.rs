@@ -24,8 +24,8 @@
 //!   behind, answered with a typed [`dialog::Answer`].
 //! - [`fields`]: a record's fields, `name: value`, laid out in flow,
 //!   grid, list or compact form, and drawn with a cursor.
-//! - [`form`]: labelled fields ([`input`]s: text, lines, a number, a toggle, an option),
-//!   checked as they are submitted, Tab between them.
+//! - [`form`]: labelled fields ([`input`]s), checked as they are
+//!   submitted, Tab between them, clicked into.
 //! - [`gauge`]: one reading against its range, coloured by its
 //!   thresholds.
 //! - `highlight` (the `highlight` feature): text coloured by its
@@ -34,7 +34,9 @@
 //!   ratatui-image.
 //! - [`input`]: field inputs alone or in a form: a line of text (as
 //!   every line in ctm edits), a number held to a range, lines of text,
-//!   one of some options, a toggle.
+//!   one of some options, a toggle, a passphrase typed hidden, a number
+//!   on a slider, a radio row, checkboxes, a day typed or stepped; each
+//!   takes keys and clicks.
 //! - [`inspector`]: any JSON (or serde) value as a tree, its path and
 //!   values copied.
 //! - [`ladder`]: a depth ladder (DOM): bid and ask sizes over bars

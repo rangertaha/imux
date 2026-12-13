@@ -531,7 +531,7 @@ impl Widget for RangePickerView<'_> {
 }
 
 /// Today, as a day since 1970-01-01, in UTC.
-fn today_utc() -> i64 {
+pub(crate) fn today_utc() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))

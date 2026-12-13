@@ -18,14 +18,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ctm::{Chord, Component, Outcome, PaneCtx, PaneView, Theme};
-use ctm_widgets::input::Value as Input;
 use ctm_widgets::table::model::{self, Row};
-use ctm_widgets::table::{Event, Tab, Table};
+use ctm_widgets::table::{Event, Source, Tab, Table};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use serde_json::{Map, Value, json};
 
 use crate::shell::Shell;
+use crate::streams::senders::Sender;
 
 /// The component's name, as `pane.open {"kind": "table"}` names it.
 pub(crate) const NAME: &str = "table";
@@ -188,6 +188,9 @@ pub(crate) struct TablePane {
     /// What the table said with no key to say it after (a click's):
     /// said at the next key.
     unsaid: Option<String>,
+    /// Who writes its `feed`, as its menu lists them, and when the
+    /// session's senders last moved as looked.
+    senders: (u64, Vec<Arc<Sender>>),
 }
 
 impl TablePane {
@@ -231,7 +234,46 @@ impl TablePane {
             shell: Arc::clone(shell),
             size: (0, 0),
             unsaid: None,
+            senders: (u64::MAX, Vec::new()),
         }
+    }
+
+    /// Who writes its `feed`, looked at again when a sender came or
+    /// went anywhere: the menu's Input tab lists them.
+    fn look_at_senders(&mut self) {
+        let moved = self.shell.streams.senders_moved();
+        if moved == self.senders.0 {
+            return;
+        }
+        let senders = self.shell.streams.senders(self.id);
+        let sources = senders.iter().map(|sender| source_of(sender)).collect();
+        self.shared.fed().table.set_sources(sources);
+        self.senders = (moved, senders);
+    }
+
+    /// Source `source` asked for: its pane focused, or its script opened
+    /// in the editor in a pane of its own (`edit`).
+    fn ask_source(&self, source: usize, edit: bool) -> Option<Outcome> {
+        let sender = self.senders.1.get(source)?;
+        if !edit {
+            return sender
+                .terminal
+                .map(|terminal| Outcome::Host(format!("reveal terminal:{terminal}")));
+        }
+        let script = sender.script.as_ref()?.display().to_string();
+        let editor = self.shell.editor();
+        let command = if cfg!(windows) {
+            crate::shell::script(&format!("{editor} \"{script}\""))
+        } else {
+            let mut command = crate::shell::script(&format!("{editor} \"$1\""));
+            command.extend(["sh".to_owned(), script]);
+            command
+        };
+        Some(Outcome::Open {
+            component: crate::term::NAME.to_owned(),
+            saved: json!({ "command": command, "name": format!("edit · {}", sender.name) }),
+            typed: true,
+        })
     }
 
     /// Tells the source of `event` on the pane's `events` stream.
@@ -251,8 +293,10 @@ impl TablePane {
         }
     }
 
-    /// What the table did, told to the source; what it said, said.
-    fn take_events(&mut self, mut pane: Option<&mut PaneCtx<'_>>) {
+    /// What the table did, told to the source; what it said, said; what
+    /// it asked of the session (a source's pane, its script), asked.
+    fn take_events(&mut self, mut pane: Option<&mut PaneCtx<'_>>) -> Option<Outcome> {
+        let mut asked = None;
         if let (Some(said), Some(pane)) = (self.unsaid.take(), pane.as_deref_mut()) {
             pane.say(said);
         }
@@ -282,7 +326,7 @@ impl TablePane {
                     told["values"] = Value::Object(
                         values
                             .into_iter()
-                            .map(|(name, value)| (name, input_json(value)))
+                            .map(|(name, value)| (name, value.to_json()))
                             .collect::<Map<_, _>>(),
                     );
                     if let Some(intent) = &intent {
@@ -301,8 +345,10 @@ impl TablePane {
                     Some(pane) => pane.say(text),
                     None => self.unsaid = Some(text),
                 },
+                Event::Source { source, edit } => asked = self.ask_source(source, edit),
             }
         }
+        asked
     }
 }
 
@@ -336,19 +382,28 @@ pub(crate) fn as_text(table: &mut Table) -> String {
 /// read in part.
 const MOST_TEXT_ROWS: usize = 10_000;
 
+/// A sender as the menu lists it.
+fn source_of(sender: &Sender) -> Source {
+    let by = format!("pid {}", sender.by.unwrap_or(sender.pid));
+    let pane = if sender.terminal.is_some() {
+        " · in a pane"
+    } else {
+        ""
+    };
+    Source {
+        name: sender.name.clone(),
+        detail: format!("{by}{pane}"),
+        script: sender
+            .script
+            .as_ref()
+            .map(|script| script.display().to_string()),
+        in_pane: sender.terminal.is_some(),
+    }
+}
+
 /// A row as the source knows it: its key, cells and FDC3 context.
 fn row_json(row: &Row) -> Value {
     json!({ "row": row.key, "cells": row.cells, "context": row.context })
-}
-
-/// A form's value as JSON.
-fn input_json(value: Input) -> Value {
-    match value {
-        Input::Text(text) | Input::Choice(text) => json!(text),
-        Input::Number(number) => json!(number),
-        Input::Bool(on) => json!(on),
-        Input::Empty => Value::Null,
-    }
 }
 
 impl Drop for TablePane {
@@ -372,6 +427,7 @@ impl Component for TablePane {
             self.size = (area.height, area.width);
             self.tell(&json!({ "event": "resize", "cols": area.width, "rows": area.height }));
         }
+        self.look_at_senders();
         let mut fed = self.shared.fed();
         fed.numbered(view.id.get());
         fed.table.show_bar(view.focused);
@@ -389,8 +445,7 @@ impl Component for TablePane {
             // Not the table's: the source's, as a feed pane's keys are.
             self.tell(&json!({ "event": "key", "key": chord.to_string() }));
         }
-        self.take_events(Some(pane));
-        Outcome::Handled
+        self.take_events(Some(pane)).unwrap_or(Outcome::Handled)
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
@@ -406,14 +461,16 @@ impl Component for TablePane {
                 _ => return false,
             }
         }
-        self.take_events(None);
+        let _ = self.take_events(None);
         true
     }
 
     fn stale(&self) -> bool {
         // A flash ended is drawn at the loop's next look, no frames
         // spent while one lasts.
-        self.shared.dirty.load(Ordering::Acquire) || self.shared.fed().table.flash_ended()
+        self.shared.dirty.load(Ordering::Acquire)
+            || self.shared.fed().table.flash_ended()
+            || self.shell.streams.senders_moved() != self.senders.0
     }
 
     fn cursor(&self) -> Option<Position> {
@@ -463,15 +520,19 @@ impl Component for TablePane {
 
     fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
         if let Some(keys) = line.trim().strip_prefix("key ") {
+            // What a key asks of the session (a source's pane focused,
+            // its script edited) is asked, as when it is typed.
+            let mut asked = Outcome::Handled;
             for key in keys.split_whitespace() {
                 match key.parse::<Chord>() {
-                    Ok(chord) => {
-                        self.key(chord, pane);
-                    }
+                    Ok(chord) => match self.key(chord, pane) {
+                        Outcome::Handled => {}
+                        other => asked = other,
+                    },
                     Err(_) => pane.say(format!("no key {key}")),
                 }
             }
-            return Outcome::Handled;
+            return asked;
         }
         let mut words = line.split_whitespace();
         let (verb, column) = (words.next(), words.next());

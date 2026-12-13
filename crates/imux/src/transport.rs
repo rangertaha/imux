@@ -197,6 +197,20 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
+/// The process at the other end of `stream`, where the system says
+/// (a Unix socket's peer, on Linux): who writes a table's lines.
+#[cfg(target_os = "linux")]
+pub(crate) fn peer_pid(stream: &Stream) -> Option<u32> {
+    let cred = rustix::net::sockopt::socket_peercred(stream).ok()?;
+    u32::try_from(cred.pid.as_raw_nonzero().get()).ok()
+}
+
+/// Not known elsewhere.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn peer_pid(_stream: &Stream) -> Option<u32> {
+    None
+}
+
 /// Connects to the session at `socket`.
 pub(crate) fn connect(socket: &Path) -> io::Result<Stream> {
     imp::connect(socket)

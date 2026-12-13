@@ -61,12 +61,24 @@ keeps the rows.
   sorted as numbers, with its min, max and mean in the menu) or `bool`.
 * An action's `key` is one letter or digit, but not `j` or `k`. Without
   `fields` it runs at once; with them it opens a form first. A field's
-  type is `string`, `text` (lines), `number` (`min`, `max`) or `choice`
-  (`options`). `required`, `message` (what a refused value says),
-  `default` and `from` are optional. `from` names a column: the field
+  type is `string`, `text` (lines), `number` (`min`, `max`), `choice`
+  (`options`, one shown at a time), `radio` (`options`, all shown in a
+  row), `checks` (`options` as checkboxes, any checked: a list is sent),
+  `bool` (a toggle), `password` (typed hidden, Ctrl+r shows it; `least`
+  characters), `slider` (`min`, `max`, `step`) or `date` (`2026-12-13`,
+  `min` and `max` days if given; PageUp and PageDown step it a day,
+  with Shift a month). `required`, `message` (what a refused value
+  says), `default` (for `checks` a list) and `from` are optional. `from` names a column: the field
   starts with the row's cell in it, so an edit form shows what is there.
 * An action's `intent` is the FDC3 intent it raises with the row's
   context ([FDC3](fdc3.md)).
+* `"menu": false` leaves the table's menu out: no `M`, and `m` does
+  nothing. `"actions": false` leaves its actions out: no `A`, and `a`
+  does nothing. `"status": false` leaves its status bar out, focused or
+  not, and its rows take that line. A program embedding ctm-widgets'
+  table says the same with `Table::with_menu(false)`,
+  `with_actions(false)` and `with_status(false)`. Nushell's tables have
+  no menu and no actions for now, and never a status bar.
 * A column's `trend`, `sign` and `tone`, and the schema's `colours`,
   choose how it is coloured ([the colour code](#the-colour-code)).
 
@@ -100,6 +112,16 @@ is left out stays as it was, and `null` takes it away.
 A line that does not read is skipped, and the lines after it are still
 taken. The menu's Input tab says how many lines came and why the last
 one was refused, and so does `pane.list` (`status.last_error`).
+
+The Input tab also lists the inputs: each program connected to the
+pane's `feed` stream. A row shows the script it runs (found from the
+writer up through its parents to the first that is not imux), its
+process, and `●` when it runs in one of the session's panes. `j` and
+`k` (or a click) move between the inputs. Enter focuses that input's
+pane, showing its workspace. `e` opens its script in your editor (the
+config's `editor`, `$VISUAL`, `$EDITOR`, else nvim) in a pane of its
+own. The script and pane are read from `/proc`, so they are found on
+Linux only; elsewhere the list shows the process alone.
 
 ## The colour code
 

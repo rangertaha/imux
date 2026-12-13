@@ -77,7 +77,8 @@ impl Table {
     pub(super) fn draw(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
         let _span = ctm::trace::span("table.draw");
         self.drawn = Drawn::default();
-        let bar = u16::from(self.bar);
+        let shown = self.bar_shown();
+        let bar = u16::from(shown);
         if area.width < 4 || area.height < 2 + bar {
             return None;
         }
@@ -89,7 +90,7 @@ impl Table {
         let band = usize::from(area.width - 1);
         buf.set_stringn(area.x, area.y, " ".repeat(band), band, heading_style());
         self.draw_rows(area, rows, buf);
-        if self.bar {
+        if shown {
             self.draw_bar(area, buf);
         }
         let at = self.draw_popup(area, buf);
@@ -134,6 +135,8 @@ impl Table {
         let theme = &self.theme;
         let sort = self.model.sort().map(|(key, up)| (key.to_owned(), up));
         let waiting = !self.model.has_schema();
+        // Before the rows are borrowed: whether an `M` or `A` is drawn.
+        let marks = self.marks_column(area.width);
         let in_sight = self.model.rows(top, rows);
         // Each column as wide as its heading and the cells in sight.
         let widths: Vec<usize> = shown
@@ -154,7 +157,6 @@ impl Table {
         let room = usize::from(area.width - 2);
         let col = self.cursor.col;
         let first = first_in_sight(&widths, col, room);
-        let marks = area.width - 1;
         self.drawn.marks = marks;
         self.drawn.heading = 0;
         self.drawn.first_line = 1;
@@ -232,7 +234,7 @@ impl Table {
     fn draw_marks(&self, area: Rect, x: u16, count: usize, waiting: bool, buf: &mut Buffer) {
         let theme = &self.theme;
         let (top, marks) = (self.top, self.drawn.marks);
-        let marked = !self.model.actions.is_empty();
+        let marked = self.offers_actions();
         // The row under the cursor highlighted to its end; the marks.
         for line in 0..count {
             let y = area.y + 1 + u16::try_from(line).unwrap_or(0);
@@ -245,13 +247,15 @@ impl Table {
                 buf.set_stringn(area.x + marks, y, "A", 1, Theme::coloured(theme.indicator));
             }
         }
-        buf.set_stringn(
-            area.x + marks,
-            area.y,
-            "M",
-            1,
-            Theme::coloured(theme.indicator).add_modifier(Modifier::BOLD),
-        );
+        if self.has_menu() {
+            buf.set_stringn(
+                area.x + marks,
+                area.y,
+                "M",
+                1,
+                Theme::coloured(theme.indicator).add_modifier(Modifier::BOLD),
+            );
+        }
         if count == 0 {
             let says = if waiting {
                 "waiting for the source's schema"
@@ -302,8 +306,14 @@ impl Table {
             theme.on_bar().add_modifier(Modifier::BOLD),
         );
         let keys = match (&self.popup, self.cursor.row) {
+            (Popup::None, None) if !self.has_menu() => "hjkl move · s sort",
             (Popup::None, None) => "hjkl move · s sort · m menu",
-            (Popup::None, Some(_)) => "hjkl move · a actions · ⏎ pick · m menu",
+            (Popup::None, Some(_)) => match (self.offers_actions(), self.has_menu()) {
+                (true, true) => "hjkl move · a actions · ⏎ pick · m menu",
+                (true, false) => "hjkl move · a actions · ⏎ pick",
+                (false, true) => "hjkl move · ⏎ pick · m menu",
+                (false, false) => "hjkl move · ⏎ pick",
+            },
             (Popup::Actions { .. }, _) => "key runs · esc",
             (Popup::Menu { .. }, _) => "tab · jk · esc",
             (Popup::Form { .. }, _) => "tab · ^s submit · esc",
@@ -411,22 +421,79 @@ impl Table {
             inside.height.saturating_sub(2),
         );
         match tab {
-            Tab::Input => self.draw_input(body, buf),
+            Tab::Input => self.draw_input(body, on, buf),
             Tab::Columns => self.draw_columns(body, on, buf),
             Tab::Alerts => self.draw_alerts(body, on, buf),
         }
     }
 
-    fn draw_input(&self, body: Rect, buf: &mut Buffer) {
+    /// The holder's lines, then what writes the table's lines, a row
+    /// each, the one `on` marked: Enter focuses its pane, `e` edits its
+    /// script.
+    fn draw_input(&mut self, body: Rect, on: usize, buf: &mut Buffer) {
         let width = usize::from(body.width);
+        let said = vec!["no source said".to_owned()];
         let lines = if self.input.is_empty() {
-            &vec!["no source said".to_owned()]
+            &said
         } else {
             &self.input
         };
         for (at, line) in lines.iter().enumerate().take(usize::from(body.height)) {
             let y = body.y + u16::try_from(at).unwrap_or(0);
             buf.set_stringn(body.x, y, line, width, self.theme.plain());
+        }
+        // A blank, the heading, then a row a source.
+        let heading = body.y + u16::try_from(lines.len() + 1).unwrap_or(u16::MAX);
+        if heading >= body.bottom() {
+            return;
+        }
+        let head = if self.sources.is_empty() {
+            "Inputs: none connected"
+        } else {
+            "Inputs (Enter: its pane · e: its script)"
+        };
+        buf.set_stringn(
+            body.x,
+            heading,
+            head,
+            width,
+            self.theme.dim().add_modifier(Modifier::BOLD),
+        );
+        let rows = Rect::new(
+            body.x,
+            heading + 1,
+            body.width,
+            body.bottom().saturating_sub(heading + 1),
+        );
+        let names = self
+            .sources
+            .iter()
+            .map(|source| source.name.width())
+            .max()
+            .unwrap_or(0)
+            .min(width / 3);
+        let skip = on.saturating_sub(usize::from(rows.height).saturating_sub(1));
+        for (at, source) in self
+            .sources
+            .iter()
+            .enumerate()
+            .skip(skip)
+            .take(usize::from(rows.height))
+        {
+            let y = rows.y + u16::try_from(at - skip).unwrap_or(0);
+            let style = if at == on {
+                self.theme.selected_row()
+            } else {
+                self.theme.plain()
+            };
+            let script = source.script.as_deref().unwrap_or("");
+            let text = format!(
+                "{} {}  {}  {script}",
+                if source.in_pane { "●" } else { "○" },
+                fit(&source.name, names, false),
+                source.detail,
+            );
+            buf.set_stringn(body.x, y, fit(&text, width, false), width, style);
         }
     }
 

@@ -4,9 +4,9 @@
 a pane that runs [nushell](https://www.nushell.sh). You type lines in a
 box at the bottom, as in an iterm. Each line's result is a block above
 the box, newest last. A value that is a table (a list of records, a
-record, a list) is shown as a [table](table.md): it scrolls, sorts,
-hides columns, and has a menu and row actions. Any other value is shown
-as text.
+record, a list) is shown as a [table](table.md): it scrolls and sorts.
+For now its menu and row actions are turned off: no `M`, no `A`. It
+never has a status bar. Any other value is shown as text.
 
 Each pane has one `nu --mcp` of its own. Lines run in it one after
 another, so what a line does stays for the next: `cd`, `let`, `$env`.
@@ -22,8 +22,7 @@ starts a new one, without the variables. Ctrl+L forgets the blocks.
 Page Up and Page Down, or the wheel, scroll back.
 
 Ctrl+Up picks the newest block, and the keys then go to it. In a table
-block: `j` `k` move, Enter picks a row, `a` shows its actions, `s`
-sorts, `m` opens the menu. Ctrl+Up and Ctrl+Down step through the
+block: `j` `k` move, Enter picks a row, `s` sorts. Ctrl+Up and Ctrl+Down step through the
 blocks. Escape goes back to the box.
 
 ## FDC3
@@ -45,7 +44,9 @@ channel with `$mod+c` or `imux fdc3 -p N join red`.
 * A row's actions raise intents with its context: by default `w` Chart
   (`fdc3.ViewChart`), `n` News (`fdc3.ViewNews`) and `o` Instrument
   (`fdc3.ViewInstrument`). `intent KEY INTENT NAME` adds one, or
-  replaces the one on that key, for the tables made from then on.
+  replaces the one on that key, for the tables made from then on. The
+  actions are kept, but not offered while a table's actions are turned
+  off.
 
 ## Commands
 
