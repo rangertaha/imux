@@ -135,7 +135,7 @@ impl Write for Feeding {
 /// The lines `bytes` end, after `partial` (what came before of the
 /// first), each as JSON or why not; what is left of a line kept in
 /// `partial`. A line past [`LONGEST_LINE`] is dropped, and said.
-fn read_lines(partial: &mut Vec<u8>, bytes: &[u8]) -> Vec<Result<Value, String>> {
+pub(crate) fn read_lines(partial: &mut Vec<u8>, bytes: &[u8]) -> Vec<Result<Value, String>> {
     let too_long = || {
         Err(format!(
             "a line of more than {} MiB, dropped",

@@ -278,7 +278,8 @@ WORKSPACES = {
         {"market": "quotes"},
         ("splith", [{"market": "book"}, {"market": "positions"}]),
         {"market": "trades"},
-        ("tabbed", [{"market": "crypto"}, {"market": "fx"}]),
+        ("splith", [{"market": "chart"}, {"market": "ladder"},
+                    ("tabbed", [{"market": "crypto"}, {"market": "fx"}])]),
         ("splith", [
             ("New York", clock("America/New_York", "New York")),
             ("London", clock("Europe/London", "London")),
@@ -318,7 +319,10 @@ def build(node, pane, root=False):
     is the workspace's own (not a container made in the pane's place)."""
     if isinstance(node, dict):  # a pane of another kind, in place of this one
         market = node.get("market")
-        kind = {"kind": "table", "name": market} if market else node
+        # The chart and the ladder are panes of their own kinds; the
+        # rest are tables.
+        kinds = {"chart": "candles", "ladder": "ladder"}
+        kind = {"kind": kinds.get(market, "table"), "name": market} if market else node
         answer = call("pane.open", {"beside": pane, "room": "tabs", **kind})
         if isinstance(answer, dict):
             call("pane.close", {"pane": pane})
@@ -586,6 +590,35 @@ def markets():
         call("pane.focus", {"pane": book})
         step("the order book: bids green, asks red, the inside market blue", c)
         wait(3.0)
+    chart = MARKET.get("chart")
+    if chart:
+        call("pane.focus", {"pane": chart})
+        step("candles for the book's instrument: up green, down red, the last price dashed", c)
+        keys("f", pause=2.5)
+        step("h l move the crosshair back and on: the top line reads its candle", c)
+        keys("i", pause=0.4)
+        keys("h", "h", "h", "h", "h", "h", "h", "h", pause=0.25)
+        wait(1.5)
+        step("- and + put the candles wider apart or closer; G follows the newest", c)
+        keys("-", pause=1.2)
+        keys("+", "G", pause=1.5)
+        keys("M-i", pause=0.3)
+        keys("f", pause=0.8)
+    ladder = MARKET.get("ladder")
+    if ladder:
+        call("pane.focus", {"pane": ladder})
+        step("the depth ladder: bid sizes left, asks right, on bars by size", c)
+        keys("f", pause=2.5)
+        step("j down to a price under the market, b: a buy order works there (blue)", c)
+        keys("i", pause=0.4)
+        keys("j", "j", pause=0.4)
+        keys("b", pause=2.5)
+        step("it fills when the price comes down to it: a trade, a position", c)
+        wait(3.0)
+        step("x cancels what still works at the cursor; c centres it again", c)
+        keys("x", "c", pause=1.5)
+        keys("M-i", pause=0.3)
+        keys("f", pause=0.8)
     positions = MARKET.get("positions")
     if positions:
         # The new position: the last row (G), in sight.

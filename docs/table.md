@@ -27,8 +27,9 @@ empty from the picker: without a source it has nothing to show.
 `examples/market/market.py` is a fuller source: a made-up market as six
 tables (equities, crypto, FX, an order book, a trade blotter, positions)
 from one price model. A buy in one table fills in the blotter and moves
-the positions, and picking a quote turns the order book to it. `make demo`
-shows it on its tenth workspace.
+the positions, and picking a quote turns the order book to it. It also
+fills a [candlestick chart and a depth ladder](charts.md) for the order
+book's instrument. `make demo` shows it on its tenth workspace.
 
 ## What the source writes
 
