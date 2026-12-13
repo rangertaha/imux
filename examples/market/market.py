@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""A simulated market, as table panes: quotes, crypto, FX, an order book,
+a trade blotter and positions, all from one price model, so what is done
+in one shows in the others (a buy in quotes fills in the blotter and
+moves the positions).
+
+    examples/market/market.py [TABLE[=PANE] ...]
+
+TABLE is quotes, crypto, fx, book, trades or positions (all of them when
+none is named). With =PANE it fills that table pane; without, it opens a
+table pane of its own. Run it inside an imux session (or with
+IMUX_SESSION set). The prices are made up: a random walk each, nothing
+fetched. See docs/table.md for the JSON lines a table takes.
+
+Each table is a source as any program can be: it writes JSON lines to
+its pane's `feed` stream and reads the pane's `events` stream.
+"""
+
+import json
+import math
+import random
+import subprocess
+import sys
+import threading
+import time
+
+TICK = 0.5          # seconds between price moves
+BLOTTER = 200       # trades kept in the blotter
+
+# symbol: (name, price, yearly volatility, lot)
+EQUITIES = {
+    "AAPL": ("Apple", 190.5, 0.25), "MSFT": ("Microsoft", 410.0, 0.22),
+    "NVDA": ("Nvidia", 120.3, 0.55), "AMZN": ("Amazon", 180.2, 0.30),
+    "GOOG": ("Alphabet", 165.8, 0.28), "META": ("Meta", 500.1, 0.35),
+    "TSLA": ("Tesla", 240.6, 0.60), "NFLX": ("Netflix", 610.0, 0.38),
+    "ORCL": ("Oracle", 140.2, 0.27), "IBM": ("IBM", 185.4, 0.20),
+    "JPM": ("JPMorgan", 198.3, 0.22), "XOM": ("Exxon", 112.7, 0.26),
+}
+CRYPTO = {
+    "BTC-USD": ("Bitcoin", 67_250.0, 0.65), "ETH-USD": ("Ether", 3_480.0, 0.75),
+    "SOL-USD": ("Solana", 152.4, 1.0), "XRP-USD": ("XRP", 0.52, 0.9),
+    "ADA-USD": ("Cardano", 0.45, 0.95), "DOGE-USD": ("Dogecoin", 0.16, 1.1),
+}
+FX = {
+    "EUR/USD": ("Euro", 1.0850, 0.08), "GBP/USD": ("Sterling", 1.2710, 0.09),
+    "USD/JPY": ("Yen", 156.20, 0.10), "USD/CHF": ("Franc", 0.9010, 0.08),
+    "AUD/USD": ("Aussie", 0.6640, 0.11), "USD/CAD": ("Loonie", 1.3680, 0.07),
+}
+
+
+class Instrument:
+    """One price, walking: geometric Brownian motion, a tick at a time."""
+
+    def __init__(self, symbol, name, price, volatility, kind):
+        self.symbol, self.name, self.kind = symbol, name, kind
+        self.price = self.open = self.high = self.low = price
+        self.volatility = volatility
+        self.volume = 0
+        self.decimals = 4 if kind == "fx" else (4 if price < 5 else 2)
+
+    def step(self):
+        seconds_a_year = 252 * 6.5 * 3600 if self.kind == "equity" else 365 * 24 * 3600
+        # Sped up a thousandfold: a demo's minutes are a day's moves.
+        sigma = self.volatility * math.sqrt(TICK * 1000 / seconds_a_year)
+        self.price *= math.exp(random.gauss(0, sigma))
+        self.high, self.low = max(self.high, self.price), min(self.low, self.price)
+        self.volume += random.randint(100, 5_000)
+
+    def spread(self):
+        tick = 10 ** -self.decimals
+        return max(tick, self.price * (0.0001 if self.kind != "crypto" else 0.0005))
+
+    def row(self):
+        half = self.spread() / 2
+        d = self.decimals
+        return {
+            "key": self.symbol, "symbol": self.symbol, "name": self.name,
+            "bid": round(self.price - half, d), "ask": round(self.price + half, d),
+            "last": round(self.price, d),
+            "change": round((self.price / self.open - 1) * 100, 2),
+            "high": round(self.high, d), "low": round(self.low, d),
+            "volume": self.volume,
+            "context": context(self),
+        }
+
+
+def context(instrument):
+    """The FDC3 context of an instrument, sent with a row."""
+    if instrument.kind == "fx":
+        base, quote = instrument.symbol.split("/")
+        return {"type": "fdc3.currency", "id": {"CURRENCY_ISOCODE": base}, "name": instrument.symbol,
+                "quote": quote}
+    return {"type": "fdc3.instrument", "name": instrument.name, "id": {"ticker": instrument.symbol}}
+
+
+QUOTE_COLUMNS = [
+    {"key": "symbol", "name": "Symbol"},
+    {"key": "name", "name": "Name"},
+    {"key": "bid", "name": "Bid", "type": "number"},
+    {"key": "ask", "name": "Ask", "type": "number"},
+    {"key": "last", "name": "Last", "type": "number"},
+    {"key": "change", "name": "Chg %", "type": "number"},
+    {"key": "high", "name": "High", "type": "number"},
+    {"key": "low", "name": "Low", "type": "number"},
+    {"key": "volume", "name": "Volume", "type": "number"},
+]
+
+ORDER_FIELDS = [
+    {"name": "qty", "label": "Quantity", "type": "number", "min": 1, "max": 10000,
+     "required": True, "message": "a quantity from 1 to 10000", "default": "100"},
+    {"name": "type", "label": "Order", "type": "choice", "options": ["Market", "Limit"],
+     "default": "Market"},
+    {"name": "limit", "label": "Limit price", "type": "number", "min": 0},
+    {"name": "note", "label": "Note", "type": "text"},
+]
+
+TRADING_ACTIONS = [
+    {"key": "b", "name": "Buy", "intent": "fdc3.Trade", "fields": ORDER_FIELDS},
+    {"key": "s", "name": "Sell", "intent": "fdc3.Trade", "fields": ORDER_FIELDS},
+    {"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"},
+    {"key": "n", "name": "News", "intent": "fdc3.ViewNews"},
+    {"key": "p", "name": "Price alert", "fields": [
+        {"name": "above", "label": "Above", "type": "number", "min": 0},
+        {"name": "below", "label": "Below", "type": "number", "min": 0},
+    ]},
+]
+
+
+class Table:
+    """One table pane: its feed written to, its events read."""
+
+    def __init__(self, market, name, pane):
+        self.market, self.name = market, name
+        if pane is None:
+            opened = subprocess.run(
+                ["imux", "call", "pane.open", json.dumps({"kind": "table", "name": name})],
+                capture_output=True, text=True, check=True)
+            pane = json.loads(opened.stdout)["pane"]
+        self.pane = str(pane)
+        self.feed = subprocess.Popen(["imux", "stream", "--send", "-p", self.pane, "feed"],
+                                     stdin=subprocess.PIPE, text=True)
+        self.lock = threading.Lock()
+
+    def send(self, message):
+        with self.lock:
+            try:
+                self.feed.stdin.write(json.dumps(message) + "\n")
+                self.feed.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                self.market.stop.set()
+
+    def listen(self):
+        events = subprocess.Popen(["imux", "stream", "-p", self.pane, "events"],
+                                  stdout=subprocess.PIPE, text=True)
+        for line in events.stdout:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("event") in ("pick", "action"):
+                self.market.heard(self, event)
+        self.market.stop.set()
+
+
+class Market:
+    def __init__(self):
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.instruments = {}
+        for kind, book in (("equity", EQUITIES), ("crypto", CRYPTO), ("fx", FX)):
+            for symbol, (name, price, volatility) in book.items():
+                self.instruments[symbol] = Instrument(symbol, name, price, volatility, kind)
+        self.tables = {}
+        self.positions = {"AAPL": [300, 182.10], "MSFT": [120, 395.40], "NVDA": [500, 101.75],
+                         "BTC-USD": [0.5, 61_200.0], "EUR/USD": [100_000, 1.0790]}
+        self.trades = []
+        self.trade_number = 0
+        self.alerts = {}  # symbol: (above, below)
+        self.book_symbol = "AAPL"
+
+    # -------------------------------------------------------------- schemas
+
+    def schema(self, name):
+        if name in ("quotes", "crypto", "fx"):
+            title = {"quotes": "Equities", "crypto": "Crypto", "fx": "FX"}[name]
+            return {"title": title, "columns": QUOTE_COLUMNS, "actions": TRADING_ACTIONS}
+        if name == "book":
+            return {"title": f"Order book · {self.book_symbol}", "columns": [
+                {"key": "bids", "name": "Bid size", "type": "number"},
+                {"key": "bid", "name": "Bid", "type": "number"},
+                {"key": "ask", "name": "Ask", "type": "number"},
+                {"key": "asks", "name": "Ask size", "type": "number"},
+                {"key": "level", "name": "Level", "type": "number"},
+            ]}
+        if name == "trades":
+            return {"title": "Trades", "columns": [
+                {"key": "id", "name": "#", "type": "number"},
+                {"key": "time", "name": "Time"},
+                {"key": "side", "name": "Side"},
+                {"key": "symbol", "name": "Symbol"},
+                {"key": "qty", "name": "Qty", "type": "number"},
+                {"key": "price", "name": "Price", "type": "number"},
+                {"key": "value", "name": "Value", "type": "number"},
+                {"key": "mine", "name": "Mine", "type": "bool"},
+            ], "actions": [
+                {"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"},
+            ]}
+        return {"title": "Positions", "columns": [
+            {"key": "symbol", "name": "Symbol"},
+            {"key": "qty", "name": "Qty", "type": "number"},
+            {"key": "cost", "name": "Avg cost", "type": "number"},
+            {"key": "last", "name": "Last", "type": "number"},
+            {"key": "value", "name": "Value", "type": "number"},
+            {"key": "pnl", "name": "P&L", "type": "number"},
+            {"key": "pnl_pct", "name": "P&L %", "type": "number"},
+        ], "actions": [
+            {"key": "c", "name": "Close", "intent": "fdc3.Trade"},
+            {"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"},
+        ]}
+
+    # ----------------------------------------------------------------- rows
+
+    def quote_rows(self, kind):
+        return [i.row() for i in self.instruments.values() if i.kind == kind]
+
+    def book_rows(self):
+        instrument = self.instruments[self.book_symbol]
+        tick = instrument.spread()
+        rows = []
+        for level in range(1, 13):
+            rows.append({
+                "key": str(level), "level": level,
+                "bid": round(instrument.price - tick * (level - 0.5), instrument.decimals),
+                "ask": round(instrument.price + tick * (level - 0.5), instrument.decimals),
+                "bids": random.randint(1, 40) * 100 * level, "asks": random.randint(1, 40) * 100 * level,
+                "context": context(instrument),
+            })
+        return rows
+
+    def position_rows(self):
+        rows = []
+        for symbol, (qty, cost) in self.positions.items():
+            instrument = self.instruments[symbol]
+            value = qty * instrument.price
+            pnl = (instrument.price - cost) * qty
+            rows.append({"key": symbol, "symbol": symbol, "qty": qty, "cost": round(cost, instrument.decimals),
+                         "last": round(instrument.price, instrument.decimals), "value": round(value, 2),
+                         "pnl": round(pnl, 2), "pnl_pct": round((instrument.price / cost - 1) * 100, 2),
+                         "context": context(instrument)})
+        return rows
+
+    def trade(self, symbol, side, qty, price, mine):
+        self.trade_number += 1
+        row = {"key": str(self.trade_number), "id": self.trade_number,
+               "time": time.strftime("%H:%M:%S"), "side": side, "symbol": symbol,
+               "qty": qty, "price": price, "value": round(qty * price, 2), "mine": mine,
+               "context": context(self.instruments[symbol])}
+        self.trades.append(row)
+        gone = [old["key"] for old in self.trades[:-BLOTTER]]
+        self.trades = self.trades[-BLOTTER:]
+        if "trades" in self.tables:
+            self.tables["trades"].send({"upsert": [row], "remove": gone})
+
+    # --------------------------------------------------------------- events
+
+    def heard(self, table, event):
+        key, kind = event.get("row"), event.get("event")
+        instrument = self.instruments.get(key) or self.instruments.get(
+            ((event.get("cells") or {}).get("symbol")) or "")
+        if kind == "pick" and instrument and table.name in ("quotes", "crypto", "fx"):
+            # A quote picked: the order book follows it.
+            with self.lock:
+                self.book_symbol = instrument.symbol
+            if "book" in self.tables:
+                self.tables["book"].send({"schema": self.schema("book"), "rows": self.book_rows()})
+            table.send({"status": f"order book: {instrument.symbol}"})
+            return
+        if kind != "action" or instrument is None:
+            return
+        action, values = event.get("action"), event.get("values") or {}
+        symbol = instrument.symbol
+        if action in ("b", "s", "c"):
+            with self.lock:
+                held = self.positions.get(symbol, [0, instrument.price])
+                if action == "c":
+                    qty, side = abs(held[0]), "Sell" if held[0] > 0 else "Buy"
+                else:
+                    qty, side = values.get("qty") or 100, "Buy" if action == "b" else "Sell"
+                    if instrument.kind != "crypto":
+                        qty = int(qty)
+                limit = values.get("limit")
+                price = round(instrument.price + (instrument.spread() / 2 if side == "Buy" else -instrument.spread() / 2),
+                              instrument.decimals)
+                if values.get("type") == "Limit" and limit and (
+                        (side == "Buy" and limit < price) or (side == "Sell" and limit > price)):
+                    table.send({"alert": {"level": "info", "row": key,
+                                          "text": f"{side} {qty} {symbol} @ {limit} rests: the market is {price}"}})
+                    return
+                signed = qty if side == "Buy" else -qty
+                total = held[0] + signed
+                if total == 0:
+                    self.positions.pop(symbol, None)
+                elif (held[0] >= 0) == (signed >= 0):
+                    self.positions[symbol] = [total, (held[0] * held[1] + signed * price) / total]
+                else:
+                    self.positions[symbol] = [total, held[1] if abs(total) < abs(held[0]) else price]
+                self.trade(symbol, side, qty, price, True)
+            table.send({"alert": {"level": "info", "row": key,
+                                  "text": f"filled: {side} {qty} {symbol} @ {price}"}})
+            if "positions" in self.tables:
+                self.tables["positions"].send({"rows": self.position_rows()})
+        elif action == "p":
+            with self.lock:
+                self.alerts[symbol] = (values.get("above"), values.get("below"))
+            table.send({"alert": {"level": "info", "row": key,
+                                  "text": f"watching {symbol}: above {values.get('above')}, below {values.get('below')}"}})
+        else:
+            intent = event.get("intent")
+            table.send({"alert": {"level": "info", "row": key,
+                                  "text": f"{event.get('name')} {symbol}: raised {intent}"}})
+
+    # ------------------------------------------------------------------ run
+
+    def start(self, wanted):
+        for name, pane in wanted:
+            self.tables[name] = Table(self, name, pane)
+        for name, table in self.tables.items():
+            first = {"schema": self.schema(name), "status": "live"}
+            if name in ("quotes", "crypto", "fx"):
+                first["rows"] = self.quote_rows({"quotes": "equity"}.get(name, name))
+            elif name == "book":
+                first["rows"] = self.book_rows()
+            elif name == "positions":
+                first["rows"] = self.position_rows()
+            table.send(first)
+            threading.Thread(target=table.listen, daemon=True).start()
+        for _ in range(30):
+            self.street_trade()
+
+    def street_trade(self):
+        """Someone else's trade, for the blotter."""
+        instrument = random.choice(list(self.instruments.values()))
+        lot = 1 if instrument.kind == "crypto" else (10_000 if instrument.kind == "fx" else 100)
+        self.trade(instrument.symbol, random.choice(["Buy", "Sell"]), random.randint(1, 50) * lot,
+                   round(instrument.price, instrument.decimals), False)
+
+    def run(self):
+        moves = 0
+        while not self.stop.wait(TICK):
+            moves += 1
+            with self.lock:
+                moved = random.sample(list(self.instruments.values()), 6)
+                for instrument in moved:
+                    instrument.step()
+                warnings = []
+                for instrument in moved:
+                    above, below = self.alerts.get(instrument.symbol, (None, None))
+                    if (above and instrument.price > above) or (below and instrument.price < below):
+                        warnings.append(instrument)
+                        self.alerts.pop(instrument.symbol, None)
+            for name, kind in (("quotes", "equity"), ("crypto", "crypto"), ("fx", "fx")):
+                if name not in self.tables:
+                    continue
+                rows = [i.row() for i in moved if i.kind == kind]
+                message = {"upsert": rows} if rows else {}
+                for instrument in warnings:
+                    if instrument.kind == kind:
+                        message["alert"] = {"level": "warn", "row": instrument.symbol,
+                                            "text": f"{instrument.symbol} crossed your alert at {instrument.row()['last']}"}
+                for instrument in moved:
+                    if instrument.kind == kind and abs(instrument.price / instrument.open - 1) > 0.04:
+                        message["alert"] = {"level": "warn", "row": instrument.symbol,
+                                            "text": f"{instrument.symbol} {instrument.row()['change']:+}% on the day"}
+                        instrument.open = instrument.price
+                if message:
+                    self.tables[name].send(message)
+            if "book" in self.tables:
+                self.tables["book"].send({"rows": self.book_rows()})
+            if "positions" in self.tables and moves % 2 == 0:
+                self.tables["positions"].send({"rows": self.position_rows()})
+            if random.random() < 0.6:
+                self.street_trade()
+
+
+def main():
+    names = ["quotes", "crypto", "fx", "book", "trades", "positions"]
+    wanted = []
+    for word in sys.argv[1:] or names:
+        name, _, pane = word.partition("=")
+        if name not in names:
+            sys.exit(f"market: no table {name}: {', '.join(names)}")
+        wanted.append((name, int(pane) if pane else None))
+    market = Market()
+    market.start(wanted)
+    try:
+        market.run()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

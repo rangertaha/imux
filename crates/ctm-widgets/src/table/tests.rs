@@ -225,4 +225,14 @@ fn a_huge_table_draws_only_what_is_in_sight() {
     let (lines, _) = screen(&mut table, 40, 8);
     assert!(lines[6].starts_with("T49999"), "{lines:?}");
     assert!(lines[7].contains("50000/50000"), "{lines:?}");
+    // Only the rows scroll: the headings stay on the top line.
+    assert!(lines[0].starts_with("Ticker"), "{lines:?}");
+    for _ in 0..3 {
+        table.scroll(false);
+    }
+    let (scrolled, _) = screen(&mut table, 40, 8);
+    assert!(
+        scrolled[0].starts_with("Ticker") && scrolled[1] != lines[1],
+        "{scrolled:?}"
+    );
 }

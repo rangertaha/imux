@@ -182,6 +182,10 @@ def failing(name, every):
             f"printf '\\033[31mexit %d\\033[0m\\n' 2; sleep {every}; done")
 
 
+HEADLINES = ("while :; do for h in 'Fed holds rates' 'Chipmakers rally' 'Oil slips' "
+             "'Yen weakens' 'Bitcoin tops resistance' 'Earnings beat' 'Bond yields climb'; do "
+             "printf '%s  %s\\n' \"$(date +%T)\" \"$h\"; sleep 3; done; done")
+
 PS = "watch -n 1 'ps -eo pid,pcpu,rss,comm --sort=-pcpu | head -20'"
 
 WORKSPACES = {
@@ -263,16 +267,38 @@ WORKSPACES = {
         ticker("scheduler", 2),
         ("splitv", [progress("collect", 0.4), flood("results", 1)]),
     ])),
-    10: ("clocks", ("splitv", [
-        ("UTC", "TZ=UTC watch -n 1 date"),
-        ("New York", "TZ=America/New_York watch -n 1 date"),
-        ("London", "TZ=Europe/London watch -n 1 date"),
-        ("tabbed", [("Tokyo", "TZ=Asia/Tokyo watch -n 1 date"), ("Sydney", "TZ=Australia/Sydney watch -n 1 date")]),
-        ("Kolkata", "TZ=Asia/Kolkata watch -n 1 date"),
-        ("splith", [("Los Angeles", "TZ=America/Los_Angeles watch -n 1 date"),
-                    ("splitv", [("Nairobi", "TZ=Africa/Nairobi watch -n 1 date"), ("Sao Paulo", "TZ=America/Sao_Paulo watch -n 1 date")])]),
+    # A market, made up: examples/market/market.py fills the tables
+    # (`{"market": NAME}`), one price model behind them all.
+    10: ("markets", ("splitv", [
+        {"market": "quotes"},
+        ("splith", [{"market": "book"}, {"market": "positions"}]),
+        {"market": "trades"},
+        ("tabbed", [{"market": "crypto"}, {"market": "fx"}]),
+        ("splith", [
+            ("New York", "TZ=America/New_York watch -t -n 1 date +'New York  %T'"),
+            ("London", "TZ=Europe/London watch -t -n 1 date +'London  %T'"),
+            ("tabbed", [("Tokyo", "TZ=Asia/Tokyo watch -t -n 1 date +'Tokyo  %T'"),
+                        ("Sydney", "TZ=Australia/Sydney watch -t -n 1 date +'Sydney  %T'")]),
+        ]),
+        ("headlines", HEADLINES),
     ])),
 }
+
+
+# The market's tables, by name: their panes, for market.py.
+MARKET = {}
+SOURCES = []
+
+
+def start_market():
+    """examples/market/market.py filling the tables built."""
+    if not MARKET:
+        return
+    tables = [f"{name}={pane}" for name, pane in MARKET.items() if pane]
+    log = open(os.path.join(WORK, "market.log"), "w")
+    SOURCES.append(subprocess.Popen([sys.executable, os.path.join(ROOT, "examples/market/market.py"), *tables],
+                                    env=dict(ENV, IMUX_SESSION=SESSION), stdout=log, stderr=log,
+                                    cwd=ROOT))
 
 
 def plain(beside):
@@ -286,9 +312,13 @@ def build(node, pane, root=False):
     At the `root`, the pane is the workspace's only one, and its layout
     is the workspace's own (not a container made in the pane's place)."""
     if isinstance(node, dict):  # a pane of another kind, in place of this one
-        answer = call("pane.open", {"beside": pane, "room": "tabs", **node})
+        market = node.get("market")
+        kind = {"kind": "table", "name": market} if market else node
+        answer = call("pane.open", {"beside": pane, "room": "tabs", **kind})
         if isinstance(answer, dict):
             call("pane.close", {"pane": pane})
+            if market:
+                MARKET[market] = answer.get("pane")
             return answer.get("pane")
         return pane
     if isinstance(node, str):
@@ -383,6 +413,7 @@ def many():
             continue
         call("pane.focus", {"pane": build(tree, first, root=True)})
         wait(2.0)
+    start_market()
     step("1 to 9 and 0: every workspace, each one a key", c)
     for number in [1, *WORKSPACES]:
         keys(workspace_key(number), pause=1.0)
@@ -477,6 +508,62 @@ def kinds():
     keys("M-Q", pause=1.0)
 
 
+def markets():
+    c = "Markets"
+    keys("0", pause=0.8)
+    quotes = MARKET.get("quotes")
+    if not quotes:
+        return
+    step("a table pane: rows a program sends as JSON lines, live", c)
+    call("pane.focus", {"pane": quotes})
+    wait(2.5)
+    step("f: fullscreen, then i to work the table", c)
+    keys("f", pause=1.0)
+    keys("i", pause=0.6)
+    step("j k move on the rows; only they scroll, the headings stay", c)
+    keys("j", "j", "j", "j", "j", "j", "j", "j", "j", "j", "j", pause=0.25)
+    keys("g", pause=0.8)
+    step("k from the first row goes up to the headings: l to Chg %, s sorts", c)
+    keys("k", pause=0.6)
+    keys("l", "l", "l", "l", "l", pause=0.35)
+    keys("s", pause=1.2)
+    keys("s", pause=1.5)
+    step("a: a row's actions, as its source declared them", c)
+    keys("j", pause=0.5)
+    keys("a", pause=2.0)
+    step("b: Buy, a form; Tab between fields, Ctrl+s sends it", c)
+    keys("b", pause=1.5)
+    keys("BSpace", "BSpace", "BSpace", pause=0.2)
+    typed("250", 0.6, enter=False)
+    keys("Tab", "Tab", "Tab", pause=0.4)
+    typed("from the demo", 0.8, enter=False)
+    keys("C-s", pause=2.0)
+    step("filled: an alert here, a trade in the blotter, a position", c)
+    keys("M-i", pause=0.5)
+    keys("f", pause=1.5)
+    positions = MARKET.get("positions")
+    if positions:
+        # The new position: the last row (G), in sight.
+        call("pane.focus", {"pane": positions})
+        keys("i", "G", pause=0.4)
+        keys("M-i", pause=2.0)
+    step("Enter on a quote: the order book follows it", c)
+    call("pane.focus", {"pane": quotes})
+    keys("i", pause=0.4)
+    keys("j", "j", "Enter", pause=0.6)
+    wait(2.0)
+    step("m: the menu; Columns: their numbers, l moves one, Enter hides it", c)
+    keys("m", pause=2.0)
+    keys("j", pause=0.6)
+    keys("l", pause=1.0)
+    keys("Enter", pause=1.2)
+    keys("Enter", pause=0.8)
+    step("Tab: the Alerts the source sent; Enter goes to the alert's row", c)
+    keys("Tab", pause=2.5)
+    keys("Escape", pause=0.6)
+    keys("M-i", pause=0.8)
+
+
 def signals():
     c = "Signals"
     keys("6", pause=0.6)
@@ -538,7 +625,7 @@ def session():
 
 
 CHAPTERS = {"tiling": tiling, "many": many, "modes": modes, "cmdline": command_line_chapter,
-            "kinds": kinds, "signals": signals, "streams": streams, "session": session}
+            "kinds": kinds, "markets": markets, "signals": signals, "streams": streams, "session": session}
 
 
 def walk():
@@ -578,6 +665,8 @@ def setup():
 
 def cleanup():
     STOP.set()
+    for source in SOURCES:
+        source.terminate()
     subprocess.run([IMUX, "kill", "-t", SESSION], env=ENV, capture_output=True)
     subprocess.run([*TMUX, "kill-server"], capture_output=True)
     if not os.environ.get("DEMO_KEEP"):
