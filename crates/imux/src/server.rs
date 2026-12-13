@@ -690,6 +690,12 @@ impl Components for Parts {
         if name == crate::nu::NAME {
             return Some(Box::new(crate::nu::NuPane::new(saved, &self.shell)));
         }
+        if name == crate::fdc3_pane::NAME {
+            return Some(Box::new(crate::fdc3_pane::ChannelsPane::new(
+                saved,
+                &self.shell,
+            )));
+        }
         if name != term::NAME {
             let pane = script::ScriptPane::new(name)?;
             script::emit("pane-open", name);
@@ -916,12 +922,13 @@ pub(crate) fn pane_name_refused(name: &str) -> Option<String> {
 
 /// The kinds of pane imux makes itself: no script's pane may take one's
 /// name (`:open chat` would open imux's).
-pub(crate) const OWN_PANES: [&str; 5] = [
+pub(crate) const OWN_PANES: [&str; 6] = [
     term::NAME,
     crate::chat::NAME,
     crate::feed::NAME,
     crate::table::NAME,
     crate::nu::NAME,
+    crate::fdc3_pane::NAME,
 ];
 
 /// Every kind of pane there is, imux's own then the scripts': the one list

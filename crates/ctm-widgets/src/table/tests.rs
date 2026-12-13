@@ -236,3 +236,30 @@ fn a_huge_table_draws_only_what_is_in_sight() {
         "{scrolled:?}"
     );
 }
+
+#[test]
+fn a_field_from_a_column_begins_with_the_rows_cell() {
+    let mut table = prices();
+    let schema = json!({"schema": {
+        "columns": [{"key": "ticker", "name": "Ticker"}, {"key": "price", "name": "Price", "type": "number"}],
+        "actions": [{"key": "e", "name": "Edit", "fields": [
+            {"name": "ticker", "label": "Ticker", "from": "ticker", "default": "none"},
+            {"name": "note", "label": "Note", "from": "missing", "default": "kept"},
+        ]}],
+    }});
+    assert_eq!(table.apply(&schema, "09:30:00"), Ok(()));
+    press(&mut table, "j j a e ctrl+s");
+    let events = table.take_events();
+    let [Event::Action { row, values, .. }] = &events[..] else {
+        panic!("an action: {events:?}");
+    };
+    assert_eq!(row.key, "m");
+    assert_eq!(
+        values,
+        &vec![
+            ("ticker".to_owned(), Value::Text("MSFT".to_owned())),
+            ("note".to_owned(), Value::Text("kept".to_owned())),
+        ],
+        "the row's cell, else the default"
+    );
+}

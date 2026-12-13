@@ -11,6 +11,10 @@
 //!   with its id (FDC3's `IntentResolution`); the handler's result comes
 //!   later (`fdc3.result`), kept for the raiser to ask for.
 //!
+//! - **Channels**: the config's (else FDC3's eight) until one is added,
+//!   edited or deleted (`fdc3.channel.*`, the channels pane); from then
+//!   the session's own list.
+//!
 //! Nothing here runs until a method is called: a session that does not
 //! use FDC3 pays nothing for it.
 
@@ -32,10 +36,6 @@ const RAISE_KEPT: Duration = Duration::from_secs(600);
 /// The biggest context taken, as JSON text.
 const BIGGEST_CONTEXT: usize = 1 << 20;
 
-/// How a raise several handlers take, and none was named for, is
-/// refused: the start of its error.
-pub(crate) const SEVERAL: &str = "several handlers take";
-
 /// Who handles an intent.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Handler {
@@ -47,6 +47,14 @@ pub(crate) enum Handler {
 }
 
 impl Handler {
+    /// Read back from its JSON (`{"pane": N}`, `{"app": NAME}`).
+    pub(crate) fn of(json: &Value) -> Option<Self> {
+        if let Some(pane) = json["pane"].as_u64() {
+            return u32::try_from(pane).ok().map(Self::Pane);
+        }
+        json["app"].as_str().map(|app| Self::App(app.to_owned()))
+    }
+
     /// As JSON: `{"pane": N}` or `{"app": NAME}`.
     pub(crate) fn json(&self) -> Value {
         match self {
@@ -83,9 +91,30 @@ impl Declared {
 #[derive(Debug, Clone)]
 struct Raised {
     intent: String,
-    handler: Handler,
+    /// Its handler; none while the person chooses one.
+    handler: Option<Handler>,
+    /// While choosing: those to choose from, the context and the pane
+    /// it was raised from, to tell the one chosen.
+    choosing: Option<Choosing>,
     at: Instant,
     result: Option<Value>,
+    /// Why it came to nothing (no handler chosen).
+    error: Option<String>,
+}
+
+/// A raise waiting for the person to choose its handler.
+#[derive(Debug, Clone)]
+struct Choosing {
+    choices: Vec<Handler>,
+    context: Value,
+    from: Option<u32>,
+}
+
+/// Where a raise goes: to its handler, or to the person to choose one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Raise {
+    To(Handler),
+    Choose(Vec<Handler>),
 }
 
 /// The agent.
@@ -96,6 +125,44 @@ pub(crate) struct Agent {
     declared: Vec<Declared>,
     raised: HashMap<u64, Raised>,
     next: u64,
+    /// The channels, once the session changed them: until then, the
+    /// config's.
+    channels: Option<Vec<ctm::ChannelDef>>,
+}
+
+/// A change to the channels.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ChannelChange {
+    /// A channel added, after the others.
+    Add(ctm::ChannelDef),
+    /// A channel's name, colour or description, those given.
+    Edit {
+        id: String,
+        name: Option<String>,
+        colour: Option<ctm::Rgb>,
+        description: Option<String>,
+    },
+    /// A channel deleted, with its contexts.
+    Remove(String),
+}
+
+/// The longest channel id and name.
+const LONGEST_CHANNEL: usize = 64;
+
+/// A channel's id or name, checked.
+fn channel_word(what: &str, text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err(format!("a channel's {what} is not empty"));
+    }
+    if text.chars().count() > LONGEST_CHANNEL {
+        return Err(format!(
+            "a channel's {what} is at most {LONGEST_CHANNEL} characters"
+        ));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(format!("a channel's {what} has no control characters"));
+    }
+    Ok(())
 }
 
 /// A context's type, checked: a JSON object with a `type` string.
@@ -215,49 +282,94 @@ impl Agent {
         names
     }
 
-    /// Raises `intent` with `context`: to `target` if named, else to its
-    /// one handler. Its id and handler, to tell it to; refused with why
-    /// when none takes it, or several do and none was named.
+    /// Raises `intent` with `context` (from pane `from`): to `target` if
+    /// named, else to its one handler, else to the one the person
+    /// chooses among several. Its id, and where it goes; refused with
+    /// why when none takes it.
     pub(crate) fn raise(
         &mut self,
         intent: &str,
         context: &Value,
         target: Option<&Handler>,
+        from: Option<u32>,
         alive: impl Fn(&Handler) -> bool,
-    ) -> Result<(u64, Handler), String> {
+    ) -> Result<(u64, Raise), String> {
         let kind = type_of(context)?;
         let found = self.handlers(Some(intent), Some(kind), alive);
-        let handler = match (target, found.as_slice()) {
+        let raise = match (target, found.as_slice()) {
             (_, []) => return Err(format!("no handler takes {intent} with {kind}")),
-            (Some(target), found) => found
-                .iter()
-                .find(|known| &known.handler == target)
-                .map(|known| known.handler.clone())
-                .ok_or_else(|| format!("{} does not take {intent} with {kind}", target.json()))?,
-            (None, [one]) => one.handler.clone(),
-            (None, several) => {
-                let names: Vec<String> = several
+            (Some(target), found) => Raise::To(
+                found
                     .iter()
-                    .map(|known| known.handler.json().to_string())
-                    .collect();
-                return Err(format!(
-                    "{SEVERAL} {intent}: {}; name one (\"target\")",
-                    names.join(", ")
-                ));
+                    .find(|known| &known.handler == target)
+                    .map(|known| known.handler.clone())
+                    .ok_or_else(|| {
+                        format!("{} does not take {intent} with {kind}", target.json())
+                    })?,
+            ),
+            (None, [one]) => Raise::To(one.handler.clone()),
+            (None, several) => {
+                let mut choices: Vec<Handler> =
+                    several.iter().map(|known| known.handler.clone()).collect();
+                choices.dedup();
+                Raise::Choose(choices)
             }
         };
         self.forget_old();
         self.next += 1;
+        let (handler, choosing) = match &raise {
+            Raise::To(handler) => (Some(handler.clone()), None),
+            Raise::Choose(choices) => (
+                None,
+                Some(Choosing {
+                    choices: choices.clone(),
+                    context: context.clone(),
+                    from,
+                }),
+            ),
+        };
         self.raised.insert(
             self.next,
             Raised {
                 intent: intent.to_owned(),
-                handler: handler.clone(),
+                handler,
+                choosing,
                 at: Instant::now(),
                 result: None,
+                error: None,
             },
         );
-        Ok((self.next, handler))
+        Ok((self.next, raise))
+    }
+
+    /// The person chose `handler` for raise `id`: its intent, context and
+    /// the pane it came from, to tell the handler. Refused when it waits
+    /// for no choice, or `handler` was not among those offered.
+    pub(crate) fn chosen(
+        &mut self,
+        id: u64,
+        handler: Handler,
+    ) -> Result<(String, Value, Option<u32>), String> {
+        let raised = self
+            .raised
+            .get_mut(&id)
+            .ok_or_else(|| format!("no intent raised as {id} (or long ago)"))?;
+        let choosing = raised
+            .choosing
+            .take_if(|choosing| choosing.choices.contains(&handler))
+            .ok_or_else(|| format!("intent {id} waits for no such choice"))?;
+        raised.handler = Some(handler);
+        Ok((raised.intent.clone(), choosing.context, choosing.from))
+    }
+
+    /// The person chose no handler for raise `id`: it comes to nothing,
+    /// said to whoever waits for it.
+    pub(crate) fn unchosen(&mut self, id: u64) {
+        if let Some(raised) = self.raised.get_mut(&id)
+            && raised.choosing.take().is_some()
+        {
+            raised.error = Some("no handler was chosen".to_owned());
+        }
     }
 
     /// Raise `id`'s result, from its handler.
@@ -269,6 +381,9 @@ impl Agent {
         if raised.result.is_some() {
             return Err(format!("intent {id} has its result already"));
         }
+        if raised.handler.is_none() {
+            return Err(format!("intent {id} has no handler yet"));
+        }
         raised.result = Some(result);
         Ok(&raised.intent)
     }
@@ -279,10 +394,84 @@ impl Agent {
         Some(json!({
             "id": id,
             "intent": raised.intent,
-            "handler": raised.handler.json(),
+            "handler": raised.handler.as_ref().map(Handler::json),
+            "choosing": raised.choosing.is_some(),
             "result": raised.result,
-            "done": raised.result.is_some(),
+            "error": raised.error,
+            "done": raised.result.is_some() || raised.error.is_some(),
         }))
+    }
+
+    /// The channels: the session's, once changed, else `starting`'s.
+    pub(crate) fn channels(
+        &self,
+        starting: impl FnOnce() -> Vec<ctm::ChannelDef>,
+    ) -> Vec<ctm::ChannelDef> {
+        self.channels.clone().unwrap_or_else(starting)
+    }
+
+    /// The channels changed by `change` (`starting` the ones before, if
+    /// none were changed yet): the channels now.
+    pub(crate) fn change_channels(
+        &mut self,
+        starting: impl FnOnce() -> Vec<ctm::ChannelDef>,
+        change: ChannelChange,
+    ) -> Result<&[ctm::ChannelDef], String> {
+        let mut channels = self.channels(starting);
+        let found = |channels: &[ctm::ChannelDef], id: &str| {
+            channels
+                .iter()
+                .position(|channel| channel.id == id)
+                .ok_or_else(|| format!("no channel {id} (fdc3.channels lists them)"))
+        };
+        match change {
+            ChannelChange::Add(mut channel) => {
+                channel_word("id", &channel.id)?;
+                if channel.name.trim().is_empty() {
+                    channel.name.clone_from(&channel.id);
+                }
+                channel_word("name", &channel.name)?;
+                if channels.iter().any(|seen| seen.id == channel.id) {
+                    return Err(format!("there is a channel {} already", channel.id));
+                }
+                if channels.len() >= ctm::MOST_CHANNELS {
+                    return Err(format!("at most {} channels", ctm::MOST_CHANNELS));
+                }
+                channels.push(channel);
+            }
+            ChannelChange::Edit {
+                id,
+                name,
+                colour,
+                description,
+            } => {
+                let at = found(&channels, &id)?;
+                if let Some(name) = &name {
+                    channel_word("name", name)?;
+                }
+                let channel = &mut channels[at];
+                if let Some(name) = name {
+                    channel.name = name;
+                }
+                if let Some(colour) = colour {
+                    channel.colour = colour;
+                }
+                if let Some(description) = description {
+                    channel.description = description;
+                }
+            }
+            ChannelChange::Remove(id) => {
+                let at = found(&channels, &id)?;
+                channels.remove(at);
+                self.current.remove(&id);
+            }
+        }
+        Ok(self.channels.insert(channels))
+    }
+
+    /// The intents declared, in the order they were.
+    pub(crate) fn declared(&self) -> &[Declared] {
+        &self.declared
     }
 
     /// The handlers `alive` says are gone, forgotten with their intents
@@ -311,8 +500,73 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{Agent, Handler, MOST_TYPES};
+    use super::{Agent, ChannelChange, Handler, MOST_TYPES, Raise};
     use serde_json::json;
+
+    fn channel(id: &str) -> ctm::ChannelDef {
+        ctm::ChannelDef {
+            id: id.to_owned(),
+            name: String::new(),
+            colour: ctm::Rgb(1, 2, 3),
+            description: String::new(),
+        }
+    }
+
+    fn ids(channels: &[ctm::ChannelDef]) -> Vec<&str> {
+        channels.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn channels_are_the_configs_until_changed_then_the_sessions() {
+        let mut agent = Agent::default();
+        let starting = || vec![channel("red"), channel("blue")];
+        assert_eq!(ids(&agent.channels(starting)), ["red", "blue"]);
+        let added = agent.change_channels(starting, ChannelChange::Add(channel("desk")));
+        assert_eq!(added.map(ids), Ok(vec!["red", "blue", "desk"]));
+        // Changed once, the config's no longer count.
+        assert_eq!(ids(&agent.channels(Vec::new)), ["red", "blue", "desk"]);
+        assert_eq!(agent.channels(Vec::new)[2].name, "desk", "named by its id");
+        assert!(
+            agent
+                .change_channels(Vec::new, ChannelChange::Add(channel("red")))
+                .is_err(),
+            "ids are unique"
+        );
+        assert!(
+            agent
+                .change_channels(Vec::new, ChannelChange::Add(channel(" ")))
+                .is_err()
+        );
+        let edit = ChannelChange::Edit {
+            id: "blue".to_owned(),
+            name: Some("Rates".to_owned()),
+            colour: Some(ctm::Rgb(9, 9, 9)),
+            description: None,
+        };
+        assert!(agent.change_channels(Vec::new, edit).is_ok());
+        let blue = &agent.channels(Vec::new)[1];
+        assert_eq!(
+            (blue.name.as_str(), blue.colour),
+            ("Rates", ctm::Rgb(9, 9, 9))
+        );
+        let edit = ChannelChange::Edit {
+            id: "none".to_owned(),
+            name: None,
+            colour: None,
+            description: None,
+        };
+        assert!(agent.change_channels(Vec::new, edit).is_err());
+    }
+
+    #[test]
+    fn a_channel_deleted_takes_its_contexts() {
+        let mut agent = Agent::default();
+        assert!(agent.broadcast("red", instrument("AAPL")).is_ok());
+        let removed =
+            agent.change_channels(|| vec![channel("red")], ChannelChange::Remove("red".into()));
+        assert_eq!(removed.map(ids), Ok(Vec::new()));
+        assert_eq!(agent.context("red", None), None);
+    }
 
     fn instrument(ticker: &str) -> serde_json::Value {
         json!({"type": "fdc3.instrument", "id": {"ticker": ticker}})
@@ -370,11 +624,19 @@ mod tests {
         );
         assert!(
             agent
-                .raise("ViewChart", &json!({"type": "fdc3.contact"}), None, alive)
+                .raise(
+                    "ViewChart",
+                    &json!({"type": "fdc3.contact"}),
+                    None,
+                    None,
+                    alive
+                )
                 .is_err_and(|why| why.contains("no handler")),
             "not for that type"
         );
-        let Ok((id, handler)) = agent.raise("ViewChart", &instrument("AAPL"), None, alive) else {
+        let Ok((id, Raise::To(handler))) =
+            agent.raise("ViewChart", &instrument("AAPL"), None, None, alive)
+        else {
             panic!("raised");
         };
         assert_eq!(handler, chart);
@@ -388,27 +650,72 @@ mod tests {
             agent.raised(id).map(|r| r["result"]["ok"].clone()),
             Some(json!(true))
         );
+    }
 
+    #[test]
+    fn a_raise_two_take_waits_for_the_persons_choice() {
+        let mut agent = Agent::default();
+        let alive = |_: &Handler| true;
+        let chart = Handler::Pane(4);
+        let contexts = vec!["fdc3.instrument".to_owned()];
+        assert!(agent.add(chart.clone(), "ViewChart", contexts).is_ok());
         let app = Handler::App("charts".to_owned());
         assert!(agent.add(app.clone(), "ViewChart", Vec::new()).is_ok());
+        // Two take it: the person chooses; a result waits for the choice.
+        let Ok((chosen, Raise::Choose(choices))) =
+            agent.raise("ViewChart", &instrument("AAPL"), None, Some(7), alive)
+        else {
+            panic!("a choice");
+        };
+        assert_eq!(choices, vec![chart.clone(), app.clone()]);
+        assert_eq!(
+            agent.raised(chosen).map(|r| r["choosing"].clone()),
+            Some(json!(true))
+        );
+        assert!(agent.result(chosen, json!(1)).is_err(), "no handler yet");
         assert!(
+            agent.chosen(chosen, Handler::Pane(99)).is_err(),
+            "not offered"
+        );
+        let Ok((intent, context, from)) = agent.chosen(chosen, app.clone()) else {
+            panic!("chosen");
+        };
+        assert_eq!(
+            (intent.as_str(), &context, from),
+            ("ViewChart", &instrument("AAPL"), Some(7))
+        );
+        assert!(agent.chosen(chosen, app.clone()).is_err(), "once");
+        assert_eq!(agent.result(chosen, json!(2)), Ok("ViewChart"));
+        // None chosen: it comes to nothing, said.
+        let Ok((dropped, Raise::Choose(_))) =
+            agent.raise("ViewChart", &instrument("MSFT"), None, None, alive)
+        else {
+            panic!("a choice");
+        };
+        agent.unchosen(dropped);
+        assert_eq!(
             agent
-                .raise("ViewChart", &instrument("AAPL"), None, alive)
-                .is_err_and(|why| why.contains("several")),
-            "two take it: one must be named"
+                .raised(dropped)
+                .map(|r| (r["done"].clone(), r["error"].is_string())),
+            Some((json!(true), true))
         );
         assert_eq!(
             agent
-                .raise("ViewChart", &instrument("AAPL"), Some(&app), alive)
+                .raise("ViewChart", &instrument("AAPL"), Some(&app), None, alive)
                 .map(|(_, to)| to),
-            Ok(app.clone())
+            Ok(Raise::To(app.clone()))
         );
         assert_eq!(
             agent
-                .raise("ViewChart", &instrument("AAPL"), None, |handler| handler
-                    != &chart)
+                .raise(
+                    "ViewChart",
+                    &instrument("AAPL"),
+                    None,
+                    None,
+                    |handler| handler != &chart
+                )
                 .map(|(_, to)| to),
-            Ok(app.clone()),
+            Ok(Raise::To(app.clone())),
             "a pane gone takes nothing"
         );
         assert_eq!(

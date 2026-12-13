@@ -259,7 +259,10 @@ fn wait_for_result(
     loop {
         let raised = call("fdc3.raised", json!({ "id": id }))?;
         if raised["done"].as_bool() == Some(true) {
-            return Ok(raised["result"].clone());
+            return match raised["error"].as_str() {
+                Some(why) => Err(format!("intent {id}: {why}")),
+                None => Ok(raised["result"].clone()),
+            };
         }
         if Instant::now() >= until {
             return Err(format!("no result for intent {id} in {seconds} s"));

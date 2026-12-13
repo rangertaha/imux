@@ -99,6 +99,9 @@ pub struct FieldSpec {
     pub message: Option<String>,
     /// Its value to begin with.
     pub default: Option<String>,
+    /// The column whose cell in the row acted on it begins with, over
+    /// `default` (an edit form showing what is there).
+    pub from: Option<String>,
 }
 
 /// An action on a row: its key, its name, its form (none: it runs at
@@ -829,6 +832,10 @@ fn field_of(field: &Value) -> Result<FieldSpec, String> {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
         default: object.get("default").and_then(text_of_ref),
+        from: object
+            .get("from")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
     })
 }
 

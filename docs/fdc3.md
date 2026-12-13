@@ -12,7 +12,11 @@ FDC3 does no work for it.
 ## Channels
 
 The config's `channel` blocks define the channels (name, colour,
-description). Without any, imux uses FDC3's eight. A pane is on one
+description). Without any, imux uses FDC3's eight. The session can add,
+edit and delete channels (the channels pane below, or
+`fdc3.channel.add`, `.edit` and `.remove`). From the first change on,
+the session's list is used and the config's is not. A deleted channel
+loses its contexts, and its panes leave it. A pane is on one
 channel or on none. The pane is kept on it with the session, and its
 idle border takes the channel's colour. `$mod+c` opens the pane's
 settings, where a channel is picked from a list.
@@ -36,9 +40,14 @@ told the channel's newest context, as FDC3's joining does.
 A handler declares the intents it takes, and for which context types.
 A handler is a pane, or an app (a service or script, by name). A raise
 goes to the one handler that takes the intent with that context's type.
-If several do, the raise is refused and names them; name one with
-`--to-pane` or `--to-app`. The raiser gets the raise's id at once. The
-handler's result comes later.
+If several do, a chooser opens on the client, listing each pane by its
+title, number and channel, and each app by name. Its id is answered at
+once with `"choosing": true` and no handler. The handler picked is told
+the intent, and the pane that raised it hears `raised` with the
+handler. A chooser closed without a pick ends the raise: `fdc3.raised`
+says `"no handler was chosen"`, and `imux fdc3 raise --wait` fails with
+it. Name a handler with `--to-pane` or `--to-app` to skip the chooser.
+The handler's result comes later.
 
 ```sh
 $ imux fdc3 add ViewChart fdc3.instrument          # this pane handles it
@@ -61,7 +70,7 @@ line per message (`imux stream -p N events`):
 |------|------|------|
 | `context` | a context was broadcast on its channel, or it joined one | `channel`, `context`, `from` (the pane that broadcast it, or null) |
 | `intent` | an intent was raised to it | `id`, `intent`, `context`, `from` |
-| `raised` | an intent its table row raised was taken | `id`, `handler` |
+| `raised` | an intent its table row raised was taken | `id`, `handler`, `choosing` (true: no handler until the person picks one; a second `raised` names it) |
 | `unraised` | an intent its table row raised was not taken | `intent`, `why` |
 
 Each line is `{"event": "fdc3", "kind": …, "pane": N, …}`. The same line
@@ -88,9 +97,31 @@ red channel, and makes the order book the handler of `fdc3.ViewChart`.
 A quote picked turns the book over the channel, and Chart (`a w`) turns
 it through the intent. `make demo` shows both.
 
+## The channels pane
+
+`:open channels` (or `pane.open {"kind": "channels"}`) opens a pane that
+shows the agent in two tables. Tab switches between them, and `r` fills
+them again.
+
+* **Channels**: each channel's name, its panes, the type of the last
+  context broadcast on it, its description, colour and id. Enter goes
+  to its first pane. Its actions (`a`): `e` edits its name, colour and
+  description in a form that starts with what is there; `n` adds a
+  channel; `d` deletes it once the form says yes; `o` goes to its pane.
+* **Intents**: each declared intent, its handler and the context types
+  it takes. Enter goes to a pane handler. `a x` takes the intent from
+  its handler.
+
+The pane is filled when what it shows changes: a channel changed or
+joined, a new context type broadcast, an intent added or removed. A
+session with no channels pane open does no work for it. Its commands
+`tab` and `key KEYS` drive it from a script, and `pane.read` gives the
+shown table as text.
+
 ## The methods
 
-`fdc3.channels`, `fdc3.join`, `fdc3.leave`, `fdc3.current`,
+`fdc3.channels`, `fdc3.channel.add`, `fdc3.channel.edit`,
+`fdc3.channel.remove`, `fdc3.join`, `fdc3.leave`, `fdc3.current`,
 `fdc3.broadcast`, `fdc3.context`, `fdc3.intent.add`,
 `fdc3.intent.remove`, `fdc3.intents`, `fdc3.raise`, `fdc3.result` and
 `fdc3.raised`. Their parameters are in [extending](extending.md) and in
@@ -102,4 +133,6 @@ about the focused pane.
 
 A channel keeps its newest 64 context types. The agent holds at most
 1024 declared intents and 256 raises' results. A context is at most
-1 MiB of JSON.
+1 MiB of JSON. There are at most 256 channels, and a channel's id and
+name are at most 64 characters. Channels the session changed last as
+long as the session.

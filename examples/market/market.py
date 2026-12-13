@@ -287,8 +287,12 @@ class Market:
         intent raised to it. The order book follows both."""
         if table.name != "book":
             # How a row's intent went, on the table it was raised from.
-            if event.get("kind") == "raised":
-                table.send({"status": f"raised: pane {(event.get('handler') or {}).get('pane')} handles it"})
+            if event.get("kind") == "raised" and event.get("choosing"):
+                table.send({"status": "raised: choose its handler"})
+            elif event.get("kind") == "raised":
+                handler = event.get("handler") or {}
+                by = f"pane {handler['pane']}" if "pane" in handler else handler.get("app")
+                table.send({"status": f"raised: {by} handles it"})
             elif event.get("kind") == "unraised":
                 table.send({"status": f"{event.get('intent')}: {event.get('why')}"})
             return

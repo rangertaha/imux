@@ -18,6 +18,7 @@ mod desktop;
 mod ext;
 mod fdc3;
 mod fdc3_cli;
+mod fdc3_pane;
 mod feed;
 mod find;
 mod hooks;
