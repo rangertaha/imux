@@ -4,6 +4,8 @@ title: Streams
 
 # Streams
 
+![A program reads one pane's output and feeds another](diagrams/streams.svg)
+
 Every terminal pane has named streams that programs outside connect to:
 
 | stream      | carries                                                    |

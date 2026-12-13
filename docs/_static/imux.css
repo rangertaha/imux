@@ -1,0 +1,69 @@
+/* imux's book: Furo, tuned. */
+
+/* A wider column on a wide screen; Furo's own on a narrow one. */
+@media (min-width: 82em) {
+  .content { width: 52em; }
+}
+
+/* Headings: tighter, a little heavier. */
+article h1 { font-weight: 750; letter-spacing: -0.02em; }
+article h2 { font-weight: 700; letter-spacing: -0.01em; margin-top: 2.25rem; }
+
+/* Screenshots: as wide as the text, rounded, lifted off the page. */
+article img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  margin: 0.75rem 0 1.25rem;
+}
+
+/* Recordings, framed as the screenshots are. */
+div.cast {
+  max-width: 100%;
+  margin: 1rem 0 1.5rem;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+
+/* Code: rounded, a hairline border. */
+div.highlight, pre { border-radius: 8px; }
+div.highlight { border: 1px solid var(--color-background-border); }
+
+/* Tables: full width, rows easy to follow, scrolled on a phone. */
+article table.docutils {
+  width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--color-background-border);
+  box-shadow: none;
+}
+article table.docutils th { background: var(--color-background-secondary); }
+article table.docutils td, article table.docutils th { padding: 0.45rem 0.75rem; }
+.table-wrapper { overflow-x: auto; }
+
+/* Keys and commands in running text: a soft chip. */
+article code.literal {
+  border-radius: 5px;
+  padding: 0.1em 0.35em;
+}
+
+/* Diagrams centred, never wider than the text. */
+pre.mermaid { text-align: center; background: none; border: none; }
+pre.mermaid svg { max-width: 100%; }
+
+/* A key in a table stays whole (`h` `j` `k` `l` on one line); the
+   table's text wraps to the screen, and a table wider still scrolls
+   inside its own frame rather than the page. */
+article table.docutils td code.literal { white-space: nowrap; }
+article table.docutils td, article table.docutils th { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 46em) {
+  article table.docutils { display: block; overflow-x: auto; }
+  article table.docutils td, article table.docutils th { padding: 0.4rem 0.5rem; }
+}
+article table.docutils td:first-child { white-space: nowrap; }
+
+/* Diagrams (docs/diagrams/*.svg) carry their own dark card: no second
+   shadow round the screenshot frame's. */
+article img[src*="diagrams/"] { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12); }

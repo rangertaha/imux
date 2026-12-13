@@ -9,6 +9,8 @@ workspaces, split, tabbed, stacked and carousel layouts, floating panes.
 A server keeps every session alive while clients attach and detach;
 programs, Rune scripts, extensions and AI agents drive it from outside.
 
+![imux at a glance: a server of sessions; you, scripts, programs and agents drive it](diagrams/overview.svg)
+
 ![imux: four terminals tiled, each named](img/hero.svg)
 
 ```console
@@ -47,51 +49,80 @@ pane in front and its neighbours behind.
 
 ![The carousel layout](img/carousel.svg)
 
-## Guide
+## The book
 
-* [Install and build](install.md): releases, checksums, Cargo, `make`
-* [Using imux](usage.md): sessions, views, keys, layouts, finding
-  panes, errors and watches, use, the operator (what you do, learned
-  and predicted), the bar and the menu, modes, timers, config
-* [Keys: the pattern and the conflicts it avoids](keys.md)
-* [TUI design patterns](tui-patterns.md): modes, the one bar, overlays,
-  teaching, the tiling, terminals, registering, drawing
-* [Writing plugins, scripts and services](plugins.md): a step-by-step
-  guide with examples, from a one-line script to panes of widgets,
-  tasks, services and helper programs
-* [Scripting in Rune](scripting.md): config, commands, hooks, panes,
-  widgets, tasks, services, progress, calls, actions, timers, programs
-* [Streams](streams.md): programs reading and writing a pane, and
-  messages with `imux pub` and `imux sub`
-* [The table pane](table.md): a table a program fills with JSON lines,
-  sorted, its columns arranged, actions with forms, what is done told back
-* [The candles and ladder panes](charts.md): a candlestick chart and a
-  depth ladder a program fills the same way, orders asked from the ladder
-* [FDC3](fdc3.md): context channels and intents between panes and
-  programs, `imux fdc3`
-* [The nushell pane](nu.md): nushell lines in a box, their values as
-  tables, `$env.CONTEXT` and `follow`
-* [AI agents (MCP)](mcp.md): `imux mcp` and its tools
-* [Systems, terminals and running as a service](platforms.md): symbols
-  (`glyphs`), each system's keys (`os`), systemd
-* [Performance](performance.md)
+It starts from nothing and goes deeper a part at a time: **First steps**
+gets you working in a few minutes; the parts after it are the full
+guide, scripting and extending, the mesh, whole workflows, and how imux
+is built. The pages read on GitHub too.
 
-## Extending and the extensions
+```{toctree}
+:caption: First steps
+:maxdepth: 1
 
-* [Extending imux: the service protocol, host API, streams](extending.md)
-* [The kernel and the extensions](extensions.md): imux dag, imux fleet,
-  imux mesh, imux agents, imux store, imux search
-* [Use cases: what imux is for, each with its diagram](use-cases/index.md)
-* [Architecture: the core, the kernel, the extensions](architecture.md)
-* [The mesh: design and threat model](mesh.md)
-* [The fleet's PKI: certificates, YubiKeys](pki.md)
-* [A fleet in 3D: nodes, panes, streams and events, to turn and zoom](fleet-3d.html)
+start/first-session
+start/panes
+start/layouts
+start/workspaces
+start/finding-your-way
+start/next
+```
 
-## More
+```{toctree}
+:caption: Using imux
+:maxdepth: 2
 
-* [imux, tmux, zellij and GNU screen compared](comparison.md)
-* [Development: the crates, `make check`, the status](development.md)
-* [Building a UI on ctm, step by step](https://github.com/rangertaha/imux/blob/main/docs/ui-tutorial.rst):
-  the component tile manager imux is built on
-* [The video, storyboarded: a tour, scene by scene](video.md)
-* [Source on GitHub](https://github.com/rangertaha/imux)
+install
+usage
+keys
+platforms
+table
+charts
+nu
+streams
+fdc3
+```
+
+```{toctree}
+:caption: Scripting and extending
+:maxdepth: 2
+
+plugins
+scripting
+extending
+extensions
+mcp
+ui-tutorial
+```
+
+```{toctree}
+:caption: Across machines
+:maxdepth: 2
+
+mesh
+pki
+```
+
+A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
+turn and zoom.
+
+```{toctree}
+:caption: Use cases
+:maxdepth: 2
+
+use-cases/index
+```
+
+```{toctree}
+:caption: Under the hood
+:maxdepth: 2
+
+architecture
+tui-patterns
+performance
+development
+comparison
+video
+```
+
+[Source on GitHub](https://github.com/rangertaha/imux)

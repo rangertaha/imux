@@ -1,7 +1,0 @@
-title: imux
-description: An i3-style tiling terminal multiplexer, scriptable in Rune, with a built-in MCP server.
-theme: jekyll-theme-cayman
-exclude:
-  - ui-tutorial.rst
-  - shots/
-  - casts/record.py

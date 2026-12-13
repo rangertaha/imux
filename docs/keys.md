@@ -10,6 +10,8 @@ shells, Neovim, tmux, i3 and the like) and proposes one pattern: familiar
 from those tools, modal and motion-driven like Neovim, and conflict-free
 where it matters. It also proposes one menu in place of each pane's.
 
+![imux's own three layers: Alt from any mode, COMMAND's keys, the leader](diagrams/key-layers.svg)
+
 ## Who gets a key first
 
 A key passes through four layers. The first to bind it wins, and imux
