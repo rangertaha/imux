@@ -287,7 +287,24 @@ impl Table {
             self.popup = Popup::None;
             self.send_action(&action, row, Vec::new());
         } else {
-            let form = Form::new(action.fields.iter().map(field_of).collect());
+            // A field `from` a column begins with the row's cell there.
+            let cells = self.row_of(row).map(|row| row.cells).unwrap_or_default();
+            let form = Form::new(
+                action
+                    .fields
+                    .iter()
+                    .map(|spec| {
+                        let cell = spec.from.as_ref().and_then(|key| cells.get(key));
+                        match cell.map(|cell| model::shown(Some(cell))) {
+                            Some(text) => field_of(&FieldSpec {
+                                default: Some(text),
+                                ..spec.clone()
+                            }),
+                            None => field_of(spec),
+                        }
+                    })
+                    .collect(),
+            );
             self.popup = Popup::Form {
                 action: key,
                 row: row.to_owned(),

@@ -133,6 +133,9 @@ pub(crate) struct Shell {
     /// `find` is a likely next action: its lines made early, the next
     /// turn ([`crate::prefetch`]).
     pub(crate) find_likely: std::sync::atomic::AtomicBool,
+    /// How many channels panes are open ([`crate::fdc3_pane`]): with
+    /// none, the session fills none.
+    pub(crate) channel_views: std::sync::atomic::AtomicUsize,
     /// Added to each program's environment.
     pub(crate) env: RwLock<Vec<(String, String)>>,
     /// The lines of scrollback each terminal opened from now on keeps

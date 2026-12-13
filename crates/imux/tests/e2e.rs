@@ -4099,10 +4099,99 @@ fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
         String::from_utf8_lossy(&out.stdout).trim(),
         r#""charted MSFT""#
     );
+    // A second handler: the person is asked to choose, the raise waits.
+    session.call(
+        "fdc3.intent.add",
+        r#"{"app":"charts","intent":"ViewChart"}"#,
+    );
+    let raised = session.call(
+        "fdc3.raise",
+        r#"{"intent":"ViewChart","context":{"type":"fdc3.instrument","id":{"ticker":"IBM"}}}"#,
+    );
+    assert_eq!(raised["choosing"], true, "{raised}");
+    assert_eq!(raised["handler"], serde_json::Value::Null);
+    let waiting = session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raised["id"]));
+    assert_eq!(
+        (&waiting["choosing"], &waiting["done"]),
+        (&serde_json::json!(true), &serde_json::json!(false))
+    );
     for child in [&mut chart_events, &mut quotes_events] {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+#[test]
+fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
+    let session = Session::start("channels");
+    let quotes = table_of_aapl(&session, "quotes");
+    let view = session.call("pane.open", r#"{"kind":"channels"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("the channels shown", || {
+        read_pane(&session, view).contains("Red")
+    });
+    // A pane joining and a context broadcast are shown.
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{quotes},"channel":"red"}}"#),
+    );
+    session.call(
+        "fdc3.broadcast",
+        r#"{"channel":"red","context":{"type":"fdc3.instrument","id":{"ticker":"AAPL"}}}"#,
+    );
+    wait_for("its pane and last context shown", || {
+        let text = read_pane(&session, view);
+        text.lines().any(|line| {
+            line.contains("Red")
+                && line.contains(&quotes.to_string())
+                && line.contains("fdc3.instrument")
+        })
+    });
+    // Edited in its form, which begins with what is there.
+    press(
+        &session,
+        view,
+        "j a e BackSpace BackSpace BackSpace D e s k ctrl+s",
+    );
+    wait_for("the channel renamed", || {
+        session.call("fdc3.channels", "{}")["channels"][0]["name"] == "Desk"
+    });
+    assert!(read_pane(&session, view).contains("Desk"));
+    // Deleted only when said so; its pane leaves it.
+    press(&session, view, "a d ctrl+s");
+    assert_eq!(
+        session.call("fdc3.channels", "{}")["channels"][0]["id"],
+        "fdc3.channel.1"
+    );
+    press(&session, view, "a d l ctrl+s");
+    wait_for("the channel deleted", || {
+        session.call("fdc3.channels", "{}")["channels"][0]["id"] == "fdc3.channel.2"
+    });
+    let current = session.call("fdc3.current", &format!(r#"{{"pane":{quotes}}}"#));
+    assert_eq!(current["channel"], serde_json::Value::Null);
+    // Added by the method, shown.
+    session.call(
+        "fdc3.channel.add",
+        r##"{"channel":"desk","name":"Rates desk","colour":"#123456","description":"rates"}"##,
+    );
+    wait_for("the channel added shown", || {
+        read_pane(&session, view).contains("Rates desk")
+    });
+    // The intents, on the other tab: one taken from its handler.
+    session.call(
+        "fdc3.intent.add",
+        &format!(r#"{{"pane":{quotes},"intent":"ViewChart"}}"#),
+    );
+    session.call("pane.run", &format!(r#"{{"pane":{view},"line":"tab"}}"#));
+    wait_for("the intent shown", || {
+        let text = read_pane(&session, view);
+        text.starts_with("Intents") && text.contains("ViewChart")
+    });
+    press(&session, view, "j a x");
+    wait_for("the intent taken", || {
+        session.call("fdc3.intents", "{}")["handlers"] == serde_json::json!([])
+    });
 }
 
 /// Pane `pane`'s text, as `pane.read` gives it.

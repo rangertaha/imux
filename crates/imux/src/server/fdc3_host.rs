@@ -13,7 +13,65 @@
 
 use serde_json::{Value, json};
 
-use crate::fdc3::{Handler, type_of};
+use crate::fdc3::{ChannelChange, Handler, Raise, type_of};
+
+/// What a handler chooser tells the session: the handler picked, or
+/// none. Never a method a caller may name (it is not `fdc3.`).
+const CHOSEN: &str = "chooser.fdc3";
+
+/// The chooser of the handler of a raise several take.
+struct HandlerChooser {
+    id: u64,
+    title: String,
+    rows: Vec<ctm::Choice>,
+    shell: std::sync::Arc<crate::shell::Shell>,
+    /// Whether one was picked: closed without, the raise comes to
+    /// nothing.
+    picked: bool,
+}
+
+impl HandlerChooser {
+    fn tell(&self, handler: &Value) {
+        self.shell.push(crate::shell::TermEvent::Fdc3 {
+            pane: 0,
+            method: CHOSEN,
+            params: json!({ "id": self.id, "handler": handler }),
+        });
+    }
+}
+
+impl ctm::ChooserSource for HandlerChooser {
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    fn key(&self) -> String {
+        "FDC3 handler".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+        ctm::fuzzy::filter(text.trim(), self.rows.clone(), |row| row.label.as_str())
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect()
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
+        if let Some(handler) = ids.first().and_then(|id| serde_json::from_str(id).ok()) {
+            self.picked = true;
+            self.tell(&handler);
+        }
+        ctm::Outcome::Handled
+    }
+}
+
+impl Drop for HandlerChooser {
+    fn drop(&mut self) {
+        if !self.picked {
+            self.tell(&Value::Null);
+        }
+    }
+}
 
 impl super::Session {
     /// An `fdc3.*` method, `params` its call's.
@@ -55,8 +113,16 @@ impl super::Session {
                 } else {
                     None
                 };
+                let new_type = self
+                    .fdc3
+                    .context(&channel, None)
+                    .is_none_or(|last| last["type"].as_str() != Some(kind.as_str()));
                 self.fdc3.broadcast(&channel, context.clone())?;
                 let told = self.fdc3_deliver(&channel, from, &context);
+                // Shown only by type: the same type again changes nothing.
+                if new_type {
+                    self.fdc3_view();
+                }
                 Ok(json!({ "channel": channel, "type": kind, "told": told }))
             }
             "fdc3.context" => {
@@ -67,8 +133,71 @@ impl super::Session {
                     "context": self.fdc3.context(&channel, kind.as_deref()),
                 }))
             }
+            channels if channels.starts_with("fdc3.channel.") => {
+                self.control_fdc3_channels(channels, params)
+            }
             _ => self.control_fdc3_intents(method, params),
         }
+    }
+
+    /// The `fdc3.channel.*` methods: a channel added, edited, deleted.
+    fn control_fdc3_channels(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        let text = |key: &str| imux_kernel::params::text(params, key);
+        let colour = || {
+            text("colour")?
+                .map(|colour| ctm::channel_colour(colour.trim()))
+                .transpose()
+        };
+        let change = match method {
+            "fdc3.channel.add" => {
+                let id = text("channel")?.ok_or("fdc3.channel.add needs \"channel\"")?;
+                ChannelChange::Add(ctm::ChannelDef {
+                    id: id.trim().to_owned(),
+                    name: text("name")?.unwrap_or_default().trim().to_owned(),
+                    colour: colour()?.unwrap_or(ctm::Rgb(0x88, 0x88, 0x88)),
+                    description: text("description")?.unwrap_or_default(),
+                })
+            }
+            "fdc3.channel.edit" => ChannelChange::Edit {
+                id: self.fdc3_channel_named(
+                    &text("channel")?.ok_or("fdc3.channel.edit needs \"channel\"")?,
+                )?,
+                name: text("name")?.map(|name| name.trim().to_owned()),
+                colour: colour()?,
+                description: text("description")?,
+            },
+            "fdc3.channel.remove" => ChannelChange::Remove(self.fdc3_channel_named(
+                &text("channel")?.ok_or("fdc3.channel.remove needs \"channel\"")?,
+            )?),
+            other => return Err(format!("no method {other}")),
+        };
+        let gone = match &change {
+            ChannelChange::Remove(id) => Some(id.clone()),
+            _ => None,
+        };
+        let manager = &self.manager;
+        let channels = self
+            .fdc3
+            .change_channels(|| manager.config().starting_channels(), change)?;
+        let looks = channels
+            .iter()
+            .map(|channel| ctm::ChannelLook {
+                id: channel.id.clone(),
+                name: channel.name.clone(),
+                colour: channel.colour,
+            })
+            .collect();
+        self.manager.set_channels(looks);
+        // The panes on a channel deleted leave it.
+        if let Some(gone) = gone {
+            for pane in self.manager.all_panes() {
+                if self.manager.pane_channel(pane) == Some(gone.as_str()) {
+                    self.manager.set_pane_channel(pane, None);
+                }
+            }
+        }
+        self.fdc3_view();
+        Ok(self.fdc3_channels())
     }
 
     /// The intents' `fdc3.*` methods.
@@ -87,11 +216,15 @@ impl super::Session {
                 let alive = self.fdc3_alive();
                 self.fdc3.forget_gone(alive);
                 self.fdc3.add(handler.clone(), &intent, contexts)?;
+                self.fdc3_view();
                 Ok(json!({ "handler": handler.json(), "intent": intent }))
             }
             "fdc3.intent.remove" => {
                 let handler = self.fdc3_handler(params)?;
                 let removed = self.fdc3.remove(&handler, text("intent")?.as_deref());
+                if removed > 0 {
+                    self.fdc3_view();
+                }
                 Ok(json!({ "handler": handler.json(), "removed": removed }))
             }
             "fdc3.intents" => {
@@ -149,13 +282,93 @@ impl super::Session {
             (None, None) => None,
         };
         let alive = self.fdc3_alive();
-        let (id, handler) = self.fdc3.raise(&intent, &context, target.as_ref(), alive)?;
         let from = self.fdc3_pane(params).ok().map(ctm::PaneId::get);
+        let (id, raise) = self
+            .fdc3
+            .raise(&intent, &context, target.as_ref(), from, alive)?;
+        match raise {
+            Raise::To(handler) => {
+                let told = json!({
+                    "kind": "intent", "id": id, "intent": intent, "context": context, "from": from,
+                });
+                self.fdc3_tell_handler(&handler, &told);
+                Ok(json!({ "id": id, "intent": intent, "handler": handler.json() }))
+            }
+            Raise::Choose(choices) => {
+                let rows = self.fdc3_choices(&choices);
+                let kind = type_of(&context).unwrap_or_default().to_owned();
+                self.manager.choose(Box::new(HandlerChooser {
+                    id,
+                    title: format!("{intent} with {kind}: which handler?"),
+                    rows,
+                    shell: std::sync::Arc::clone(&self.shell),
+                    picked: false,
+                }));
+                Ok(json!({ "id": id, "intent": intent, "handler": Value::Null, "choosing": true }))
+            }
+        }
+    }
+
+    /// The rows a chooser offers `choices` as: a pane by its title, its
+    /// number and channel; an app by its name.
+    fn fdc3_choices(&self, choices: &[Handler]) -> Vec<ctm::Choice> {
+        choices
+            .iter()
+            .map(|handler| {
+                let (label, note, chip) = match handler {
+                    Handler::Pane(number) => {
+                        let pane = self.pane(Some(*number)).ok();
+                        let title = pane
+                            .and_then(|pane| self.manager.pane_title(pane))
+                            .unwrap_or_else(|| format!("pane {number}"));
+                        let channel = pane
+                            .and_then(|pane| self.manager.pane_channel(pane))
+                            .and_then(|id| {
+                                self.manager
+                                    .channels()
+                                    .iter()
+                                    .find(|look| look.id == id)
+                                    .map(|look| look.name.clone())
+                            })
+                            .unwrap_or_default();
+                        (title, format!("pane {number}"), channel)
+                    }
+                    Handler::App(app) => (app.clone(), "app".to_owned(), String::new()),
+                };
+                ctm::Choice {
+                    id: handler.json().to_string(),
+                    label,
+                    note,
+                    ticked: false,
+                    tone: ctm::Tone::Plain,
+                    chip,
+                }
+            })
+            .collect()
+    }
+
+    /// The person chose `handler` (as JSON) for raise `id`, or none: the
+    /// handler told, the pane it came from told how it went.
+    fn fdc3_chose(&mut self, id: u64, handler: Option<&Value>) {
+        let Some(handler) = handler.and_then(Handler::of) else {
+            self.fdc3.unchosen(id);
+            return;
+        };
+        let Ok((intent, context, from)) = self.fdc3.chosen(id, handler.clone()) else {
+            return;
+        };
         let told = json!({
             "kind": "intent", "id": id, "intent": intent, "context": context, "from": from,
         });
         self.fdc3_tell_handler(&handler, &told);
-        Ok(json!({ "id": id, "intent": intent, "handler": handler.json() }))
+        if let Some(terminal) = from
+            .and_then(|from| self.pane(Some(from)).ok())
+            .and_then(|from| self.terminal_of(from))
+        {
+            let event =
+                json!({ "event": "fdc3", "kind": "raised", "id": id, "handler": handler.json() });
+            self.shell.streams.event(terminal, &event);
+        }
     }
 
     /// The channel a call names, else the one its pane is on.
@@ -185,28 +398,104 @@ impl super::Session {
         }
     }
 
-    /// The channels, each with the panes on it.
+    /// The channels, each with the panes on it and the type of the last
+    /// context broadcast on it.
     fn fdc3_channels(&self) -> Value {
         let panes = self.manager.all_panes();
         let channels: Vec<Value> = self
-            .manager
-            .channels()
-            .iter()
-            .map(|look| {
+            .fdc3
+            .channels(|| self.manager.config().starting_channels())
+            .into_iter()
+            .map(|channel| {
                 let on: Vec<u32> = panes
                     .iter()
-                    .filter(|pane| self.manager.pane_channel(**pane) == Some(look.id.as_str()))
+                    .filter(|pane| self.manager.pane_channel(**pane) == Some(channel.id.as_str()))
                     .map(|pane| pane.get())
                     .collect();
+                let ctm::Rgb(red, green, blue) = channel.colour;
                 json!({
-                    "id": look.id,
-                    "name": look.name,
-                    "colour": format!("#{:02x}{:02x}{:02x}", look.colour.0, look.colour.1, look.colour.2),
+                    "id": channel.id,
+                    "name": channel.name,
+                    "colour": format!("#{red:02x}{green:02x}{blue:02x}"),
+                    "description": channel.description,
                     "panes": on,
+                    "last": self.fdc3.context(&channel.id, None).map(|context| &context["type"]),
                 })
             })
             .collect();
         json!({ "channels": channels })
+    }
+
+    /// What the channels panes show, made and handed to each; nothing
+    /// while none is open (a count, read first).
+    pub(super) fn fdc3_view(&mut self) {
+        if self
+            .shell
+            .channel_views
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 0
+        {
+            return;
+        }
+        let views: Vec<ctm::PaneId> = self
+            .manager
+            .all_panes()
+            .into_iter()
+            .filter(|pane| self.manager.pane_component(*pane) == Some(crate::fdc3_pane::NAME))
+            .collect();
+        if views.is_empty() {
+            return;
+        }
+        let view = crate::fdc3_pane::view(&self.fdc3_channels(), self.fdc3.declared(), &|pane| {
+            self.fdc3_pane_label(pane)
+        });
+        let line = format!("view {view}");
+        for pane in views {
+            // Refused only by a pane gone since.
+            let _ = self.manager.pane_run(pane, &line);
+        }
+    }
+
+    /// Pane `number` as a person knows it: its title and number.
+    fn fdc3_pane_label(&self, number: u32) -> String {
+        let title = self
+            .pane(Some(number))
+            .ok()
+            .and_then(|pane| self.manager.pane_title(pane));
+        match title {
+            Some(title) => format!("{title} (pane {number})"),
+            None => format!("pane {number} (gone)"),
+        }
+    }
+
+    /// What was done in channels pane `from` ([`crate::fdc3_pane`]).
+    fn fdc3_viewed(&mut self, from: u32, told: &Value) {
+        let said = match crate::fdc3_pane::wanted(told) {
+            crate::fdc3_pane::Wanted::Fill => {
+                self.fdc3_view();
+                return;
+            }
+            crate::fdc3_pane::Wanted::Go(pane) => {
+                let gone = self
+                    .pane(Some(pane))
+                    .ok()
+                    .is_none_or(|pane| !self.manager.focus_pane(pane));
+                if gone {
+                    Err(format!("pane {pane} has gone"))
+                } else {
+                    return;
+                }
+            }
+            crate::fdc3_pane::Wanted::Nothing(why) => Err(why),
+            crate::fdc3_pane::Wanted::Call(method, params) => {
+                self.control_fdc3(method, &params).map(|_| ())
+            }
+        };
+        if let Err(why) = said
+            && let Ok(pane) = self.pane(Some(from))
+        {
+            let _ = self.manager.pane_run(pane, &format!("say {why}"));
+        }
     }
 
     /// The channel `name` names, by its id or its name (any case).
@@ -308,7 +597,12 @@ impl super::Session {
     /// newest context, as FDC3's joining does. A turn with none changed
     /// takes an empty list and does no more.
     pub(super) fn fdc3_channel_changes(&mut self) {
-        for (pane, channel) in self.manager.take_channel_changes() {
+        let changes = self.manager.take_channel_changes();
+        if changes.is_empty() {
+            return;
+        }
+        self.fdc3_view();
+        for (pane, channel) in changes {
             let Some(channel) = channel else { continue };
             if let Some(context) = self.fdc3.context(&channel, None).cloned() {
                 let told = json!({ "kind": "context", "channel": channel, "context": context, "from": Value::Null });
@@ -321,9 +615,24 @@ impl super::Session {
     /// an action's intent): as the method, from that pane. How a raise
     /// went is told to the pane's source (`raised`, or `unraised` and
     /// why: the source handles its action itself, as with no agent); one
-    /// several handlers take is said to the person too, until there is a
-    /// chooser. A broadcast from a pane on no channel is nothing.
+    /// several handlers take is chosen by the person first. A broadcast
+    /// from a pane on no channel is nothing. A channels pane's wants and a
+    /// chooser's answer come here as well, by names no caller may use.
     pub(super) fn fdc3_from_pane(&mut self, pane: u32, method: &str, mut params: Value) {
+        // A chooser's answer: never a method anyone may call.
+        if method == crate::fdc3_pane::VIEWED {
+            self.fdc3_viewed(pane, &params);
+            return;
+        }
+        if method == CHOSEN {
+            if let Some(id) = params["id"].as_u64() {
+                self.fdc3_chose(
+                    id,
+                    params.get("handler").filter(|handler| !handler.is_null()),
+                );
+            }
+            return;
+        }
         params["pane"] = json!(pane);
         let answer = self.control_fdc3(method, &params);
         if method != "fdc3.raise" {
@@ -334,13 +643,12 @@ impl super::Session {
         };
         let event = match answer {
             Ok(answer) => {
-                json!({ "event": "fdc3", "kind": "raised", "id": answer["id"], "handler": answer["handler"] })
+                json!({
+                    "event": "fdc3", "kind": "raised", "id": answer["id"],
+                    "handler": answer["handler"], "choosing": answer["choosing"] == true,
+                })
             }
             Err(why) => {
-                if why.starts_with(crate::fdc3::SEVERAL) {
-                    let _ =
-                        self.post_notice("info", Some("FDC3".to_owned()), &why, Some(id), "fdc3");
-                }
                 json!({ "event": "fdc3", "kind": "unraised", "intent": params["intent"], "why": why })
             }
         };

@@ -61,8 +61,9 @@ keeps the rows.
 * An action's `key` is one letter or digit, but not `j` or `k`. Without
   `fields` it runs at once; with them it opens a form first. A field's
   type is `string`, `text` (lines), `number` (`min`, `max`) or `choice`
-  (`options`). `required`, `message` (what a refused value says) and
-  `default` are optional.
+  (`options`). `required`, `message` (what a refused value says),
+  `default` and `from` are optional. `from` names a column: the field
+  starts with the row's cell in it, so an edit form shows what is there.
 * An action's `intent` is the FDC3 intent it raises with the row's
   context ([FDC3](fdc3.md)).
 
