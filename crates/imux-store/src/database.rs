@@ -446,6 +446,12 @@ impl Database {
         // itself, and every statement given is run, so a `;` outside its
         // text and comments is refused.
         let query = query.trim().trim_end_matches(';');
+        // A NUL ends the text SQLite reads, and the driver then prepares
+        // what follows it again and again, never moving on: the store's
+        // one connection held for good, its deadline never reached.
+        if query.contains('\0') {
+            return Err("store.query: no NUL character in a query".to_owned());
+        }
         if !one_statement(query) {
             return Err("store.query: one SELECT, no ; between statements".to_owned());
         }
@@ -2060,6 +2066,24 @@ mod tests {
                 Ok(vec![json!({ "n": 2 })])
             );
             assert!(began.elapsed() < Duration::from_secs(3));
+        });
+    }
+
+    #[test]
+    fn a_query_with_a_nul_is_refused_and_the_store_answers_after() {
+        with_database("nul", |dir| {
+            let database = open(dir);
+            // A whole statement before the NUL: the driver would prepare
+            // what follows it forever.
+            let refused = database.query("SELECT 1)\u{0}", &[]);
+            assert!(
+                refused.as_ref().is_err_and(|why| why.contains("NUL")),
+                "{refused:?}"
+            );
+            assert_eq!(
+                database.query("SELECT 2 AS n", &[]),
+                Ok(vec![json!({ "n": 2 })])
+            );
         });
     }
 

@@ -248,6 +248,8 @@ fn events_and_output_are_kept_and_found() {
         "PRAGMA query_only = OFF; DELETE FROM archive",
         "SELECT 1; DELETE FROM archive",
         "BEGIN",
+        // Before a NUL a whole statement: never the store held after it.
+        "SELECT 1)\u{0}",
     ] {
         let refused = session.call(
             "store.query",
