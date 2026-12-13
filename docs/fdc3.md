@@ -15,7 +15,10 @@ The config's `channel` blocks define the channels (name, colour,
 description). Without any, imux uses FDC3's eight. The session can add,
 edit and delete channels (the channels pane below, or
 `fdc3.channel.add`, `.edit` and `.remove`). From the first change on,
-the session's list is used and the config's is not. A deleted channel
+the session's list is used and the config's is not. With the store
+running ([extensions](extensions.md)), that list is kept and given to
+every later session as its store starts; `fdc3.channel.reset` goes back
+to the config's and forgets it. A deleted channel
 loses its contexts, and its panes leave it. A pane is on one
 channel or on none. The pane is kept on it with the session, and its
 idle border takes the channel's colour. `$mod+c` opens the pane's
@@ -121,7 +124,8 @@ shown table as text.
 ## The methods
 
 `fdc3.channels`, `fdc3.channel.add`, `fdc3.channel.edit`,
-`fdc3.channel.remove`, `fdc3.join`, `fdc3.leave`, `fdc3.current`,
+`fdc3.channel.remove`, `fdc3.channel.load`, `fdc3.channel.reset`,
+`fdc3.join`, `fdc3.leave`, `fdc3.current`,
 `fdc3.broadcast`, `fdc3.context`, `fdc3.intent.add`,
 `fdc3.intent.remove`, `fdc3.intents`, `fdc3.raise`, `fdc3.result` and
 `fdc3.raised`. Their parameters are in [extending](extending.md) and in
@@ -134,5 +138,4 @@ about the focused pane.
 A channel keeps its newest 64 context types. The agent holds at most
 1024 declared intents and 256 raises' results. A context is at most
 1 MiB of JSON. There are at most 256 channels, and a channel's id and
-name are at most 64 characters. Channels the session changed last as
-long as the session.
+name are at most 64 characters.

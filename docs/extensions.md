@@ -677,7 +677,9 @@ The person's notes are kept too (all of them read when it starts, then
 good, until a note is taken away), searched with `store.notes`; and
 the chat's messages (`chat.say`, here and over the mesh, each kept once
 by its id; a month of them, `--chat-days 30`), searched with
-`store.chat`.
+`store.chat`. The context channels a session added, edited or deleted
+are kept as well (`fdc3.channels.saved`) and given to each session as
+its store starts, in place of the config's ([FDC3](fdc3.md)).
 The input history holds what was typed at a password prompt too: the
 database is the person's alone (`0700`), and `input-history off` in the
 config keeps nothing.

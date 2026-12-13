@@ -175,6 +175,30 @@ pub(crate) mod note {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// A context channel (FDC3's), as the session last changed them: kept
+/// for good, every session's (the config's only seed them while none is
+/// kept). Its place in the list is its key.
+pub(crate) mod fdc3_channel {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "fdc3_channel")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) place: i32,
+        pub(crate) id: String,
+        pub(crate) name: String,
+        /// `#rrggbb`.
+        pub(crate) colour: String,
+        pub(crate) description: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// An input history entry, by session, time and number: a command's end
 /// fills in its row.
 pub(crate) mod typed {

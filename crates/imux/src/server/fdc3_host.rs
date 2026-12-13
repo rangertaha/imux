@@ -133,6 +133,9 @@ impl super::Session {
                     "context": self.fdc3.context(&channel, kind.as_deref()),
                 }))
             }
+            "fdc3.channel.load" | "fdc3.channel.reset" => {
+                self.control_fdc3_channels_kept(method, params)
+            }
             channels if channels.starts_with("fdc3.channel.") => {
                 self.control_fdc3_channels(channels, params)
             }
@@ -176,9 +179,52 @@ impl super::Session {
             _ => None,
         };
         let manager = &self.manager;
-        let channels = self
-            .fdc3
+        self.fdc3
             .change_channels(|| manager.config().starting_channels(), change)?;
+        self.fdc3_channels_changed(gone.as_deref(), true);
+        Ok(self.fdc3_channels())
+    }
+
+    /// `fdc3.channel.load` (the store's channels, as it starts) and
+    /// `fdc3.channel.reset` (the config's again).
+    fn control_fdc3_channels_kept(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, String> {
+        if method == "fdc3.channel.reset" {
+            self.fdc3.reset_channels();
+            self.fdc3_channels_changed(None, true);
+            return Ok(self.fdc3_channels());
+        }
+        let kept: Vec<ctm::ChannelDef> = params["channels"]
+            .as_array()
+            .ok_or("fdc3.channel.load needs \"channels\", a list")?
+            .iter()
+            .map(|channel| {
+                let text = |key: &str| channel[key].as_str().unwrap_or_default().to_owned();
+                ctm::ChannelDef {
+                    id: text("id"),
+                    name: text("name"),
+                    colour: ctm::channel_colour(&text("colour"))
+                        .unwrap_or(ctm::Rgb(0x88, 0x88, 0x88)),
+                    description: text("description"),
+                }
+            })
+            .collect();
+        let taken = self.fdc3.load_channels(kept);
+        // Not taken (the session changed its own first): its own said
+        // again, for the store to keep.
+        self.fdc3_channels_changed(None, !taken);
+        Ok(json!({ "taken": taken }))
+    }
+
+    /// The channels changed: drawn so, the panes on one `gone` off it,
+    /// the channels panes filled, and (`save`) the list said on
+    /// `fdc3.channels.saved` for the store to keep (empty: the config's).
+    fn fdc3_channels_changed(&mut self, gone: Option<&str>, save: bool) {
+        let manager = &self.manager;
+        let channels = self.fdc3.channels(|| manager.config().starting_channels());
         let looks = channels
             .iter()
             .map(|channel| ctm::ChannelLook {
@@ -188,16 +234,25 @@ impl super::Session {
             })
             .collect();
         self.manager.set_channels(looks);
-        // The panes on a channel deleted leave it.
         if let Some(gone) = gone {
             for pane in self.manager.all_panes() {
-                if self.manager.pane_channel(pane) == Some(gone.as_str()) {
+                if self.manager.pane_channel(pane) == Some(gone) {
                     self.manager.set_pane_channel(pane, None);
                 }
             }
         }
         self.fdc3_view();
-        Ok(self.fdc3_channels())
+        if save && self.kernel.heard("fdc3.channels.saved") {
+            let saved: Vec<Value> = if self.fdc3.own_channels() {
+                self.fdc3_channels()["channels"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            self.publish("fdc3.channels.saved", json!({ "channels": saved }), None);
+        }
     }
 
     /// The intents' `fdc3.*` methods.

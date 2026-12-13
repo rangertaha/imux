@@ -350,6 +350,20 @@ pub(crate) const METHODS: &[Method] = &[
         "deletes a channel with its contexts: its panes leave it",
     ),
     method(
+        "fdc3.channel.load",
+        Operator,
+        r#"{"channels": [{"id", "name", "colour", "description"}]}"#,
+        r#"{"taken"}"#,
+        "the channels kept (the store gives them as it starts), in place of the config's unless the session changed its own already; `taken`, whether they were",
+    ),
+    method(
+        "fdc3.channel.reset",
+        Operator,
+        "{}",
+        r#"{"channels"}"#,
+        "the config's channels again (else FDC3's eight), those kept forgotten",
+    ),
+    method(
         "fdc3.join",
         Operator,
         r#"{"channel", "pane"?, "terminal"?}"#,

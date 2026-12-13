@@ -26,8 +26,8 @@ use sea_orm::{
 use serde_json::{Value, json};
 
 use crate::entity::{
-    archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, mesh_config, mesh_door, mesh_peer,
-    mesh_trust, metric, note, perf_call, perf_node, span, typed,
+    archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, fdc3_channel, mesh_config,
+    mesh_door, mesh_peer, mesh_trust, metric, note, perf_call, perf_node, span, typed,
 };
 
 /// The database's file, in the folder it is given.
@@ -595,6 +595,60 @@ impl Database {
                 .await
                 .map(drop)
         });
+    }
+
+    /// The context channels kept, in place of those kept before (none:
+    /// none kept, the config's seeding them again): `{"channels": [{id,
+    /// name, colour, description}]}`. One transaction: never half a list.
+    pub(crate) fn keep_channels(&self, data: &Value) {
+        let rows: Vec<fdc3_channel::ActiveModel> = data["channels"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .take(MOST_CHANNELS)
+            .zip(0..)
+            .filter_map(|(channel, place)| {
+                let text = |key: &str| channel[key].as_str().unwrap_or_default().to_owned();
+                let id = text("id");
+                (!id.is_empty()).then(|| fdc3_channel::ActiveModel {
+                    place: Set(place),
+                    id: Set(id),
+                    name: Set(text("name")),
+                    colour: Set(text("colour")),
+                    description: Set(text("description")),
+                })
+            })
+            .collect();
+        self.write("fdc3 channels", |conn| async move {
+            let txn = conn.db.begin().await?;
+            fdc3_channel::Entity::delete_many().exec(&txn).await?;
+            if !rows.is_empty() {
+                fdc3_channel::Entity::insert_many(rows)
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            txn.commit().await
+        });
+    }
+
+    /// The context channels kept, in their order: none when none are.
+    pub(crate) fn channels(&self) -> Result<Value, String> {
+        let kept = self.ask(|conn| async move {
+            fdc3_channel::Entity::find()
+                .order_by_asc(fdc3_channel::Column::Place)
+                .all(&conn.db)
+                .await
+        })?;
+        Ok(kept
+            .into_iter()
+            .map(|channel| {
+                json!({
+                    "id": channel.id, "name": channel.name,
+                    "colour": channel.colour, "description": channel.description,
+                })
+            })
+            .collect())
     }
 
     /// Every note but those `ids` names taken away: one taken away while
@@ -1574,6 +1628,9 @@ async fn add_missing_columns<E: EntityTrait + Default>(
     Ok(())
 }
 
+/// The most context channels kept (as many as a session has).
+const MOST_CHANNELS: usize = 256;
+
 /// The tables and their indexes, made when missing.
 async fn define(db: &DatabaseConnection) -> Result<(), DbErr> {
     let schema = Schema::new(DbBackend::Sqlite);
@@ -1594,6 +1651,7 @@ async fn define(db: &DatabaseConnection) -> Result<(), DbErr> {
         dag_need::Entity,
         dag_pipe::Entity,
         note::Entity,
+        fdc3_channel::Entity,
         typed::Entity,
         chat::Entity,
         metric::Entity,
@@ -1760,6 +1818,34 @@ mod tests {
             );
             // What a database opened again goes on after.
             assert_eq!(database.last_seq(), Ok(Some(4)));
+        });
+    }
+
+    #[test]
+    fn the_channels_kept_replace_those_before_in_their_order() {
+        with_database("channels", |dir| {
+            let database = open(dir);
+            assert_eq!(database.channels(), Ok(json!([])), "none kept");
+            let red = json!({"id": "red", "name": "Red", "colour": "#ff0000", "description": "", "panes": [3]});
+            let desk =
+                json!({"id": "desk", "name": "Desk", "colour": "#123456", "description": "rates"});
+            database.keep_channels(&json!({ "channels": [desk, red] }));
+            let kept = database.channels().unwrap_or_default();
+            assert_eq!(kept[0]["id"], "desk");
+            assert_eq!(
+                kept[1],
+                json!({"id": "red", "name": "Red", "colour": "#ff0000", "description": ""})
+            );
+            database.keep_channels(&json!({ "channels": [{"id": "blue"}, {"name": "no id"}] }));
+            assert_eq!(
+                database
+                    .channels()
+                    .map(|kept| kept.as_array().map_or(0, Vec::len)),
+                Ok(1),
+                "in place of those before; one with no id left out"
+            );
+            database.keep_channels(&json!({ "channels": [] }));
+            assert_eq!(database.channels(), Ok(json!([])), "the config's again");
         });
     }
 

@@ -469,6 +469,40 @@ impl Agent {
         Ok(self.channels.insert(channels))
     }
 
+    /// `kept` (the store's) as the channels, those that read, when the
+    /// session has not changed its own: whether they were taken.
+    pub(crate) fn load_channels(&mut self, kept: Vec<ctm::ChannelDef>) -> bool {
+        if self.channels.is_some() {
+            return false;
+        }
+        let mut channels: Vec<ctm::ChannelDef> = Vec::new();
+        for channel in kept {
+            // One that does not read is left out, the others kept.
+            let before = channels.clone();
+            if self
+                .change_channels(|| before, ChannelChange::Add(channel))
+                .is_ok()
+            {
+                channels = self.channels.take().unwrap_or_default();
+            }
+        }
+        if channels.is_empty() {
+            return false;
+        }
+        self.channels = Some(channels);
+        true
+    }
+
+    /// The config's channels again, the session's forgotten.
+    pub(crate) fn reset_channels(&mut self) {
+        self.channels = None;
+    }
+
+    /// Whether the session's channels are its own (changed, or loaded).
+    pub(crate) const fn own_channels(&self) -> bool {
+        self.channels.is_some()
+    }
+
     /// The intents declared, in the order they were.
     pub(crate) fn declared(&self) -> &[Declared] {
         &self.declared

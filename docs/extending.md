@@ -162,6 +162,8 @@ segment is an extension's own, so only an extension makes one).
 | `fdc3.channel.add` | operator | `{"channel", "name"?, "colour"?, "description"?}` | `{"channels"}` | adds a channel, `channel` its id (unique, at most 64 characters), named by its id unless `name`, grey unless `colour` (`#rrggbb`, or red, orange, ... purple); the session's from then, as the channels pane's are |
 | `fdc3.channel.edit` | operator | `{"channel", "name"?, "colour"?, "description"?}` | `{"channels"}` | changes a channel's name, colour or description, those given; `channel` by its id or name |
 | `fdc3.channel.remove` | operator | `{"channel"}` | `{"channels"}` | deletes a channel with its contexts: its panes leave it |
+| `fdc3.channel.load` | operator | `{"channels": [{"id", "name", "colour", "description"}]}` | `{"taken"}` | the channels kept (the store gives them as it starts), in place of the config's unless the session changed its own already; `taken`, whether they were |
+| `fdc3.channel.reset` | operator | `{}` | `{"channels"}` | the config's channels again (else FDC3's eight), those kept forgotten |
 | `fdc3.join` | operator | `{"channel", "pane"?, "terminal"?}` | `{"pane", "channel"}` | puts a pane on a channel, by its id or name: the pane named, else the one running `terminal` (`IMUX_TERMINAL`), else the focused one; it is told the channel's newest context |
 | `fdc3.leave` | operator | `{"pane"?, "terminal"?}` | `{"pane", "channel"}` | takes a pane off its channel |
 | `fdc3.current` | viewer | `{"pane"?, "terminal"?}` | `{"pane", "channel"}` | the channel a pane is on, null on none |
