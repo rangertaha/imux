@@ -211,6 +211,30 @@ pub(crate) fn peer_pid(_stream: &Stream) -> Option<u32> {
     None
 }
 
+/// Whether the session has already said something on `stream`, without
+/// waiting: a refusal it wrote as it took the connection, before reading
+/// a word. Sent to then, a request finds the connection closed, and
+/// macOS drops what it said with it.
+#[cfg(unix)]
+pub(crate) fn said_first(stream: &Stream) -> bool {
+    use rustix::net::RecvFlags;
+    let mut byte = [0_u8; 1];
+    rustix::net::recv(stream, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT)
+        .is_ok_and(|(read, _)| read > 0)
+}
+
+/// [`said_first`], on a loopback port.
+#[cfg(not(unix))]
+pub(crate) fn said_first(stream: &Stream) -> bool {
+    let mut byte = [0_u8; 1];
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let said = stream.peek(&mut byte).is_ok_and(|read| read > 0);
+    let _ = stream.set_nonblocking(false);
+    said
+}
+
 /// Connects to the session at `socket`.
 pub(crate) fn connect(socket: &Path) -> io::Result<Stream> {
     imp::connect(socket)

@@ -775,7 +775,8 @@ mod tests {
             explorer
                 .found(query)
                 .iter()
-                .map(|node| explorer.relative(&node.path))
+                // As written here: Windows shows its own separator.
+                .map(|node| explorer.relative(&node.path).replace('\\', "/"))
                 .collect()
         };
         assert_eq!(names(&mut explorer, "rs").len(), 2);

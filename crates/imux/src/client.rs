@@ -118,7 +118,13 @@ fn ask_with(
     loop {
         let mut stream = connect()?;
         stream.set_read_timeout(wait)?;
-        let sent = proto::send_request(&mut stream, request);
+        // Refused as it was taken: read, never sent into a closed
+        // connection (macOS then loses the reason).
+        let sent = if crate::transport::said_first(&stream) {
+            Ok(())
+        } else {
+            proto::send_request(&mut stream, request)
+        };
         let reply = proto::read_reply(&mut stream);
         match reply {
             Ok(Some(Reply::Refused(_))) if began.elapsed() < AGAIN_FOR => {
