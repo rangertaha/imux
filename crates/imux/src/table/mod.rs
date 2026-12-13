@@ -308,7 +308,7 @@ impl TablePane {
 
 /// The table as text: its headings and rows as sorted, a tab between
 /// cells (what `pane.read` and a search read).
-fn as_text(table: &mut Table) -> String {
+pub(crate) fn as_text(table: &mut Table) -> String {
     let model = table.model_mut();
     let keys: Vec<String> = model
         .shown()

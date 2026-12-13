@@ -4104,3 +4104,111 @@ fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
         let _ = child.wait();
     }
 }
+
+/// Pane `pane`'s text, as `pane.read` gives it.
+fn read_pane(session: &Session, pane: u64) -> String {
+    session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#))["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn contract_a_nushell_pane_shows_values_as_tables_keeps_its_state_and_takes_part_in_fdc3() {
+    if Command::new("nu").arg("--version").output().is_err() {
+        eprintln!("nushell is not installed: nothing to check");
+        return;
+    }
+    let session = Session::start("nu");
+    let opened = session.call("pane.open", r#"{"kind":"nu","cwd":"/"}"#);
+    let nu = opened["pane"].as_u64().unwrap();
+    let run = |line: &str| {
+        session.call(
+            "pane.run",
+            &serde_json::json!({ "pane": nu, "line": line }).to_string(),
+        )
+    };
+    // A table of records, a table.
+    run("run [[ticker price]; [AAPL 190] [MSFT 410]]");
+    wait_for("the table", || {
+        let text = read_pane(&session, nu);
+        text.contains("ticker\tprice") && text.contains("MSFT\t410")
+    });
+    // What a line does stays: a variable, the folder.
+    run("run let x = 41");
+    run("run $x + 1");
+    run("run cd /tmp");
+    run("run pwd");
+    wait_for("the state kept", || {
+        let text = read_pane(&session, nu);
+        text.contains("❯ $x + 1\n42\n") && text.contains("❯ pwd\n/tmp\n")
+    });
+    run("run $'($x) in ($env.PWD | path basename)'");
+    wait_for("an interpolated string", || {
+        read_pane(&session, nu).contains("41 in tmp")
+    });
+    // A context on its channel is $env.CONTEXT; following, the last line
+    // runs again with it.
+    let red = session.call("fdc3.channels", "{}")["channels"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{nu},"channel":"{red}"}}"#),
+    );
+    session.call(
+        "fdc3.broadcast",
+        &format!(
+            r#"{{"channel":"{red}","context":{{"type":"fdc3.instrument","id":{{"ticker":"NVDA"}}}}}}"#
+        ),
+    );
+    wait_for("the context taken", || {
+        let listed = session.call("pane.list", "{}");
+        listed.as_array().unwrap().iter().any(|pane| {
+            pane["pane"].as_u64() == Some(nu) && pane["status"]["context"]["id"]["ticker"] == "NVDA"
+        })
+    });
+    run("run $env.CONTEXT.id.ticker");
+    run("follow on");
+    wait_for("the context read", || {
+        read_pane(&session, nu).contains("❯ $env.CONTEXT.id.ticker\nNVDA\n")
+    });
+    session.call(
+        "fdc3.broadcast",
+        &format!(
+            r#"{{"channel":"{red}","context":{{"type":"fdc3.instrument","id":{{"ticker":"TSLA"}}}}}}"#
+        ),
+    );
+    wait_for("the last line run again", || {
+        read_pane(&session, nu).contains("❯ $env.CONTEXT.id.ticker\nTSLA\n")
+    });
+    // A row picked in its table broadcasts the row's context.
+    let other = session.call("pane.open", r#"{"kind":"table","name":"other"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let (mut events, said) = follow_events(&session, other);
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{other},"channel":"{red}"}}"#),
+    );
+    run("follow off");
+    // Two rows: nushell's MCP server answers a table of one as a record.
+    run("run [[symbol name]; [AMZN Amazon] [AMD 'Advanced Micro']]");
+    wait_for("the second table", || {
+        read_pane(&session, nu).contains("AMZN\tAmazon")
+    });
+    run("key Ctrl+Up j Enter Escape");
+    wait_for("the row's context told", || {
+        events_told(&said)
+            .iter()
+            .any(|event| event["kind"] == "context" && event["context"]["id"]["ticker"] == "AMZN")
+    });
+    // An error is said, the pane goes on.
+    run("run error make {msg: boom}");
+    wait_for("the error", || {
+        read_pane(&session, nu).contains("error: boom")
+    });
+    let _ = events.kill();
+    let _ = events.wait();
+}

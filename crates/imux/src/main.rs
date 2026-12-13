@@ -27,6 +27,7 @@ mod keys;
 mod mcp;
 mod metrics;
 mod notes;
+mod nu;
 mod os_keys;
 mod osc;
 mod paths;

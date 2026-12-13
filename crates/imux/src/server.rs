@@ -687,6 +687,9 @@ impl Components for Parts {
         if name == crate::table::NAME {
             return Some(Box::new(crate::table::TablePane::new(saved, &self.shell)));
         }
+        if name == crate::nu::NAME {
+            return Some(Box::new(crate::nu::NuPane::new(saved, &self.shell)));
+        }
         if name != term::NAME {
             let pane = script::ScriptPane::new(name)?;
             script::emit("pane-open", name);
@@ -913,11 +916,12 @@ pub(crate) fn pane_name_refused(name: &str) -> Option<String> {
 
 /// The kinds of pane imux makes itself: no script's pane may take one's
 /// name (`:open chat` would open imux's).
-pub(crate) const OWN_PANES: [&str; 4] = [
+pub(crate) const OWN_PANES: [&str; 5] = [
     term::NAME,
     crate::chat::NAME,
     crate::feed::NAME,
     crate::table::NAME,
+    crate::nu::NAME,
 ];
 
 /// Every kind of pane there is, imux's own then the scripts': the one list
@@ -3845,6 +3849,10 @@ impl Session {
                     None | Some(term::NAME | crate::iterm::KIND) => (term::NAME, spawn.to_saved()),
                     Some(crate::feed::NAME) => (crate::feed::NAME, json!({ "name": spawn.name })),
                     Some(crate::table::NAME) => (crate::table::NAME, json!({ "name": spawn.name })),
+                    Some(crate::nu::NAME) => (
+                        crate::nu::NAME,
+                        json!({ "name": spawn.name, "cwd": spawn.cwd }),
+                    ),
                     Some(other) => match pane_kinds().into_iter().find(|kind| kind == other) {
                         Some(_) => (other, serde_json::Value::Null),
                         None => {

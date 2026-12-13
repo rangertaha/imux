@@ -188,6 +188,11 @@ HEADLINES = ("while :; do for h in 'Fed holds rates' 'Chipmakers rally' 'Oil sli
 
 PS = "watch -n 1 'ps -eo pid,pcpu,rss,comm --sort=-pcpu | head -20'"
 
+def clock(zone, place):
+    """A clock's command: the time in `zone`, said each second."""
+    return f"while :; do printf '\\033[H\\033[2J%s  %s' '{place}' \"$(TZ={zone} date +%T)\"; sleep 1; done"
+
+
 WORKSPACES = {
     2: ("system", ("splith", [
         ("top", "top -d 1"),
@@ -275,10 +280,10 @@ WORKSPACES = {
         {"market": "trades"},
         ("tabbed", [{"market": "crypto"}, {"market": "fx"}]),
         ("splith", [
-            ("New York", "TZ=America/New_York watch -t -n 1 date +'New York  %T'"),
-            ("London", "TZ=Europe/London watch -t -n 1 date +'London  %T'"),
-            ("tabbed", [("Tokyo", "TZ=Asia/Tokyo watch -t -n 1 date +'Tokyo  %T'"),
-                        ("Sydney", "TZ=Australia/Sydney watch -t -n 1 date +'Sydney  %T'")]),
+            ("New York", clock("America/New_York", "New York")),
+            ("London", clock("Europe/London", "London")),
+            ("tabbed", [("Tokyo", clock("Asia/Tokyo", "Tokyo")),
+                        ("Sydney", clock("Australia/Sydney", "Sydney"))]),
         ]),
         ("headlines", HEADLINES),
     ])),
@@ -570,6 +575,58 @@ def markets():
     keys("M-i", pause=0.8)
 
 
+def nushell():
+    c = "Nushell"
+    if not shutil.which("nu"):
+        step("nushell is not installed: its pane is left out", c)
+        wait(1.5)
+        return
+    keys("0", pause=0.8)
+    quotes = MARKET.get("quotes")
+    step("a nushell pane: lines typed below, each one's value a block above", c)
+    where = {"kind": "nu", "cwd": ROOT}
+    if quotes:
+        where["beside"] = quotes
+    nu = (call("pane.open", where) or {}).get("pane")
+    if not nu:
+        return
+    call("pane.focus", {"pane": nu})
+    keys("f", pause=0.8)
+    keys("i", pause=0.4)
+    typed("ls crates | sort-by size --reverse | first 8", 2.0)
+    step("a value that is a table is one: Ctrl+Up picks the block, j k s", c)
+    keys("C-Up", pause=0.8)
+    keys("j", "j", "j", pause=0.4)
+    keys("s", pause=1.2)
+    keys("Escape", pause=0.6)
+    step("what a line does stays: a variable, the folder", c)
+    typed("let n = (ls crates | length)", 0.6)
+    typed("$'($n) crates in ($env.PWD | path basename)'", 1.8)
+    step("on the red channel: $env.CONTEXT is what the channel said last", c)
+    call("fdc3.join", {"pane": nu, "channel": "red"})
+    typed("$env.CONTEXT", 2.0)
+    step("follow: each quote picked runs the line again with its context", c)
+    call("pane.run", {"pane": nu, "line": "follow on"})
+    keys("M-i", pause=0.3)
+    keys("f", pause=0.8)
+    if quotes:
+        call("pane.focus", {"pane": quotes})
+        keys("i", pause=0.3)
+        keys("j", "Enter", pause=1.5)
+        keys("j", "Enter", pause=1.5)
+        keys("M-i", pause=0.4)
+    call("pane.run", {"pane": nu, "line": "follow off"})
+    step("its rows: Enter broadcasts one, a w raises fdc3.ViewChart (the book takes it)", c)
+    call("pane.focus", {"pane": nu})
+    keys("i", pause=0.3)
+    typed("[[ticker name]; [NVDA Nvidia] [AMZN Amazon]]", 1.2)
+    keys("C-Up", pause=0.6)
+    keys("j", "a", pause=1.0)
+    keys("w", pause=2.0)
+    keys("Escape", pause=0.4)
+    keys("M-i", pause=0.8)
+
+
 def signals():
     c = "Signals"
     keys("6", pause=0.6)
@@ -631,7 +688,8 @@ def session():
 
 
 CHAPTERS = {"tiling": tiling, "many": many, "modes": modes, "cmdline": command_line_chapter,
-            "kinds": kinds, "markets": markets, "signals": signals, "streams": streams, "session": session}
+            "kinds": kinds, "markets": markets, "nushell": nushell, "signals": signals, "streams": streams,
+            "session": session}
 
 
 def walk():

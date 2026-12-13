@@ -324,6 +324,8 @@ pub(crate) fn continues(text: &str) -> bool {
             // Inside single quotes nothing is special, a `\` too.
             (Some('\''), _) => {}
             (_, '\\') => escaped = true,
+            // Inside `$'…'` only its `'` ends it (a `$` in it is text).
+            (Some('$'), _) => {}
             (Some(open), c) if c == open => quote = None,
             (None, '\'') if prev == Some('$') => quote = Some('$'),
             (None, '\'' | '"' | '`') => quote = Some(c),
@@ -634,6 +636,13 @@ mod tests {
         for c in text.chars() {
             box_.key(chord(Key::Char(c)), false, Vec::new);
         }
+    }
+
+    #[test]
+    fn a_dollar_in_dollar_quotes_leaves_them_open() {
+        assert!(!continues("$'($n) crates in ($env.PWD | path basename)'"));
+        assert!(!continues("echo $'a $b'"));
+        assert!(continues("echo $'a $b"));
     }
 
     #[test]
