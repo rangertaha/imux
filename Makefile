@@ -18,7 +18,7 @@ PROGRAMS := imux
 FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
-.PHONY: help casts shots build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
+.PHONY: help casts shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean dist cluster cluster-test cluster-down
 
 ##@ General
@@ -66,6 +66,9 @@ attach: build ## Attach to the running session SESSION
 
 ls: build ## List live and saved sessions
 	$(CARGO) run -q -p imux -- ls
+
+demo: build ## Watch a walk through imux: 10 workspaces, many panes (tmux)
+	python3 contrib/demo/demo.py target/debug
 
 ##@ Quality
 
