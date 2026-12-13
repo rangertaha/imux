@@ -790,6 +790,12 @@ def main():
     try:
         size = shutil.get_terminal_size((160, 45))
         cols, rows = (160, 45) if HEADLESS else (size.columns, size.lines)
+        # Six containers side by side on every workspace: more than a
+        # screen holds at imux's least width for a terminal or a table
+        # (min_width 40), so the demo's own config lets them be narrower.
+        os.makedirs(f"{WORK}/cfg/imux", exist_ok=True)
+        with open(f"{WORK}/cfg/imux/config", "w") as config:
+            config.write('pane "terminal" {\n    min_width 1\n}\npane "table" {\n    min_width 1\n}\n')
         subprocess.run([IMUX, "new", "-s", SESSION, "-d"], env=ENV, check=True, cwd=WORK)
         conf = f"{WORK}/tmux.conf"
         with open(conf, "w") as out:
