@@ -42,6 +42,9 @@ pub struct PaneState {
     /// config says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numbers: Option<bool>,
+    /// The context channel it is on (`fdc3.join`), by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// How much it has been used: visits, time focused, keys typed.
     #[serde(default, skip_serializing_if = "is_unused")]
     pub usage: ctm_core::usage::Usage,

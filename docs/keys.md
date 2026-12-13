@@ -64,6 +64,7 @@ for word editing, and some editors and tools use it everywhere.
 | `$mod+j`, `$mod+k` focus down, up | | | LazyVim: move a line | medium, accepted |
 | `$mod+h`, `$mod+l` focus left, right | run-help, downcase | man page, list dir | | low, accepted |
 | `$mod+r`, `$mod+w`, `$mod+a`, `$mod+g` | revert line, copy region, accept-and-hold, glob | | | low |
+| `$mod+c`, `$mod+m`, `$mod+n` settings, terminal below, beside | capitalise a word; search history forward (`$mod+n`) | copy the word before (`$mod+m`) | nano: line numbers (`$mod+n`) | medium, accepted (asked for) |
 | `$mod+0`…`$mod+9` | numeric argument | | nano: blocks, paragraphs, copy, comment | low |
 | `$mod+o` the leader | | | nano: tabs to spaces | low |
 
@@ -77,7 +78,7 @@ prefix (they reach it after the prefix, in INPUT, as typed). **lynx**
 binds none.
 
 Since the `$mod` layer holds i3's keys alone, the rest are the
-program's again in INPUT: `Alt+c`, `Alt+u`, `Alt+t`, `Alt+y`,
+program's again in INPUT: `Alt+u`, `Alt+t`, `Alt+y`,
 `Alt+x`, `Alt+p`, `Alt+/`, `Alt+-`, `Alt+Tab`. `imux keys --conflicts`
 lists those still taken, by your config; `passthrough` gives a program
 the rest.
@@ -189,6 +190,8 @@ program's.
 | `$mod+s`, `$mod+w`, `$mod+e` | stacked, tabbed, toggle split | i3 |
 | `$mod+Shift+Space`, `$mod+Space` | floating; focus between floating and tiled | i3 |
 | `$mod+a` | focus parent | i3 |
+| `$mod+m`, `$mod+n` | a terminal below, beside the focused pane (`split v; open terminal`, `split h; open terminal`) | |
+| `$mod+c` | the focused pane's settings: label, context channel, line numbers, status bar | |
 | `$mod+d` | the launcher | i3 (dmenu) |
 | `$mod+Shift+q` | close | i3 |
 | `$mod+Shift+c` | read the config again | i3 |
@@ -419,3 +422,8 @@ It is made to help someone who knows none of the keys:
     an arrow twin shows with it on one row in help and the panels
     (`←|h`), and tabs take the letters as they take the arrows.
 12. (2026-12-12) A left click on another pane focuses it in INPUT.
+13. (2026-12-12) `$mod+c` opens the focused pane's settings, its
+    context channel among them, from every mode; `$mod+m` opens a
+    terminal below the pane and `$mod+n` one beside it. Each is a
+    `bindsym` line any config changes or takes away (`bindsym $mod+m
+    nop`).

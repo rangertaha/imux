@@ -64,7 +64,7 @@ pub use crate::component::{
     Choice, ChooserSource, Component, Components, Group, METRICS, MenuEntry, Outcome, PaneCtx,
     PaneView, Panes, Pick, Progress, STATS, SegmentPane, Subject, Tone,
 };
-pub use crate::manager::{Effect, Event, Manager, Notice, Signal, View};
+pub use crate::manager::{ChannelLook, Effect, Event, Manager, Notice, Signal, View};
 pub use crate::state::{PaneState, State, StateError, keeping_shapes};
 pub use crate::theme::{Glyphs, THEMES, Theme, contrast};
 pub use ctm_core::command::{

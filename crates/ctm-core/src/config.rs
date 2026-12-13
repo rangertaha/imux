@@ -505,6 +505,11 @@ pub struct Config {
     /// [`Config::min_width`] and [`Config::min_height`] for that kind,
     /// each set or not.
     pub pane_min: BTreeMap<String, (Option<u16>, Option<u16>)>,
+    /// The context channels the config defines (`channel "red" { name
+    /// Red  colour #e5484d  description … }`), in the order written: the
+    /// ones a session starts with when none are kept, else FDC3's eight
+    /// ([`STANDARD_CHANNELS`]).
+    pub channels: Vec<ChannelDef>,
     /// How panes', finders' and floats' lines are drawn (`lines`).
     pub lines: Lines,
     /// Whether the focused pane is boxed on all four sides (`focus_border
@@ -1162,6 +1167,8 @@ enum Block {
     Mode(String),
     /// A kind of pane's own keys and commands, by its component's name.
     Pane(String),
+    /// A context channel's look, by its id (`channel "red" { … }`).
+    Channel(String),
     Bar,
     Timer,
 }
@@ -1205,6 +1212,7 @@ impl Config {
             min_width: 1,
             min_height: 1,
             pane_min: BTreeMap::new(),
+            channels: Vec::new(),
             lines: Lines::Rounded,
             focus_box: false,
             name_chip: true,
@@ -1560,7 +1568,47 @@ impl Config {
             (Block::Top, ["pane", component, "{"]) => {
                 Ok(Block::Pane(component.trim_matches('"').to_owned()))
             }
-            (Block::Mode(_) | Block::Pane(_) | Block::Bar | Block::Timer, ["}"]) => Ok(Block::Top),
+            (Block::Top, ["channel", id, "{"]) => {
+                let id = id.trim_matches('"').to_owned();
+                if id.is_empty() || id.len() > 64 || id.chars().any(char::is_control) {
+                    return Err(format!("{id:?} is not a channel's id: 1 to 64 characters"));
+                }
+                if !self.channels.iter().any(|def| def.id == id) {
+                    if self.channels.len() >= MOST_CHANNELS {
+                        return Err(format!("more than {MOST_CHANNELS} channels"));
+                    }
+                    self.channels.push(ChannelDef::named(&id));
+                }
+                Ok(Block::Channel(id))
+            }
+            (
+                Block::Channel(id),
+                [
+                    which @ ("name" | "colour" | "color" | "description"),
+                    rest @ ..,
+                ],
+            ) if !rest.is_empty() => {
+                let text = rest.join(" ");
+                let text = text.trim_matches('"');
+                let colour = if matches!(*which, "colour" | "color") {
+                    Some(channel_colour(text)?)
+                } else {
+                    None
+                };
+                if let Some(def) = self.channels.iter_mut().find(|def| def.id == id) {
+                    match (*which, colour) {
+                        ("name", _) => text.clone_into(&mut def.name),
+                        ("description", _) => text.clone_into(&mut def.description),
+                        (_, Some(colour)) => def.colour = colour,
+                        _ => {}
+                    }
+                }
+                Ok(Block::Channel(id))
+            }
+            (
+                Block::Mode(_) | Block::Pane(_) | Block::Channel(_) | Block::Bar | Block::Timer,
+                ["}"],
+            ) => Ok(Block::Top),
             (Block::Pane(component), ["bindsym", chord, command @ ..]) => {
                 self.bind(&pane_mode(&component), chord, src, command)?;
                 Ok(Block::Pane(component))
@@ -2442,6 +2490,85 @@ fn command_line(src: &str, words: &[&str]) -> Option<String> {
         ["none"] => None,
         _ => Some(crate::command::text_of(src, words)),
     }
+}
+
+/// The most context channels kept: a list drawn and looked through
+/// stays short.
+pub const MOST_CHANNELS: usize = 256;
+
+/// A context channel as defined: its id, name, colour and description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelDef {
+    /// Its id, as panes join it (`fdc3.channel.1`, `red`).
+    pub id: String,
+    /// Its name, as shown.
+    pub name: String,
+    /// Its colour: its panes' idle lines.
+    pub colour: Rgb,
+    /// What it is for.
+    pub description: String,
+}
+
+impl ChannelDef {
+    /// A channel named by its id, grey until given a colour.
+    fn named(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            colour: Rgb(0x88, 0x88, 0x88),
+            description: String::new(),
+        }
+    }
+}
+
+/// FDC3's eight user channels, by their standard ids, names and
+/// colours: the channels a session starts with when neither the store
+/// nor the config has any.
+pub const STANDARD_CHANNELS: [(&str, &str, Rgb); 8] = [
+    ("fdc3.channel.1", "Red", Rgb(0xff, 0x00, 0x00)),
+    ("fdc3.channel.2", "Orange", Rgb(0xff, 0x80, 0x00)),
+    ("fdc3.channel.3", "Yellow", Rgb(0xff, 0xff, 0x00)),
+    ("fdc3.channel.4", "Green", Rgb(0x00, 0xff, 0x00)),
+    ("fdc3.channel.5", "Cyan", Rgb(0x00, 0xff, 0xff)),
+    ("fdc3.channel.6", "Blue", Rgb(0x00, 0x00, 0xff)),
+    ("fdc3.channel.7", "Magenta", Rgb(0xff, 0x00, 0xff)),
+    ("fdc3.channel.8", "Purple", Rgb(0x80, 0x00, 0xff)),
+];
+
+impl Config {
+    /// The context channels a session starts with: the config's, else
+    /// FDC3's eight.
+    #[must_use]
+    pub fn starting_channels(&self) -> Vec<ChannelDef> {
+        if !self.channels.is_empty() {
+            return self.channels.clone();
+        }
+        STANDARD_CHANNELS
+            .iter()
+            .map(|(id, name, colour)| ChannelDef {
+                id: (*id).to_owned(),
+                name: (*name).to_owned(),
+                colour: *colour,
+                description: String::new(),
+            })
+            .collect()
+    }
+}
+
+/// A channel's colour: `#rrggbb`, or one of FDC3's eight by name.
+pub fn channel_colour(text: &str) -> Result<Rgb, String> {
+    let named = STANDARD_CHANNELS
+        .iter()
+        .find(|(_, name, _)| name.eq_ignore_ascii_case(text))
+        .map(|(_, _, colour)| *colour);
+    named.map_or_else(
+        || {
+            colour_of(text).map_err(|_| {
+                format!("{text:?} is not a colour: write #rrggbb or one of red, orange, yellow, green, cyan, blue, magenta, purple")
+            })
+        },
+        Ok,
+    )
 }
 
 fn colour_of(text: &str) -> Result<Rgb, String> {
@@ -3361,6 +3488,41 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_block_defines_a_context_channel_and_none_gives_fdc3_s_eight() {
+        let config = Config::default();
+        let start = config.starting_channels();
+        assert_eq!(start.len(), 8);
+        assert_eq!(
+            (start[0].id.as_str(), start[0].name.as_str()),
+            ("fdc3.channel.1", "Red")
+        );
+        let mut config = Config::default();
+        let text = "channel \"prices\" {\n    name Prices\n    colour #e5484d\n    \
+                    description \"what the desk looks at\"\n}\nchannel news {\n    colour blue\n}\n";
+        assert_eq!(config.extend(text), Ok(()));
+        let start = config.starting_channels();
+        assert_eq!(
+            start,
+            vec![
+                ChannelDef {
+                    id: "prices".to_owned(),
+                    name: "Prices".to_owned(),
+                    colour: Rgb(0xe5, 0x48, 0x4d),
+                    description: "what the desk looks at".to_owned(),
+                },
+                ChannelDef {
+                    id: "news".to_owned(),
+                    name: "news".to_owned(),
+                    colour: Rgb(0, 0, 0xff),
+                    description: String::new(),
+                },
+            ]
+        );
+        let mut bad = Config::default();
+        assert!(bad.extend("channel x {\n    colour rouge\n}\n").is_err());
+    }
+
+    #[test]
     fn a_kind_of_pane_has_keys_and_commands_of_its_own() {
         // As default.config shows it, commented out.
         let block = "pane \"terminal\" {\n    bindsym ctrl+g pane send lazygit\\n\n    command gs pane send git status\\n\n    min_width 40\n    min_height 5\n}\n";
@@ -3433,8 +3595,8 @@ mod tests {
             );
         }
         // COMMAND's plain keys are not reached with $mod: in INPUT these
-        // are the program's (readline's Alt+u, Alt+c).
-        for keys in ["$mod+u", "$mod+c", "$mod+x", "$mod+Tab"] {
+        // are the program's (readline's Alt+u).
+        for keys in ["$mod+u", "$mod+x", "$mod+Tab"] {
             assert_eq!(
                 config.mode_binding(INPUT_MODE, &chord(keys)),
                 None,
@@ -3493,6 +3655,11 @@ mod tests {
             Some(("split h".to_owned(), "readline: back a word"))
         );
         assert_eq!(named("$mod+u"), None, "the program's");
+        // The pane's settings, from every mode: readline's Alt+c given up.
+        assert_eq!(
+            named("$mod+c"),
+            Some(("settings".to_owned(), "readline: capitalise a word"))
+        );
         // With a prefix for $mod no Alt key is taken.
         let prefixed = Config::parse("set $mod Ctrl+a\n").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(prefixed.shadowed(), Vec::new());

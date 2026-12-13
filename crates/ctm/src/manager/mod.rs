@@ -30,6 +30,7 @@
 //!
 //! After every key the model counts the step, and the tree is tidied.
 
+mod channels;
 mod layouts;
 mod messages;
 mod notices;
@@ -42,6 +43,7 @@ mod usage;
 mod view;
 mod weights;
 
+pub use channels::{ChannelLook, MOST_CHANNELS};
 pub use notices::Notice;
 pub(crate) use usage::LITTLE;
 pub use view::View;
@@ -300,6 +302,9 @@ pub(crate) struct Pane<A: App = NoApp> {
     /// Its line numbers set on or off (`numbers`); none: as the config's
     /// `numbers` says.
     pub(crate) numbers: Option<bool>,
+    /// The context channel it is on (FDC3's user channel), by id; none:
+    /// on none.
+    pub(crate) channel: Option<String>,
     /// Its own keys, bound while it runs (`bind`): before its kind's.
     pub(crate) own_keys: Vec<(Chord, Command)>,
     /// Its own commands, defined while it runs (`define`).
@@ -338,6 +343,7 @@ impl<A: App> Pane<A> {
         );
         pane.bar = stored.bar;
         pane.numbers = stored.numbers;
+        pane.channel.clone_from(&stored.channel);
         pane.usage = stored.usage;
         pane.description.clone_from(&stored.description);
         pane.startup.clone_from(&stored.startup);
@@ -374,6 +380,7 @@ impl<A: App> Pane<A> {
             mode,
             bar: None,
             numbers: None,
+            channel: None,
             own_keys: Vec::new(),
             own_commands: Vec::new(),
             cleared: 0,
@@ -608,6 +615,13 @@ pub struct Manager<A: App = NoApp> {
     action: Option<&'static str>,
     /// What this update asks of the host.
     effects: Vec<Effect<A>>,
+    /// The context channels as the host defines them, for their colours.
+    pub(crate) channels: Vec<channels::ChannelLook>,
+    /// Whether the host set the channels: the config's no longer.
+    pub(crate) channels_from_host: bool,
+    /// Panes whose channel changed, for the host to take
+    /// ([`Self::take_channel_changes`]).
+    pub(crate) channel_changes: Vec<(PaneId, Option<String>)>,
     /// The overlay that is open, which takes every key.
     pub(crate) overlay: Option<Box<dyn Overlay<A>>>,
     /// The last click on a pane, when, which and where: a second soon
@@ -783,6 +797,7 @@ impl<A: App> Manager<A> {
         let statusbars = config.statusbars;
         let mut tree = Tree::new();
         tree.set_names(&config.workspaces);
+        let channels = channels::looks_of(&config);
         Self {
             config,
             components,
@@ -799,6 +814,9 @@ impl<A: App> Manager<A> {
             offered: None,
             action: None,
             effects: Vec::new(),
+            channels,
+            channels_from_host: false,
+            channel_changes: Vec::new(),
             overlay: None,
             last_click: None,
             jumps: Jumps::default(),
@@ -1841,6 +1859,9 @@ impl<A: App> Manager<A> {
             pane.made = std::cell::OnceCell::new();
         }
         self.statusbars = config.statusbars;
+        if !self.channels_from_host {
+            self.channels = channels::looks_of(&config);
+        }
         self.config = config;
         self.view_reconfigured();
     }
@@ -4683,6 +4704,7 @@ impl<A: App> Manager<A> {
                         model: pane.model.clone(),
                         bar: pane.bar,
                         numbers: pane.numbers,
+                        channel: pane.channel.clone(),
                         usage: pane.usage,
                     };
                     (*id, stored)

@@ -130,10 +130,10 @@ fn in_input_a_mod_key_the_mod_layer_lacks_is_the_program_s() {
     let (mut m, seen) = raw_manager();
     press(&mut m, "Return Return i");
     let right = m.tree().focused();
-    // readline's Alt+u, Alt+c: no key of the $mod layer's, so the
+    // readline's Alt+u, Alt+y: no key of the $mod layer's, so the
     // program's, as typed.
-    press(&mut m, "$mod+u $mod+c");
-    assert_eq!(seen.borrow().keys, ["Alt+u", "Alt+c"]);
+    press(&mut m, "$mod+u $mod+y");
+    assert_eq!(seen.borrow().keys, ["Alt+u", "Alt+y"]);
     assert_eq!(m.mode(), "input");
     assert!(m.message().is_none(), "{:?}", m.message());
     // An i3 key is imux's: the focus moves, nothing typed.
