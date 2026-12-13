@@ -25,18 +25,18 @@ impl<A: App> Manager<A> {
     /// and height, in hundredths of the tiling.
     const STATS_AT: (u16, u16, u16, u16) = (46, 6, 52, 72);
 
-    /// `resize`: a step past a pane's minimum is refused, one that leaves
-    /// panes shorter of their minimums than they were. Once too narrow
-    /// for them (the screen shrank), a step that makes it no worse is
-    /// taken: RESIZE is never stuck. The refusal's words when refused.
+    /// `resize`: the person's own size, which may take a pane under its
+    /// minimum (down to a cell), kept as its minimum from then on
+    /// ([`Self::sized_by_person`]). The refusal's words when refused.
     fn resize(&mut self, dimension: crate::Dimension, grow: bool) -> Result<Option<Note>, String> {
-        self.in_room(|tree| tree.resize(dimension, grow))
+        self.sized_by_person(|tree| tree.resize(dimension, grow))
     }
 
     /// `change` made to the tree, unless it leaves panes shorter of their
     /// minimums than they were: the one gate every resize asks (RESIZE,
-    /// the settings' size), put back and refused else.
-    fn in_room<T>(
+    /// the settings' size, under the person's sizes a cell each), put
+    /// back and refused else.
+    pub(super) fn in_room<T>(
         &mut self,
         change: impl FnOnce(&mut crate::tree::Tree) -> T,
     ) -> Result<T, String> {
@@ -51,7 +51,7 @@ impl<A: App> Manager<A> {
     }
 
     /// Container `node` sized by `step` among its siblings, as RESIZE
-    /// sizes: refused where RESIZE would be.
+    /// sizes (under a pane's minimum too): refused where RESIZE would be.
     ///
     /// # Errors
     ///
@@ -61,7 +61,8 @@ impl<A: App> Manager<A> {
         node: crate::tree::NodeId,
         step: f32,
     ) -> Result<(), String> {
-        self.in_room(|tree| tree.resize_node(node, step)).map(drop)
+        self.sized_by_person(|tree| tree.resize_node(node, step))
+            .map(drop)
     }
 
     /// Container `node` laid out as `layout`, as `:layout` lays out the

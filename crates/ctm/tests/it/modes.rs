@@ -191,6 +191,42 @@ fn a_resize_or_a_pane_past_the_minimum_is_refused() {
 }
 
 #[test]
+fn resize_takes_a_pane_under_its_minimum_and_keeps_the_size_chosen() {
+    // Every pane at least 30 across; RESIZE goes past it, to a cell.
+    let mut m = manager_with("min_width 30\n");
+    press(&mut m, "$mod+Return $mod+Return");
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "$mod+r");
+    for _ in 0..6 {
+        press(&mut m, "l");
+    }
+    assert_ne!(m.message(), Some("refused: no room"));
+    press(&mut m, "Escape");
+    let _ = screen(&mut m, 80, 24);
+    let narrowest = |m: &Manager| {
+        m.shown(area)
+            .iter()
+            .map(|(_, area)| area.width)
+            .min()
+            .unwrap_or(0)
+    };
+    let kept = narrowest(&m);
+    assert!(kept < 30, "the other pane is under its minimum: {kept}");
+    // Drawn again, the layout keeps the size chosen.
+    let _ = screen(&mut m, 80, 24);
+    assert_eq!(narrowest(&m), kept);
+    // Down to the least share a weight allows, and no further.
+    press(&mut m, "$mod+r");
+    for _ in 0..200 {
+        press(&mut m, "l");
+    }
+    assert_eq!(m.message(), Some("Nothing to resize that way"));
+    press(&mut m, "Escape");
+    assert!(narrowest(&m) >= 2);
+}
+
+#[test]
 fn the_config_sets_each_kind_of_pane_s_minimum() {
     // Every pane at least 30 cells across: in 80 columns two fit (31
     // each with its line), a third does not.
