@@ -64,6 +64,8 @@ pane in front and its neighbours behind.
   sorted, its columns arranged, actions with forms, what is done told back
 * [FDC3](fdc3.md): context channels and intents between panes and
   programs, `imux fdc3`
+* [The nushell pane](nu.md): nushell lines in a box, their values as
+  tables, `$env.CONTEXT` and `follow`
 * [AI agents (MCP)](mcp.md): `imux mcp` and its tools
 * [Systems, terminals and running as a service](platforms.md): symbols
   (`glyphs`), each system's keys (`os`), systemd

@@ -44,7 +44,17 @@ impl super::Session {
                     .ok_or("fdc3.broadcast needs \"context\"")?;
                 let kind = type_of(&context)?.to_owned();
                 let channel = self.fdc3_channel_of(params)?;
-                let from = self.fdc3_pane(params).ok();
+                // From the pane named, or the one broadcasting on its own
+                // channel; never the focused one for a channel named.
+                let named = params.get("pane").is_some_and(|pane| !pane.is_null())
+                    || params
+                        .get("terminal")
+                        .is_some_and(|terminal| !terminal.is_null());
+                let from = if named || params.get("channel").is_none_or(Value::is_null) {
+                    self.fdc3_pane(params).ok()
+                } else {
+                    None
+                };
                 self.fdc3.broadcast(&channel, context.clone())?;
                 let told = self.fdc3_deliver(&channel, from, &context);
                 Ok(json!({ "channel": channel, "type": kind, "told": told }))

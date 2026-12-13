@@ -1,0 +1,976 @@
+//! A nushell pane: lines typed in a box below (the iterm's box: its
+//! keys, its history, `:` for imux's command line), each run by the
+//! pane's own live `nu --mcp` ([`engine`]), its result a block above,
+//! the newest last. A value that is a table (a list of records, a
+//! record, a list) is shown as ctm-widgets' [`Table`], to sort, pick and
+//! act on; anything else as text.
+//!
+//! It takes part in FDC3: a context told it (its channel's, an intent's)
+//! is `$env.CONTEXT` for the next line, and with `follow` on, the last
+//! line runs again with it; a row picked broadcasts its context on the
+//! pane's channel, and a row's actions raise their intents with it.
+
+mod engine;
+#[cfg(test)]
+mod tests;
+
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
+use ctm_widgets::table::{Event, Table};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use serde_json::{Map, Value, json};
+
+use crate::iterm::{self, Did, Iterm};
+use crate::shell::Shell;
+use engine::{Done, Engine, Finished, Job};
+
+/// The component's name, as `:open nu` and `pane.open {"kind": "nu"}`
+/// name it.
+pub(crate) const NAME: &str = "nu";
+
+/// The most blocks kept: the oldest go.
+const MOST_BLOCKS: usize = 200;
+
+/// The most lines of text a block keeps: its last.
+const MOST_TEXT_LINES: usize = 2000;
+
+/// The most rows a table block shows (it scrolls the rest), and the most
+/// it shows while it is picked.
+const TABLE_ROWS: usize = 12;
+const PICKED_TABLE_ROWS: usize = 30;
+
+/// The most rows a table block keeps, and columns.
+const MOST_ROWS: usize = 100_000;
+const MOST_COLUMNS: usize = 64;
+
+/// The widest a cell's nested value (a record in a record) is shown.
+const WIDEST_NESTED: usize = 200;
+
+/// A row's action: its key, name and the intent it raises.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Action {
+    key: char,
+    name: String,
+    intent: String,
+}
+
+/// The actions a table's rows have unless the pane is given others
+/// (`intent KEY INTENT NAME`): FDC3's own intents.
+fn default_actions() -> Vec<Action> {
+    [
+        ('w', "Chart", "fdc3.ViewChart"),
+        ('n', "News", "fdc3.ViewNews"),
+        ('o', "Instrument", "fdc3.ViewInstrument"),
+    ]
+    .into_iter()
+    .map(|(key, name, intent)| Action {
+        key,
+        name: name.to_owned(),
+        intent: intent.to_owned(),
+    })
+    .collect()
+}
+
+/// What a block shows.
+enum Shown {
+    /// Its line runs.
+    Running,
+    /// Nothing (`cd`, `let`).
+    Nothing,
+    Text(Vec<String>),
+    Table(Box<Table>),
+    Failed(String),
+}
+
+/// A line run, and what it came to.
+struct Block {
+    id: u64,
+    line: String,
+    cwd: Option<String>,
+    took_ms: Option<u64>,
+    shown: Shown,
+}
+
+impl Block {
+    /// Its rows, drawn `width` wide: its line, then what it shows.
+    fn height(&self, picked: bool) -> usize {
+        1 + match &self.shown {
+            Shown::Running => 1,
+            Shown::Nothing => 0,
+            Shown::Text(lines) => lines.len(),
+            Shown::Failed(why) => why.lines().count().max(1),
+            Shown::Table(table) => {
+                let most = if picked {
+                    PICKED_TABLE_ROWS
+                } else {
+                    TABLE_ROWS
+                };
+                table.model().len().clamp(1, most) + 2
+            }
+        }
+    }
+}
+
+/// The blocks, and what the engine's thread finished since: shared with
+/// it, so a block is filled with no client drawing the pane.
+struct Blocks {
+    list: VecDeque<Block>,
+    /// The actions a new table's rows get.
+    actions: Vec<Action>,
+    /// Where nushell is, after its last line.
+    cwd: Option<String>,
+}
+
+impl Blocks {
+    /// A line finished: its block filled.
+    fn finish(&mut self, finished: Finished) {
+        if let Some(cwd) = &finished.cwd {
+            self.cwd = Some(cwd.clone());
+        }
+        let actions = self.actions.clone();
+        let Some(block) = self
+            .list
+            .iter_mut()
+            .find(|block| block.id == finished.block)
+        else {
+            return;
+        };
+        block.took_ms = Some(finished.took_ms);
+        block.cwd.clone_from(&finished.cwd);
+        block.shown = match finished.done {
+            Done::Value(value) => shown_of(value, &actions),
+            Done::Text(text) => Shown::Text(text_lines(&text)),
+            Done::Failed(why) => Shown::Failed(why),
+        };
+    }
+}
+
+struct Shared {
+    blocks: Mutex<Blocks>,
+    dirty: AtomicBool,
+}
+
+impl Shared {
+    fn blocks(&self) -> MutexGuard<'_, Blocks> {
+        self.blocks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The nushell pane.
+pub(crate) struct NuPane {
+    name: String,
+    shared: Arc<Shared>,
+    shell: Arc<Shell>,
+    engine: Engine,
+    edit: Iterm,
+    next: u64,
+    /// The block picked, while the blocks are walked (Ctrl+Up): keys go
+    /// to it, not the box.
+    picked: Option<u64>,
+    /// Rows scrolled back from the newest.
+    back: usize,
+    /// The context told it last: `$env.CONTEXT` for the next line.
+    context: Option<Value>,
+    /// Whether a context told it runs the last line again.
+    follow: bool,
+    last_line: Option<String>,
+    /// Its pane's number, as last drawn or typed in.
+    pane: u32,
+    width: u16,
+    out_rows: u16,
+    cursor: Option<Position>,
+}
+
+impl NuPane {
+    /// A nushell pane, its `nu` started in `saved`'s folder (else the
+    /// session's), its name, `follow` and actions as kept.
+    pub(crate) fn new(saved: Option<&Value>, shell: &Arc<Shell>) -> Self {
+        let field = |key: &str| saved.and_then(|saved| saved[key].as_str());
+        let actions = saved
+            .and_then(|saved| saved["actions"].as_array())
+            .map_or_else(default_actions, |kept| {
+                kept.iter()
+                    .filter_map(|action| {
+                        Some(Action {
+                            key: action["key"].as_str()?.chars().next()?,
+                            name: action["name"].as_str()?.to_owned(),
+                            intent: action["intent"].as_str()?.to_owned(),
+                        })
+                    })
+                    .collect()
+            });
+        let cwd = field("cwd").map(str::to_owned);
+        let shared = Arc::new(Shared {
+            blocks: Mutex::new(Blocks {
+                list: VecDeque::new(),
+                actions,
+                cwd: cwd.clone(),
+            }),
+            dirty: AtomicBool::new(true),
+        });
+        let told = Arc::clone(&shared);
+        let waker = shell.waker.clone();
+        let engine = Engine::start(cwd.map(Into::into), move |finished| {
+            told.blocks().finish(finished);
+            told.dirty.store(true, Ordering::Release);
+            waker.wake();
+        });
+        Self {
+            name: field("name").unwrap_or(NAME).to_owned(),
+            shared,
+            shell: Arc::clone(shell),
+            engine,
+            edit: Iterm::default(),
+            next: 0,
+            picked: None,
+            back: 0,
+            context: None,
+            follow: saved.is_some_and(|saved| saved["follow"].as_bool() == Some(true)),
+            last_line: None,
+            pane: 0,
+            width: 80,
+            out_rows: 0,
+            cursor: None,
+        }
+    }
+
+    /// `line` run: a block for it, sent to nushell.
+    fn submit(&mut self, line: &str) {
+        self.next += 1;
+        let id = self.next;
+        {
+            let mut blocks = self.shared.blocks();
+            blocks.list.push_back(Block {
+                id,
+                line: line.to_owned(),
+                cwd: None,
+                took_ms: None,
+                shown: Shown::Running,
+            });
+            while blocks.list.len() > MOST_BLOCKS {
+                blocks.list.pop_front();
+            }
+        }
+        self.last_line = Some(line.to_owned());
+        self.back = 0;
+        let job = Job {
+            block: id,
+            line: line.to_owned(),
+            context: self.context.clone(),
+            width: self.width,
+        };
+        if let Err(why) = self.engine.send(job) {
+            self.shared.blocks().finish(Finished {
+                block: id,
+                done: Done::Failed(why),
+                cwd: None,
+                took_ms: 0,
+            });
+        }
+    }
+
+    /// Whether a line runs.
+    fn running(&self) -> bool {
+        self.shared
+            .blocks()
+            .list
+            .iter()
+            .any(|block| matches!(block.shown, Shown::Running))
+    }
+
+    /// Asks the session's FDC3 agent `method`, as this pane.
+    fn ask_fdc3(&self, method: &'static str, params: Value) {
+        if self.pane != 0 {
+            self.shell.push(crate::shell::TermEvent::Fdc3 {
+                pane: self.pane,
+                method,
+                params,
+            });
+        }
+    }
+
+    /// A key for the block picked.
+    fn picked_key(&mut self, picked: u64, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        let step = |blocks: &Blocks, older: bool| {
+            let at = blocks.list.iter().position(|block| block.id == picked)?;
+            let to = if older { at.checked_sub(1)? } else { at + 1 };
+            blocks.list.get(to).map(|block| block.id)
+        };
+        let mut blocks = self.shared.blocks();
+        match (chord.key, chord.ctrl) {
+            (Key::Up, true) => {
+                if let Some(id) = step(&blocks, true) {
+                    self.picked = Some(id);
+                }
+                return Outcome::Handled;
+            }
+            (Key::Down, true) => {
+                self.picked = step(&blocks, false);
+                return Outcome::Handled;
+            }
+            _ => {}
+        }
+        let Some(block) = blocks.list.iter_mut().find(|block| block.id == picked) else {
+            self.picked = None;
+            return Outcome::Handled;
+        };
+        let Shown::Table(table) = &mut block.shown else {
+            if chord.key == Key::Esc || chord == Chord::plain(Key::Char('q')) {
+                self.picked = None;
+            }
+            return Outcome::Handled;
+        };
+        // Escape closes what floats over the table first, then goes back
+        // to the box.
+        if chord.key == Key::Esc && !table.has_popup() {
+            self.picked = None;
+            return Outcome::Handled;
+        }
+        table.key(chord);
+        let events = table.take_events();
+        drop(blocks);
+        for event in events {
+            match event {
+                Event::Pick(row) => {
+                    if let Some(context) = row.context {
+                        self.ask_fdc3("fdc3.broadcast", json!({ "context": context }));
+                    }
+                }
+                Event::Action { intent, row, .. } => {
+                    if let (Some(intent), Some(context)) = (intent, row.context) {
+                        self.ask_fdc3(
+                            "fdc3.raise",
+                            json!({ "intent": intent, "context": context }),
+                        );
+                    }
+                }
+                Event::Say(text) => pane.say(text),
+            }
+        }
+        Outcome::Handled
+    }
+
+    /// What the FDC3 agent told it (`fdc3 JSON`): a context, an intent.
+    fn told_fdc3(&mut self, told: &str, pane: &mut PaneCtx<'_>) {
+        let Ok(told) = serde_json::from_str::<Value>(told) else {
+            return;
+        };
+        let Some(context) = told.get("context").filter(|context| context.is_object()) else {
+            return;
+        };
+        self.context = Some(context.clone());
+        let kind = context["type"].as_str().unwrap_or("a context");
+        match (told["kind"].as_str(), self.follow, self.last_line.clone()) {
+            (Some("intent"), ..) => pane.say(format!(
+                "{}: $env.CONTEXT is the {kind}",
+                told["intent"].as_str().unwrap_or("an intent")
+            )),
+            (_, true, Some(line)) if !self.running() => self.submit(&line),
+            _ => {}
+        }
+        self.shared.dirty.store(true, Ordering::Release);
+    }
+}
+
+/// A line's value as a block shows it: a table when it is one (records,
+/// a record, a list), else its text.
+fn shown_of(value: Value, actions: &[Action]) -> Shown {
+    match value {
+        Value::Null => Shown::Nothing,
+        Value::Array(list) if list.is_empty() => Shown::Nothing,
+        Value::Array(list) => Shown::Table(Box::new(table_of(&list, actions))),
+        Value::Object(record) => {
+            let pairs: Vec<Value> = record
+                .into_iter()
+                .map(|(name, value)| json!({ "name": name, "value": value }))
+                .collect();
+            Shown::Table(Box::new(table_of(&pairs, actions)))
+        }
+        Value::String(text) => Shown::Text(text_lines(&text)),
+        other => Shown::Text(vec![other.to_string()]),
+    }
+}
+
+/// Text as a block's lines: its last [`MOST_TEXT_LINES`], tabs as spaces.
+fn text_lines(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
+    let skip = lines.len().saturating_sub(MOST_TEXT_LINES);
+    lines[skip..]
+        .iter()
+        .map(|line| line.replace('\t', "    "))
+        .collect()
+}
+
+/// A table of `list`: records' fields as columns (in the order first
+/// seen), anything else one `value` column; each row's FDC3 context.
+fn table_of(list: &[Value], actions: &[Action]) -> Table {
+    let records = list.iter().all(Value::is_object);
+    let mut columns: Vec<String> = Vec::new();
+    if records {
+        for record in list.iter().filter_map(Value::as_object) {
+            for name in record.keys() {
+                if columns.len() < MOST_COLUMNS && !columns.contains(name) {
+                    columns.push(name.clone());
+                }
+            }
+        }
+    } else {
+        columns.push("value".to_owned());
+    }
+    let numeric = |name: &str| {
+        list.iter()
+            .filter_map(|item| if records { item.get(name) } else { Some(item) })
+            .filter(|value| !value.is_null())
+            .all(Value::is_number)
+    };
+    let schema: Vec<Value> = columns
+        .iter()
+        .map(|name| {
+            let mut column = json!({ "key": name, "name": name });
+            if numeric(name) {
+                column["type"] = json!("number");
+            }
+            column
+        })
+        .collect();
+    let rows: Vec<Value> = list
+        .iter()
+        .take(MOST_ROWS)
+        .enumerate()
+        .map(|(at, item)| {
+            let cells: Map<String, Value> = columns
+                .iter()
+                .filter_map(|name| {
+                    let value = if records { item.get(name)? } else { item };
+                    Some((name.clone(), cell(value)))
+                })
+                .collect();
+            json!({ "key": at.to_string(), "cells": cells, "context": context_of(item) })
+        })
+        .collect();
+    let actions: Vec<Value> = actions
+        .iter()
+        .map(|action| json!({ "key": action.key.to_string(), "name": action.name, "intent": action.intent }))
+        .collect();
+    let mut table = Table::new(Theme::default());
+    let _ = table.apply(
+        &json!({ "schema": { "columns": schema, "actions": actions } }),
+        "",
+    );
+    let _ = table.apply(&json!({ "rows": rows }), "");
+    table
+}
+
+/// A cell as the table shows it: a scalar as it is, anything nested as
+/// its JSON, cut.
+fn cell(value: &Value) -> Value {
+    match value {
+        Value::Array(_) | Value::Object(_) => {
+            let text = value.to_string();
+            match text.char_indices().nth(WIDEST_NESTED) {
+                Some((at, _)) => json!(format!("{}…", &text[..at])),
+                None => json!(text),
+            }
+        }
+        scalar => scalar.clone(),
+    }
+}
+
+/// A row's FDC3 context: the record itself when it is one (a `type`
+/// with a dot), an instrument when it names a ticker or symbol, else
+/// `nushell.row` holding it.
+pub(crate) fn context_of(item: &Value) -> Value {
+    if item["type"].as_str().is_some_and(|kind| kind.contains('.')) {
+        return item.clone();
+    }
+    let ticker = ["ticker", "symbol", "Ticker", "Symbol"]
+        .iter()
+        .find_map(|name| item[*name].as_str());
+    match ticker {
+        Some(ticker) => {
+            let mut context = json!({ "type": "fdc3.instrument", "id": { "ticker": ticker } });
+            if let Some(name) = item["name"].as_str() {
+                context["name"] = json!(name);
+            }
+            context
+        }
+        None => json!({ "type": "nushell.row", "row": item }),
+    }
+}
+
+impl Component for NuPane {
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, view: &PaneView<'_>) {
+        self.pane = view.id.get();
+        self.width = area.width;
+        self.shared.dirty.store(false, Ordering::Release);
+        if area.height < 3 || area.width < 8 {
+            return;
+        }
+        let box_rows = iterm::box_rows(self.edit.line.text(), area.height);
+        let out_rows = area.height - box_rows - 1;
+        self.out_rows = out_rows;
+        let mut blocks = self.shared.blocks();
+        let border = border_text(&blocks, self.picked.is_some(), self.follow);
+        draw_blocks(
+            &mut blocks,
+            self.picked,
+            self.back,
+            Rect::new(area.x, area.y, area.width, out_rows),
+            buf,
+        );
+        drop(blocks);
+        draw_border(&border, area.x, area.y + out_rows, area.width, buf);
+        let box_area = Rect::new(area.x, area.y + out_rows + 1, area.width, box_rows);
+        self.cursor = Some(draw_box(&self.edit, box_area, buf));
+    }
+
+    fn raw_keys(&self) -> bool {
+        true
+    }
+
+    fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        self.pane = pane.id.get();
+        self.shared.dirty.store(true, Ordering::Release);
+        if let Some(picked) = self.picked {
+            return self.picked_key(picked, chord, pane);
+        }
+        match self.edit.key(chord, false, Vec::new) {
+            Did::Nothing => Outcome::Ignored,
+            Did::Edited | Did::ShellComplete | Did::Finder => Outcome::Handled,
+            Did::Submit(text) => {
+                self.edit.ran(&text);
+                if !text.trim().is_empty() {
+                    self.submit(&text);
+                }
+                Outcome::Handled
+            }
+            Did::CommandLine(typed) => Outcome::CommandLine(typed),
+            Did::Bytes(_) => {
+                // Ctrl+C with nothing typed: the line running stopped.
+                if self.running() {
+                    self.engine.interrupt();
+                    pane.say("stopped: nushell starts again, its variables gone");
+                }
+                Outcome::Handled
+            }
+            Did::Clear => {
+                self.shared.blocks().list.clear();
+                Outcome::Handled
+            }
+            Did::Blocks => {
+                let last = self.shared.blocks().list.back().map(|block| block.id);
+                match last {
+                    Some(id) => self.picked = Some(id),
+                    None => pane.say("no blocks: no line has run here yet"),
+                }
+                Outcome::Handled
+            }
+            Did::Page(up) => {
+                let rows = usize::from(self.out_rows.max(1));
+                self.back = if up {
+                    self.back.saturating_add(rows)
+                } else {
+                    self.back.saturating_sub(rows)
+                };
+                Outcome::Handled
+            }
+        }
+    }
+
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+        use ratatui::crossterm::event::MouseEventKind;
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.back = self.back.saturating_add(3),
+            MouseEventKind::ScrollDown => self.back = self.back.saturating_sub(3),
+            _ => return false,
+        }
+        self.shared.dirty.store(true, Ordering::Release);
+        true
+    }
+
+    fn stale(&self) -> bool {
+        self.shared.dirty.load(Ordering::Acquire)
+    }
+
+    fn cursor(&self) -> Option<Position> {
+        if self.picked.is_some() {
+            return None;
+        }
+        self.cursor
+    }
+
+    fn text(&self, _: usize) -> Option<String> {
+        Some(as_text(&mut self.shared.blocks()))
+    }
+
+    fn report(&self) -> Option<Value> {
+        let blocks = self.shared.blocks();
+        Some(json!({
+            "kind": NAME,
+            "fdc3": true,
+            "blocks": blocks.list.len(),
+            "running": blocks.list.iter().any(|block| matches!(block.shown, Shown::Running)),
+            "cwd": blocks.cwd,
+            "follow": self.follow,
+            "context": self.context,
+        }))
+    }
+
+    fn commands(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "follow [on|off]".to_owned(),
+                "run the last line again each time a context comes".to_owned(),
+            ),
+            (
+                "intent <key> <intent> <name>".to_owned(),
+                "a row action raising an FDC3 intent, for tables from now on".to_owned(),
+            ),
+            (
+                "run <line>".to_owned(),
+                "run a line, as Enter in the box does".to_owned(),
+            ),
+            (
+                "key <keys>".to_owned(),
+                "press keys in it (C-Up j Enter)".to_owned(),
+            ),
+            ("clear".to_owned(), "forget the blocks".to_owned()),
+            ("stop".to_owned(), "stop the line running".to_owned()),
+        ]
+    }
+
+    fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        self.pane = pane.id.get();
+        self.shared.dirty.store(true, Ordering::Release);
+        let line = line.trim();
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match word {
+            "fdc3" => self.told_fdc3(rest, pane),
+            "run" if !rest.trim().is_empty() => self.submit(rest.trim()),
+            "key" => {
+                for key in rest.split_whitespace() {
+                    match key.parse::<Chord>() {
+                        Ok(chord) => {
+                            self.key(chord, pane);
+                        }
+                        Err(_) => pane.say(format!("no key {key}")),
+                    }
+                }
+            }
+            "follow" => {
+                self.follow = match rest.trim() {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.follow,
+                };
+                pane.say(if self.follow {
+                    "follow: a context runs the last line again"
+                } else {
+                    "follow off"
+                });
+            }
+            "intent" => {
+                let mut words = rest.split_whitespace();
+                let (Some(key), Some(intent)) = (words.next(), words.next()) else {
+                    pane.say("intent <key> <intent> <name>");
+                    return Outcome::Handled;
+                };
+                let name = words.collect::<Vec<_>>().join(" ");
+                let Some(key) = key.chars().next().filter(char::is_ascii_alphanumeric) else {
+                    pane.say("an action's key is a letter or digit");
+                    return Outcome::Handled;
+                };
+                let mut blocks = self.shared.blocks();
+                blocks.actions.retain(|action| action.key != key);
+                blocks.actions.push(Action {
+                    key,
+                    name: if name.is_empty() {
+                        intent.to_owned()
+                    } else {
+                        name
+                    },
+                    intent: intent.to_owned(),
+                });
+                pane.say(format!(
+                    "{key}: raises {intent} on the rows of tables from now on"
+                ));
+            }
+            "clear" => self.shared.blocks().list.clear(),
+            "stop" => self.engine.interrupt(),
+            _ => return Outcome::Ignored,
+        }
+        Outcome::Handled
+    }
+
+    fn min_size(&self) -> (u16, u16) {
+        (20, 4)
+    }
+
+    fn save(&self) -> Value {
+        let blocks = self.shared.blocks();
+        let actions: Vec<Value> = blocks
+            .actions
+            .iter()
+            .map(|action| json!({ "key": action.key.to_string(), "name": action.name, "intent": action.intent }))
+            .collect();
+        json!({
+            "name": self.name,
+            "cwd": blocks.cwd,
+            "follow": self.follow,
+            "actions": actions,
+        })
+    }
+}
+
+/// The blocks as text (`pane.read`): each line after `❯`, then what it
+/// came to, a table's cells a tab apart.
+fn as_text(blocks: &mut Blocks) -> String {
+    let mut text = String::new();
+    for block in &mut blocks.list {
+        text.push_str("❯ ");
+        text.push_str(&block.line);
+        text.push('\n');
+        match &mut block.shown {
+            Shown::Running => text.push_str("(running)\n"),
+            Shown::Nothing => {}
+            Shown::Text(lines) => {
+                for line in lines.iter() {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+            Shown::Failed(why) => {
+                text.push_str("error: ");
+                text.push_str(why);
+                text.push('\n');
+            }
+            Shown::Table(table) => {
+                text.push_str(&crate::table::as_text(table));
+                text.push('\n');
+            }
+        }
+    }
+    text
+}
+
+/// The blocks, the newest last at the bottom of `area`, `back` rows
+/// scrolled back; the picked one in sight.
+fn draw_blocks(
+    blocks: &mut Blocks,
+    picked: Option<u64>,
+    back: usize,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    ctm::text::clear(buf, area);
+    let heights: Vec<usize> = blocks
+        .list
+        .iter()
+        .map(|block| block.height(Some(block.id) == picked))
+        .collect();
+    let total: usize = heights.iter().sum();
+    let rows = usize::from(area.height);
+    // Where the picked block ends, counted from the bottom: in sight.
+    let back = match picked.and_then(|id| blocks.list.iter().position(|block| block.id == id)) {
+        Some(at) => {
+            let below: usize = heights[at + 1..].iter().sum();
+            let above = below + heights[at];
+            if below < back {
+                below
+            } else if above > back + rows {
+                above.saturating_sub(rows)
+            } else {
+                back
+            }
+        }
+        None => back.min(total.saturating_sub(rows)),
+    };
+    // Each block's first row, counted from the top of them all.
+    let top = total.saturating_sub(rows + back);
+    let mut at = 0;
+    for (block, height) in blocks.list.iter_mut().zip(&heights) {
+        let (start, end) = (at, at + height);
+        at = end;
+        if end <= top || start >= top + rows {
+            continue;
+        }
+        draw_block(block, Some(block.id) == picked, start, top, area, buf);
+    }
+}
+
+/// One block, its rows from `start` (counted as in [`draw_blocks`]),
+/// those from `top` in `area`.
+fn draw_block(
+    block: &mut Block,
+    picked: bool,
+    start: usize,
+    top: usize,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    let y_of = |row: usize| -> Option<u16> {
+        let from_top = row.checked_sub(top)?;
+        let y = u16::try_from(from_top).ok()?;
+        (y < area.height).then_some(area.y + y)
+    };
+    let width = usize::from(area.width);
+    if let Some(y) = y_of(start) {
+        let mut style = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        if picked {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        let said = match (&block.shown, block.took_ms) {
+            (Shown::Running, _) => "running · Ctrl+c stops it".to_owned(),
+            (_, Some(ms)) => iterm::took(ms),
+            (_, None) => String::new(),
+        };
+        let right = match &block.cwd {
+            Some(cwd) => format!("{} · {said}", iterm::shown_path(std::path::Path::new(cwd))),
+            None => said,
+        };
+        let right_wide = ctm::text::width(&right);
+        buf.set_stringn(
+            area.x,
+            y,
+            format!("❯ {}", block.line.replace('\n', " ↵ ")),
+            width,
+            style,
+        );
+        if right_wide + 4 < width {
+            let x = area.x + u16::try_from(width - right_wide).unwrap_or(0);
+            buf.set_stringn(
+                x,
+                y,
+                &right,
+                right_wide,
+                Style::default().fg(Color::DarkGray),
+            );
+        }
+    }
+    let body = start + 1;
+    match &mut block.shown {
+        Shown::Running => {
+            if let Some(y) = y_of(body) {
+                buf.set_stringn(area.x + 2, y, "…", 1, Style::default().fg(Color::Yellow));
+            }
+        }
+        Shown::Nothing => {}
+        Shown::Text(lines) => {
+            for (n, line) in lines.iter().enumerate() {
+                if let Some(y) = y_of(body + n) {
+                    buf.set_stringn(area.x, y, line, width, Style::default());
+                }
+            }
+        }
+        Shown::Failed(why) => {
+            for (n, line) in why.lines().enumerate() {
+                if let Some(y) = y_of(body + n) {
+                    buf.set_stringn(area.x, y, line, width, Style::default().fg(Color::Red));
+                }
+            }
+        }
+        Shown::Table(table) => {
+            let most = if picked {
+                PICKED_TABLE_ROWS
+            } else {
+                TABLE_ROWS
+            };
+            let height = table.model().len().clamp(1, most) + 2;
+            // Drawn whole into its place, then only its rows in sight kept.
+            let first = body.max(top);
+            let last = (body + height).min(top + usize::from(area.height));
+            if first >= last {
+                return;
+            }
+            let full = Rect::new(0, 0, area.width, u16::try_from(height).unwrap_or(u16::MAX));
+            let mut own = Buffer::empty(full);
+            table.render(full, &mut own);
+            for row in first..last {
+                let (Some(y), Ok(from)) = (y_of(row), u16::try_from(row - body)) else {
+                    continue;
+                };
+                for x in 0..area.width {
+                    buf[(area.x + x, y)] = own[(x, from)].clone();
+                }
+            }
+        }
+    }
+}
+
+/// What the border between the blocks and the box says: where nushell
+/// is; what keys do now.
+fn border_text(blocks: &Blocks, walking: bool, follow: bool) -> (String, String) {
+    let left = blocks.cwd.as_deref().map_or_else(
+        || "nu".to_owned(),
+        |cwd| format!("nu {}", iterm::shown_path(std::path::Path::new(cwd))),
+    );
+    let right = if walking {
+        "jk rows · ⏎ pick · a actions · s sort · Ctrl+↑↓ blocks · Esc box".to_owned()
+    } else if follow {
+        "following the channel · Ctrl+↑ blocks".to_owned()
+    } else {
+        "Ctrl+↑ blocks · :follow".to_owned()
+    };
+    (left, right)
+}
+
+fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf: &mut Buffer) {
+    let dim = Style::default().fg(Color::DarkGray);
+    for col in x..x + width {
+        buf[(col, y)].set_symbol("─").set_style(dim);
+    }
+    let mut room = usize::from(width.saturating_sub(2));
+    if !right.is_empty() {
+        let right = format!(" {right} ");
+        let wide = ctm::text::width(&right).min(room);
+        let at = x + width - 1 - u16::try_from(wide).unwrap_or(0);
+        buf.set_stringn(at, y, &right, wide, dim);
+        room = room.saturating_sub(wide + 1);
+    }
+    if room > 4 {
+        buf.set_stringn(
+            x + 1,
+            y,
+            format!(" {left} "),
+            room,
+            Style::default().fg(Color::Green),
+        );
+    }
+}
+
+/// The box: what is typed after its prompt. Where the cursor is.
+fn draw_box(edit: &Iterm, area: Rect, buf: &mut Buffer) -> Position {
+    ctm::text::clear(buf, area);
+    let prompt = Style::default()
+        .fg(Color::Green)
+        .add_modifier(Modifier::BOLD);
+    buf.set_stringn(area.x, area.y, "❯ ", 2, prompt);
+    let width = area.width.saturating_sub(2);
+    if edit.colon {
+        buf.set_stringn(
+            area.x + 2,
+            area.y,
+            ":",
+            1,
+            Style::default().fg(Color::Yellow),
+        );
+        return Position::new(area.x + 3, area.y);
+    }
+    let (lines, (row, col)) = iterm::box_lines(&edit.line, area.height, width);
+    for (y, line) in (area.y..).zip(&lines) {
+        buf.set_stringn(area.x + 2, y, line, usize::from(width), Style::default());
+    }
+    Position::new(area.x + 2 + col, area.y + row)
+}
