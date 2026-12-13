@@ -233,19 +233,45 @@ fn a_mode_entered_once_runs_one_key_then_goes_back_where_it_was() {
 }
 
 #[test]
+fn a_mode_s_keys_stay_up_while_the_mode_is_on() {
+    // Each key restarts the mode's time (`--timeout` counts from the
+    // last): the panel, up once, stays up as RESIZE's keys are pressed.
+    let (mut m, _) = raw_manager_with("timeoutlen 50\n");
+    press(&mut m, "Return Return $mod+r");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(m.pending_panel().is_some(), "up after the pause");
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "l");
+    assert_eq!(m.mode(), "resize");
+    assert!(m.pending_panel().is_some(), "still up after a key");
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "Escape");
+    let _ = screen(&mut m, 80, 24);
+    assert!(m.pending_panel().is_none(), "gone with the mode");
+}
+
+#[test]
 fn a_config_s_mode_shows_its_keys_after_a_pause() {
     let (mut m, _) = raw_manager_with(&format!("timeoutlen 0\n{ONCE}"));
     press(&mut m, "Return $mod+r");
     let (title, rows) = some(m.pending_panel(), "RESIZE's hint");
     assert_eq!(title, "RESIZE");
+    // One row for each thing done, its keys joined, an arrow first; the
+    // mode's word left off.
     assert!(
         rows.iter()
-            .any(|(key, does)| key == "j" && does == "resize shrink width"),
+            .any(|(key, does)| key == "←|h" && does == "shrink width"),
         "{rows:?}"
     );
     assert!(
         rows.iter()
-            .any(|(key, does)| key == "Escape" && does == "back to COMMAND")
+            .any(|(key, does)| key == "↓|j" && does == "grow height"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(key, does)| key == "Escape|Return|r" && does == "back to COMMAND"),
+        "{rows:?}"
     );
     press(&mut m, "Escape i $mod+o");
     let (title, _) = some(m.pending_panel(), "OPEN's hint");

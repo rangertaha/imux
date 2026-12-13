@@ -506,6 +506,45 @@ pub(crate) enum Acting {
 }
 
 /// What a mode's key does, as its hint lists it: back for the way out.
+/// A key as help shows it: an arrow as its arrow (`Alt+←`).
+pub(crate) fn panel_key(key: &str) -> String {
+    let (before, last) = key.rsplit_once('+').map_or(("", key), |(a, b)| (a, b));
+    let arrow = match last {
+        "Left" => "←",
+        "Right" => "→",
+        "Up" => "↑",
+        "Down" => "↓",
+        _ => return key.to_owned(),
+    };
+    if before.is_empty() {
+        arrow.to_owned()
+    } else {
+        format!("{before}+{arrow}")
+    }
+}
+
+/// Whether `key` is one [`panel_key`] drew as an arrow.
+fn is_arrow(key: &str) -> bool {
+    key.ends_with(['←', '→', '↑', '↓'])
+}
+
+/// Rows of keys and what they do, one row for each thing done: its keys
+/// joined (`←|h`), an arrow first, in the order first met.
+pub(crate) fn merged_keys(
+    rows: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (key, does) in rows {
+        let key = panel_key(&key);
+        match out.iter_mut().find(|(_, had)| *had == does) {
+            Some((had, _)) if is_arrow(&key) && !is_arrow(had) => *had = format!("{key}|{had}"),
+            Some((had, _)) => *had = format!("{had}|{key}"),
+            None => out.push((key, does)),
+        }
+    }
+    out
+}
+
 fn mode_key_label(command: &Command) -> String {
     match command {
         Command::Mode(name) if name == DEFAULT_MODE => "back to COMMAND".to_owned(),
@@ -1119,11 +1158,15 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// Pane `id`'s minimum inside, width by height: its component's.
+    /// Pane `id`'s minimum inside, width by height: the more of its
+    /// component's and the config's for its kind (`pane "terminal" {
+    /// min_width 40 }`, else `min_width` for every pane).
     pub(crate) fn min_size(&self, id: PaneId) -> (u16, u16) {
-        self.panes
-            .get(&id)
-            .map_or((1, 1), |pane| pane.instance.min_size())
+        self.panes.get(&id).map_or((1, 1), |pane| {
+            let (w, h) = pane.instance.min_size();
+            let (cw, ch) = self.config.pane_min_size(&pane.component);
+            (w.max(cw), h.max(ch))
+        })
     }
 }
 
@@ -1556,26 +1599,39 @@ impl<A: App> Manager<A> {
     /// `timeoutlen`: its keys, as which-key shows the leader's. The
     /// built-in modes' keys are many and known: `?` lists them.
     fn mode_panel(&self) -> Option<(String, Vec<(String, String)>)> {
+        // Up once shown, while the mode is on: each key restarts the
+        // mode's time (its `--timeout` counts from the last key), and the
+        // panel would go and rise again with every resize step.
         if crate::config::BUILT_IN_MODES.contains(&self.mode.as_str())
-            || self.mode_since.elapsed() < std::time::Duration::from_millis(self.config.timeoutlen)
+            || (self.panel_since.is_none()
+                && self.mode_since.elapsed()
+                    < std::time::Duration::from_millis(self.config.timeoutlen))
         {
             return None;
         }
-        let mut rows: Vec<(String, String)> = self
+        let keys = self
             .config
             .modes
             .get(&self.mode)?
             .iter()
-            .map(|(chord, command)| (self.show_chord(*chord), mode_key_label(command)))
-            .collect();
-        rows.extend(
-            self.config
-                .sequences
-                .get(&self.mode)
-                .into_iter()
-                .flatten()
-                .map(|(chords, command)| (self.show_sequence(chords), mode_key_label(command))),
-        );
+            .map(|(chord, command)| (self.show_chord(*chord), command))
+            .chain(
+                self.config
+                    .sequences
+                    .get(&self.mode)
+                    .into_iter()
+                    .flatten()
+                    .map(|(chords, command)| (self.show_sequence(chords), command)),
+            );
+        // One row a command, its keys joined (`←|h  shrink width`), an
+        // arrow first; the mode's own word left off its commands.
+        let rows = merged_keys(keys.map(|(key, command)| {
+            let label = mode_key_label(command);
+            let label = label
+                .strip_prefix(&format!("{} ", self.mode))
+                .map_or(label.clone(), str::to_owned);
+            (key, label)
+        }));
         let once = self
             .once
             .as_ref()

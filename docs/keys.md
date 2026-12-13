@@ -281,8 +281,15 @@ pastes the last copy; `q` or Esc go back up to VISUAL. The wheel,
 `$mod+PageUp`, `$mod+o y` or `$mod+o /` take a terminal there from any
 mode, and back where it was from when it leaves.
 
-RESIZE: `j k l ;`, the arrows and `=`; Esc, Enter or `r` back to
-COMMAND, `i` to INPUT.
+RESIZE: `h j k l` as the arrows (`←`/`h` narrower, `→`/`l` wider,
+`↓`/`j` taller, `↑`/`k` shorter) and `=`; Esc, Enter or `r` back to
+COMMAND, `i` to INPUT. Its keys show in a panel after `timeoutlen`, and
+the panel stays up while RESIZE is on.
+
+Help (`?`) and a mode's panel give one row for each thing a key does,
+its keys joined, an arrow first: `←|h  focus left`, `Alt+←|Alt+h  focus
+left`. In tabs the letters do as the arrows do too (`h`/`←` the tab
+before).
 
 ### Presets
 
@@ -405,3 +412,7 @@ It is made to help someone who knows none of the keys:
     COMMAND's other keys of imux's own (`x`, `c`, `z`, `o`, `Tab`,
     `]`, `[`, `n`, `,`, `\`, `Shift+m` …). `passthrough nano` is in the
     default config; `--conflicts` names nano's keys and the desktop's.
+11. (2026-12-12) RESIZE takes `h j k l` as the arrows, not i3's
+    `j k l ;`; its panel stays up while it is on. Every key that has
+    an arrow twin shows with it on one row in help and the panels
+    (`←|h`), and tabs take the letters as they take the arrows.

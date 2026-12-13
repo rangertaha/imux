@@ -271,7 +271,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     press(&mut m, "Tab");
     let shown = screen(&mut m, 120, 40);
     assert!(
-        shown.contains("Help · COMMAND") && shown.contains(" j ") && shown.contains("focus left"),
+        shown.contains("Help · COMMAND") && shown.contains("↓|j") && shown.contains("focus left"),
         "{shown}"
     );
     let Some(top) = shown
@@ -308,7 +308,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     press(&mut m, "v");
     assert!(
         m.help().iter().any(|row| row.place == "VISUAL"
-            && row.keys == "j"
+            && row.keys == "↓|j"
             && row.does == "focus sibling next")
     );
 }
@@ -882,8 +882,12 @@ fn help_lists_the_key_sequences_and_the_containers_keys_too() {
             .any(|row| row.place == place && row.keys == keys && row.does == does)
     };
     assert!(has("COMMAND", "] e", "errors next"), "{rows:#?}");
+    // An arrow drawn as its arrow, its letter twin (the default
+    // config's h) on the same row.
     assert!(
-        has("tabbed containers", "Left", "tab previous"),
+        rows.iter().any(|row| row.place == "tabbed containers"
+            && row.keys.split('|').next() == Some("←")
+            && row.does == "tab previous"),
         "{rows:#?}"
     );
     let next = crate::support::some("errors next".parse().ok(), "a command");

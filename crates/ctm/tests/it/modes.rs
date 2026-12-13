@@ -174,9 +174,9 @@ fn a_resize_or_a_pane_past_the_minimum_is_refused() {
     let _ = screen(&mut m, 8, 8);
     press(&mut m, "$mod+r");
     // Each step grows the weight a fifth; 3:1 still leaves three cells.
-    // i3's resize keys: ; grows the width.
+    // RESIZE's keys, h j k l as the arrows: l grows the width.
     for _ in 0..40 {
-        press(&mut m, "semicolon");
+        press(&mut m, "l");
     }
     assert_eq!(m.message(), Some("refused: no room"));
     press(&mut m, "Escape");
@@ -188,6 +188,37 @@ fn a_resize_or_a_pane_past_the_minimum_is_refused() {
     press(&mut m, "$mod+Return");
     assert_eq!(m.message(), Some("refused: no room"));
     assert_eq!(m.tree().panes().len(), 4);
+}
+
+#[test]
+fn the_config_sets_each_kind_of_pane_s_minimum() {
+    // Every pane at least 30 cells across: in 80 columns two fit (31
+    // each with its line), a third does not.
+    let mut m = crate::support::manager_with("min_width 30\n");
+    press(&mut m, "$mod+Return $mod+Return");
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "$mod+Return");
+    assert_eq!(m.message(), Some("refused: no room"));
+    assert_eq!(m.tree().panes().len(), 2);
+    // A kind's own, in its pane block, in place of the config's: tables
+    // at least 10 lines down, so two fit in 24 lines and a third not.
+    let mut m = crate::support::manager_with(
+        "min_width 30\npane \"table\" {\n    min_width 4\n    min_height 10\n}\n",
+    );
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    let _ = screen(&mut m, 80, 24);
+    assert_eq!(m.tree().panes().len(), 3, "narrow tables fit side by side");
+    press(&mut m, "$mod+v $mod+Return");
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "$mod+v $mod+Return");
+    assert_eq!(m.message(), Some("refused: no room"));
+    assert_eq!(m.tree().panes().len(), 4);
+    // Read back as written, and refused past its bounds.
+    let config = m.config();
+    assert_eq!(config.pane_min_size("table"), (4, 10));
+    assert_eq!(config.pane_min_size("chart"), (30, 1));
+    assert!(ctm::Config::parse("min_width 0\n").is_err());
+    assert!(ctm::Config::parse("min_height lots\n").is_err());
 }
 
 #[test]

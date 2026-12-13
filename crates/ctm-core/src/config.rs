@@ -342,6 +342,32 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// `cells` read as a minimum (`min_width`, `min_height` named `which`):
+/// 1 to 500.
+fn min_cells(which: &str, cells: &str) -> Result<u16, String> {
+    let most = if which == "min_width" {
+        "cells"
+    } else {
+        "lines"
+    };
+    cells
+        .parse::<u16>()
+        .ok()
+        .filter(|n| (1..=500).contains(n))
+        .ok_or_else(|| format!("{which} is a number of {most}, 1 to 500, not {cells:?}"))
+}
+
+impl Config {
+    /// A kind of pane's least inside, width by height: its own
+    /// (`pane "terminal" { min_width 40 }`), else the config's for
+    /// every pane.
+    #[must_use]
+    pub fn pane_min_size(&self, component: &str) -> (u16, u16) {
+        let (w, h) = self.pane_min.get(component).copied().unwrap_or_default();
+        (w.unwrap_or(self.min_width), h.unwrap_or(self.min_height))
+    }
+}
+
 /// The keys of a kind of pane (`pane "terminal" { bindsym ... }`) are
 /// kept as a mode of this name: such a pane, focused, has them before
 /// COMMAND's.
@@ -467,6 +493,18 @@ pub struct Config {
     /// i3's `focus_wrapping`: a focus key past the workspace's edge goes
     /// round to the far side (`yes`), or stays (`no`, the default).
     pub focus_wrapping: bool,
+    /// The fewest cells across a pane's inside is given (`min_width 20`;
+    /// 1 by default): a resize or a new pane that would give less is
+    /// refused. A pane's own (`min_size`) or its program's, if more, wins.
+    pub min_width: u16,
+    /// The fewest lines down a pane's inside is given (`min_height 5`;
+    /// 1 by default), as [`Config::min_width`].
+    pub min_height: u16,
+    /// A kind of pane's own fewest cells across and lines down, by its
+    /// component's name (`pane "terminal" { min_width 40 }`): in place of
+    /// [`Config::min_width`] and [`Config::min_height`] for that kind,
+    /// each set or not.
+    pub pane_min: BTreeMap<String, (Option<u16>, Option<u16>)>,
     /// How panes', finders' and floats' lines are drawn (`lines`).
     pub lines: Lines,
     /// Whether the focused pane is boxed on all four sides (`focus_border
@@ -873,6 +911,8 @@ impl Config {
                 &["imux", "shell"],
             ),
             setting("timeoutlen", self.timeoutlen.to_string(), &[]),
+            setting("min_width", self.min_width.to_string(), &[]),
+            setting("min_height", self.min_height.to_string(), &[]),
             setting(
                 "editor",
                 self.editor.clone().unwrap_or_else(|| "none".to_owned()),
@@ -1162,6 +1202,9 @@ impl Config {
             numbers: false,
             node_numbers: false,
             focus_wrapping: false,
+            min_width: 1,
+            min_height: 1,
+            pane_min: BTreeMap::new(),
             lines: Lines::Rounded,
             focus_box: false,
             name_chip: true,
@@ -1640,6 +1683,25 @@ impl Config {
             (Block::Top, ["focus_wrapping", on @ ("yes" | "no" | "on" | "off")]) => {
                 self.focus_wrapping = matches!(*on, "yes" | "on");
                 Ok(Block::Top)
+            }
+            (Block::Top, [which @ ("min_width" | "min_height"), cells]) => {
+                let n = min_cells(which, cells)?;
+                if *which == "min_width" {
+                    self.min_width = n;
+                } else {
+                    self.min_height = n;
+                }
+                Ok(Block::Top)
+            }
+            (Block::Pane(component), [which @ ("min_width" | "min_height"), cells]) => {
+                let n = min_cells(which, cells)?;
+                let kind = self.pane_min.entry(component.clone()).or_default();
+                if *which == "min_width" {
+                    kind.0 = Some(n);
+                } else {
+                    kind.1 = Some(n);
+                }
+                Ok(Block::Pane(component))
             }
             (Block::Top, ["node_numbers", on @ ("on" | "off")]) => {
                 self.node_numbers = *on == "on";
@@ -3301,7 +3363,7 @@ mod tests {
     #[test]
     fn a_kind_of_pane_has_keys_and_commands_of_its_own() {
         // As default.config shows it, commented out.
-        let block = "pane \"terminal\" {\n    bindsym ctrl+g pane send lazygit\\n\n    command gs pane send git status\\n\n}\n";
+        let block = "pane \"terminal\" {\n    bindsym ctrl+g pane send lazygit\\n\n    command gs pane send git status\\n\n    min_width 40\n    min_height 5\n}\n";
         let commented = block.lines().fold(String::new(), |mut out, line| {
             out.push_str("# ");
             out.push_str(line);
@@ -3315,6 +3377,9 @@ mod tests {
         let Ok(config) = Config::parse(block) else {
             panic!("the pane block reads");
         };
+        // Its least size, in place of every pane's.
+        assert_eq!(config.pane_min_size("terminal"), (40, 5));
+        assert_eq!(config.pane_min_size("table"), (1, 1));
         let Ok(chord) = "ctrl+g".parse::<Chord>() else {
             panic!("a chord");
         };

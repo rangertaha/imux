@@ -120,31 +120,34 @@ pub(crate) fn rows<A: App>(manager: &Manager<A>, mode: &str) -> Vec<HelpRow> {
         }
     }
     // A mode's keys, and its sequences (`]e`) by the key they start with.
+    // One row for each command, its keys joined (`←|h`, `Alt+←|Alt+h`).
     let mut bound = |place: &str, of_mode: &str, with_mod: bool| {
-        for (chord, command) in config.modes.get(of_mode).into_iter().flatten() {
-            if chord.modifier == with_mod {
-                out.push(HelpRow {
-                    place: place.to_owned(),
-                    keys: manager.show_chord(*chord),
-                    does: command.to_string(),
-                    tab: HelpTab::Tree,
-                    action: command.to_string(),
-                });
-            }
-        }
-        for (chords, command) in config.sequences.get(of_mode).into_iter().flatten() {
-            if chords
-                .first()
-                .is_some_and(|first| first.modifier == with_mod)
-            {
-                out.push(HelpRow {
-                    place: place.to_owned(),
-                    keys: manager.show_sequence(chords),
-                    does: command.to_string(),
-                    tab: HelpTab::Tree,
-                    action: command.to_string(),
-                });
-            }
+        let chords = config
+            .modes
+            .get(of_mode)
+            .into_iter()
+            .flatten()
+            .filter(|(chord, _)| chord.modifier == with_mod)
+            .map(|(chord, command)| (manager.show_chord(*chord), command.to_string()));
+        let sequences = config
+            .sequences
+            .get(of_mode)
+            .into_iter()
+            .flatten()
+            .filter(|(chords, _)| {
+                chords
+                    .first()
+                    .is_some_and(|first| first.modifier == with_mod)
+            })
+            .map(|(chords, command)| (manager.show_sequence(chords), command.to_string()));
+        for (keys, command) in crate::manager::merged_keys(chords.chain(sequences)) {
+            out.push(HelpRow {
+                place: place.to_owned(),
+                keys,
+                does: command.clone(),
+                tab: HelpTab::Tree,
+                action: command,
+            });
         }
     };
     // The mode on first, by its word (COMMAND, VISUAL); the `$mod` keys,
