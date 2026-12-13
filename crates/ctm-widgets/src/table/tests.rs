@@ -1,0 +1,228 @@
+use ctm::{Chord, Theme};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use serde_json::json;
+
+use super::{Event, Tab, Table};
+use crate::input::Value;
+
+fn press(table: &mut Table, keys: &str) {
+    for key in keys.split_whitespace() {
+        let Ok(chord) = key.parse::<Chord>() else {
+            panic!("{key} reads");
+        };
+        table.key(chord);
+    }
+}
+
+fn prices() -> Table {
+    let mut table = Table::new(Theme::default());
+    let messages = [
+        json!({"schema": {
+            "title": "Prices",
+            "columns": [
+                {"key": "ticker", "name": "Ticker"},
+                {"key": "price", "name": "Price", "type": "number"},
+            ],
+            "actions": [
+                {"key": "b", "name": "Buy", "intent": "fdc3.Trade", "fields": [
+                    {"name": "qty", "label": "Qty", "type": "number", "min": 1, "max": 9,
+                     "required": true, "message": "Qty must be from 1 to 9"},
+                    {"name": "note", "label": "Note", "type": "text"},
+                ]},
+                {"key": "w", "name": "Watch"},
+            ],
+        }}),
+        json!({"rows": [
+            {"key": "a", "ticker": "AAPL", "price": 190.5, "context": {"type": "fdc3.instrument", "id": {"ticker": "AAPL"}}},
+            {"key": "m", "ticker": "MSFT", "price": 410},
+            {"key": "g", "ticker": "GOOG", "price": 150},
+        ]}),
+    ];
+    for message in &messages {
+        assert_eq!(table.apply(message, "09:30:00"), Ok(()));
+    }
+    table
+}
+
+fn screen(table: &mut Table, width: u16, height: u16) -> (Vec<String>, Option<Position>) {
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    table.render(area, &mut buf);
+    let lines = (0..height)
+        .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect();
+    (lines, table.typing())
+}
+
+#[test]
+fn it_draws_the_headings_rows_marks_and_bar() {
+    let mut table = prices();
+    let (lines, _) = screen(&mut table, 40, 6);
+    assert!(lines[0].starts_with("Ticker"), "{lines:?}");
+    assert!(lines[0].ends_with('M'), "the menu's mark: {lines:?}");
+    assert!(
+        lines[1].starts_with("AAPL") && lines[1].ends_with('A'),
+        "{lines:?}"
+    );
+    assert!(lines[5].contains("Prices · -/3"), "{lines:?}");
+}
+
+#[test]
+fn k_reaches_the_headings_where_s_sorts_and_the_cursor_keeps_its_row() {
+    let mut table = prices();
+    press(&mut table, "j l");
+    assert_eq!(table.cursor().row, Some(0));
+    press(&mut table, "s");
+    assert!(
+        matches!(table.take_events()[..], [Event::Say(_)]),
+        "s on a row says why not"
+    );
+    press(&mut table, "k s");
+    assert_eq!(table.model().sort(), Some(("price", true)));
+    let (lines, _) = screen(&mut table, 40, 6);
+    assert!(lines[1].starts_with("GOOG"), "cheapest first: {lines:?}");
+    press(&mut table, "j j Return");
+    let events = table.take_events();
+    let [Event::Pick(row)] = &events[..] else {
+        panic!("a pick: {events:?}");
+    };
+    assert_eq!(row.key, "a", "AAPL, second cheapest");
+    assert!(row.context.is_some(), "its FDC3 context goes with it");
+    // The rows change under it: the cursor stays on AAPL.
+    table
+        .apply(&json!({"upsert": [{"key": "a", "price": 1}]}), "09:31:00")
+        .ok();
+    assert_eq!(table.cursor().row, Some(0), "AAPL went first");
+}
+
+#[test]
+fn an_action_s_form_is_checked_then_sent_with_its_values_and_intent() {
+    let mut table = prices();
+    press(&mut table, "j a");
+    assert!(table.has_popup());
+    press(&mut table, "b");
+    press(&mut table, "1 2 ctrl+s");
+    let events = table.take_events();
+    assert_eq!(
+        events,
+        vec![Event::Say("Qty must be from 1 to 9".to_owned())],
+        "the source's words"
+    );
+    let (lines, at) = screen(&mut table, 50, 14);
+    assert!(
+        lines.iter().any(|line| line.contains("Buy parameters")),
+        "{lines:?}"
+    );
+    assert!(at.is_some(), "typing goes in Qty");
+    press(&mut table, "BackSpace Tab h i Return t h e r e ctrl+s");
+    let events = table.take_events();
+    let [
+        Event::Action {
+            action,
+            intent,
+            row,
+            values,
+            ..
+        },
+    ] = &events[..]
+    else {
+        panic!("an action: {events:?}");
+    };
+    assert_eq!(
+        (*action, intent.as_deref(), row.key.as_str()),
+        ('b', Some("fdc3.Trade"), "a")
+    );
+    assert_eq!(
+        values,
+        &vec![
+            ("qty".to_owned(), Value::Number(1.0)),
+            ("note".to_owned(), Value::Text("hi\nthere".to_owned())),
+        ]
+    );
+    assert!(!table.has_popup());
+    press(&mut table, "a w");
+    assert!(
+        matches!(table.take_events()[..], [Event::Action { action: 'w', .. }]),
+        "no form: at once"
+    );
+}
+
+#[test]
+fn the_menu_reorders_hides_and_sorts_columns_and_lists_alerts() {
+    let mut table = prices();
+    press(&mut table, "m");
+    let (lines, _) = screen(&mut table, 72, 16);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Order") && line.contains("Mean")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Price") && line.contains("250")),
+        "the mean: {lines:?}"
+    );
+    press(&mut table, "j h");
+    assert_eq!(table.model().order(), ["price", "ticker"]);
+    press(&mut table, "j Return");
+    assert!(table.model().is_hidden("ticker"));
+    press(&mut table, "Escape");
+    let (lines, _) = screen(&mut table, 40, 6);
+    assert!(
+        lines[0].trim_start().starts_with("Price") && !lines[0].contains("Ticker"),
+        "{lines:?}"
+    );
+    table
+        .apply(
+            &json!({"alert": {"level": "warn", "text": "MSFT halted", "row": "m"}}),
+            "09:32:00",
+        )
+        .ok();
+    table.open_menu(Tab::Alerts);
+    let (lines, _) = screen(&mut table, 72, 16);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("09:32:00 warn") && line.contains("MSFT halted [m]")),
+        "{lines:?}"
+    );
+    press(&mut table, "Return");
+    assert!(!table.has_popup());
+    assert_eq!(table.position(), "2/3", "on MSFT");
+}
+
+#[test]
+fn clicks_reach_the_marks_headings_rows_and_tabs() {
+    let mut table = prices();
+    screen(&mut table, 40, 6);
+    table.click(Position::new(0, 2));
+    assert_eq!(table.cursor().row, Some(1));
+    table.click(Position::new(39, 2));
+    assert!(table.has_popup(), "a row's A: its actions");
+    let (_, _) = screen(&mut table, 40, 6);
+    table.click(Position::new(0, 0));
+    assert!(!table.has_popup(), "a click outside closes them");
+    screen(&mut table, 40, 6);
+    table.click(Position::new(39, 0));
+    let (lines, _) = screen(&mut table, 40, 12);
+    assert!(
+        lines.iter().any(|line| line.contains("Table menu")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_huge_table_draws_only_what_is_in_sight() {
+    let mut table = prices();
+    let rows: Vec<_> = (0..50_000)
+        .map(|n| json!({"key": n.to_string(), "ticker": format!("T{n}"), "price": n}))
+        .collect();
+    table.apply(&json!({"rows": rows}), "09:33:00").ok();
+    press(&mut table, "G");
+    let (lines, _) = screen(&mut table, 40, 8);
+    assert!(lines[6].starts_with("T49999"), "{lines:?}");
+    assert!(lines[7].contains("50000/50000"), "{lines:?}");
+}

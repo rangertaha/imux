@@ -1,0 +1,701 @@
+//! A table: columns and rows a source sends ([`model`]), worked with keys
+//! and the mouse, with a menu (its input, its columns, its alerts) and
+//! actions on rows, each with a form of [`crate::input`] fields. Made to
+//! be filled by anything (a script, a plugin, a service, a program
+//! writing JSON) and shown anywhere (a pane of its own, a part of one).
+//!
+//! [`Table`] takes the source's messages ([`Table::apply`]), keys
+//! ([`Table::key`]), clicks and the wheel, and draws itself
+//! ([`Table::render`]); what the person did comes out as [`Event`]s
+//! ([`Table::take_events`]) for whatever holds it to tell the source.
+//!
+//! Its keys: `h j k l` (and the arrows) move, `k` from the first row up
+//! to the headings, where `s` (or Enter) sorts by the column; on a row
+//! `a` opens its actions (an action's key runs it), Enter picks it; `m`
+//! opens the menu: Input, Columns (`j/k`, `h/l` move a column earlier or
+//! later, Enter hides or shows it, `s` sorts), Alerts (Enter goes to an
+//! alert's row, `c` clears). The mouse: a heading, a row, the `M` on the
+//! headings (the menu), a row's `A` (its actions).
+//!
+//! Only the rows in sight are drawn; a sort is made again only when the
+//! rows or the sort changed; a column's numbers are worked out only
+//! while the Columns tab shows them, once for each change of the rows.
+//!
+//! ```
+//! use ctm_widgets::table::Table;
+//! use serde_json::json;
+//!
+//! let mut table = Table::new(ctm::Theme::default());
+//! assert!(table.apply(&json!({"rows": [{"a": 1}]}), "09:00:00").is_err(), "the schema first");
+//! table.apply(&json!({"schema": {"columns": [{"key": "a", "type": "number"}]}}), "09:00:00").unwrap();
+//! table.apply(&json!({"rows": [{"key": "x", "a": 2}, {"key": "y", "a": 1}]}), "09:00:00").unwrap();
+//! assert_eq!(table.model().len(), 2);
+//! ```
+
+pub mod model;
+mod view;
+
+use ctm::{Chord, Key, Theme};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use serde_json::Value as Json;
+
+use crate::form::{Field, Form};
+use crate::input::Value;
+pub use model::Model;
+use model::{Action, FieldKind, FieldSpec, Row};
+
+/// What the person did, for the source.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A row picked (Enter on it).
+    Pick(Row),
+    /// An action run on a row, with its form's values (none without a
+    /// form); the FDC3 intent it raises, if its source said one.
+    Action {
+        /// The action's key.
+        action: char,
+        /// Its name.
+        name: String,
+        /// The FDC3 intent it raises.
+        intent: Option<String>,
+        /// The row it was run on.
+        row: Row,
+        /// Its form's values, by field name.
+        values: Vec<(String, Value)>,
+    },
+    /// Something to say on the command line (a key that does nothing
+    /// where the cursor is: why).
+    Say(String),
+}
+
+/// Where the cursor is: on the headings (a column), or on a row (and a
+/// column), by the place shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Cursor {
+    /// The row, as sorted; none: the headings.
+    pub row: Option<usize>,
+    /// The column, among those shown.
+    pub col: usize,
+}
+
+/// The menu's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    /// What fills the table.
+    Input,
+    /// Its columns: order, sort, hidden, numbers.
+    Columns,
+    /// The source's alerts.
+    Alerts,
+}
+
+impl Tab {
+    const ALL: [Self; 3] = [Self::Input, Self::Columns, Self::Alerts];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Input => "Input",
+            Self::Columns => "Columns",
+            Self::Alerts => "Alerts",
+        }
+    }
+}
+
+/// What floats over the table.
+#[derive(Debug, Default)]
+enum Popup {
+    #[default]
+    None,
+    /// A row's actions, the one on.
+    Actions { row: String, on: usize },
+    /// The menu, its tab and the line on.
+    Menu { tab: Tab, on: usize },
+    /// An action's form, for a row.
+    Form {
+        action: char,
+        row: String,
+        form: Form,
+    },
+}
+
+/// Where things were drawn, from the area's top-left: what a click is on.
+#[derive(Debug, Default, Clone)]
+struct Drawn {
+    /// The columns in sight: each one's place among those shown, its
+    /// first cell and width.
+    columns: Vec<(usize, u16, u16)>,
+    heading: u16,
+    first_line: u16,
+    top: usize,
+    rows: usize,
+    /// The `M` and `A` cells' column.
+    marks: u16,
+    popup: Option<Rect>,
+    popup_rows: Option<Rect>,
+    tabs: Vec<(Tab, u16, u16)>,
+}
+
+/// A table, worked and drawn.
+#[derive(Debug)]
+pub struct Table {
+    model: Model,
+    theme: Theme,
+    cursor: Cursor,
+    /// The first row in sight.
+    top: usize,
+    popup: Popup,
+    drawn: Drawn,
+    /// What fills it, for the Input tab: the holder's lines.
+    input: Vec<String>,
+    /// Each column's numbers, worked out at the model's generation.
+    stats: (u64, Vec<(String, Option<model::Stats>)>),
+    events: Vec<Event>,
+    /// Where typing goes, when a form's field takes it.
+    typing: Option<Position>,
+}
+
+impl Table {
+    /// An empty table, drawn in `theme`.
+    #[must_use]
+    pub fn new(theme: Theme) -> Self {
+        Self {
+            model: Model::default(),
+            theme,
+            cursor: Cursor::default(),
+            top: 0,
+            popup: Popup::None,
+            drawn: Drawn::default(),
+            input: Vec::new(),
+            stats: (u64::MAX, Vec::new()),
+            events: Vec::new(),
+            typing: None,
+        }
+    }
+
+    /// Its model.
+    #[must_use]
+    pub const fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// Its model, to change as the holder likes (its view kept).
+    pub const fn model_mut(&mut self) -> &mut Model {
+        &mut self.model
+    }
+
+    /// Where the cursor is.
+    #[must_use]
+    pub const fn cursor(&self) -> Cursor {
+        self.cursor
+    }
+
+    /// What the Input tab says: the holder's lines (where its source
+    /// writes, what it was sent).
+    pub fn set_input(&mut self, lines: Vec<String>) {
+        self.input = lines;
+    }
+
+    /// Takes one message from its source at `now` (`HH:MM:SS`), the
+    /// cursor kept on its row wherever the row went.
+    ///
+    /// # Errors
+    ///
+    /// Why the message does not read ([`Model::apply`]).
+    pub fn apply(&mut self, message: &Json, now: &str) -> Result<(), String> {
+        let row = self.row_key();
+        let applied = self.model.apply(message, now);
+        if let Some(key) = row {
+            let len = self.model.len();
+            self.cursor.row = self
+                .model
+                .place_of(&key)
+                .or_else(|| (len > 0).then(|| self.cursor.row.unwrap_or(0).min(len - 1)));
+        }
+        self.clamp();
+        applied
+    }
+
+    /// What the person did since last asked.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Where typing goes, while a form's field takes it.
+    #[must_use]
+    pub const fn typing(&self) -> Option<Position> {
+        self.typing
+    }
+
+    /// Whether something floats over it (its menu, actions, a form).
+    #[must_use]
+    pub const fn has_popup(&self) -> bool {
+        !matches!(self.popup, Popup::None)
+    }
+
+    /// Opens its menu at `tab`.
+    pub fn open_menu(&mut self, tab: Tab) {
+        self.popup = Popup::Menu { tab, on: 0 };
+    }
+
+    /// Draws it in `area`.
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
+        self.typing = self.draw(area, buf);
+    }
+
+    /// The key of the row the cursor is on.
+    fn row_key(&mut self) -> Option<String> {
+        let row = self.cursor.row?;
+        self.model.row(row).map(|row| row.key.clone())
+    }
+
+    /// The row of key `key`.
+    fn row_of(&mut self, key: &str) -> Option<Row> {
+        let at = self.model.place_of(key)?;
+        self.model.row(at).cloned()
+    }
+
+    /// The cursor kept on a column and row that are there.
+    fn clamp(&mut self) {
+        let shown = self.model.shown().len();
+        self.cursor.col = self.cursor.col.min(shown.saturating_sub(1));
+        let len = self.model.len();
+        self.cursor.row = self
+            .cursor
+            .row
+            .filter(|_| len > 0)
+            .map(|row| row.min(len - 1));
+    }
+
+    fn say(&mut self, text: &str) {
+        self.events.push(Event::Say(text.to_owned()));
+    }
+
+    /// Runs action `key` on row `row`: its form opened when it has one,
+    /// else told at once.
+    fn run_action(&mut self, key: char, row: &str) {
+        let Some(action) = self
+            .model
+            .actions
+            .iter()
+            .find(|action| action.key == key)
+            .cloned()
+        else {
+            return;
+        };
+        if action.fields.is_empty() {
+            self.popup = Popup::None;
+            self.send_action(&action, row, Vec::new());
+        } else {
+            let form = Form::new(action.fields.iter().map(field_of).collect());
+            self.popup = Popup::Form {
+                action: key,
+                row: row.to_owned(),
+                form,
+            };
+        }
+    }
+
+    fn send_action(&mut self, action: &Action, row: &str, values: Vec<(String, Value)>) {
+        let Some(row) = self.row_of(row) else {
+            self.say("that row is gone");
+            return;
+        };
+        self.events.push(Event::Action {
+            action: action.key,
+            name: action.name.clone(),
+            intent: action.intent.clone(),
+            row,
+            values,
+        });
+    }
+
+    fn page(&self) -> usize {
+        self.drawn.rows.max(1)
+    }
+
+    /// Moves the cursor down `by` rows (up, negative): from the headings
+    /// onto the first row; up from the first onto the headings.
+    fn move_rows(&mut self, by: isize) {
+        let len = self.model.len();
+        if len == 0 {
+            self.cursor.row = None;
+            return;
+        }
+        self.cursor.row = match self.cursor.row {
+            None if by > 0 => Some(usize::try_from(by - 1).unwrap_or(0).min(len - 1)),
+            None => None,
+            Some(row) => {
+                let to = isize::try_from(row).unwrap_or(0) + by;
+                (to >= 0).then(|| usize::try_from(to).unwrap_or(0).min(len - 1))
+            }
+        };
+    }
+
+    /// Takes a key: whether it was the table's (else its holder's: a
+    /// feed's source hears it).
+    pub fn key(&mut self, chord: Chord) -> bool {
+        match self.popup {
+            Popup::Actions { .. } => self.actions_key(chord),
+            Popup::Menu { .. } => self.menu_key(chord),
+            Popup::Form { .. } => self.form_key(chord),
+            Popup::None => return self.table_key(chord),
+        }
+        true
+    }
+
+    fn sort_here(&mut self) {
+        if let Some(key) = self
+            .model
+            .shown()
+            .get(self.cursor.col)
+            .map(|column| column.key.clone())
+        {
+            self.model.step_sort(&key);
+        }
+    }
+
+    fn table_key(&mut self, chord: Chord) -> bool {
+        if chord.modifier || chord.alt {
+            return false;
+        }
+        let shown = self.model.shown().len();
+        let half = isize::try_from(self.page() / 2).unwrap_or(1).max(1);
+        match (typed(chord), chord.ctrl) {
+            (Key::Char('j') | Key::Down, false) => self.move_rows(1),
+            (Key::Char('k') | Key::Up, false) => self.move_rows(-1),
+            (Key::Char('h') | Key::Left, false) => {
+                self.cursor.col = self.cursor.col.saturating_sub(1);
+            }
+            (Key::Char('l') | Key::Right, false) => {
+                self.cursor.col = (self.cursor.col + 1).min(shown.saturating_sub(1));
+            }
+            (Key::Char('g') | Key::Home, false) => {
+                self.cursor.row = (!self.model.is_empty()).then_some(0);
+            }
+            (Key::Char('G') | Key::End, false) => self.cursor.row = self.model.len().checked_sub(1),
+            (Key::Char('d'), true) | (Key::PageDown, false) => self.move_rows(half),
+            (Key::Char('u'), true) | (Key::PageUp, false) => self.move_rows(-half),
+            (Key::Char('s'), false) => {
+                if self.cursor.row.is_some() {
+                    self.say("s sorts by a column: k up to the headings");
+                } else {
+                    self.sort_here();
+                }
+            }
+            (Key::Char('a'), false) => match self.row_key() {
+                Some(_) if self.model.actions.is_empty() => self.say("this table has no actions"),
+                Some(row) => self.popup = Popup::Actions { row, on: 0 },
+                None => self.say("a opens a row's actions: j down to one"),
+            },
+            (Key::Char('m'), false) => self.open_menu(Tab::Columns),
+            (Key::Enter, false) => match self.row_key().and_then(|key| self.row_of(&key)) {
+                Some(row) => self.events.push(Event::Pick(row)),
+                None => self.sort_here(),
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    fn actions_key(&mut self, chord: Chord) {
+        let Popup::Actions { row, on } = &mut self.popup else {
+            return;
+        };
+        let count = self.model.actions.len().max(1);
+        let row = row.clone();
+        match typed(chord) {
+            // An action's own key first: one may be `q`.
+            Key::Char(c) if self.model.actions.iter().any(|action| action.key == c) => {
+                self.run_action(c, &row);
+            }
+            Key::Esc | Key::Char('q') => self.popup = Popup::None,
+            Key::Char('j') | Key::Down => *on = (*on + 1) % count,
+            Key::Char('k') | Key::Up => *on = (*on + count - 1) % count,
+            Key::Enter => {
+                if let Some(key) = self.model.actions.get(*on).map(|action| action.key) {
+                    self.run_action(key, &row);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn menu_key(&mut self, chord: Chord) {
+        let Popup::Menu { tab, on } = &mut self.popup else {
+            return;
+        };
+        let at = Tab::ALL.iter().position(|seen| seen == tab).unwrap_or(0);
+        let round = |by: usize| Tab::ALL[(at + by) % Tab::ALL.len()];
+        match chord.key {
+            Key::Esc | Key::Char('m' | 'q') => {
+                self.popup = Popup::None;
+                return;
+            }
+            Key::Tab => {
+                *tab = round(if chord.shift { Tab::ALL.len() - 1 } else { 1 });
+                *on = 0;
+                return;
+            }
+            Key::Char(n @ '1'..='3') => {
+                *tab = Tab::ALL[usize::from(n as u8 - b'1')];
+                *on = 0;
+                return;
+            }
+            _ => {}
+        }
+        let (tab, on) = (*tab, *on);
+        let lines = match tab {
+            Tab::Input => 0,
+            Tab::Columns => self.model.order().len(),
+            Tab::Alerts => self.model.alerts.len(),
+        };
+        let moved = |by: isize| -> usize {
+            let to = isize::try_from(on).unwrap_or(0) + by;
+            usize::try_from(to.max(0))
+                .unwrap_or(0)
+                .min(lines.saturating_sub(1))
+        };
+        let column = self.model.order().get(on).cloned();
+        match (tab, chord.key) {
+            (_, Key::Char('j') | Key::Down) => self.set_menu_line(moved(1)),
+            (_, Key::Char('k') | Key::Up) => self.set_menu_line(moved(-1)),
+            (Tab::Columns, Key::Char('h' | 'l') | Key::Left | Key::Right) => {
+                if let Some(key) = column {
+                    self.model
+                        .move_column(&key, matches!(chord.key, Key::Char('h') | Key::Left));
+                    if let Some(at) = self.model.order().iter().position(|seen| *seen == key) {
+                        self.set_menu_line(at);
+                    }
+                }
+            }
+            (Tab::Columns, Key::Enter | Key::Space) => {
+                if let Some(key) = column {
+                    self.model.toggle_hidden(&key);
+                    self.clamp();
+                }
+            }
+            (Tab::Columns, Key::Char('s')) => {
+                if let Some(key) = column {
+                    self.model.step_sort(&key);
+                }
+            }
+            (Tab::Alerts, Key::Enter) => {
+                // Newest first: line `on` is the alert that many from the end.
+                let row = self
+                    .model
+                    .alerts
+                    .iter()
+                    .rev()
+                    .nth(on)
+                    .and_then(|alert| alert.row.clone());
+                match row.and_then(|row| self.model.place_of(&row)) {
+                    Some(at) => {
+                        self.cursor.row = Some(at);
+                        self.popup = Popup::None;
+                    }
+                    None => self.say("that alert is about no row here"),
+                }
+            }
+            (Tab::Alerts, Key::Char('c')) => self.model.alerts.clear(),
+            _ => {}
+        }
+    }
+
+    fn set_menu_line(&mut self, line: usize) {
+        if let Popup::Menu { on, .. } = &mut self.popup {
+            *on = line;
+        }
+    }
+
+    fn form_key(&mut self, chord: Chord) {
+        let Popup::Form { action, row, form } = &mut self.popup else {
+            return;
+        };
+        let (action, row) = (*action, row.clone());
+        let submit = match (chord.key, chord.ctrl) {
+            (Key::Esc, _) => {
+                self.popup = Popup::None;
+                return;
+            }
+            (Key::Char('s'), true) => true,
+            (Key::Tab, false) => {
+                form.next(!chord.shift);
+                false
+            }
+            (Key::Down, false) => {
+                form.next(true);
+                false
+            }
+            (Key::Up, false) => {
+                form.next(false);
+                false
+            }
+            (Key::Enter, false) if form.on_button(1) => {
+                self.popup = Popup::None;
+                return;
+            }
+            (Key::Enter, false) => !form.newline(),
+            _ => {
+                form.key(chord);
+                false
+            }
+        };
+        if !submit {
+            return;
+        }
+        match form.submit() {
+            Ok(values) => {
+                self.popup = Popup::None;
+                if let Some(action) = self
+                    .model
+                    .actions
+                    .iter()
+                    .find(|seen| seen.key == action)
+                    .cloned()
+                {
+                    self.send_action(&action, &row, values);
+                }
+            }
+            Err(errors) => self.say(&errors.join(" · ")),
+        }
+    }
+
+    /// The wheel: rows down (or up), three at a time.
+    pub fn scroll(&mut self, down: bool) {
+        if !self.has_popup() {
+            self.move_rows(if down { 3 } else { -3 });
+        }
+    }
+
+    /// A click at `at`, from the area's top-left as last drawn.
+    pub fn click(&mut self, at: Position) {
+        if let Some(popup) = self.drawn.popup {
+            self.click_popup(popup, at);
+            return;
+        }
+        let column = self
+            .drawn
+            .columns
+            .iter()
+            .find(|(_, x, width)| (*x..x + width).contains(&at.x))
+            .map(|(col, ..)| *col);
+        if at.y == self.drawn.heading {
+            if at.x == self.drawn.marks {
+                self.open_menu(Tab::Columns);
+            } else if let Some(col) = column {
+                self.cursor = Cursor { row: None, col };
+            }
+            return;
+        }
+        let Some(line) = at.y.checked_sub(self.drawn.first_line).map(usize::from) else {
+            return;
+        };
+        let row = self.drawn.top + line;
+        if line >= self.drawn.rows || row >= self.model.len() {
+            return;
+        }
+        self.cursor.row = Some(row);
+        if let Some(col) = column {
+            self.cursor.col = col;
+        }
+        if at.x == self.drawn.marks
+            && !self.model.actions.is_empty()
+            && let Some(row) = self.row_key()
+        {
+            self.popup = Popup::Actions { row, on: 0 };
+        }
+    }
+
+    fn click_popup(&mut self, popup: Rect, at: Position) {
+        if !popup.contains(at) {
+            if !matches!(self.popup, Popup::Form { .. }) {
+                self.popup = Popup::None;
+            }
+            return;
+        }
+        if let Some(&(tab, ..)) = self
+            .drawn
+            .tabs
+            .iter()
+            .find(|(_, x, width)| at.y == popup.y + 1 && (*x..x + width).contains(&at.x))
+        {
+            self.open_menu(tab);
+            return;
+        }
+        let Some(rows) = self.drawn.popup_rows.filter(|rows| rows.contains(at)) else {
+            return;
+        };
+        let line = usize::from(at.y - rows.y);
+        match &self.popup {
+            Popup::Actions { row, .. } => {
+                let row = row.clone();
+                if let Some(key) = self.model.actions.get(line).map(|action| action.key) {
+                    self.run_action(key, &row);
+                }
+            }
+            Popup::Menu {
+                tab: Tab::Columns, ..
+            } => {
+                if line < self.model.order().len() {
+                    self.set_menu_line(line);
+                    self.menu_key(Chord::plain(Key::Enter));
+                }
+            }
+            Popup::Menu { .. } => self.set_menu_line(line),
+            _ => {}
+        }
+    }
+
+    /// Where the cursor is, as a list says it (`3/40`, `-/40` on the
+    /// headings).
+    #[must_use]
+    pub fn position(&self) -> String {
+        let len = self.model.len();
+        match self.cursor.row {
+            Some(row) => format!("{}/{len}", row + 1),
+            None => format!("-/{len}"),
+        }
+    }
+}
+
+/// A form's field as the source declared it.
+fn field_of(spec: &FieldSpec) -> Field {
+    let field = match &spec.kind {
+        FieldKind::String => Field::text(&spec.name, &spec.label),
+        FieldKind::Text => Field::lines(&spec.name, &spec.label),
+        FieldKind::Number { min, max } => Field::number(
+            &spec.name,
+            &spec.label,
+            min.unwrap_or(f64::NEG_INFINITY),
+            max.unwrap_or(f64::INFINITY),
+        ),
+        FieldKind::Choice(options) => Field::select(&spec.name, &spec.label, options.clone()),
+    };
+    let field = if spec.required {
+        field.required()
+    } else {
+        field
+    };
+    let field = match &spec.message {
+        Some(message) => field.message(message),
+        None => field,
+    };
+    match (&spec.kind, &spec.default) {
+        (FieldKind::Choice(_), Some(default)) => field.with_option(default),
+        (_, Some(default)) => field.with_text(default),
+        (_, None) => field,
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// A chord's key as typed: a capital is its letter with Shift (`G` is
+/// `g` shifted), and the table's keys are told apart by case.
+fn typed(chord: Chord) -> Key {
+    match chord.key {
+        Key::Char(_) => chord.typed().map_or(chord.key, Key::Char),
+        key => key,
+    }
+}

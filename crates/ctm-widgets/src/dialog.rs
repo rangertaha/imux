@@ -65,8 +65,7 @@ pub struct Dialog {
     kind: Kind,
     title: String,
     message: String,
-    text: Vec<char>,
-    cursor: usize,
+    text: ctm::LineEdit,
     button: usize,
     danger: bool,
 }
@@ -77,8 +76,7 @@ impl Dialog {
             kind,
             title: title.to_owned(),
             message: message.to_owned(),
-            text: Vec::new(),
-            cursor: 0,
+            text: ctm::LineEdit::default(),
             button: 0,
             danger: false,
         }
@@ -100,8 +98,7 @@ impl Dialog {
     #[must_use]
     pub fn prompt(title: &str, message: &str, text: &str) -> Self {
         let mut dialog = Self::new(Kind::Prompt, title, message);
-        dialog.text = text.chars().collect();
-        dialog.cursor = dialog.text.len();
+        dialog.text = ctm::LineEdit::of(text);
         dialog
     }
 
@@ -140,7 +137,7 @@ impl Dialog {
     /// A prompt's text.
     #[must_use]
     pub fn text(&self) -> String {
-        self.text.iter().collect()
+        self.text.text().to_owned()
     }
 
     /// Tab: the next button, round to the first.
@@ -151,26 +148,34 @@ impl Dialog {
     /// Types `c` into a prompt.
     pub fn type_char(&mut self, c: char) {
         if self.kind == Kind::Prompt {
-            self.text.insert(self.cursor, c);
-            self.cursor += 1;
+            self.text.insert(c.encode_utf8(&mut [0; 4]));
         }
+    }
+
+    /// A key into a prompt's line, edited as every line in ctm is
+    /// ([`ctm::LineEdit`]): whether it took it.
+    pub fn key(&mut self, chord: ctm::Chord) -> bool {
+        self.kind == Kind::Prompt && self.text.key(chord)
     }
 
     /// Deletes before a prompt's cursor.
     pub fn backspace(&mut self) {
-        if self.kind == Kind::Prompt && self.cursor > 0 {
-            self.cursor -= 1;
-            self.text.remove(self.cursor);
-        }
+        self.key(ctm::Chord::plain(ctm::Key::Backspace));
     }
 
     /// Moves a prompt's cursor a character left or right.
     pub fn step_cursor(&mut self, right: bool) {
-        self.cursor = if right {
-            (self.cursor + 1).min(self.text.len())
+        let key = if right {
+            ctm::Key::Right
         } else {
-            self.cursor.saturating_sub(1)
+            ctm::Key::Left
         };
+        self.key(ctm::Chord::plain(key));
+    }
+
+    /// Where a prompt's cursor is, in characters.
+    fn cursor_chars(&self) -> usize {
+        self.text.text()[..self.text.cursor()].chars().count()
     }
 
     /// Enter: the button chosen, answered.
@@ -276,7 +281,7 @@ impl<'a> DialogView<'a> {
         }
         let (at, lines) = self.placed(area);
         let room = usize::from(at.width.saturating_sub(4));
-        let (_, x) = crate::in_sight(&self.dialog.text(), self.dialog.cursor, room);
+        let (_, x) = crate::in_sight(&self.dialog.text(), self.dialog.cursor_chars(), room);
         Some(Position::new(
             at.x + 2 + u16::try_from(x).unwrap_or(0),
             at.y + 1 + u16::try_from(lines.len()).unwrap_or(0),
@@ -321,7 +326,7 @@ impl Widget for DialogView<'_> {
         }
         if self.dialog.kind == Kind::Prompt && y < at.bottom() - 1 {
             // The text, its end in sight.
-            let (shown, _) = crate::in_sight(&self.dialog.text(), self.dialog.cursor, room);
+            let (shown, _) = crate::in_sight(&self.dialog.text(), self.dialog.cursor_chars(), room);
             let field = Theme::coloured(theme.text).add_modifier(Modifier::UNDERLINED);
             buf.set_stringn(at.x + 2, y, " ".repeat(room), room, field);
             buf.set_stringn(at.x + 2, y, shown, room, field);

@@ -540,6 +540,7 @@ pub struct TextAreaView<'a> {
     theme: &'a Theme,
     top: &'a mut usize,
     focused: bool,
+    gutter: bool,
 }
 
 impl<'a> TextAreaView<'a> {
@@ -551,7 +552,16 @@ impl<'a> TextAreaView<'a> {
             theme,
             top,
             focused: false,
+            gutter: true,
         }
+    }
+
+    /// Without the gutter of line numbers (a field of a form): its lines
+    /// from the area's left edge.
+    #[must_use]
+    pub const fn gutter(mut self, gutter: bool) -> Self {
+        self.gutter = gutter;
+        self
     }
 
     /// Focused: the cursor's line number in the accent.
@@ -565,7 +575,7 @@ impl<'a> TextAreaView<'a> {
     pub fn draw(self, area: Rect, buf: &mut Buffer) -> Option<Position> {
         let text = self.text;
         let digits = text.lines.len().to_string().len();
-        let gutter = digits + 1;
+        let gutter = if self.gutter { digits + 1 } else { 0 };
         let width = usize::from(area.width).saturating_sub(gutter);
         if width == 0 || area.height == 0 {
             return None;
@@ -613,7 +623,7 @@ impl<'a> TextAreaView<'a> {
             } else {
                 self.theme.dim()
             };
-            if first {
+            if first && self.gutter {
                 buf.set_stringn(
                     area.x,
                     y,
