@@ -57,6 +57,11 @@ pub const INFO: Color = Color::Rgb(0x4f, 0xc3, 0xf7);
 pub const INFO_GROUND: Color = Color::Rgb(0x0d, 0x26, 0x38);
 /// Done or stale: text.
 pub const MUTED: Color = Color::Rgb(0x80, 0x80, 0x80);
+/// The headings' ground: a slate band across the table's top, as desks
+/// draw a blotter's header strip, its names bold and light on it.
+pub const HEADING_GROUND: Color = Color::Rgb(0x26, 0x32, 0x40);
+/// The headings' text on [`HEADING_GROUND`].
+pub const HEADING: Color = Color::Rgb(0xe6, 0xed, 0xf3);
 
 /// The text colour of `tone` (up and down swapped when `red_up`).
 #[must_use]

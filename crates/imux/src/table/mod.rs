@@ -374,6 +374,7 @@ impl Component for TablePane {
         }
         let mut fed = self.shared.fed();
         fed.numbered(view.id.get());
+        fed.table.show_bar(view.focused);
         fed.table.render(area, buf);
     }
 

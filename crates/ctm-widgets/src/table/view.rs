@@ -64,20 +64,34 @@ fn float(
     (outer, inside)
 }
 
+/// The headings' look: bold and light on their band.
+fn heading_style() -> Style {
+    Style::default()
+        .fg(colours::HEADING)
+        .bg(colours::HEADING_GROUND)
+        .add_modifier(Modifier::BOLD)
+}
+
 impl Table {
     /// Draws it in `area`: where typing goes, when a form takes it.
     pub(super) fn draw(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
         let _span = ctm::trace::span("table.draw");
         self.drawn = Drawn::default();
-        if area.width < 4 || area.height < 3 {
+        let bar = u16::from(self.bar);
+        if area.width < 4 || area.height < 2 + bar {
             return None;
         }
         Clear.render(area, buf);
-        let rows = usize::from(area.height - 2);
+        let rows = usize::from(area.height - 1 - bar);
         self.drawn.rows = rows;
         self.keep_in_sight(rows);
+        // The headings' band, to the marks column.
+        let band = usize::from(area.width - 1);
+        buf.set_stringn(area.x, area.y, " ".repeat(band), band, heading_style());
         self.draw_rows(area, rows, buf);
-        self.draw_bar(area, buf);
+        if self.bar {
+            self.draw_bar(area, buf);
+        }
         let at = self.draw_popup(area, buf);
         self.drawn.popup = self.drawn.popup.map(|rect| relative(rect, area));
         self.drawn.popup_rows = self.drawn.popup_rows.map(|rect| relative(rect, area));
@@ -140,7 +154,7 @@ impl Table {
         self.drawn.heading = 0;
         self.drawn.first_line = 1;
         self.drawn.top = top;
-        let heading_style = Theme::coloured(theme.heading).add_modifier(Modifier::BOLD);
+        let heading_style = heading_style();
         // Text on the terminal's own ground: the table is see-through.
         let plain = Style::default().fg(theme.text);
         let selected = theme.selected_row();
