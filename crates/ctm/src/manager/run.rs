@@ -1191,6 +1191,11 @@ impl<A: App> Manager<A> {
         let id = self.tree.new_pane();
         let pane = Pane::new(name.to_owned(), None, Table::default(), instance);
         self.panes.insert(id, pane);
+        // Opened from the focused pane (not in the tree yet, it is still
+        // the parent): its settings and context channel taken.
+        if let Some(parent) = self.tree.focused() {
+            self.inherit_into(parent, id);
+        }
         self.lint_pane(id);
         Some(id)
     }

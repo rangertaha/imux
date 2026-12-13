@@ -674,6 +674,8 @@ impl<A: App> Manager<A> {
         buf: &mut Buffer,
     ) {
         self.join_lines(placement, theme, buf);
+        // Before the focus's outline and the weights: they draw over.
+        self.draw_channels(placement, tiling, buf);
         if self.shows.outline == crate::chrome::frame::Outline::All {
             self.draw_labels_alone(placement, theme, buf);
         } else if !self.exploded {
@@ -879,6 +881,31 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// Every idle tiled pane on a context channel: its whole outline (the
+    /// lines its neighbours draw for it too) in the channel's colour.
+    /// Costs one look while no pane is on a channel.
+    fn draw_channels(&self, placement: &crate::layout::Placement, tiling: Rect, buf: &mut Buffer) {
+        if !self.any_channel_drawn() {
+            return;
+        }
+        let _span = crate::trace::span("ctm.channels");
+        let focused = self.tree().focused();
+        for placed in &placement.panes {
+            if placed.floating || placed.scoped || Some(placed.pane) == focused {
+                continue;
+            }
+            let Some(crate::config::Rgb(r, g, b)) = self.channel_colour(placed.pane) else {
+                continue;
+            };
+            let style = Style::default()
+                .fg(ratatui::style::Color::Rgb(r, g, b))
+                .bg(ratatui::style::Color::Reset);
+            for (x, y) in outline_path(placed.area, tiling, self.boxed()) {
+                recolour(buf, x, y, style);
+            }
+        }
+    }
+
     /// Draws a pane's border and title; gives its inside.
     fn draw_frame(&self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) -> Rect {
         // Fullscreen: the pane alone, no lines, no number.
@@ -907,12 +934,19 @@ impl<A: App> Manager<A> {
         // Only the selected node outlined (`:set borders focus`): every
         // tiled pane's lines faint here, the outline drawn over after.
         let faint = !placed.floating && self.shows.outline == crate::chrome::frame::Outline::Focus;
+        // An idle tiled pane on a context channel: its lines in the
+        // channel's colour, never faint.
+        let channel = (!focused && !placed.scoped && !placed.floating)
+            .then(|| self.channel_colour(placed.pane))
+            .flatten()
+            .map(|crate::config::Rgb(r, g, b)| ratatui::style::Color::Rgb(r, g, b));
+        let faint = faint && channel.is_none();
         // The focused pane's lines in its mode's colour, as the bar's
         // letter is: every mode's line thin, the colour telling it.
         let colour = if focused && !placed.scoped && !placed.floating {
             self.mode_colour_for_lines(theme).unwrap_or(colour)
         } else {
-            colour
+            channel.unwrap_or(colour)
         };
         let sides = self.sides(placed);
         let mut named: Option<(String, Style)> = None;

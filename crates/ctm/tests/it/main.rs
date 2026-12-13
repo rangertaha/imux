@@ -16,6 +16,7 @@
     reason = "tests and examples write as they like"
 )]
 
+mod channels;
 mod chrome;
 mod command_mode;
 mod i3;

@@ -81,6 +81,10 @@ leader t b host panes bring
 # other; Space t i opens an iterm, Space t t a terminal, whichever
 # default_pane says; Space b walks an iterm's blocks.
 bindsym $mod+Shift+i pane iterm
+# A terminal split off the focused pane, from every mode: below it
+# (i3's split v), or beside it (split h).
+bindsym $mod+m split v; open terminal
+bindsym $mod+n split h; open terminal
 leader t i open iterm
 leader t t open terminal
 leader b pane blocks
@@ -2785,6 +2789,23 @@ mod tests {
                 .any(|(name, command)| name == "noh" && command.to_string() == "pane nohl"),
             "{commands:?}"
         );
+        // A terminal below or beside the focused pane, from INPUT too.
+        for (keys, said) in [
+            ("$mod+m", "split v; open terminal"),
+            ("$mod+n", "split h; open terminal"),
+        ] {
+            let Ok(chord) = keys.parse::<ctm::Chord>() else {
+                panic!("{keys} reads");
+            };
+            assert_eq!(
+                config
+                    .mode_binding("input", &chord)
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some(said),
+                "{keys}"
+            );
+        }
     }
 
     #[test]
