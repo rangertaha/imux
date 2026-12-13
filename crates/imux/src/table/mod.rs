@@ -410,7 +410,9 @@ impl Component for TablePane {
     }
 
     fn stale(&self) -> bool {
-        self.shared.dirty.load(Ordering::Acquire)
+        // A flash ended is drawn at the loop's next look, no frames
+        // spent while one lasts.
+        self.shared.dirty.load(Ordering::Acquire) || self.shared.fed().table.flash_ended()
     }
 
     fn cursor(&self) -> Option<Position> {

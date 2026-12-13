@@ -66,6 +66,8 @@ keeps the rows.
   starts with the row's cell in it, so an edit form shows what is there.
 * An action's `intent` is the FDC3 intent it raises with the row's
   context ([FDC3](fdc3.md)).
+* A column's `trend`, `sign` and `tone`, and the schema's `colours`,
+  choose how it is coloured ([the colour code](#the-colour-code)).
 
 After the schema, each line says one or more of these:
 
@@ -80,11 +82,13 @@ After the schema, each line says one or more of these:
 | `alerts`  | a list of alerts |
 | `clear`   | `"rows"` or `"alerts"` |
 
-A row is `{"key", "context", …its cells by column key}`, or
-`{"key", "cells": {…}, "context"}`. Its `key` names it for `upsert` and
+A row is `{"key", "context", "highlight", …its cells by column key}`,
+or `{"key", "cells": {…}, "context", "highlight"}`. Its `key` names it for `upsert` and
 `remove`. Its `context` is its FDC3 context (`{"type":
 "fdc3.instrument", "id": {"ticker": "AAPL"}}`), sent back with what is
-done to it.
+done to it. Its `highlight` is a tone that colours the whole row (see
+[the colour code](#the-colour-code)). In an `upsert`, a highlight that
+is left out stays as it was, and `null` takes it away.
 
 ```json
 {"rows": [{"key": "a", "ticker": "AAPL", "price": 190.5, "context": {"type": "fdc3.instrument", "id": {"ticker": "AAPL"}}}]}
@@ -95,6 +99,98 @@ done to it.
 A line that does not read is skipped, and the lines after it are still
 taken. The menu's Input tab says how many lines came and why the last
 one was refused, and so does `pane.list` (`status.last_error`).
+
+## The colour code
+
+Every table uses one colour code, taken from trading screens. A price
+that rose, a bid, or an alert looks the same in every pane. Text is
+drawn on the terminal's own background, so the table is see-through.
+Only a flash, a highlighted row and the cursor's row get a background.
+
+| tone | means | text | row background | names a source may use |
+|------|-------|------|----------------|------------------------|
+| up | gained, ticked up | `#00C853` green | `#0C2B1A` | `up`, `gain`, `positive` |
+| down | lost, ticked down | `#FF4545` red | `#331012` | `down`, `loss`, `negative` |
+| buy | the buy side: a bid, a long, a buy fill | `#4ADE80` light green | `#0C2B1A` | `buy`, `bid`, `long` |
+| sell | the sell side: an ask (offer), a short, a sell fill | `#F87171` light red | `#331012` | `sell`, `ask`, `offer`, `short` |
+| warn | near a limit: a big move, a partial fill | `#FFB020` amber | `#3A2A00` | `warn`, `warning` |
+| alert | needs action now: an alert hit, a reject | `#FFFFFF` bold | `#B71C1C` | `alert`, `danger`, `error`, `reject` |
+| info | yours or working: your order, the inside market | `#4FC3F7` blue | `#0D2638` | `info`, `own`, `working` |
+| muted | done or stale: filled, cancelled, halted | `#808080` grey | none | `muted`, `dim`, `filled`, `cancelled`, `stale`, `halted` |
+
+What a schema and its rows can ask for:
+
+* **`"trend": true`** on a number column marks a price that ticks.
+  Each time a cell's number changes, ▲ or ▼ follows it in the up or
+  down colour. The cell also **flashes** for 0.8 s: white on `#006B2D`
+  going up, white on `#8B1A1A` going down. The arrow and colour stay
+  until the next change. The same number sent again is not a tick.
+* **`"sign": true`** on a number column colours it by sign: above zero
+  in the up colour, below zero in the down colour, zero plain. Use it
+  for a net change, P&L or a signed position.
+* **`"tone": NAME`** on a column draws all its cells in that tone, such
+  as a book's bid side in `bid` and its ask side in `ask`.
+* **`"highlight": NAME`** on a row gives the whole row that tone's
+  background and text colour, to the pane's edge. A column's tone,
+  sign and ticks still colour the text on it, except on an `alert`
+  row, which stays white on red.
+* **`"colours": "red-up"`** in the schema swaps up and down (and buy
+  and sell backgrounds), as markets in China, Japan and Korea draw
+  them. The default is `"green-up"`.
+
+On the cursor's row, its background replaces the row's, but the
+coloured text stays. A flashing cell stays flashing there.
+
+A quote board, an order book and a blotter:
+
+```json
+{"schema": {"title": "Equities", "columns": [
+  {"key": "symbol", "name": "Symbol"},
+  {"key": "bid", "name": "Bid", "type": "number", "trend": true, "tone": "bid"},
+  {"key": "ask", "name": "Ask", "type": "number", "trend": true, "tone": "ask"},
+  {"key": "last", "name": "Last", "type": "number", "trend": true},
+  {"key": "change", "name": "Chg %", "type": "number", "sign": true}
+]}}
+{"rows": [{"key": "AAPL", "symbol": "AAPL", "bid": 190.48, "ask": 190.52, "last": 190.5, "change": 1.2},
+          {"key": "TSLA", "symbol": "TSLA", "bid": 171.1, "ask": 171.2, "last": 171.15, "change": -4.1, "highlight": "warn"}]}
+{"upsert": [{"key": "AAPL", "last": 190.61, "bid": 190.59, "ask": 190.63}]}
+```
+
+The last line makes AAPL's Last, Bid and Ask show ▲ and flash green.
+TSLA's row stays amber, because it moved more than a desk's limit.
+
+```json
+{"schema": {"title": "Order book", "columns": [
+  {"key": "bids", "name": "Bid size", "type": "number", "tone": "bid"},
+  {"key": "bid", "name": "Bid", "type": "number", "tone": "bid"},
+  {"key": "ask", "name": "Ask", "type": "number", "tone": "ask"},
+  {"key": "asks", "name": "Ask size", "type": "number", "tone": "ask"}
+]}}
+{"rows": [{"key": "1", "bids": 300, "bid": 190.48, "ask": 190.52, "asks": 500, "highlight": "info"},
+          {"key": "2", "bids": 800, "bid": 190.47, "ask": 190.53, "asks": 1200}]}
+```
+
+```json
+{"upsert": [{"key": "17", "side": "Buy", "symbol": "AAPL", "qty": 100, "price": 190.52, "highlight": "buy"},
+            {"key": "18", "side": "Sell", "symbol": "MSFT", "qty": 50, "price": 410.1, "highlight": "sell"},
+            {"key": "19", "side": "Buy", "symbol": "NVDA", "qty": 10, "price": 120.3, "highlight": "info"}]}
+```
+
+`examples/market/market.py` uses every part of the code:
+
+* its quote tables tick their bids, asks and last prices, and colour
+  the day's change by sign;
+* a quote's row turns `warn` after a 3% move, `info` while a price
+  alert watches it, and `alert` for five seconds once the alert is hit;
+* the book's sides are `bid` and `ask`, and its inside market is
+  `info`;
+* the blotter shows `buy` and `sell` fills, with your own fills in
+  `info`;
+* positions show quantity, P&L and P&L % by sign, and a position down
+  more than 5% turns `warn`.
+
+The colours are ctm-widgets' `table::colours`, so any program built on
+ctm draws the same code.
 
 ## What comes back
 

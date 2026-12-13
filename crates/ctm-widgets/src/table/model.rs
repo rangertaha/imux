@@ -31,6 +31,13 @@ pub const MOST_ALERTS: usize = 200;
 /// The longest text of a cell kept, in characters: past it, cut.
 pub const LONGEST_CELL: usize = 1024;
 
+/// The tones a source may name.
+const TONES: &str = "up, down, buy, sell, warn, alert, info or muted";
+
+/// The most trend cells' moves kept for the holder to take: past it, the
+/// oldest go (a holder that never draws).
+const MOST_NEW_TICKS: usize = 4096;
+
 /// What a column holds, as its schema says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColumnKind {
@@ -52,6 +59,54 @@ pub struct Column {
     pub name: String,
     /// What it holds.
     pub kind: ColumnKind,
+    /// A price that ticks (`"trend": true`): each change of a cell's
+    /// number marked up or down, and flashed.
+    pub trend: bool,
+    /// A change or a profit (`"sign": true`): above nought in the up
+    /// colour, below in the down colour.
+    pub sign: bool,
+    /// Every cell in one tone (`"tone": "bid"`: a book's bid side).
+    pub tone: Option<Tone>,
+}
+
+/// A tone of the colour code ([`super::colours`]): what a cell or a row
+/// means, drawn the same in every table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tone {
+    /// Gained, ticked up.
+    Up,
+    /// Lost, ticked down.
+    Down,
+    /// The buy side: a bid, a long, a buy order or fill.
+    Buy,
+    /// The sell side: an ask (offer), a short, a sell order or fill.
+    Sell,
+    /// Near a limit: a price alert close, a big move, a partial fill.
+    Warn,
+    /// Needs action now: an alert hit, a reject, a breach.
+    Alert,
+    /// Yours or working: an own order, a selected instrument.
+    Info,
+    /// Done or out of date: filled, cancelled, stale, a halted line.
+    Muted,
+}
+
+impl Tone {
+    /// The tone a source names, by its name or a word desks use for it.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "up" | "gain" | "positive" => Self::Up,
+            "down" | "loss" | "negative" => Self::Down,
+            "buy" | "bid" | "long" => Self::Buy,
+            "sell" | "ask" | "offer" | "short" => Self::Sell,
+            "warn" | "warning" => Self::Warn,
+            "alert" | "danger" | "error" | "reject" => Self::Alert,
+            "info" | "own" | "working" => Self::Info,
+            "muted" | "dim" | "filled" | "cancelled" | "stale" | "halted" => Self::Muted,
+            _ => return None,
+        })
+    }
 }
 
 /// A row: its key, its cells by column key, and the FDC3 context it is,
@@ -64,6 +119,8 @@ pub struct Row {
     pub cells: HashMap<String, Value>,
     /// The FDC3 context it is (`{"type": "fdc3.instrument", ...}`).
     pub context: Option<Value>,
+    /// The tone the whole row is drawn in (`"highlight": "buy"`).
+    pub highlight: Option<Tone>,
 }
 
 /// What a field of an action's form holds.
@@ -171,6 +228,14 @@ pub struct Model {
     stale_sort: bool,
     /// Counts changes, for what is worked out from the rows (stats).
     pub generation: u64,
+    /// The way each trend cell last moved (up: true), by row and column.
+    ticks: HashMap<String, HashMap<String, bool>>,
+    /// The trend cells moved since the holder last took them
+    /// ([`Model::take_ticks`]): row, column, up.
+    new_ticks: Vec<(String, String, bool)>,
+    /// Red for up and green for down (`"colours": "red-up"`), as markets
+    /// in China, Japan and Korea draw them.
+    pub red_up: bool,
     /// Whether the source sent its schema.
     schema: bool,
 }
@@ -268,6 +333,13 @@ impl Model {
         if let Some(title) = object.get("title") {
             self.title = text_of(title);
         }
+        self.red_up = match object.get("colours").and_then(Value::as_str) {
+            None | Some("green-up") => false,
+            Some("red-up") => true,
+            Some(other) => {
+                return Err(format!("the schema's colours {other}: green-up or red-up"));
+            }
+        };
         self.schema = true;
         Ok(())
     }
@@ -285,6 +357,7 @@ impl Model {
         }
         let mut made = Vec::with_capacity(columns.len());
         for column in columns {
+            let mut look = (false, false, None);
             let (key, name, kind) = match column {
                 Value::String(key) => (key.clone(), key.clone(), ColumnKind::Text),
                 Value::Object(object) => {
@@ -307,6 +380,15 @@ impl Model {
                             ));
                         }
                     };
+                    let on = |flag: &str| object.get(flag).and_then(Value::as_bool) == Some(true);
+                    let tone = match object.get("tone").and_then(Value::as_str) {
+                        None => None,
+                        Some(name) => Some(
+                            Tone::named(name)
+                                .ok_or_else(|| format!("column {key}'s tone {name}: {TONES}"))?,
+                        ),
+                    };
+                    look = (on("trend"), on("sign"), tone);
                     (key, name, kind)
                 }
                 _ => return Err("a column is a key or {key, name, type}".to_owned()),
@@ -314,7 +396,15 @@ impl Model {
             if made.iter().any(|seen: &Column| seen.key == key) {
                 return Err(format!("column {key} twice"));
             }
-            made.push(Column { key, name, kind });
+            let (trend, sign, tone) = look;
+            made.push(Column {
+                key,
+                name,
+                kind,
+                trend,
+                sign,
+                tone,
+            });
         }
         // This pane's order kept: the columns it had where they were, the
         // new after them.
@@ -341,8 +431,15 @@ impl Model {
         }
         let mut made = Vec::with_capacity(rows.len());
         let mut index = HashMap::with_capacity(rows.len());
+        let trend = self.trend_keys();
         for (at, row) in rows.iter().enumerate() {
             let row = row_of(row, at)?;
+            if !trend.is_empty()
+                && let Some(&before) = self.index.get(&row.key)
+            {
+                let before = self.rows[before].cells.clone();
+                self.tick(&trend, &row.key, &before, &row.cells);
+            }
             if let Some(&was) = index.get(&row.key) {
                 made[was] = row;
             } else {
@@ -352,19 +449,86 @@ impl Model {
         }
         self.rows = made;
         self.index = index;
+        if !self.ticks.is_empty() {
+            let index = &self.index;
+            self.ticks.retain(|key, _| index.contains_key(key));
+        }
         self.changed();
         Ok(())
     }
 
+    /// The keys of the columns whose cells tick: none, no work.
+    fn trend_keys(&self) -> Vec<String> {
+        self.columns
+            .iter()
+            .filter(|column| column.trend)
+            .map(|column| column.key.clone())
+            .collect()
+    }
+
+    /// Row `key`'s trend cells that moved from `before` to `after`, kept.
+    fn tick(
+        &mut self,
+        trend: &[String],
+        key: &str,
+        before: &HashMap<String, Value>,
+        after: &HashMap<String, Value>,
+    ) {
+        for column in trend {
+            let (Some(was), Some(now)) = (
+                before.get(column).and_then(number_of),
+                after.get(column).and_then(number_of),
+            ) else {
+                continue;
+            };
+            let up = match now.partial_cmp(&was) {
+                Some(Ordering::Greater) => true,
+                Some(Ordering::Less) => false,
+                _ => continue,
+            };
+            self.ticks
+                .entry(key.to_owned())
+                .or_default()
+                .insert(column.clone(), up);
+            if self.new_ticks.len() >= MOST_NEW_TICKS {
+                self.new_ticks.remove(0);
+            }
+            self.new_ticks.push((key.to_owned(), column.clone(), up));
+        }
+    }
+
+    /// The way row `key`'s cell in `column` last moved (up: true), if it
+    /// is a trend cell that has.
+    #[must_use]
+    pub fn tick_of(&self, key: &str, column: &str) -> Option<bool> {
+        self.ticks.get(key)?.get(column).copied()
+    }
+
+    /// The trend cells moved since last asked: row, column, up.
+    pub fn take_ticks(&mut self) -> Vec<(String, String, bool)> {
+        std::mem::take(&mut self.new_ticks)
+    }
+
     fn upsert(&mut self, rows: &[Value]) -> Result<(), String> {
+        let trend = self.trend_keys();
         for row in rows {
+            // A highlight said (a tone, or null: none) replaces the row's.
+            let highlight_said = row.get("highlight").is_some();
             let row = row_of(row, self.rows.len())?;
             if let Some(&at) = self.index.get(&row.key) {
+                if !trend.is_empty() {
+                    let before = std::mem::take(&mut self.rows[at].cells);
+                    self.tick(&trend, &row.key, &before, &row.cells);
+                    self.rows[at].cells = before;
+                }
                 // Cells not said keep what they were.
                 let kept = &mut self.rows[at];
                 kept.cells.extend(row.cells);
                 if row.context.is_some() {
                     kept.context = row.context;
+                }
+                if highlight_said {
+                    kept.highlight = row.highlight;
                 }
             } else {
                 if self.rows.len() >= MOST_ROWS {
@@ -384,6 +548,7 @@ impl Model {
             return;
         }
         self.rows.retain(|row| !gone.contains(&row.key));
+        self.ticks.retain(|key, _| !gone.contains(key));
         self.index = self
             .rows
             .iter()
@@ -670,7 +835,7 @@ fn compare(a: Option<&Value>, b: Option<&Value>) -> Ordering {
 }
 
 /// A cell's number: a JSON number, or text that reads as one.
-fn number_of(value: &Value) -> Option<f64> {
+pub(super) fn number_of(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64(),
         Value::String(text) => text.trim().parse().ok().filter(|n: &f64| n.is_finite()),
@@ -720,6 +885,15 @@ fn row_of(row: &Value, at: usize) -> Result<Row, String> {
         .get("context")
         .filter(|context| !context.is_null())
         .cloned();
+    // `"highlight": null` (or "none") takes a row's tone away.
+    let highlight = match object.get("highlight") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if name == "none" => None,
+        Some(Value::String(name)) => Some(
+            Tone::named(name).ok_or_else(|| format!("row {key}'s highlight {name}: {TONES}"))?,
+        ),
+        Some(_) => return Err(format!("row {key}'s highlight is a tone's name")),
+    };
     let fields = match object.get("cells") {
         Some(Value::Object(cells)) => cells,
         Some(_) => return Err("a row's cells are an object".to_owned()),
@@ -728,7 +902,8 @@ fn row_of(row: &Value, at: usize) -> Result<Row, String> {
     let cells = fields
         .iter()
         .filter(|(name, _)| {
-            object.contains_key("cells") || !matches!(name.as_str(), "key" | "context")
+            object.contains_key("cells")
+                || !matches!(name.as_str(), "key" | "context" | "highlight")
         })
         .map(|(name, value)| {
             let value = match value {
@@ -744,6 +919,7 @@ fn row_of(row: &Value, at: usize) -> Result<Row, String> {
         key,
         cells,
         context,
+        highlight,
     })
 }
 
