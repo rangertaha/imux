@@ -3783,3 +3783,110 @@ fn drags_copy(client: &mut Attached) {
     client.type_in(&format!("\x1b[<0;8;{header}M\x1b[<0;8;{header}m"));
     client.shows("the block unfolded", |shown| shown.contains("\nimux-42"));
 }
+
+#[test]
+fn contract_a_table_pane_shows_what_its_source_writes_and_tells_it_what_is_done() {
+    let session = Session::start("table");
+    let opened = session.call("pane.open", r#"{"kind":"table","name":"prices"}"#);
+    let pane = opened["pane"].as_u64().unwrap();
+    let (mut events, said) = session.follow(pane, "events");
+    let mut source = session
+        .command(&[
+            "stream",
+            "--send",
+            "-t",
+            "table",
+            "-p",
+            &pane.to_string(),
+            "feed",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = source.stdin.take().unwrap();
+        // A line in two writes, and one that is not JSON: the rest read.
+        stdin
+            .write_all(br#"{"schema": {"title": "Prices", "columns": [{"key": "ticker", "name": "Ticker"}, "#)
+            .unwrap();
+        stdin
+            .write_all(
+                br#"{"key": "price", "name": "Price", "type": "number"}], "actions": [{"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"}]}}
+not json
+{"rows": [{"key": "a", "ticker": "AAPL", "price": 190.5, "context": {"type": "fdc3.instrument", "id": {"ticker": "AAPL"}}}, {"key": "m", "ticker": "MSFT", "price": 410}]}
+"#,
+            )
+            .unwrap();
+    }
+    assert!(source.wait().unwrap().success());
+    wait_for("the table drawn", || {
+        let shown = session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#));
+        let text = shown["text"].as_str().unwrap_or_default();
+        text.starts_with("Ticker\tPrice\n")
+            && text.contains("AAPL\t190.5")
+            && text.contains("MSFT\t410")
+    });
+    let listed = session.call("pane.list", "{}");
+    let found = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["pane"].as_u64() == Some(pane))
+        .unwrap()
+        .clone();
+    assert_eq!(found["title"], "Prices", "the source's title");
+    assert_eq!(found["status"]["kind"], "table");
+    assert_eq!(found["status"]["rows"], 2);
+    assert!(
+        found["status"]["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not JSON"),
+        "the line that did not read, said: {found}"
+    );
+    // On AAPL, its actions, Chart: the source hears it with the row's
+    // context and the intent; then Enter on MSFT picks it.
+    let run =
+        |line: &str| session.call("pane.run", &format!(r#"{{"pane":{pane},"line":"{line}"}}"#));
+    run("key j a w");
+    run("key j Return");
+    wait_for("the action and the pick told", || {
+        let told = std::fs::read_to_string(&said).unwrap_or_default();
+        told.contains(r#""event":"pick""#)
+    });
+    let told: Vec<serde_json::Value> = std::fs::read_to_string(&said)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|event: &serde_json::Value| event["event"] != "resize")
+        .collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(
+        (
+            &told[0]["event"],
+            &told[0]["action"],
+            &told[0]["intent"],
+            &told[0]["row"]
+        ),
+        (
+            &serde_json::json!("action"),
+            &serde_json::json!("w"),
+            &serde_json::json!("fdc3.ViewChart"),
+            &serde_json::json!("a")
+        )
+    );
+    assert_eq!(told[0]["context"]["id"]["ticker"], "AAPL");
+    assert_eq!(
+        (&told[1]["event"], &told[1]["row"]),
+        (&serde_json::json!("pick"), &serde_json::json!("m"))
+    );
+    // Sorted by price, down: the source's order is the table's no more.
+    run("sort price");
+    run("sort price");
+    let shown = session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#));
+    let text = shown["text"].as_str().unwrap_or_default().to_owned();
+    assert!(text.find("MSFT") < text.find("AAPL"), "{text}");
+    let _ = events.kill();
+    let _ = events.wait();
+}

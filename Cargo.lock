@@ -2894,6 +2894,7 @@ dependencies = [
  "crossterm",
  "ctm",
  "ctm-data",
+ "ctm-widgets",
  "imux-agents",
  "imux-dag",
  "imux-fleet",

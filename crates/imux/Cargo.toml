@@ -31,6 +31,8 @@ imux-search.workspace = true
 # Extension manifests.
 toml = "1"
 ctm.workspace = true
+# The table pane's table, its menu and forms.
+ctm-widgets = { workspace = true, default-features = false }
 imux-kernel.workspace = true
 ctm-data.workspace = true
 ratatui.workspace = true
