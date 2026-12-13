@@ -93,7 +93,8 @@ operator's.
 | `imux::segment(name, \|pane\| ...)`     | a status-line segment, named in the config's `statusline`: the text it shows for `pane` (`#{ pane, title, component, cwd, focused }`), `()` for none; it runs at every draw and only gives its text: whatever it asks for or changes (`imux::send`, a command, a call, a publish, a timer or its cancel, a program or a write, send, close or kill of one, `imux::progress` and `imux::done`, a listener, hook or other registration) is refused, and said |
 | `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program), `rename` (the session's new name; `imux::session()` says it from then on) |
 | `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
-| `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name` (not `terminal`, `chat` or `feed`, imux's own) |
+| `imux::pane(#{ name, title, render, key, click, every })` | a pane of its own: `:open name` (not `terminal`, `chat` or `feed`, imux's own); `render` gives text or widgets ([below](#widgets)) |
+| `imux::task(#{ name, command, cwd, pane, done })` | runs a task ([below](#tasks)) |
 | `imux::service(#{ name, subscribe, provide, event })` | a service of the session's kernel (while starting), an operator: it hears the topics `subscribe` names (`event(topic, data)`), answers the methods `provide` maps to functions (`params` in, the answer out; none of the session's own, nor in its namespaces, an extension's or another plugin's, whichever loads first: `pane.`, `mesh.`, `store.`), and is listed in `:services`; an extension named like a plugin's service or one of its methods' namespaces is left out |
 | `imux::publish(topic, data)`          | an event for the topic's subscribers: in a service's functions as that service, elsewhere as the session; never under one of the session's own topics (`pane.*`, `mesh.*` and the like) |
 | `imux::progress(name, #{ value, text })`, `imux::done(name)` | something in progress, a row of the monitor ([below](#progress)) |
@@ -152,6 +153,76 @@ pub fn main() {
 ```console
 $ imux call panelog.count          # {"opened":3}
 $ imux subscribe panelog.changed   # each change, as it comes
+```
+
+## Widgets
+
+A pane's `render(width, height)` may give widgets in place of text: an
+object of ctm-widgets' building blocks, laid out in rows and columns.
+`click(id, value)` hears a click on a button (its label) or a list's
+line (its number), `id` the part's `id` (else `buttons`, `list`). The
+pane is drawn again after a click, a key, a resize, or `every`.
+
+| part | draws |
+|------|-------|
+| `"text"`, `#{ text, tone }` | lines of text; `tone` `dim`, `bold`, `ok`, `warn`, `danger` or `info` |
+| `#{ rows: [..] }`, `#{ cols: [..] }` | parts one under another, or side by side |
+| `#{ box: part, title }` | a part in a box |
+| `#{ gauge: 42, label, min, max, unit, warn, danger }` | a reading against its range |
+| `#{ progress: 40, label }` | a bar to 100; `()` sweeps (busy) |
+| `#{ sparkline: [1, 4, 2], label }` | a sparkline |
+| `#{ list: [..], selected, id }` | lines, one marked; a click gives its number |
+| `#{ table: [[..], ..], headings }` | rows of cells under headings |
+| `#{ buttons: ["Run", "Stop"], chosen, id, align }` | buttons; a click gives the label |
+
+Any part may say its `size` in cells. One without takes its own height
+in rows (text its lines; a gauge, bar, sparkline or buttons one line),
+and the rest share what is left. A part that does not read is drawn as
+why, in red.
+
+```rust
+pub fn main() {
+    let state = #{ runs: 0, log: [] };
+    imux::pane(#{
+        name: "deploy",
+        every: 1000,
+        render: |w, h| #{ rows: [
+            #{ text: `Deploys: ${state.runs}`, tone: "bold" },
+            #{ gauge: 72, label: "disk", unit: "%", warn: 80, danger: 95 },
+            #{ box: #{ list: state.log }, title: "Log" },
+            #{ buttons: ["Deploy", "Clear"], id: "do" },
+        ] },
+        click: |id, value| {
+            if value == "Deploy" {
+                state.runs += 1;
+                imux::task(#{ name: "deploy", command: "./deploy.sh",
+                    done: |output, code| state.log.push(`exit ${code}`) });
+            } else if value == "Clear" {
+                state.log.clear();
+            }
+        },
+    });
+}
+```
+
+The script runs only when the pane is due (a click, a key, a resize,
+`every`). Each frame draws what it last gave.
+
+## Tasks
+
+`imux::task(#{ name, command, cwd, pane, done })` runs `command` (a
+list, or a line that `sh -c` runs) as a task. By default it runs beside
+the session, as `imux::run` does: it has a progress row while it runs,
+and a notice when it ends (`task build done`, or `task build failed
+(exit 3): ` and its last line). Then `done(output, code)` is told its
+output and exit code. `name` is the command when left out, and `cwd` is
+taken from the script's folder. With `pane: true` it runs in a terminal
+pane of its own instead, to watch and type into. `imux::run`'s bounds
+hold: a viewer's call starts none, and 32 programs run at most.
+
+```rust
+imux::define("build", |args| imux::task(#{ name: "build", command: "cargo build" }));
+imux::bind("$mod+F5", || imux::task(#{ command: ["cargo", "test"], pane: true }));
 ```
 
 ## Progress

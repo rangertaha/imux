@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 use ctm::{Chord, Component, Outcome, PaneCtx, PaneView};
 use imux_kernel::Role;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use rune::runtime::{Function, Object, Value};
 use rune::termcolor::Buffer as Diagnosed;
@@ -174,6 +174,9 @@ struct PaneDef {
     title: String,
     render: Callback,
     key: Option<Callback>,
+    /// Told a click on a part of what `render` drew as widgets: its id
+    /// and what was clicked.
+    click: Option<Callback>,
     every: Option<Duration>,
 }
 
@@ -331,10 +334,13 @@ struct Running {
     on_line: Option<Callback>,
     on_error: Option<Callback>,
     on_exit: Option<Callback>,
-    /// `imux::run`'s: its output kept (at most
+    /// `imux::run`'s and `imux::task`'s: its output kept (at most
     /// [`crate::script_program::MOST_OUTPUT`], whether it was cut), and
-    /// the function it is handed to with its exit code.
-    collect: Option<(String, bool, Callback)>,
+    /// the function it is handed to with its exit code, if any.
+    collect: Option<(String, bool, Option<Callback>)>,
+    /// `imux::task`'s: a progress row while it runs, a notice as it
+    /// ends (done, or failed with its last line).
+    task: bool,
     /// The role in effect as it started: what it asks is held to it.
     role: Option<Role>,
     /// Its stderr lines written to the log with no `on_error` to hear
@@ -1047,13 +1053,53 @@ fn on_output(pattern: &str, f: Function) {
     });
 }
 
-/// The field `key` of `object`, as `T`.
+/// The field `key` of `object`, as `T`: read from a copy of its strings,
+/// lists and objects ([`fresh`]), so one the script holds elsewhere too
+/// (`name: task.name`, still in its `state`) is read, never refused.
 fn field<T: rune::FromValue>(object: &Object, key: &str) -> Result<Option<T>, String> {
     object
         .get(key)
-        .cloned()
-        .map(|value| rune::from_value::<T>(value).map_err(|err| format!("{key}: {err}")))
+        .map(|value| rune::from_value::<T>(fresh(value, 0)).map_err(|err| format!("{key}: {err}")))
         .transpose()
+}
+
+/// How deep [`fresh`] copies: past it, a value is handed as it is.
+const FRESH_DEPTH: usize = 32;
+
+/// `value` as one of its own: its strings, lists and objects copied, the
+/// rest (numbers, functions) as they are. `rune::from_value` takes the
+/// value it reads, and refuses one the script still holds elsewhere: a
+/// copy is read in its place.
+fn fresh(value: &Value, depth: usize) -> Value {
+    use rune::TypeHash as _;
+    let copied = || -> Option<Value> {
+        if depth > FRESH_DEPTH {
+            return None;
+        }
+        let hash = value.type_hash();
+        if hash == rune::alloc::String::HASH {
+            let text = value.borrow_string_ref().ok()?;
+            rune::to_value((*text).to_owned()).ok()
+        } else if hash == rune::runtime::Vec::HASH {
+            let items = value.borrow_ref::<rune::runtime::Vec>().ok()?;
+            let mut copy = rune::runtime::Vec::with_capacity(items.len()).ok()?;
+            for item in items.iter() {
+                copy.push(fresh(item, depth + 1)).ok()?;
+            }
+            rune::to_value(copy).ok()
+        } else if hash == Object::HASH {
+            let object = value.borrow_ref::<Object>().ok()?;
+            let mut copy = Object::new();
+            for (key, item) in object.iter() {
+                let key = rune::alloc::String::try_from(key.as_str()).ok()?;
+                copy.insert(key, fresh(item, depth + 1)).ok()?;
+            }
+            rune::to_value(copy).ok()
+        } else {
+            None
+        }
+    };
+    copied().unwrap_or_else(|| value.clone())
 }
 
 fn pane(def: &Object) {
@@ -1068,12 +1114,14 @@ fn pane(def: &Object) {
         let render: Function = field(def, "render")?.ok_or("a pane needs a render function")?;
         let title: Option<String> = field(def, "title")?;
         let key: Option<Function> = field(def, "key")?;
+        let click: Option<Function> = field(def, "click")?;
         let every: Option<i64> = field(def, "every")?;
         Ok(PaneDef {
             title: title.unwrap_or_else(|| name.clone()),
             name,
             render: callback(render),
             key: key.map(callback),
+            click: click.map(callback),
             every: every
                 .and_then(|ms| u64::try_from(ms).ok())
                 .filter(|ms| *ms > 0)
@@ -2586,6 +2634,7 @@ fn start_program(
         on_error: None,
         on_exit: None,
         collect: None,
+        task: false,
         role: r.role,
         logged: 0,
         said_dropped: false,
@@ -2612,7 +2661,7 @@ fn run(command: Vec<String>, f: Function) {
             let mut running = start_program(r, &command, None, &[])?;
             running.process.close();
             running.name = command.first().cloned().unwrap_or_default();
-            running.collect = Some((String::new(), false, f.clone()));
+            running.collect = Some((String::new(), false, Some(f.clone())));
             Ok(running)
         });
         match started {
@@ -2630,6 +2679,90 @@ fn run(command: Vec<String>, f: Function) {
                 }
             }
         }
+    });
+}
+
+/// `imux::task(#{ name, command, cwd, pane, done })`: `command` (a
+/// list, or a line `sh -c` runs) run as a task. Beside the session (by
+/// default): a progress row while it runs, a notice as it ends (done,
+/// or failed with its exit code and last line), and `done(output,
+/// code)` told. In a pane (`pane: true`): a terminal of its own running
+/// it, to watch and type into.
+fn task(def: &Object) {
+    let read = || -> Result<_, String> {
+        let command = def.get("command").ok_or("a task needs a command")?;
+        let command: Vec<String> = match command.borrow_string_ref() {
+            Ok(line) => vec!["sh".to_owned(), "-c".to_owned(), (*line).to_owned()],
+            Err(_) => {
+                rune::from_value(fresh(command, 0)).map_err(|err| format!("command: {err}"))?
+            }
+        };
+        if command.is_empty() || command.iter().all(|word| word.trim().is_empty()) {
+            return Err("a task needs a command".to_owned());
+        }
+        let name: Option<String> = field(def, "name")?;
+        let shown = if command.first().map(String::as_str) == Some("sh") {
+            command.last().cloned().unwrap_or_default()
+        } else {
+            command.join(" ")
+        };
+        let name = name.unwrap_or_else(|| first_line(&shown, MOST_TASK_NAME).to_owned());
+        // Where the session runs, else home when that place is gone.
+        let cwd: Option<String> = field(def, "cwd")?.or_else(|| {
+            std::env::current_dir()
+                .is_err()
+                .then(|| std::env::var("HOME").ok())
+                .flatten()
+        });
+        let pane: Option<bool> = field(def, "pane")?;
+        let done: Option<Function> = field(def, "done")?;
+        Ok((command, name, cwd, pane.unwrap_or(false), done))
+    };
+    let read = read();
+    with(|r| {
+        if r.refused_in_segment("imux::task") {
+            return;
+        }
+        r.acted += 1;
+        let started = read.and_then(|(command, name, cwd, pane, done)| {
+            if pane {
+                let chain = r.chain;
+                r.queue(Action::Open(command, chain));
+                return Ok(());
+            }
+            may_start(r)?;
+            let mut running = start_program(r, &command, cwd.as_deref(), &[])?;
+            running.process.close();
+            running.name.clone_from(&name);
+            running.task = true;
+            running.collect = Some((String::new(), false, done.map(|f| Callback::of(r, f))));
+            let id = next_id(r);
+            r.programs.insert(id, running);
+            let script = r.script.name.clone();
+            set_task(r, &script, &name, None, "running".to_owned(), Some(id));
+            Ok(())
+        });
+        if let Err(why) = started {
+            r.errors.push(format!("imux::task: {why}"));
+        }
+    });
+}
+
+/// Task `name` ended with `code`: a notice says so, its last line with
+/// it when it failed.
+fn task_ended(name: &str, code: i64, output: &str) {
+    let (level, text) = if code == 0 {
+        ("info", format!("task {name} done"))
+    } else {
+        let last = output.lines().rev().find(|line| !line.trim().is_empty());
+        let said = last.map_or_else(String::new, |line| {
+            format!(": {}", first_line(line, MOST_TASK_TEXT))
+        });
+        ("error", format!("task {name} failed (exit {code}){said}"))
+    };
+    with(|r| {
+        let chain = r.chain;
+        r.queue(Action::Notice(level.to_owned(), text, chain));
     });
 }
 
@@ -2996,9 +3129,19 @@ fn told_ended(running: Running, what: &str, code: i64) {
                 crate::script_program::MOST_OUTPUT >> 20
             );
         }
-        acting(running.role, || {
-            let _: Option<Value> = call(&format!("imux::run {what}"), &f, (output, code));
-        });
+        if running.task {
+            task_ended(&running.name, code, &output);
+        }
+        let by = if running.task {
+            "imux::task"
+        } else {
+            "imux::run"
+        };
+        if let Some(f) = f {
+            acting(running.role, || {
+                let _: Option<Value> = call(&format!("{by} {what}"), &f, (output, code));
+            });
+        }
     } else if let Some(f) = running.on_exit {
         acting(running.role, || {
             let _: Option<Value> = call(&format!("{what} on_exit"), &f, (code,));
@@ -3036,6 +3179,7 @@ fn module() -> Result<Module, rune::ContextError> {
     m.function("cancel", cancel).build()?;
     m.function("spawn", spawn).build()?;
     m.function("run", run).build()?;
+    m.function("task", task).build()?;
     m.ty::<Program>()?;
     m.associated_function("write", Program::write)?;
     m.associated_function("send", Program::send)?;
@@ -3696,6 +3840,11 @@ pub(crate) struct ScriptPane {
     name: String,
     title: String,
     lines: Vec<String>,
+    /// What `render` gave as widgets (`ctm_widgets::spec`), in place of
+    /// text; and where its clickable parts went, from the pane's
+    /// top-left.
+    widgets: Option<serde_json::Value>,
+    hits: ctm_widgets::spec::Drawn,
     /// When it last drew, and how large.
     drawn: Option<(Instant, u16, u16)>,
     /// A key came since: draw again.
@@ -3710,6 +3859,8 @@ impl ScriptPane {
             name: def.name,
             title: def.title,
             lines: Vec::new(),
+            widgets: None,
+            hits: ctm_widgets::spec::Drawn::default(),
             drawn: None,
             changed: true,
         })
@@ -3749,7 +3900,7 @@ impl Component for ScriptPane {
         if due {
             self.changed = false;
             self.drawn = Some((Instant::now(), area.width, area.height));
-            let text: Option<String> = match &def {
+            let given: Result<Value, String> = match &def {
                 Some(def) => {
                     let what = format!("pane {}", def.name);
                     call(
@@ -3757,18 +3908,40 @@ impl Component for ScriptPane {
                         &def.render,
                         (i64::from(area.width), i64::from(area.height)),
                     )
-                    .or_else(|| Some("(its render failed: see the command line)".to_owned()))
+                    .ok_or_else(|| "(its render failed: see the command line)".to_owned())
                 }
-                None => Some(format!(
+                None => Err(format!(
                     "(no script defines pane {:?} now: the scripts ran again without it)",
                     self.name
                 )),
             };
-            self.lines = text
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect();
+            // Text drawn as it is; anything else is widgets.
+            let (text, widgets) = match given {
+                Err(why) => (why, None),
+                Ok(value) => match value.borrow_string_ref() {
+                    Ok(text) => ((*text).to_owned(), None),
+                    Err(_) => match json_of(&value) {
+                        Ok(widgets) => (String::new(), Some(widgets)),
+                        Err(why) => (
+                            format!("(its render gave no text nor widgets: {why})"),
+                            None,
+                        ),
+                    },
+                },
+            };
+            self.lines = text.lines().map(str::to_owned).collect();
+            self.widgets = widgets;
+        }
+        self.hits = ctm_widgets::spec::Drawn::default();
+        if let Some(widgets) = &self.widgets {
+            let theme = ctm::Theme::default();
+            let mut drawn = ctm_widgets::spec::draw(widgets, area, &theme, Instant::now(), buf);
+            for hit in &mut drawn.hits {
+                hit.area.x -= area.x;
+                hit.area.y -= area.y;
+            }
+            self.hits = drawn;
+            return;
         }
         for (y, line) in (area.y..area.bottom()).zip(&self.lines) {
             buf.set_stringn(area.x, y, line, usize::from(area.width), Style::default());
@@ -3785,6 +3958,29 @@ impl Component for ScriptPane {
         };
         let what = format!("pane {} key", self.name);
         let _: Option<Value> = call(&what, &key, (chord.to_string(),));
+        self.changed = true;
+        Outcome::Handled
+    }
+
+    /// A click on one of its widgets' clickable parts: its `click(id,
+    /// value)` told, a button's label or a list line's number.
+    fn click(&mut self, at: Position, _double: bool, _: &mut PaneCtx<'_>) -> Outcome {
+        let Some(click) = self.def().and_then(|def| def.click) else {
+            return Outcome::Ignored;
+        };
+        let Some(hit) = self.hits.at(at).cloned() else {
+            return Outcome::Ignored;
+        };
+        let value = match &hit.value {
+            serde_json::Value::Number(n) => rune::to_value(n.as_i64().unwrap_or(0)),
+            serde_json::Value::String(text) => rune::to_value(text.clone()),
+            other => rune::to_value(other.to_string()),
+        };
+        let Ok(value) = value else {
+            return Outcome::Ignored;
+        };
+        let what = format!("pane {} click", self.name);
+        let _: Option<Value> = call(&what, &click, (hit.id, value));
         self.changed = true;
         Outcome::Handled
     }
@@ -4219,15 +4415,129 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_s_render_may_give_widgets_and_hear_clicks_on_them() {
+        run(r#"
+            pub fn main() {
+                let state = #{ runs: 0 };
+                imux::pane(#{
+                    name: "deploy",
+                    render: |w, h| #{ rows: [
+                        #{ text: `runs ${state.runs}`, tone: "bold" },
+                        #{ gauge: 40, label: "disk" },
+                        #{ buttons: ["Run", "Stop"], id: "go" },
+                    ] },
+                    click: |id, value| { if id == "go" && value == "Run" { state.runs += 1; } },
+                });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let Some(mut pane) = ScriptPane::new("deploy") else {
+            panic!("the pane is defined");
+        };
+        let area = Rect::new(2, 1, 30, 4);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 6));
+        let model = ctm::Table::default();
+        let book = ctm::metrics::Book::default();
+        let view = PaneView {
+            id: ctm::Tree::new().new_pane(),
+            name: "deploy",
+            focused: true,
+            model: &model,
+            stats: &[],
+            metrics: &book,
+            sizes: true,
+            numbers: false,
+        };
+        pane.render(area, &mut buf, &view);
+        let row: String = (2..8).map(|x| buf[(x, 1)].symbol()).collect();
+        assert_eq!(row, "runs 0");
+        // From the pane's own top-left: the buttons on its third line.
+        let Some(hit) = pane.hits.at(Position::new(1, 2)).cloned() else {
+            panic!("Run under the click: {:?}", pane.hits);
+        };
+        assert_eq!(
+            (hit.id.as_str(), hit.value),
+            ("go", serde_json::json!("Run"))
+        );
+        // The click as ctm hands it, its function told.
+        let f = pane.def().and_then(|def| def.click);
+        if let (Some(f), Ok(value)) = (f, rune::to_value("Run".to_owned())) {
+            let _: Option<Value> = call("click", &f, (hit.id, value));
+        }
+        pane.changed = true;
+        pane.render(area, &mut buf, &view);
+        let row: String = (2..8).map(|x| buf[(x, 1)].symbol()).collect();
+        assert_eq!(row, "runs 1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_task_runs_with_a_progress_row_and_says_how_it_ended() {
+        run(r#"
+            pub fn main() {
+                imux::task(#{ name: "build", cwd: "/", command: "echo compiling; echo broke; exit 3",
+                    done: |output, code| imux::notify(`${code}`) });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert!(
+            tasks().iter().any(|task| task.1 == "build"),
+            "a progress row while it runs"
+        );
+        hear_programs_until("its end", || programs().is_empty());
+        assert!(tasks().iter().all(|task| task.1 != "build"), "gone");
+        assert_eq!(
+            take_actions(),
+            [
+                Action::Notice(
+                    "error".to_owned(),
+                    "task build failed (exit 3): broke".to_owned(),
+                    Chain::NONE
+                ),
+                Action::Say("3".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_task_takes_a_name_and_command_the_script_still_holds() {
+        run(r#"
+            pub fn main() {
+                let state = #{ tasks: [#{ name: "held", command: "exit 0" },
+                                       #{ name: "listed", command: ["sh", "-c", "exit 0"] }] };
+                for t in state.tasks {
+                    imux::task(#{ name: t.name, command: t.command });
+                }
+                imux::notify(state.tasks[0].name);
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let names: Vec<String> = tasks().into_iter().map(|task| task.1).collect();
+        assert!(names.contains(&"held".to_owned()), "{names:?}");
+        assert!(names.contains(&"listed".to_owned()), "{names:?}");
+        hear_programs_until("their end", || programs().is_empty());
+        assert!(
+            take_actions().contains(&Action::Say("held".to_owned())),
+            "the script's own copy is left as it was"
+        );
+    }
+
+    #[test]
     fn the_examples_run() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rune");
         let files = scripts(&dir);
-        assert_eq!(files.len(), 6, "{files:?}");
+        assert_eq!(files.len(), 7, "{files:?}");
         let config = start("example", &files, false);
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(config.len(), 2, "{config:?}");
-        assert_eq!(commands(), ["run", "htop"]);
-        assert_eq!(panes(), [("clock".to_owned(), "Clock".to_owned())]);
+        assert_eq!(commands(), ["run", "htop", "task"]);
+        assert_eq!(
+            panes(),
+            [
+                ("clock".to_owned(), "Clock".to_owned()),
+                ("tasks".to_owned(), "Tasks".to_owned())
+            ]
+        );
         assert_eq!(patterns(), ["FAILED"]);
         let actions: Vec<serde_json::Value> = actions()
             .iter()
@@ -4268,7 +4578,64 @@ mod tests {
             text.as_deref(),
             Some("drawn 1 times in a 40x4 pane\ncount: 0  (j/k)")
         );
-        // panelog: a service, heard, called, publishing as itself.
+        the_tasks_example_draws_and_hears_clicks();
+        the_panelog_example_serves();
+    }
+
+    /// The tasks example: widgets, its list and buttons clicked.
+    fn the_tasks_example_draws_and_hears_clicks() {
+        let Some(mut pane) = ScriptPane::new("tasks") else {
+            panic!("the tasks pane is defined");
+        };
+        let area = Rect::new(0, 0, 60, 12);
+        let mut buf = Buffer::empty(area);
+        let model = ctm::Table::default();
+        let book = ctm::metrics::Book::default();
+        let view = PaneView {
+            id: ctm::Tree::new().new_pane(),
+            name: "tasks",
+            focused: true,
+            model: &model,
+            stats: &[],
+            metrics: &book,
+            sizes: true,
+            numbers: false,
+        };
+        pane.render(area, &mut buf, &view);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let first: String = (0..30).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(first.starts_with("Tasks: 0 running, 0 run"), "{first}");
+        let ids: Vec<(String, serde_json::Value)> = pane
+            .hits
+            .hits
+            .iter()
+            .map(|hit| (hit.id.clone(), hit.value.clone()))
+            .collect();
+        assert!(
+            ids.contains(&("tasks".to_owned(), serde_json::json!(2)))
+                && ids.contains(&("do".to_owned(), serde_json::json!("In a pane"))),
+            "{ids:?}"
+        );
+        // The third task chosen, then run in a pane: a terminal opened.
+        let f = pane.def().and_then(|def| def.click);
+        if let (Some(f), Ok(two), Ok(in_pane)) = (
+            f,
+            rune::to_value(2_i64),
+            rune::to_value("In a pane".to_owned()),
+        ) {
+            let _: Option<Value> = call("click", &f, ("tasks".to_owned(), two));
+            let _: Option<Value> = call("click", &f, ("do".to_owned(), in_pane));
+        }
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert!(
+            take_actions().iter().any(|action| matches!(action,
+                Action::Open(command, _) if command.last().map(String::as_str) == Some("df -h ."))),
+            "df run in a pane"
+        );
+    }
+
+    /// The panelog example: a service, heard, called, publishing as itself.
+    fn the_panelog_example_serves() {
         let defs = services();
         let Some(def) = defs.into_iter().find(|def| def.name == "panelog") else {
             panic!("panelog is declared");
