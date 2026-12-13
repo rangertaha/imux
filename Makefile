@@ -54,6 +54,13 @@ examples-list: ## List the ctm examples
 doc: ## Build the API docs and open them
 	$(CARGO) doc --workspace --no-deps --open
 
+book: ## Build the book into target/book (needs docs/requirements.txt)
+	python3 -m sphinx -W --keep-going -b html docs target/book
+	@echo "open target/book/index.html"
+
+diagrams: ## Draw the book's diagrams again, docs/diagrams/*.svg
+	python3 docs/diagrams/make.py
+
 ##@ Run
 
 run: build ## Restart SESSION (dev) on this build, layout kept (ARGS=--fresh)

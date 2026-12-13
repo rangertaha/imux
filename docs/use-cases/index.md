@@ -24,3 +24,18 @@ What people already use multiplexers for (sessions that outlive the
 terminal, restoring layouts, parallel AI agents, pairing, scripting),
 and how imux serves each and where it falls short:
 [use cases in the wild](in-the-wild.md).
+
+```{toctree}
+:hidden:
+
+u1-dag
+u2-streams
+u3-fleet
+u4-agents
+u5-fleet-run
+u6-logs-and-messages
+u7-approval
+u8-sources
+u9-agents-across-machines
+in-the-wild
+```

@@ -21,7 +21,7 @@ take 14% of a core, and the server answers a client in under 3 ms
 meanwhile. A pane's scrollback costs up to 32 bytes a cell (2000 lines of
 200 columns: 13 MB).
 
-### Metrics
+## Metrics
 
 The server counts what it costs, always and cheaply: frames and the time
 each took to draw, how long input waits for the frame that shows it
@@ -42,7 +42,7 @@ $ imux call session.metrics
 The `metrics` command (debug builds) shows the finer debug book in a
 floating pane.
 
-### Instrumentation: the architecture as a graph
+## Instrumentation: the architecture as a graph
 
 Every part of the architecture is a node of a graph, timed where it runs:
 a turn of the server's loop (`imux.turn`) and each of its phases

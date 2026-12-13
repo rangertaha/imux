@@ -10,6 +10,8 @@ Python. Each step is a whole file you can copy. The full reference is
 [Scripting in Rune](scripting.md). Ready-made examples are in
 `examples/rune/`.
 
+![What a plugin plugs into: commands, panes, tasks, watches, services](diagrams/plugin.svg)
+
 There are three ways to add to imux:
 
 | way | written in | runs | good for |
