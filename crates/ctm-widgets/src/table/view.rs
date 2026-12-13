@@ -1,0 +1,550 @@
+//! Drawing a [`Table`]: the headings (an `M` at their end), the rows in
+//! sight (an `A` at each one's end when there are actions), a bar along
+//! the bottom, and what floats over them: a row's actions, the menu, an
+//! action's form. Where each thing went is kept ([`super::Drawn`]) for
+//! the clicks.
+
+use ctm::Theme;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::Modifier;
+use ratatui::widgets::{Block, Borders, Clear, Widget};
+use unicode_width::UnicodeWidthStr;
+
+use super::model::{self, ColumnKind, Stats};
+use super::{Drawn, Popup, Tab, Table};
+use crate::form::FormView;
+
+/// The narrowest a column is drawn, and the widest.
+const NARROWEST: usize = 3;
+const WIDEST: usize = 32;
+
+/// `text` cut to `width` cells, padded to it: from the right for numbers.
+fn fit(text: &str, width: usize, right: bool) -> String {
+    let cut = model::cut(text, width);
+    let pad = width.saturating_sub(cut.width());
+    if right {
+        format!("{}{cut}", " ".repeat(pad))
+    } else {
+        format!("{cut}{}", " ".repeat(pad))
+    }
+}
+
+/// A box of `width` by `height` centred in `area` (as much as fits),
+/// cleared and framed, `title` on its top: its inside.
+fn float(
+    area: Rect,
+    width: u16,
+    height: u16,
+    title: &str,
+    theme: &Theme,
+    buf: &mut Buffer,
+) -> (Rect, Rect) {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    let outer = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    Clear.render(outer, buf);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(theme.lines())
+        .border_style(Theme::coloured(theme.focused))
+        .title(format!(" {title} "))
+        .style(theme.plain());
+    let inside = block.inner(outer);
+    block.render(outer, buf);
+    (outer, inside)
+}
+
+impl Table {
+    /// Draws it in `area`: where typing goes, when a form takes it.
+    pub(super) fn draw(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+        let _span = ctm::trace::span("table.draw");
+        self.drawn = Drawn::default();
+        if area.width < 4 || area.height < 3 {
+            return None;
+        }
+        Clear.render(area, buf);
+        let rows = usize::from(area.height - 2);
+        self.drawn.rows = rows;
+        self.keep_in_sight(rows);
+        self.draw_rows(area, rows, buf);
+        self.draw_bar(area, buf);
+        let at = self.draw_popup(area, buf);
+        self.drawn.popup = self.drawn.popup.map(|rect| relative(rect, area));
+        self.drawn.popup_rows = self.drawn.popup_rows.map(|rect| relative(rect, area));
+        for (_, x, _) in &mut self.drawn.tabs {
+            *x -= area.x;
+        }
+        at
+    }
+
+    /// The first row in sight moved so the cursor's row is.
+    fn keep_in_sight(&mut self, rows: usize) {
+        if let Some(row) = self.cursor.row {
+            if row < self.top {
+                self.top = row;
+            } else if row >= self.top + rows {
+                self.top = row + 1 - rows;
+            }
+        }
+        self.top = self.top.min(self.model.len().saturating_sub(rows));
+    }
+
+    /// The headings and the rows in sight.
+    fn draw_rows(&mut self, area: Rect, rows: usize, buf: &mut Buffer) {
+        let theme = &self.theme;
+        let top = self.top;
+        let shown: Vec<(String, String, ColumnKind)> = self
+            .model
+            .shown()
+            .iter()
+            .map(|column| (column.key.clone(), column.name.clone(), column.kind))
+            .collect();
+        let sort = self.model.sort().map(|(key, up)| (key.to_owned(), up));
+        let waiting = !self.model.has_schema();
+        let in_sight = self.model.rows(top, rows);
+        // Each column as wide as its heading and the cells in sight.
+        let widths: Vec<usize> = shown
+            .iter()
+            .map(|(key, name, _)| {
+                in_sight
+                    .iter()
+                    .map(|row| model::shown(row.cells.get(key)).width())
+                    .chain([name.width() + 1])
+                    .max()
+                    .unwrap_or(0)
+                    .clamp(NARROWEST, WIDEST)
+            })
+            .collect();
+        // The columns from the first that leaves the cursor's in sight.
+        let room = usize::from(area.width - 2);
+        let col = self.cursor.col;
+        let first = first_in_sight(&widths, col, room);
+        let marks = area.width - 1;
+        self.drawn.marks = marks;
+        self.drawn.heading = 0;
+        self.drawn.first_line = 1;
+        self.drawn.top = top;
+        let heading_style = Theme::coloured(theme.heading).add_modifier(Modifier::BOLD);
+        let mut x = area.x;
+        for (at, (key, name, kind)) in shown.iter().enumerate().skip(first) {
+            let width = widths[at];
+            let left = usize::from(area.x + marks - x);
+            if left < NARROWEST {
+                break;
+            }
+            let width = width.min(left - 1);
+            let arrow = match &sort {
+                Some((sorted, up)) if sorted == key => {
+                    if *up {
+                        "▲"
+                    } else {
+                        "▼"
+                    }
+                }
+                _ => "",
+            };
+            let heading = fit(
+                &format!("{name}{arrow}"),
+                width,
+                *kind == ColumnKind::Number,
+            );
+            let style = if self.cursor.row.is_none() && at == col {
+                heading_style.add_modifier(Modifier::REVERSED)
+            } else {
+                heading_style
+            };
+            buf.set_stringn(x, area.y, &heading, width, style);
+            let width_u16 = u16::try_from(width).unwrap_or(0);
+            self.drawn.columns.push((at, x - area.x, width_u16));
+            for (line, row) in in_sight.iter().enumerate() {
+                let y = area.y + 1 + u16::try_from(line).unwrap_or(0);
+                let here = self.cursor.row == Some(top + line);
+                let style = match (here, at == col) {
+                    (true, true) => theme
+                        .selected_row()
+                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                    (true, false) => theme.selected_row(),
+                    _ => theme.plain(),
+                };
+                let cell = fit(
+                    &model::shown(row.cells.get(key)),
+                    width,
+                    *kind == ColumnKind::Number,
+                );
+                buf.set_stringn(x, y, &cell, width, style);
+                if here {
+                    buf.set_stringn(x + width_u16, y, " ", 1, theme.selected_row());
+                }
+            }
+            x += width_u16 + 1;
+        }
+        let count = in_sight.len();
+        self.draw_marks(area, x, count, waiting, buf);
+    }
+
+    /// The row under the cursor highlighted to its end (from `x`, past
+    /// the last column), the marks, and what an empty table says.
+    fn draw_marks(&self, area: Rect, x: u16, count: usize, waiting: bool, buf: &mut Buffer) {
+        let theme = &self.theme;
+        let (top, marks) = (self.top, self.drawn.marks);
+        let marked = !self.model.actions.is_empty();
+        // The row under the cursor highlighted to its end; the marks.
+        for line in 0..count {
+            let y = area.y + 1 + u16::try_from(line).unwrap_or(0);
+            if self.cursor.row == Some(top + line) {
+                let from = x.min(area.x + marks);
+                let width = usize::from(area.x + marks - from);
+                buf.set_stringn(from, y, " ".repeat(width), width, theme.selected_row());
+            }
+            if marked {
+                buf.set_stringn(area.x + marks, y, "A", 1, Theme::coloured(theme.indicator));
+            }
+        }
+        buf.set_stringn(
+            area.x + marks,
+            area.y,
+            "M",
+            1,
+            Theme::coloured(theme.indicator).add_modifier(Modifier::BOLD),
+        );
+        if count == 0 {
+            let says = if waiting {
+                "waiting for the source's schema"
+            } else {
+                "no rows yet"
+            };
+            buf.set_stringn(
+                area.x + 1,
+                area.y + 1,
+                says,
+                usize::from(area.width - 2),
+                theme.dim(),
+            );
+        }
+    }
+
+    /// The bar: the title, the status, where the cursor is, the sort, the
+    /// alerts; the keys for where the cursor is, on the right.
+    fn draw_bar(&self, area: Rect, buf: &mut Buffer) {
+        let theme = &self.theme;
+        let y = area.bottom() - 1;
+        let width = usize::from(area.width);
+        buf.set_stringn(area.x, y, " ".repeat(width), width, theme.on_bar());
+        let mut parts = Vec::new();
+        if let Some(title) = &self.model.title {
+            parts.push(title.clone());
+        }
+        parts.push(self.position());
+        if let Some((key, up)) = self.model.sort() {
+            let name = self
+                .model
+                .column(key)
+                .map_or(key, |column| column.name.as_str());
+            parts.push(format!("{name} {}", if up { "▲" } else { "▼" }));
+        }
+        if !self.model.alerts.is_empty() {
+            parts.push(format!("⚠ {}", self.model.alerts.len()));
+        }
+        if let Some(status) = &self.model.status {
+            parts.push(status.clone());
+        }
+        let left = format!(" {}", parts.join(" · "));
+        buf.set_stringn(
+            area.x,
+            y,
+            &left,
+            width,
+            theme.on_bar().add_modifier(Modifier::BOLD),
+        );
+        let keys = match (&self.popup, self.cursor.row) {
+            (Popup::None, None) => "hjkl move · s sort · m menu",
+            (Popup::None, Some(_)) => "hjkl move · a actions · ⏎ pick · m menu",
+            (Popup::Actions { .. }, _) => "key runs · esc",
+            (Popup::Menu { .. }, _) => "tab · jk · esc",
+            (Popup::Form { .. }, _) => "tab · ^s submit · esc",
+        };
+        let keys_width = keys.width() + 1;
+        if left.width() + keys_width + 2 <= width {
+            let x = area.right() - u16::try_from(keys_width).unwrap_or(0);
+            buf.set_stringn(x, y, keys, keys_width, theme.on_bar());
+        }
+    }
+
+    /// What floats over it, if anything.
+    fn draw_popup(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+        match &self.popup {
+            Popup::None => None,
+            Popup::Actions { on, .. } => {
+                let on = *on;
+                self.draw_actions(area, on, buf);
+                None
+            }
+            Popup::Menu { tab, on } => {
+                let (tab, on) = (*tab, *on);
+                self.draw_menu(area, tab, on, buf);
+                None
+            }
+            Popup::Form { action, form, .. } => {
+                let name = self
+                    .model
+                    .actions
+                    .iter()
+                    .find(|seen| seen.key == *action)
+                    .map_or_else(String::new, |action| format!("{} parameters", action.name));
+                let width = u16::try_from(name.width() + 6).unwrap_or(u16::MAX).max(44);
+                let height = FormView::height(form) + 2;
+                let (outer, inside) = float(area, width, height, &name, &self.theme, buf);
+                self.drawn.popup = Some(outer);
+                FormView::new(form, &self.theme)
+                    .focused(true)
+                    .draw(inside, buf)
+            }
+        }
+    }
+
+    fn draw_actions(&mut self, area: Rect, on: usize, buf: &mut Buffer) {
+        let theme = &self.theme;
+        let lines: Vec<String> = self
+            .model
+            .actions
+            .iter()
+            .map(|action| format!("{} - {}", action.key, action.name))
+            .collect();
+        let width = lines.iter().map(|line| line.width()).max().unwrap_or(0) + 4;
+        let width = u16::try_from(width).unwrap_or(u16::MAX).max(16);
+        let height = u16::try_from(lines.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(2);
+        let (outer, inside) = float(area, width, height, "Actions", theme, buf);
+        for (at, line) in lines.iter().enumerate().take(usize::from(inside.height)) {
+            let style = if at == on {
+                theme.selected_row()
+            } else {
+                theme.plain()
+            };
+            let y = inside.y + u16::try_from(at).unwrap_or(0);
+            buf.set_stringn(
+                inside.x,
+                y,
+                fit(line, usize::from(inside.width), false),
+                usize::from(inside.width),
+                style,
+            );
+        }
+        self.drawn.popup = Some(outer);
+        self.drawn.popup_rows = Some(inside);
+    }
+
+    fn draw_menu(&mut self, area: Rect, tab: Tab, on: usize, buf: &mut Buffer) {
+        let width = area.width.saturating_sub(4).clamp(20, 72);
+        let height = area.height.saturating_sub(2).max(6);
+        let (outer, inside) = float(area, width, height, "Table menu", &self.theme, buf);
+        self.drawn.popup = Some(outer);
+        // The tabs, on the inside's first line.
+        let mut x = inside.x;
+        for each in Tab::ALL {
+            let name = format!(" {} ", each.name());
+            let style = if each == tab {
+                Theme::coloured(self.theme.tabs).add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                self.theme.dim()
+            };
+            let room = usize::from(inside.right().saturating_sub(x));
+            crate::put_in(buf, inside, (x, inside.y), &name, room, style);
+            let name_width = u16::try_from(name.width()).unwrap_or(0);
+            self.drawn.tabs.push((each, x, name_width));
+            x += name_width + 1;
+        }
+        // One cell in from each side, as the tabs' names are.
+        let body = Rect::new(
+            inside.x + 1,
+            inside.y + 2,
+            inside.width.saturating_sub(2),
+            inside.height.saturating_sub(2),
+        );
+        match tab {
+            Tab::Input => self.draw_input(body, buf),
+            Tab::Columns => self.draw_columns(body, on, buf),
+            Tab::Alerts => self.draw_alerts(body, on, buf),
+        }
+    }
+
+    fn draw_input(&self, body: Rect, buf: &mut Buffer) {
+        let width = usize::from(body.width);
+        let lines = if self.input.is_empty() {
+            &vec!["no source said".to_owned()]
+        } else {
+            &self.input
+        };
+        for (at, line) in lines.iter().enumerate().take(usize::from(body.height)) {
+            let y = body.y + u16::try_from(at).unwrap_or(0);
+            buf.set_stringn(body.x, y, line, width, self.theme.plain());
+        }
+    }
+
+    /// Each column's numbers, worked out again only when the rows
+    /// changed.
+    fn column_stats(&mut self) -> &[(String, Option<Stats>)] {
+        if self.stats.0 != self.model.generation {
+            let _span = ctm::trace::span("table.stats");
+            let stats = self
+                .model
+                .order()
+                .iter()
+                .map(|key| (key.clone(), self.model.stats(key)))
+                .collect();
+            self.stats = (self.model.generation, stats);
+        }
+        &self.stats.1
+    }
+
+    fn draw_columns(&mut self, body: Rect, on: usize, buf: &mut Buffer) {
+        if body.height == 0 {
+            return;
+        }
+        let width = usize::from(body.width);
+        let line = |cells: [&str; 6]| -> String {
+            format!(
+                "{} {} {} {} {} {}",
+                fit(cells[0], 5, false),
+                fit(cells[1], 4, false),
+                fit(
+                    cells[2],
+                    width.saturating_sub(5 + 4 + 3 * 8 + 5).max(4),
+                    false
+                ),
+                fit(cells[3], 8, true),
+                fit(cells[4], 8, true),
+                fit(cells[5], 8, true),
+            )
+        };
+        let heading = line(["Order", "Sort", "Name", "Min", "Max", "Mean"]);
+        buf.set_stringn(
+            body.x,
+            body.y,
+            &heading,
+            width,
+            Theme::coloured(self.theme.heading).add_modifier(Modifier::BOLD),
+        );
+        let rows = Rect::new(body.x, body.y + 1, body.width, body.height - 1);
+        self.drawn.popup_rows = Some(rows);
+        let sort = self.model.sort().map(|(key, up)| (key.to_owned(), up));
+        let stats = self.column_stats().to_vec();
+        let skip = on.saturating_sub(usize::from(rows.height).saturating_sub(1));
+        let order: Vec<String> = self.model.order().to_vec();
+        for (at, key) in order
+            .iter()
+            .enumerate()
+            .skip(skip)
+            .take(usize::from(rows.height))
+        {
+            let y = rows.y + u16::try_from(at - skip).unwrap_or(0);
+            let name = self
+                .model
+                .column(key)
+                .map_or(key.as_str(), |column| column.name.as_str());
+            let hidden = self.model.is_hidden(key);
+            let sorted = match &sort {
+                Some((sorted, up)) if sorted == key => {
+                    if *up {
+                        "▲"
+                    } else {
+                        "▼"
+                    }
+                }
+                _ => "",
+            };
+            let found = stats
+                .iter()
+                .find(|(seen, _)| seen == key)
+                .and_then(|(_, stats)| *stats);
+            let number = |pick: fn(&Stats) -> f64| {
+                found
+                    .as_ref()
+                    .map_or_else(String::new, |stats| model::short(pick(stats)))
+            };
+            let text = line([
+                &(at + 1).to_string(),
+                sorted,
+                &if hidden {
+                    format!("{name} (hidden)")
+                } else {
+                    name.to_owned()
+                },
+                &number(|stats| stats.min),
+                &number(|stats| stats.max),
+                &number(|stats| stats.mean),
+            ]);
+            let style = match (at == on, hidden) {
+                (true, _) => self.theme.selected_row(),
+                (false, true) => self.theme.dim(),
+                (false, false) => self.theme.plain(),
+            };
+            buf.set_stringn(body.x, y, &text, width, style);
+        }
+    }
+
+    fn draw_alerts(&mut self, body: Rect, on: usize, buf: &mut Buffer) {
+        let width = usize::from(body.width);
+        self.drawn.popup_rows = Some(body);
+        if self.model.alerts.is_empty() {
+            buf.set_stringn(body.x, body.y, "no alerts", width, self.theme.dim());
+            return;
+        }
+        let skip = on.saturating_sub(usize::from(body.height).saturating_sub(1));
+        for (at, alert) in self
+            .model
+            .alerts
+            .iter()
+            .rev()
+            .enumerate()
+            .skip(skip)
+            .take(usize::from(body.height))
+        {
+            let y = body.y + u16::try_from(at - skip).unwrap_or(0);
+            let colour = match alert.level.as_str() {
+                "error" | "danger" => self.theme.danger,
+                "warning" | "warn" => self.theme.warning,
+                "ok" | "success" => self.theme.ok,
+                _ => self.theme.info,
+            };
+            let style = if at == on {
+                self.theme.selected_row()
+            } else {
+                Theme::coloured(colour)
+            };
+            let row = alert
+                .row
+                .as_deref()
+                .map_or_else(String::new, |row| format!(" [{row}]"));
+            let text = format!("{} {:<7} {}{row}", alert.at, alert.level, alert.text);
+            buf.set_stringn(body.x, y, fit(&text, width, false), width, style);
+        }
+    }
+}
+
+/// `rect` from `area`'s top-left.
+const fn relative(rect: Rect, area: Rect) -> Rect {
+    Rect::new(rect.x - area.x, rect.y - area.y, rect.width, rect.height)
+}
+
+/// The first column to draw so that the cursor's, `col`, is in `room`.
+fn first_in_sight(widths: &[usize], col: usize, room: usize) -> usize {
+    let mut first = 0;
+    while first < col
+        && widths[first..=col]
+            .iter()
+            .map(|width| width + 1)
+            .sum::<usize>()
+            > room
+    {
+        first += 1;
+    }
+    first
+}

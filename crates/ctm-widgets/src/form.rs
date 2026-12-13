@@ -1,11 +1,13 @@
 //! A form: labelled fields, checked as they are submitted, Tab between
 //! them, Submit and Cancel.
 //!
-//! [`Form`] is the model: its fields (text, a number, a toggle, one of
-//! some options), the one the cursor is on (the buttons after the
+//! [`Form`] is the model: its fields, each an input of [`crate::input`]
+//! (a line of text, lines, a number, a toggle, one of some options), the one the cursor is on (the buttons after the
 //! fields), and each field's error after a submit. A field may be
-//! required, a number held to a range, a text checked by a function of
-//! the caller's. [`Form::submit`] answers the values by name, or puts
+//! required, a number held to a range (or held only one way), a text
+//! checked by a function of the caller's, and say its own words when it
+//! is wrong ([`Field::message`]); a lines field takes text of several
+//! lines, Enter a new line in it. [`Form::submit`] answers the values by name, or puts
 //! each field's error on it and the cursor on the first. [`FormView`]
 //! draws it: labels lined up (`*` the required), the values, the errors
 //! under their fields, the buttons. [`FormWidget`] is a pane part: it
@@ -30,94 +32,65 @@
 //! assert_eq!(values[1], ("age".to_owned(), Value::Number(41.0)));
 //! ```
 
-use ctm::Theme;
+use ctm::{Chord, Key, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr;
 
-use crate::choice::Look;
+pub use crate::input::{Check, LINES, Value};
+use crate::input::{
+    FieldInput, Input, LinesInput, NumberInput, SelectInput, TextInput, ToggleInput,
+};
 
-/// A check of a text field's value: why it is wrong, or nothing.
-pub type Check = fn(&str) -> Result<(), String>;
-
-/// What a field holds.
-#[derive(Debug, Clone)]
-pub enum Kind {
-    /// Text, checked by a function if given.
-    Text(Option<Check>),
-    /// A number from `min` to `max`.
-    Number(f64, f64),
-    /// On or off.
-    Toggle,
-    /// One of these options.
-    Select(Vec<String>),
-}
-
-/// A field's value, as submitted.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Value {
-    /// A text field's.
-    Text(String),
-    /// A number field's; none when left empty.
-    Number(f64),
-    /// A toggle's.
-    Bool(bool),
-    /// A select's option.
-    Choice(String),
-    /// A field left empty (not required).
-    Empty,
-}
-
-/// One field.
+/// One field: a name, a label, and its input ([`crate::input`]).
 #[derive(Debug, Clone)]
 pub struct Field {
     name: String,
     label: String,
-    kind: Kind,
+    input: Input,
     required: bool,
-    /// A text or number field's text.
-    text: Vec<char>,
-    cursor: usize,
-    /// A toggle's state, or a select's option.
-    on: bool,
-    option: usize,
     error: Option<String>,
+    /// What it says when wrong, in place of its own words.
+    message: Option<String>,
 }
 
 impl Field {
-    fn new(name: &str, label: &str, kind: Kind) -> Self {
+    /// A field of `input`, named and labelled.
+    #[must_use]
+    pub fn of(name: &str, label: &str, input: Input) -> Self {
         Self {
             name: name.to_owned(),
             label: label.to_owned(),
-            kind,
+            input,
             required: false,
-            text: Vec::new(),
-            cursor: 0,
-            on: false,
-            option: 0,
             error: None,
+            message: None,
         }
     }
 
-    /// A text field.
+    /// A line of text.
     #[must_use]
     pub fn text(name: &str, label: &str) -> Self {
-        Self::new(name, label, Kind::Text(None))
+        Self::of(name, label, Input::Text(TextInput::new()))
     }
 
-    /// A number field, from `min` to `max`.
+    /// Text of several lines ([`LINES`] drawn), Enter a new line.
+    #[must_use]
+    pub fn lines(name: &str, label: &str) -> Self {
+        Self::of(name, label, Input::Lines(LinesInput::default()))
+    }
+
+    /// A number from `min` to `max` (infinite: held one way, or none).
     #[must_use]
     pub fn number(name: &str, label: &str, min: f64, max: f64) -> Self {
-        Self::new(name, label, Kind::Number(min, max))
+        Self::of(name, label, Input::Number(NumberInput::new(min, max)))
     }
 
     /// A toggle, on or off at first.
     #[must_use]
     pub fn toggle(name: &str, label: &str, on: bool) -> Self {
-        let mut field = Self::new(name, label, Kind::Toggle);
-        field.on = on;
-        field
+        Self::of(name, label, Input::Toggle(ToggleInput { on }))
     }
 
     /// One of `options`, the first at first.
@@ -127,11 +100,7 @@ impl Field {
         label: &str,
         options: impl IntoIterator<Item = S>,
     ) -> Self {
-        Self::new(
-            name,
-            label,
-            Kind::Select(options.into_iter().map(Into::into).collect()),
-        )
+        Self::of(name, label, Input::Select(SelectInput::new(options)))
     }
 
     /// Required: it may not be left empty.
@@ -141,21 +110,67 @@ impl Field {
         self
     }
 
-    /// A text field checked by `check` as it is submitted.
+    /// A line of text checked by `check` as it is submitted.
     #[must_use]
     pub fn checked(mut self, check: Check) -> Self {
-        if let Kind::Text(_) = self.kind {
-            self.kind = Kind::Text(Some(check));
+        if let Input::Text(input) = self.input {
+            self.input = Input::Text(input.checked(check));
         }
         self
     }
 
-    /// `text` in it at first.
+    /// Says `message` when it is wrong (empty and needed, out of range,
+    /// not a number, failing its check), in place of its own words: a
+    /// caller's, such as a form a plugin declared.
+    #[must_use]
+    pub fn message(mut self, message: &str) -> Self {
+        self.message = Some(message.to_owned());
+        self
+    }
+
+    /// `text` in it at first (a line, a number, lines).
     #[must_use]
     pub fn with_text(mut self, text: &str) -> Self {
-        self.text = text.chars().collect();
-        self.cursor = self.text.len();
+        self.input = match self.input {
+            Input::Text(input) => Input::Text(input.with_text(text)),
+            Input::Number(input) => Input::Number(input.with_text(text)),
+            Input::Lines(_) => Input::Lines(LinesInput::new(text)),
+            other => other,
+        };
         self
+    }
+
+    /// A select on option `option` at first, when it has it.
+    #[must_use]
+    pub fn with_option(mut self, option: &str) -> Self {
+        if let Input::Select(input) = self.input {
+            self.input = Input::Select(input.with_option(option));
+        }
+        self
+    }
+
+    /// Its name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Its label.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Its input.
+    #[must_use]
+    pub const fn input(&self) -> &Input {
+        &self.input
+    }
+
+    /// How many lines it is drawn on.
+    #[must_use]
+    pub fn height(&self) -> u16 {
+        self.input.height()
     }
 
     /// Its error, after a submit.
@@ -164,55 +179,27 @@ impl Field {
         self.error.as_deref()
     }
 
-    /// Whether it takes typing (text and numbers).
-    const fn typed(&self) -> bool {
-        matches!(self.kind, Kind::Text(_) | Kind::Number(..))
-    }
-
-    /// Its value shown: its text, a toggle's mark, `‹ option ›`.
-    fn shown(&self, ascii: bool) -> String {
-        match &self.kind {
-            Kind::Text(_) | Kind::Number(..) => self.text.iter().collect(),
-            Kind::Toggle => Look::Toggle.mark(self.on, ascii).to_owned(),
-            Kind::Select(options) => format!(
-                "‹ {} ›",
-                options.get(self.option).map_or("", String::as_str)
-            ),
-        }
-    }
-
-    /// Its value, checked.
+    /// Its value, checked: when wrong, its message if it has one.
     fn value(&self) -> Result<Value, String> {
-        let text: String = self.text.iter().collect();
-        let text = text.trim();
-        let empty = match self.kind {
-            Kind::Text(_) | Kind::Number(..) => text.is_empty(),
-            Kind::Toggle | Kind::Select(_) => false,
-        };
-        if empty {
-            return if self.required {
+        let checked = if self.input.is_empty() {
+            if self.required {
                 Err(format!("{} is needed", self.label))
             } else {
                 Ok(Value::Empty)
-            };
-        }
-        match &self.kind {
-            Kind::Text(check) => {
-                if let Some(check) = check {
-                    check(text)?;
-                }
-                Ok(Value::Text(text.to_owned()))
             }
-            Kind::Number(min, max) => match text.parse::<f64>() {
-                Ok(number) if (*min..=*max).contains(&number) => Ok(Value::Number(number)),
-                Ok(_) => Err(format!("{} is from {min} to {max}", self.label)),
-                Err(_) => Err(format!("{} is a number", self.label)),
-            },
-            Kind::Toggle => Ok(Value::Bool(self.on)),
-            Kind::Select(options) => Ok(Value::Choice(
-                options.get(self.option).cloned().unwrap_or_default(),
-            )),
+        } else {
+            self.input.value(&self.label)
+        };
+        checked.map_err(|why| self.message.clone().unwrap_or(why))
+    }
+
+    /// Takes `chord` into its input; an error said goes once it changes.
+    fn key(&mut self, chord: Chord) -> bool {
+        let took = self.input.key(chord);
+        if took {
+            self.error = None;
         }
+        took
     }
 }
 
@@ -265,17 +252,30 @@ impl Form {
         self.fields.get_mut(self.on)
     }
 
+    /// Takes `chord` into the field the cursor is on (a line's editing
+    /// keys, a select's arrows): whether it took it.
+    pub fn key(&mut self, chord: Chord) -> bool {
+        self.field().is_some_and(|field| field.key(chord))
+    }
+
     /// Types `c`: into a text or number field; Space flips a toggle.
     pub fn type_char(&mut self, c: char) {
-        let Some(field) = self.field() else {
-            return;
-        };
-        if field.typed() {
-            field.text.insert(field.cursor, c);
-            field.cursor += 1;
-            field.error = None;
-        } else if c == ' ' && matches!(field.kind, Kind::Toggle) {
-            field.on = !field.on;
+        let key = if c == ' ' { Key::Space } else { Key::Char(c) };
+        if let Some(field) = self.field()
+            && (field.input.typed() || matches!(field.input, Input::Toggle(_)))
+        {
+            field.key(Chord::plain(key));
+        }
+    }
+
+    /// Enter in a lines field: a new line. Whether the cursor is on one
+    /// (else Enter is the form's: the next field, a button).
+    pub fn newline(&mut self) -> bool {
+        match self.field() {
+            Some(field) if matches!(field.input, Input::Lines(_)) => {
+                field.key(Chord::plain(Key::Enter))
+            }
+            _ => false,
         }
     }
 
@@ -287,38 +287,18 @@ impl Form {
     /// Backspace in a text or number field.
     pub fn backspace(&mut self) {
         if let Some(field) = self.field()
-            && field.typed()
-            && field.cursor > 0
+            && field.input.typed()
         {
-            field.cursor -= 1;
-            field.text.remove(field.cursor);
-            field.error = None;
+            field.key(Chord::plain(Key::Backspace));
         }
     }
 
     /// `←` / `→`: a field's cursor moved, a select's option changed, a
     /// toggle flipped.
     pub fn sideways(&mut self, right: bool) {
-        let Some(field) = self.field() else {
-            return;
-        };
-        match &field.kind {
-            Kind::Text(_) | Kind::Number(..) => {
-                field.cursor = if right {
-                    (field.cursor + 1).min(field.text.len())
-                } else {
-                    field.cursor.saturating_sub(1)
-                };
-            }
-            Kind::Toggle => field.on = right,
-            Kind::Select(options) => {
-                let count = options.len().max(1);
-                field.option = if right {
-                    (field.option + 1) % count
-                } else {
-                    (field.option + count - 1) % count
-                };
-            }
+        let key = if right { Key::Right } else { Key::Left };
+        if let Some(field) = self.field() {
+            field.key(Chord::plain(key));
         }
     }
 
@@ -355,8 +335,8 @@ impl Form {
     }
 }
 
-/// Draws a [`Form`]: a field a line (and its error's under it), the
-/// labels lined up, the buttons last.
+/// Draws a [`Form`]: each field's input on its lines (and its error's
+/// under it), the labels lined up, the buttons last.
 pub struct FormView<'a> {
     form: &'a Form,
     theme: &'a Theme,
@@ -384,7 +364,6 @@ impl<'a> FormView<'a> {
     /// Draws it in `area`, and gives where a typed field's cursor is.
     pub fn draw(self, area: Rect, buf: &mut Buffer) -> Option<Position> {
         let theme = self.theme;
-        let ascii = theme.glyphs.cursor.is_ascii();
         let labels = self
             .form
             .fields
@@ -393,7 +372,7 @@ impl<'a> FormView<'a> {
             .max()
             .unwrap_or(0);
         let value_x = area.x + u16::try_from(labels + 1).unwrap_or(0);
-        let room = usize::from(area.right().saturating_sub(value_x));
+        let room = area.right().saturating_sub(value_x);
         let mut cursor = None;
         let mut y = area.y;
         for (at, field) in self.form.fields.iter().enumerate() {
@@ -412,32 +391,24 @@ impl<'a> FormView<'a> {
                 theme.dim()
             };
             crate::put_in(buf, area, (area.x, y), &label, labels, label_style);
-            let value_style = if field.typed() {
-                theme.plain().add_modifier(Modifier::UNDERLINED)
-            } else if here {
-                Theme::coloured(theme.focused)
-            } else {
-                theme.plain()
-            };
-            if field.typed() {
-                buf.set_stringn(value_x, y, " ".repeat(room), room, value_style);
+            let lines = field.height().min(area.bottom() - y);
+            let drawn = field
+                .input
+                .draw(Rect::new(value_x, y, room, lines), theme, here, buf);
+            if here {
+                cursor = drawn;
             }
-            // A long text shows its end, the cursor in sight.
-            let at = if field.typed() {
-                field.cursor.min(field.text.len())
-            } else {
-                0
-            };
-            let (visible, x) = crate::in_sight(&field.shown(ascii), at, room);
-            crate::put_in(buf, area, (value_x, y), &visible, room, value_style);
-            if here && field.typed() {
-                cursor = Some(Position::new(value_x + u16::try_from(x).unwrap_or(0), y));
-            }
-            y += 1;
+            y += lines;
             if let Some(error) = &field.error
                 && y < area.bottom()
             {
-                buf.set_stringn(value_x, y, error, room, Theme::coloured(theme.danger));
+                buf.set_stringn(
+                    value_x,
+                    y,
+                    error,
+                    usize::from(room),
+                    Theme::coloured(theme.danger),
+                );
                 y += 1;
             }
         }
@@ -465,8 +436,8 @@ impl<'a> FormView<'a> {
         cursor
     }
 
-    /// How many lines it takes: a field and its error each, a blank, the
-    /// buttons.
+    /// How many lines it takes: each field's and its error's, a blank,
+    /// the buttons.
     #[must_use]
     pub fn height(form: &Form) -> u16 {
         let errors = form
@@ -474,7 +445,12 @@ impl<'a> FormView<'a> {
             .iter()
             .filter(|field| field.error.is_some())
             .count();
-        u16::try_from(form.fields.len() + errors + 2).unwrap_or(u16::MAX)
+        let lines: usize = form
+            .fields
+            .iter()
+            .map(|field| usize::from(field.height()))
+            .sum();
+        u16::try_from(lines + errors + 2).unwrap_or(u16::MAX)
     }
 }
 
@@ -553,6 +529,7 @@ impl<A: ctm::App> FormWidget<A> {
             "previous" => form.next(false),
             "left" | "right" => form.sideways(act.action == "right"),
             "backspace" => form.backspace(),
+            "enter" if form.newline() => {}
             "enter" if form.on_button(1) => {
                 self.answer = Some(FormAnswer::Cancelled);
                 pane.say("cancelled");
@@ -686,6 +663,63 @@ mod tests {
         assert!(row(1).contains("Name is needed"), "{:?}", row(1));
         assert!(row(2).starts_with("Email   "), "{:?}", row(2));
         assert_eq!(cursor, Some(Position::new(9, 0)), "after the widest label");
+        assert_eq!(FormView::height(&form), 8);
+    }
+
+    #[test]
+    fn a_field_says_its_own_words_a_lines_field_takes_new_lines_and_a_select_starts_where_told() {
+        let mut form = Form::new(vec![
+            Field::number("qty", "Qty", 0.0, 9.0)
+                .required()
+                .message("Invalid number must be between 0-9"),
+            Field::select("side", "Side", ["First", "Second", "Third"]).with_option("Second"),
+            Field::lines("note", "Note"),
+            Field::number("floor", "Floor", 1.0, f64::INFINITY),
+        ]);
+        form.type_str("12");
+        let Err(errors) = form.submit() else {
+            panic!("12 is out of range");
+        };
+        assert_eq!(errors, ["Invalid number must be between 0-9"]);
+        form.backspace();
+        form.next(true);
+        form.next(true);
+        form.type_str("hi");
+        assert!(form.newline(), "a new line in a lines field");
+        form.type_str("to");
+        form.next(true);
+        assert!(!form.newline(), "Enter is the form's elsewhere");
+        form.type_str("0");
+        assert_eq!(
+            form.submit().err(),
+            Some(vec!["Floor is at least 1".to_owned()])
+        );
+        form.backspace();
+        assert_eq!(
+            form.submit(),
+            Ok(vec![
+                ("qty".to_owned(), Value::Number(1.0)),
+                ("side".to_owned(), Value::Choice("Second".to_owned())),
+                ("note".to_owned(), Value::Text("hi\nto".to_owned())),
+                ("floor".to_owned(), Value::Empty),
+            ])
+        );
+        // The lines field drawn on its three lines, the cursor on its second.
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 30, 10);
+        let mut buf = Buffer::empty(area);
+        form.next(false);
+        let cursor = FormView::new(&form, &theme)
+            .focused(true)
+            .draw(area, &mut buf);
+        let row = |y: u16| -> String { (0..30).map(|x| buf[(x, y)].symbol()).collect() };
+        assert!(
+            row(2).contains("hi") && row(3).contains("to"),
+            "{:?} {:?}",
+            row(2),
+            row(3)
+        );
+        assert_eq!(cursor.map(|at| at.y), Some(3));
         assert_eq!(FormView::height(&form), 8);
     }
 

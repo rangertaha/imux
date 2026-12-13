@@ -20,7 +20,7 @@
 //!   behind, answered with a typed [`dialog::Answer`].
 //! - [`fields`]: a record's fields, `name: value`, laid out in flow,
 //!   grid, list or compact form, and drawn with a cursor.
-//! - [`form`]: labelled fields (text, a number, a toggle, an option),
+//! - [`form`]: labelled fields ([`input`]s: text, lines, a number, a toggle, an option),
 //!   checked as they are submitted, Tab between them.
 //! - [`gauge`]: one reading against its range, coloured by its
 //!   thresholds.
@@ -28,6 +28,9 @@
 //!   language, with syntect.
 //! - `image` (the `images` feature): images drawn in the terminal, with
 //!   ratatui-image.
+//! - [`input`]: field inputs alone or in a form: a line of text (as
+//!   every line in ctm edits), a number held to a range, lines of text,
+//!   one of some options, a toggle.
 //! - [`inspector`]: any JSON (or serde) value as a tree, its path and
 //!   values copied.
 //! - [`list`]: rows of cells under headings, a cursor, sorted by a
@@ -44,6 +47,9 @@
 //! - [`spinner`]: work of no known length going on, in a cell.
 //! - [`timer`]: a countdown or a stopwatch in large seven-segment
 //!   digits, signalling zero and the marks set.
+//! - [`table`]: a table a source fills with JSON (its schema first):
+//!   sorted, its columns reordered and hidden, a menu, actions with
+//!   forms; what the person did comes out as events.
 //! - [`tasks`]: work in the background, its progress, cancelled, a
 //!   count for the bar.
 //! - [`textarea`]: lines of text edited with vim's keys, soft-wrapped,
@@ -71,6 +77,7 @@ pub mod gauge;
 pub mod highlight;
 #[cfg(feature = "images")]
 pub mod image;
+pub mod input;
 pub mod inspector;
 pub mod list;
 pub mod logview;
@@ -79,6 +86,7 @@ pub mod preview;
 pub mod progress;
 pub mod sparks;
 pub mod spinner;
+pub mod table;
 pub mod tasks;
 pub mod textarea;
 pub mod textview;
