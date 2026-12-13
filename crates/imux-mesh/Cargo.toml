@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# Not on crates.io: it builds against the patched libp2p-swarm and libp2p-stream in vendor/,
+# which a published crate can't carry.
+publish = false
 authors.workspace = true
 
 [[bin]]
