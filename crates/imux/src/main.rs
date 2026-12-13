@@ -114,6 +114,13 @@ mode \"visual\" {
 pane \"terminal\" {
     command noh pane nohl
     command nohlsearch pane nohl
+    # A terminal and a table are given at least 40 cells across: a
+    # split that would leave less is refused (min_width in a config's
+    # own block says another).
+    min_width 40
+}
+pane \"table\" {
+    min_width 40
 }
 ";
 
@@ -2751,6 +2758,28 @@ mod tests {
         );
         assert_eq!(paths::saved_sessions(&state), ["play"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn terminals_and_tables_are_given_40_cells_across_unless_the_config_says_another() {
+        let mut config = ctm::Config::default();
+        assert_eq!(config.extend(DEFAULTS), Ok(()));
+        assert_eq!(config.pane_min_size("terminal"), (40, 1));
+        assert_eq!(config.pane_min_size("table"), (40, 1));
+        assert_eq!(
+            config.pane_min_size("chat"),
+            (1, 1),
+            "the others: the config's"
+        );
+        assert_eq!(
+            config.extend("pane \"table\" {\n    min_width 20\n}\n"),
+            Ok(())
+        );
+        assert_eq!(
+            config.pane_min_size("table"),
+            (20, 1),
+            "a config's own block wins"
+        );
     }
 
     #[test]

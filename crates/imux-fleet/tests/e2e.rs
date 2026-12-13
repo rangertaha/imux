@@ -287,7 +287,8 @@ fn a_selector_typed_with_a_space_after_its_comma_runs_on_every_node_it_names() {
 #[test]
 fn a_run_on_a_screen_with_no_room_opens_as_tabs() {
     let fixture = Fixture::new("full", "[node.a]\nssh = \"a\"\n[node.b]\nssh = \"b\"\n");
-    fixture.attach_sized(40, 12);
+    // Two terminals fill it at their least width (40 cells across).
+    fixture.attach_sized(100, 12);
     // The screen filled: opened till one more finds no room.
     let mut refused = String::new();
     for _ in 0..40 {
