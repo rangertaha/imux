@@ -1347,6 +1347,9 @@ struct Session {
     /// What `find` lists, kept while the same, made early when `find`
     /// is likely.
     find: crate::prefetch::Find,
+    /// The FDC3 desktop agent: channels' contexts, intents
+    /// ([`crate::fdc3`], told by `fdc3_host`).
+    fdc3: crate::fdc3::Agent,
     started: u64,
     ending: Option<String>,
     /// Whether a pane was open at the last turn: the session ends when
@@ -5034,6 +5037,9 @@ impl Session {
                 call.method
             )));
         }
+        if call.method.starts_with("fdc3.") {
+            return Some(self.control_fdc3(&call.method, &call.params));
+        }
         Some(match call.method.as_str() {
             "command.register" => needs("name").and_then(|name| {
                 if let Some(why) = command_name_refused(&name) {
@@ -5210,6 +5216,11 @@ impl Session {
                 }),
                 // In the cause of what typed it: a script's, heard one
                 // deeper in its chain.
+                TermEvent::Fdc3 {
+                    pane,
+                    method,
+                    params,
+                } => self.fdc3_from_pane(pane, method, params),
                 TermEvent::Key { pane, key, cause } => {
                     if self.kernel.heard("pane.key") {
                         self.publish(
@@ -5892,6 +5903,7 @@ impl Session {
         self.metrics.phases.add(phase);
         let phase = self.metrics.phases.start("imux.tick");
         let mut dirty = self.tick();
+        self.fdc3_channel_changes();
         self.metrics.phases.add(phase);
         // Two phases: the panes ended now, then what their programs told
         // before they were seen to end (a terminal queues its exit before
@@ -7350,6 +7362,8 @@ fn let_go_id(id: &str) {
     }
 }
 
+mod fdc3_host;
+
 #[cfg(test)]
 mod id_tests {
     use super::{
@@ -7458,15 +7472,17 @@ mod id_tests {
 
 /// Makes the session: its scripts run, ctm made over their config, and
 /// its first panes opened.
+/// What every program of the session finds in its environment: the
+/// session's socket and name.
+fn session_env(options: &Options) -> Vec<(String, String)> {
+    vec![
+        ("IMUX".to_owned(), options.socket.display().to_string()),
+        ("IMUX_SESSION".to_owned(), options.name.clone()),
+    ]
+}
+
 fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
-    let shell = Arc::new(Shell::new(
-        waker,
-        vec![
-            ("IMUX".to_owned(), options.socket.display().to_string()),
-            ("IMUX_SESSION".to_owned(), options.name.clone()),
-        ],
-        options.scrollback,
-    ));
+    let shell = Arc::new(Shell::new(waker, session_env(&options), options.scrollback));
     let named = !options.first.command.is_empty();
     let restoring = restoring(&options, named);
     // The scripts run before ctm is made: their config lines are its.
@@ -7512,6 +7528,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         notes: crate::notes::Notes::default(),
         notes_at: Instant::now(),
         find: crate::prefetch::Find::default(),
+        fdc3: crate::fdc3::Agent::default(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),

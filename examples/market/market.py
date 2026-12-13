@@ -17,6 +17,7 @@ its pane's `feed` stream and reads the pane's `events` stream.
 """
 
 import json
+import os
 import math
 import random
 import subprocess
@@ -159,6 +160,8 @@ class Table:
                 continue
             if event.get("event") in ("pick", "action"):
                 self.market.heard(self, event)
+            elif event.get("event") == "fdc3":
+                self.market.heard_fdc3(self, event)
         self.market.stop.set()
 
 
@@ -177,6 +180,8 @@ class Market:
         self.trade_number = 0
         self.alerts = {}  # symbol: (above, below)
         self.book_symbol = "AAPL"
+        # Whether the tables are on an FDC3 channel (join_channel).
+        self.linked = False
 
     # -------------------------------------------------------------- schemas
 
@@ -263,17 +268,68 @@ class Market:
 
     # --------------------------------------------------------------- events
 
+    def book_on(self, instrument, why):
+        """The order book turned to `instrument`."""
+        with self.lock:
+            self.book_symbol = instrument.symbol
+        if "book" in self.tables:
+            self.tables["book"].send({"schema": self.schema("book"), "rows": self.book_rows(),
+                                      "status": why})
+
+    def instrument_of(self, context):
+        """The instrument an FDC3 context names: a ticker, or a currency pair's name."""
+        context = context or {}
+        return (self.instruments.get((context.get("id") or {}).get("ticker") or "")
+                or self.instruments.get(context.get("name") or ""))
+
+    def heard_fdc3(self, table, event):
+        """What the FDC3 agent told a table: a context on its channel, an
+        intent raised to it. The order book follows both."""
+        if table.name != "book":
+            # How a row's intent went, on the table it was raised from.
+            if event.get("kind") == "raised":
+                table.send({"status": f"raised: pane {(event.get('handler') or {}).get('pane')} handles it"})
+            elif event.get("kind") == "unraised":
+                table.send({"status": f"{event.get('intent')}: {event.get('why')}"})
+            return
+        instrument = self.instrument_of(event.get("context"))
+        if event.get("kind") == "context" and instrument:
+            self.book_on(instrument, f"over the channel: {instrument.symbol}")
+        elif event.get("kind") == "intent":
+            if instrument:
+                self.book_on(instrument, f"{event.get('intent')}: {instrument.symbol}")
+            result = {"shown": instrument.symbol if instrument else None}
+            subprocess.run(["imux", "call", "fdc3.result", json.dumps({"id": event.get("id"), "result": result})],
+                           capture_output=True)
+
+    def join_channel(self):
+        """The quotes and the order book on one FDC3 channel (MARKET_CHANNEL,
+        red unless set), the book handling ViewChart: a quote picked turns
+        the book through the channel, as any pane on it could. Whether it
+        could; without, a pick turns the book itself."""
+        channel = os.environ.get("MARKET_CHANNEL", "red")
+        if "book" not in self.tables:
+            return False
+        for name in ("quotes", "crypto", "fx", "book"):
+            if name in self.tables:
+                joined = subprocess.run(["imux", "fdc3", "-p", self.tables[name].pane, "join", channel],
+                                        capture_output=True)
+                if joined.returncode != 0:
+                    return False
+        subprocess.run(["imux", "fdc3", "-p", self.tables["book"].pane, "add", "fdc3.ViewChart",
+                        "fdc3.instrument", "fdc3.currency"], capture_output=True)
+        return True
+
     def heard(self, table, event):
         key, kind = event.get("row"), event.get("event")
         instrument = self.instruments.get(key) or self.instruments.get(
             ((event.get("cells") or {}).get("symbol")) or "")
         if kind == "pick" and instrument and table.name in ("quotes", "crypto", "fx"):
-            # A quote picked: the order book follows it.
-            with self.lock:
-                self.book_symbol = instrument.symbol
-            if "book" in self.tables:
-                self.tables["book"].send({"schema": self.schema("book"), "rows": self.book_rows()})
-            table.send({"status": f"order book: {instrument.symbol}"})
+            # A quote picked: on a channel, its context turns the book;
+            # else the book is turned here.
+            if not self.linked:
+                self.book_on(instrument, f"order book: {instrument.symbol}")
+            table.send({"status": f"picked {instrument.symbol}"})
             return
         if kind != "action" or instrument is None:
             return
@@ -314,10 +370,10 @@ class Market:
                 self.alerts[symbol] = (values.get("above"), values.get("below"))
             table.send({"alert": {"level": "info", "row": key,
                                   "text": f"watching {symbol}: above {values.get('above')}, below {values.get('below')}"}})
-        else:
+        elif not self.linked:
             intent = event.get("intent")
             table.send({"alert": {"level": "info", "row": key,
-                                  "text": f"{event.get('name')} {symbol}: raised {intent}"}})
+                                  "text": f"{event.get('name')} {symbol}: {intent}, which nothing handles"}})
 
     # ------------------------------------------------------------------ run
 
@@ -334,6 +390,7 @@ class Market:
                 first["rows"] = self.position_rows()
             table.send(first)
             threading.Thread(target=table.listen, daemon=True).start()
+        self.linked = self.join_channel()
         for _ in range(30):
             self.street_trade()
 

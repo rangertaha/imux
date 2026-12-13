@@ -62,6 +62,8 @@ pane in front and its neighbours behind.
   messages with `imux pub` and `imux sub`
 * [The table pane](table.md): a table a program fills with JSON lines,
   sorted, its columns arranged, actions with forms, what is done told back
+* [FDC3](fdc3.md): context channels and intents between panes and
+  programs, `imux fdc3`
 * [AI agents (MCP)](mcp.md): `imux mcp` and its tools
 * [Systems, terminals and running as a service](platforms.md): symbols
   (`glyphs`), each system's keys (`os`), systemd

@@ -321,6 +321,90 @@ pub(crate) const METHODS: &[Method] = &[
         r#"{"services": [{"id", "name", "remote", "role", "topics", "methods", "protocol", "capabilities"}], "programs", "extensions": [{"name", "role", "description", "command", "autostart", "running", "log"}], "built_ins": [{"name", "on"}]}"#,
         "the kernel's services, the programs kept running, the extensions and the built-ins",
     ),
+    method(
+        "fdc3.channels",
+        Viewer,
+        "{}",
+        r#"{"channels": [{"id", "name", "colour", "panes"}]}"#,
+        "FDC3's user channels, as the config defines them (else FDC3's eight), each with the panes on it",
+    ),
+    method(
+        "fdc3.join",
+        Operator,
+        r#"{"channel", "pane"?, "terminal"?}"#,
+        r#"{"pane", "channel"}"#,
+        "puts a pane on a channel, by its id or name: the pane named, else the one running `terminal` (`IMUX_TERMINAL`), else the focused one; it is told the channel's newest context",
+    ),
+    method(
+        "fdc3.leave",
+        Operator,
+        r#"{"pane"?, "terminal"?}"#,
+        r#"{"pane", "channel"}"#,
+        "takes a pane off its channel",
+    ),
+    method(
+        "fdc3.current",
+        Viewer,
+        r#"{"pane"?, "terminal"?}"#,
+        r#"{"pane", "channel"}"#,
+        "the channel a pane is on, null on none",
+    ),
+    method(
+        "fdc3.broadcast",
+        Operator,
+        r#"{"context", "channel"?, "pane"?, "terminal"?}"#,
+        r#"{"channel", "type", "told"}"#,
+        "broadcasts a context (a JSON object with a `type`, `fdc3.instrument`) on `channel`, else on the pane's: kept as the channel's newest of its type, told to every other pane on it (its `events` stream: `{\"event\": \"fdc3\", \"kind\": \"context\", ...}`) and on `fdc3.context.CHANNEL`; `told`, the panes told",
+    ),
+    method(
+        "fdc3.context",
+        Viewer,
+        r#"{"channel"?, "type"?, "pane"?, "terminal"?}"#,
+        r#"{"channel", "context"}"#,
+        "a channel's newest context (of `type`, when named): `channel`, else the pane's; null when there is none",
+    ),
+    method(
+        "fdc3.intent.add",
+        Operator,
+        r#"{"intent", "contexts"?, "app"?, "pane"?, "terminal"?}"#,
+        r#"{"handler", "intent"}"#,
+        "declares that a pane (or `app`, a service or script by name) handles `intent` for the context types `contexts` (none: any); a pane's go when it closes",
+    ),
+    method(
+        "fdc3.intent.remove",
+        Operator,
+        r#"{"intent"?, "app"?, "pane"?, "terminal"?}"#,
+        r#"{"handler", "removed"}"#,
+        "a handler no longer takes `intent` (any, unnamed): how many went",
+    ),
+    method(
+        "fdc3.intents",
+        Viewer,
+        r#"{"intent"?, "type"?}"#,
+        r#"{"handlers": [{"pane"?, "app"?, "intent", "contexts"}], "intents"}"#,
+        "the handlers of `intent` that take context type `type` (either left out: any); with `type`, `intents` lists the intents it can be raised with",
+    ),
+    method(
+        "fdc3.raise",
+        Operator,
+        r#"{"intent", "context", "target_pane"?, "target_app"?, "pane"?, "terminal"?}"#,
+        r#"{"id", "intent", "handler"}"#,
+        "raises an intent with a context: told to its one handler, or the target named (refused, saying which, when several take it), a pane on its `events` stream (`\"kind\": \"intent\"`) and `fdc3.pane.N`, an app on `fdc3.app.NAME`; the result comes by fdc3.result",
+    ),
+    method(
+        "fdc3.result",
+        Operator,
+        r#"{"id", "result"?}"#,
+        r#"{"id", "intent"}"#,
+        "a handler's result for raise `id`, once: kept for fdc3.raised and published on `fdc3.result.ID`",
+    ),
+    method(
+        "fdc3.raised",
+        Viewer,
+        r#"{"id"}"#,
+        r#"{"id", "intent", "handler", "result", "done"}"#,
+        "a raise as it stands: its handler, and its result once it came (kept ten minutes)",
+    ),
 ];
 
 /// The host's events.
@@ -434,6 +518,26 @@ pub(crate) const EVENTS: &[Event] = &[
         topic: "perf.spans",
         data: r#"{"session", "spans": [{"sid", "parent", "node", "parent_node", "path", "detail", "at_us", "took_us", "thread"}], "dropped"}"#,
         about: "the spans timed since the last batch, each few seconds while :instrument is on",
+    },
+    Event {
+        topic: "fdc3.context.CHANNEL",
+        data: r#"{"kind": "context", "channel", "context", "from"}"#,
+        about: "a context was broadcast on a channel (fdc3.broadcast, a table's row picked), `from` the pane that did",
+    },
+    Event {
+        topic: "fdc3.pane.N",
+        data: r#"{"event": "fdc3", "kind", "pane", ...}"#,
+        about: "what pane N is told: a context on its channel (`kind` context: `channel`, `context`, `from`), an intent raised to it (`kind` intent: `id`, `intent`, `context`, `from`)",
+    },
+    Event {
+        topic: "fdc3.app.NAME",
+        data: r#"{"kind": "intent", "id", "intent", "context", "from"}"#,
+        about: "an intent raised to app NAME (a service or script that declared it), answered by fdc3.result",
+    },
+    Event {
+        topic: "fdc3.result.ID",
+        data: r#"{"id", "intent", "result"}"#,
+        about: "the result of raise ID came",
     },
 ];
 
@@ -571,8 +675,12 @@ mod tests {
 
     #[test]
     fn every_method_the_host_answers_is_listed_and_back() {
+        // Answered by the session itself (`server.rs`, `extension_method`).
         let own = ["command.register", "keys.bind", "bar.set"];
-        for method in METHODS.iter().filter(|method| !own.contains(&method.name)) {
+        for method in METHODS
+            .iter()
+            .filter(|method| !own.contains(&method.name) && !method.name.starts_with("fdc3."))
+        {
             assert!(
                 crate::host::control_of(
                     method.name,
