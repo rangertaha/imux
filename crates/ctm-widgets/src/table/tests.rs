@@ -263,3 +263,123 @@ fn a_field_from_a_column_begins_with_the_rows_cell() {
         "the row's cell, else the default"
     );
 }
+
+/// A ticking quotes table: a price that ticks, a change by its sign, a
+/// bid side, a row's highlight.
+fn quotes() -> Table {
+    let mut table = Table::new(Theme::default());
+    let messages = [
+        json!({"schema": {"columns": [
+            {"key": "sym", "name": "Sym"},
+            {"key": "last", "name": "Last", "type": "number", "trend": true},
+            {"key": "chg", "name": "Chg", "type": "number", "sign": true},
+            {"key": "bid", "name": "Bid", "type": "number", "tone": "bid"},
+        ]}}),
+        json!({"rows": [
+            {"key": "a", "sym": "AAPL", "last": 100, "chg": 1.5, "bid": 99},
+            {"key": "m", "sym": "MSFT", "last": 200, "chg": -2, "bid": 199, "highlight": "warn"},
+        ]}),
+    ];
+    for message in &messages {
+        assert_eq!(table.apply(message, "09:30:00"), Ok(()));
+    }
+    table
+}
+
+/// The cell at `x`, `y` as drawn: its symbol, text colour and ground.
+fn cell_at(
+    table: &mut Table,
+    x: u16,
+    y: u16,
+) -> (String, ratatui::style::Color, ratatui::style::Color) {
+    let area = Rect::new(0, 0, 40, 6);
+    let mut buf = Buffer::empty(area);
+    table.render(area, &mut buf);
+    let cell = &buf[(x, y)];
+    (cell.symbol().to_owned(), cell.fg, cell.bg)
+}
+
+#[test]
+fn prices_tick_up_and_down_in_the_colour_code_and_flash() {
+    use super::colours;
+    use ratatui::style::Color;
+    let mut table = quotes();
+    let (lines, _) = screen(&mut table, 40, 6);
+    // The text's ground is the terminal's own: the table is see-through.
+    assert_eq!(cell_at(&mut table, 0, 1).2, Color::Reset, "{lines:?}");
+    // Not ticked yet: no arrow, plain.
+    assert!(
+        !lines[1].contains('▲') && !lines[1].contains('▼'),
+        "{lines:?}"
+    );
+    // A change's sign: up green, down red; the bid column green.
+    let chg = lines[0].find("Chg").unwrap_or_default();
+    let chg = u16::try_from(chg).unwrap_or_default() + 2;
+    assert_eq!(cell_at(&mut table, chg, 1).1, colours::UP);
+    assert_eq!(
+        cell_at(&mut table, 0, 2).2,
+        colours::WARN_GROUND,
+        "a warn row"
+    );
+    assert_eq!(
+        cell_at(&mut table, 38, 2).2,
+        colours::WARN_GROUND,
+        "highlighted to the marks"
+    );
+    assert_eq!(
+        table.apply(
+            &json!({"upsert": [{"key": "a", "last": 101}, {"key": "m", "last": 199}]}),
+            "09:30:01"
+        ),
+        Ok(())
+    );
+    let (lines, _) = screen(&mut table, 40, 6);
+    assert!(lines[1].contains("101▲"), "{lines:?}");
+    assert!(lines[2].contains("199▼"), "{lines:?}");
+    let last = u16::try_from(lines[1].find("101").unwrap_or_default()).unwrap_or_default();
+    assert_eq!(
+        cell_at(&mut table, last, 1).2,
+        colours::FLASH_UP,
+        "flashing"
+    );
+    assert!(!table.flash_ended(), "the flash lasts");
+    // The same price again is no tick: the arrow stays as it was.
+    assert_eq!(
+        table.apply(&json!({"upsert": [{"key": "a", "last": 101}]}), "09:30:02"),
+        Ok(())
+    );
+    let (lines, _) = screen(&mut table, 40, 6);
+    assert!(lines[1].contains("101▲"), "{lines:?}");
+    // A highlight taken away with null; red-up swaps the colours.
+    assert_eq!(
+        table.apply(
+            &json!({"upsert": [{"key": "m", "highlight": null}]}),
+            "09:30:03"
+        ),
+        Ok(())
+    );
+    assert_eq!(cell_at(&mut table, 0, 2).2, Color::Reset);
+    assert!(
+        table
+            .apply(
+                &json!({"rows": [{"key": "x", "highlight": "purple"}]}),
+                "09:30:04"
+            )
+            .is_err(),
+        "a tone not in the code"
+    );
+}
+
+#[test]
+fn red_up_draws_gains_red_as_eastern_markets_do() {
+    use super::colours;
+    let mut table = quotes();
+    let schema = json!({"schema": {"colours": "red-up", "columns": [
+        {"key": "sym", "name": "Sym"},
+        {"key": "chg", "name": "Chg", "type": "number", "sign": true},
+    ]}});
+    assert_eq!(table.apply(&schema, "09:30:00"), Ok(()));
+    let (lines, _) = screen(&mut table, 40, 6);
+    let chg = u16::try_from(lines[0].find("Chg").unwrap_or_default()).unwrap_or_default() + 2;
+    assert_eq!(cell_at(&mut table, chg, 1).1, colours::DOWN, "{lines:?}");
+}

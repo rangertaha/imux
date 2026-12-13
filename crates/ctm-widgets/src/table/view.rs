@@ -4,14 +4,18 @@
 //! action's form. Where each thing went is kept ([`super::Drawn`]) for
 //! the clicks.
 
+use std::collections::HashMap;
+use std::time::Instant;
+
 use ctm::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
-use super::model::{self, ColumnKind, Stats};
+use super::colours;
+use super::model::{self, ColumnKind, Stats, Tone};
 use super::{Drawn, Popup, Tab, Table};
 use crate::form::FormView;
 
@@ -97,25 +101,31 @@ impl Table {
 
     /// The headings and the rows in sight.
     fn draw_rows(&mut self, area: Rect, rows: usize, buf: &mut Buffer) {
-        let theme = &self.theme;
         let top = self.top;
-        let shown: Vec<(String, String, ColumnKind)> = self
-            .model
-            .shown()
-            .iter()
-            .map(|column| (column.key.clone(), column.name.clone(), column.kind))
-            .collect();
+        let shown: Vec<Shown> = self.model.shown().into_iter().map(Shown::of).collect();
+        let red_up = self.model.red_up;
+        // The trend cells' last moves, and those flashing, for the rows
+        // in sight: looked up only when a column ticks.
+        let ticks = if shown.iter().any(|column| column.trend) {
+            self.ticks_in_sight(top, rows, &shown)
+        } else {
+            self.flash_ends = None;
+            HashMap::new()
+        };
+        let theme = &self.theme;
         let sort = self.model.sort().map(|(key, up)| (key.to_owned(), up));
         let waiting = !self.model.has_schema();
         let in_sight = self.model.rows(top, rows);
         // Each column as wide as its heading and the cells in sight.
         let widths: Vec<usize> = shown
             .iter()
-            .map(|(key, name, _)| {
+            .map(|column| {
+                // A ticking price keeps a place for its arrow.
+                let arrow = usize::from(column.trend);
                 in_sight
                     .iter()
-                    .map(|row| model::shown(row.cells.get(key)).width())
-                    .chain([name.width() + 1])
+                    .map(|row| model::shown(row.cells.get(&column.key)).width() + arrow)
+                    .chain([column.name.width() + 1])
                     .max()
                     .unwrap_or(0)
                     .clamp(NARROWEST, WIDEST)
@@ -131,8 +141,12 @@ impl Table {
         self.drawn.first_line = 1;
         self.drawn.top = top;
         let heading_style = Theme::coloured(theme.heading).add_modifier(Modifier::BOLD);
+        // Text on the terminal's own ground: the table is see-through.
+        let plain = Style::default().fg(theme.text);
+        let selected = theme.selected_row();
         let mut x = area.x;
-        for (at, (key, name, kind)) in shown.iter().enumerate().skip(first) {
+        for (at, column) in shown.iter().enumerate().skip(first) {
+            let (key, name, kind) = (&column.key, &column.name, &column.kind);
             let width = widths[at];
             let left = usize::from(area.x + marks - x);
             if left < NARROWEST {
@@ -140,13 +154,7 @@ impl Table {
             }
             let width = width.min(left - 1);
             let arrow = match &sort {
-                Some((sorted, up)) if sorted == key => {
-                    if *up {
-                        "▲"
-                    } else {
-                        "▼"
-                    }
-                }
+                Some((sorted, up)) if sorted == key => colours::arrow(*up),
                 _ => "",
             };
             let heading = fit(
@@ -165,25 +173,37 @@ impl Table {
             for (line, row) in in_sight.iter().enumerate() {
                 let y = area.y + 1 + u16::try_from(line).unwrap_or(0);
                 let here = self.cursor.row == Some(top + line);
-                let style = match (here, at == col) {
-                    (true, true) => theme
-                        .selected_row()
-                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-                    (true, false) => theme.selected_row(),
-                    _ => theme.plain(),
-                };
-                let cell = fit(
-                    &model::shown(row.cells.get(key)),
-                    width,
-                    *kind == ColumnKind::Number,
-                );
+                let value = row.cells.get(key);
+                let tick = ticks.get(&(row.key.clone(), key.clone())).copied();
+                let mut style = cell_style(plain, column, row.highlight, value, tick, red_up);
+                if here && !matches!(tick, Some((_, true))) {
+                    style = on_cursor(style, plain, selected, row.highlight.is_some(), at == col);
+                }
+                let mut text = model::shown(value);
+                if column.trend {
+                    text.push_str(tick.map_or(" ", |(up, _)| colours::arrow(up)));
+                }
+                let cell = fit(&text, width, *kind == ColumnKind::Number);
                 buf.set_stringn(x, y, &cell, width, style);
-                if here {
-                    buf.set_stringn(x + width_u16, y, " ", 1, theme.selected_row());
+                let gap = match (here, row.highlight) {
+                    (true, _) => Some(selected),
+                    (false, Some(tone)) => Some(colours::row(tone, red_up)),
+                    (false, None) => None,
+                };
+                if let Some(gap) = gap {
+                    buf.set_stringn(x + width_u16, y, " ", 1, gap);
                 }
             }
             x += width_u16 + 1;
         }
+        let cursor_line = self.cursor.row.and_then(|row| row.checked_sub(top));
+        tint_rest(
+            buf,
+            (x, area.x + marks, area.y + 1),
+            &in_sight,
+            cursor_line,
+            red_up,
+        );
         let count = in_sight.len();
         self.draw_marks(area, x, count, waiting, buf);
     }
@@ -530,6 +550,136 @@ impl Table {
 }
 
 /// `rect` from `area`'s top-left.
+/// A cell on the cursor's row: its ground, the tones' text kept (plain
+/// text takes the row's), the cursor's own cell bold and underlined.
+fn on_cursor(style: Style, plain: Style, selected: Style, highlighted: bool, here: bool) -> Style {
+    let mut style = style.bg(selected.bg.unwrap_or_default());
+    if !highlighted && style.fg == plain.fg {
+        style.fg = selected.fg.or(plain.fg);
+    }
+    if here {
+        style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    }
+    style
+}
+
+/// Each highlighted row's ground carried from `x` to `end` (the marks),
+/// past its last column; the cursor's row (`cursor_line`) left alone.
+/// `at` is `(x, end, y of the first row)`.
+fn tint_rest(
+    buf: &mut Buffer,
+    (x, end, first): (u16, u16, u16),
+    rows: &[&model::Row],
+    cursor_line: Option<usize>,
+    red_up: bool,
+) {
+    if x >= end {
+        return;
+    }
+    let rest = usize::from(end - x);
+    for (line, row) in rows.iter().enumerate() {
+        if let (false, Some(tone)) = (cursor_line == Some(line), row.highlight) {
+            let y = first + u16::try_from(line).unwrap_or(0);
+            buf.set_stringn(x, y, " ".repeat(rest), rest, colours::row(tone, red_up));
+        }
+    }
+}
+
+/// A column as drawn: what its cells need of it.
+struct Shown {
+    key: String,
+    name: String,
+    kind: ColumnKind,
+    trend: bool,
+    sign: bool,
+    tone: Option<Tone>,
+}
+
+impl Shown {
+    fn of(column: &model::Column) -> Self {
+        Self {
+            key: column.key.clone(),
+            name: column.name.clone(),
+            kind: column.kind,
+            trend: column.trend,
+            sign: column.sign,
+            tone: column.tone,
+        }
+    }
+}
+
+/// A cell's style by the colour code ([`colours`]): the row's highlight,
+/// then the column's tone, its sign, its last tick (flashing: `tick`'s
+/// second), over `plain`.
+fn cell_style(
+    plain: Style,
+    column: &Shown,
+    highlight: Option<Tone>,
+    value: Option<&serde_json::Value>,
+    tick: Option<(bool, bool)>,
+    red_up: bool,
+) -> Style {
+    if let Some((up, true)) = tick {
+        return colours::flash(up, red_up);
+    }
+    let mut style = highlight.map_or(plain, |tone| colours::row(tone, red_up));
+    let tone = if let Some((up, _)) = tick {
+        Some(if up { Tone::Up } else { Tone::Down })
+    } else if column.sign {
+        match value.and_then(model::number_of) {
+            Some(n) if n > 0.0 => Some(Tone::Up),
+            Some(n) if n < 0.0 => Some(Tone::Down),
+            _ => None,
+        }
+    } else {
+        column.tone
+    };
+    // An alert row stays white on red: what it says comes first.
+    if let Some(tone) = tone
+        && highlight != Some(Tone::Alert)
+    {
+        style = style.fg(colours::text(tone, red_up));
+    }
+    style
+}
+
+impl Table {
+    /// The last move of each trend cell in sight, and whether it still
+    /// flashes; flashes ended forgotten, and when the next one ends kept.
+    fn ticks_in_sight(
+        &mut self,
+        top: usize,
+        rows: usize,
+        shown: &[Shown],
+    ) -> HashMap<(String, String), (bool, bool)> {
+        let now = Instant::now();
+        self.flashes
+            .retain(|_, began| now.duration_since(*began) < colours::FLASH);
+        self.flash_ends = self
+            .flashes
+            .values()
+            .map(|began| *began + colours::FLASH)
+            .min();
+        let keys: Vec<String> = self
+            .model
+            .rows(top, rows)
+            .into_iter()
+            .map(|row| row.key.clone())
+            .collect();
+        let mut ticks = HashMap::new();
+        for key in keys {
+            for column in shown.iter().filter(|column| column.trend) {
+                if let Some(up) = self.model.tick_of(&key, &column.key) {
+                    let cell = (key.clone(), column.key.clone());
+                    let flashing = self.flashes.contains_key(&cell);
+                    ticks.insert(cell, (up, flashing));
+                }
+            }
+        }
+        ticks
+    }
+}
+
 const fn relative(rect: Rect, area: Rect) -> Rect {
     Rect::new(rect.x - area.x, rect.y - area.y, rect.width, rect.height)
 }

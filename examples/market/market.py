@@ -58,6 +58,10 @@ class Instrument:
         self.volatility = volatility
         self.volume = 0
         self.decimals = 4 if kind == "fx" else (4 if price < 5 else 2)
+        # How its row is highlighted (the table's colour code): watched by
+        # a price alert (info), the alert just hit (alert, for a while).
+        self.watched = False
+        self.hit_until = 0.0
 
     def step(self):
         seconds_a_year = 252 * 6.5 * 3600 if self.kind == "equity" else 365 * 24 * 3600
@@ -82,7 +86,18 @@ class Instrument:
             "high": round(self.high, d), "low": round(self.low, d),
             "volume": self.volume,
             "context": context(self),
+            "highlight": self.highlight(),
         }
+
+    def highlight(self):
+        """Its row's tone: an alert hit, watched, a big move, or none."""
+        if time.time() < self.hit_until:
+            return "alert"
+        if self.watched:
+            return "info"
+        if abs(self.price / self.open - 1) > 0.03:
+            return "warn"
+        return None
 
 
 def context(instrument):
@@ -97,10 +112,10 @@ def context(instrument):
 QUOTE_COLUMNS = [
     {"key": "symbol", "name": "Symbol"},
     {"key": "name", "name": "Name"},
-    {"key": "bid", "name": "Bid", "type": "number"},
-    {"key": "ask", "name": "Ask", "type": "number"},
-    {"key": "last", "name": "Last", "type": "number"},
-    {"key": "change", "name": "Chg %", "type": "number"},
+    {"key": "bid", "name": "Bid", "type": "number", "trend": True, "tone": "bid"},
+    {"key": "ask", "name": "Ask", "type": "number", "trend": True, "tone": "ask"},
+    {"key": "last", "name": "Last", "type": "number", "trend": True},
+    {"key": "change", "name": "Chg %", "type": "number", "sign": True},
     {"key": "high", "name": "High", "type": "number"},
     {"key": "low", "name": "Low", "type": "number"},
     {"key": "volume", "name": "Volume", "type": "number"},
@@ -191,10 +206,10 @@ class Market:
             return {"title": title, "columns": QUOTE_COLUMNS, "actions": TRADING_ACTIONS}
         if name == "book":
             return {"title": f"Order book · {self.book_symbol}", "columns": [
-                {"key": "bids", "name": "Bid size", "type": "number"},
-                {"key": "bid", "name": "Bid", "type": "number"},
-                {"key": "ask", "name": "Ask", "type": "number"},
-                {"key": "asks", "name": "Ask size", "type": "number"},
+                {"key": "bids", "name": "Bid size", "type": "number", "tone": "bid"},
+                {"key": "bid", "name": "Bid", "type": "number", "tone": "bid"},
+                {"key": "ask", "name": "Ask", "type": "number", "tone": "ask"},
+                {"key": "asks", "name": "Ask size", "type": "number", "tone": "ask"},
                 {"key": "level", "name": "Level", "type": "number"},
             ]}
         if name == "trades":
@@ -212,12 +227,12 @@ class Market:
             ]}
         return {"title": "Positions", "columns": [
             {"key": "symbol", "name": "Symbol"},
-            {"key": "qty", "name": "Qty", "type": "number"},
+            {"key": "qty", "name": "Qty", "type": "number", "sign": True},
             {"key": "cost", "name": "Avg cost", "type": "number"},
-            {"key": "last", "name": "Last", "type": "number"},
+            {"key": "last", "name": "Last", "type": "number", "trend": True},
             {"key": "value", "name": "Value", "type": "number"},
-            {"key": "pnl", "name": "P&L", "type": "number"},
-            {"key": "pnl_pct", "name": "P&L %", "type": "number"},
+            {"key": "pnl", "name": "P&L", "type": "number", "sign": True},
+            {"key": "pnl_pct", "name": "P&L %", "type": "number", "sign": True},
         ], "actions": [
             {"key": "c", "name": "Close", "intent": "fdc3.Trade"},
             {"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"},
@@ -239,6 +254,8 @@ class Market:
                 "ask": round(instrument.price + tick * (level - 0.5), instrument.decimals),
                 "bids": random.randint(1, 40) * 100 * level, "asks": random.randint(1, 40) * 100 * level,
                 "context": context(instrument),
+                # The inside market (the best bid and ask) stands out.
+                "highlight": "info" if level == 1 else None,
             })
         return rows
 
@@ -248,10 +265,13 @@ class Market:
             instrument = self.instruments[symbol]
             value = qty * instrument.price
             pnl = (instrument.price - cost) * qty
+            losing = (instrument.price / cost - 1) * (1 if qty > 0 else -1) < -0.05
             rows.append({"key": symbol, "symbol": symbol, "qty": qty, "cost": round(cost, instrument.decimals),
                          "last": round(instrument.price, instrument.decimals), "value": round(value, 2),
                          "pnl": round(pnl, 2), "pnl_pct": round((instrument.price / cost - 1) * 100, 2),
-                         "context": context(instrument)})
+                         "context": context(instrument),
+                         # A position down past 5% is flagged.
+                         "highlight": "warn" if losing else None})
         return rows
 
     def trade(self, symbol, side, qty, price, mine):
@@ -259,7 +279,9 @@ class Market:
         row = {"key": str(self.trade_number), "id": self.trade_number,
                "time": time.strftime("%H:%M:%S"), "side": side, "symbol": symbol,
                "qty": qty, "price": price, "value": round(qty * price, 2), "mine": mine,
-               "context": context(self.instruments[symbol])}
+               "context": context(self.instruments[symbol]),
+               # The blotter by side; fills of yours in blue.
+               "highlight": "info" if mine else side.lower()}
         self.trades.append(row)
         gone = [old["key"] for old in self.trades[:-BLOTTER]]
         self.trades = self.trades[-BLOTTER:]
@@ -372,6 +394,7 @@ class Market:
         elif action == "p":
             with self.lock:
                 self.alerts[symbol] = (values.get("above"), values.get("below"))
+                instrument.watched = True
             table.send({"alert": {"level": "info", "row": key,
                                   "text": f"watching {symbol}: above {values.get('above')}, below {values.get('below')}"}})
         elif not self.linked:
@@ -419,6 +442,8 @@ class Market:
                     if (above and instrument.price > above) or (below and instrument.price < below):
                         warnings.append(instrument)
                         self.alerts.pop(instrument.symbol, None)
+                        instrument.watched = False
+                        instrument.hit_until = time.time() + 5
             for name, kind in (("quotes", "equity"), ("crypto", "crypto"), ("fx", "fx")):
                 if name not in self.tables:
                     continue

@@ -32,8 +32,12 @@
 //! assert_eq!(table.model().len(), 2);
 //! ```
 
+pub mod colours;
 pub mod model;
 mod view;
+
+use std::collections::HashMap;
+use std::time::Instant;
 
 use ctm::{Chord, Key, Theme};
 use ratatui::buffer::Buffer;
@@ -153,6 +157,11 @@ pub struct Table {
     events: Vec<Event>,
     /// Where typing goes, when a form's field takes it.
     typing: Option<Position>,
+    /// The trend cells flashing, by row and column: when each began
+    /// ([`colours::FLASH`]). Empty with no trend column: nothing to do.
+    flashes: HashMap<(String, String), Instant>,
+    /// When the soonest flash shown ends: drawn again then.
+    flash_ends: Option<Instant>,
 }
 
 impl Table {
@@ -170,7 +179,16 @@ impl Table {
             stats: (u64::MAX, Vec::new()),
             events: Vec::new(),
             typing: None,
+            flashes: HashMap::new(),
+            flash_ends: None,
         }
+    }
+
+    /// Whether it would look different drawn now than when last drawn
+    /// with nothing new from its source: a flash ended since.
+    #[must_use]
+    pub fn flash_ended(&self) -> bool {
+        self.flash_ends.is_some_and(|ends| Instant::now() >= ends)
     }
 
     /// Its model.
@@ -205,6 +223,13 @@ impl Table {
     pub fn apply(&mut self, message: &Json, now: &str) -> Result<(), String> {
         let row = self.row_key();
         let applied = self.model.apply(message, now);
+        let ticks = self.model.take_ticks();
+        if !ticks.is_empty() {
+            let at = Instant::now();
+            for (row, column, _) in ticks {
+                self.flashes.insert((row, column), at);
+            }
+        }
         if let Some(key) = row {
             let len = self.model.len();
             self.cursor.row = self
