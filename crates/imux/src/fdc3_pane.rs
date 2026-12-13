@@ -385,6 +385,33 @@ impl Component for ChannelsPane {
         Outcome::Handled
     }
 
+    /// A click on a tab shows it; one below is the table's (a row, a
+    /// heading, a form's field or button).
+    fn click(&mut self, at: Position, _double: bool, pane: &mut PaneCtx<'_>) -> Outcome {
+        self.pane = pane.id.get();
+        {
+            let mut tables = self.tables();
+            if at.y == 0 {
+                // As drawn: from the second cell, each " TAB " and a gap.
+                let mut x = 1u16;
+                for (n, tab) in TABS.iter().enumerate() {
+                    let wide = u16::try_from(tab.chars().count() + 2).unwrap_or(0);
+                    if (x..x + wide).contains(&at.x) {
+                        if !tables.shown().has_popup() {
+                            tables.tab = n;
+                        }
+                        return Outcome::Handled;
+                    }
+                    x += wide + 1;
+                }
+                return Outcome::Ignored;
+            }
+            tables.shown().click(Position::new(at.x, at.y - 1));
+        }
+        self.take_events(pane);
+        Outcome::Handled
+    }
+
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
         use ratatui::crossterm::event::MouseEventKind;
         let mut tables = self.tables();

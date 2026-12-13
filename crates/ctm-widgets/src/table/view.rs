@@ -95,6 +95,11 @@ impl Table {
         let at = self.draw_popup(area, buf);
         self.drawn.popup = self.drawn.popup.map(|rect| relative(rect, area));
         self.drawn.popup_rows = self.drawn.popup_rows.map(|rect| relative(rect, area));
+        self.drawn.form = self
+            .drawn
+            .form
+            .take()
+            .map(|drawn| drawn.relative_to(Position::new(area.x, area.y)));
         for (_, x, _) in &mut self.drawn.tabs {
             *x -= area.x;
         }
@@ -335,9 +340,12 @@ impl Table {
                 let height = FormView::height(form) + 2;
                 let (outer, inside) = float(area, width, height, &name, &self.theme, buf);
                 self.drawn.popup = Some(outer);
-                FormView::new(form, &self.theme)
+                let drawn = FormView::new(form, &self.theme)
                     .focused(true)
-                    .draw(inside, buf)
+                    .drawn(inside, buf);
+                let cursor = drawn.cursor;
+                self.drawn.form = Some(drawn);
+                cursor
             }
         }
     }

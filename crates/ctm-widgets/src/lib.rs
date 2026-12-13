@@ -10,6 +10,8 @@
 //!   hidden, a lockout after wrong tries counting down, a logout
 //!   confirm with a countdown; passphrases kept as Argon2 hashes (the
 //!   `passphrase` feature).
+//! - [`button`]: a row of buttons, `[ OK ] [ Cancel ]`, the chosen one
+//!   marked, each answering a click: every dialog's and form's.
 //! - [`candles`]: a candlestick chart: open, high, low and close per
 //!   period, volume under them, the last price, a crosshair.
 //! - [`chart`]: series as lines or bars, a cursor's tooltip, zoomed and
@@ -71,6 +73,7 @@
 )]
 
 pub mod auth;
+pub mod button;
 pub mod candles;
 pub mod chart;
 pub mod choice;

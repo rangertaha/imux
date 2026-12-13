@@ -62,6 +62,14 @@ pub trait Widget<A: App = NoApp> {
         Outcome::Ignored
     }
 
+    /// Takes a left click at `at`, in its own cells (its top-left 0, 0,
+    /// as last drawn), its pane focused: a button pressed, a field gone
+    /// to, a part or a tab given the focus. Ignored by default.
+    fn click(&mut self, at: Position, pane: &mut PaneCtx<'_>) -> Outcome<A> {
+        let _ = (at, pane);
+        Outcome::Ignored
+    }
+
     /// Where the terminal's cursor goes while it has the focus.
     fn cursor(&self) -> Option<Position> {
         None
@@ -149,6 +157,9 @@ impl<A: App> Widget<A> for Box<dyn Widget<A>> {
     }
     fn act(&mut self, act: &Act, pane: &mut PaneCtx<'_>) -> Outcome<A> {
         (**self).act(act, pane)
+    }
+    fn click(&mut self, at: Position, pane: &mut PaneCtx<'_>) -> Outcome<A> {
+        (**self).click(at, pane)
     }
     fn cursor(&self) -> Option<Position> {
         (**self).cursor()
@@ -249,6 +260,9 @@ impl<A: App, W: Widget<A>> Component<A> for WidgetPane<W> {
     }
     fn act(&mut self, act: &Act, pane: &mut PaneCtx<'_>) -> Outcome<A> {
         self.widget.act(act, pane)
+    }
+    fn click(&mut self, at: Position, _double: bool, pane: &mut PaneCtx<'_>) -> Outcome<A> {
+        self.widget.click(at, pane)
     }
     fn cursor(&self) -> Option<Position> {
         self.widget.cursor()
@@ -377,8 +391,11 @@ fn move_focus(focus: &mut usize, count: usize, act: &Act) -> bool {
 pub struct Stack<A: App = NoApp> {
     axis: Axis,
     parts: Arranged<Box<dyn Widget<A>>>,
-    /// Where each part was last drawn: the focused part's cursor is its.
+    /// Where each part was last drawn: the focused part's cursor is its,
+    /// and a click goes to the part under it.
     areas: Vec<Rect>,
+    /// Its own top-left as last drawn: a click's cells are from it.
+    origin: Position,
 }
 
 impl<A: App> Stack<A> {
@@ -389,6 +406,7 @@ impl<A: App> Stack<A> {
             axis,
             parts: Arranged::new(),
             areas: Vec::new(),
+            origin: Position::new(0, 0),
         }
     }
 
@@ -463,6 +481,7 @@ impl<A: App> Widget<A> for Stack<A> {
             Axis::Across => (area.width, area.height),
         };
         let shares = self.shares(room, breadth);
+        self.origin = Position::new(area.x, area.y);
         self.areas.clear();
         let mut at = 0u16;
         let focus = self.parts.focus;
@@ -503,6 +522,31 @@ impl<A: App> Widget<A> for Stack<A> {
         self.parts
             .focused_mut()
             .map_or(Outcome::Ignored, |part| part.act(act, pane))
+    }
+
+    /// The part under the click takes the focus, and the click, in its
+    /// own cells.
+    fn click(&mut self, at: Position, pane: &mut PaneCtx<'_>) -> Outcome<A> {
+        let on = Position::new(self.origin.x + at.x, self.origin.y + at.y);
+        let Some((index, rect)) = self
+            .areas
+            .iter()
+            .enumerate()
+            .find(|(_, rect)| rect.contains(on))
+            .map(|(index, rect)| (index, *rect))
+        else {
+            return Outcome::Ignored;
+        };
+        self.parts.focus = index;
+        let inside = Position::new(on.x - rect.x, on.y - rect.y);
+        match self
+            .parts
+            .focused_mut()
+            .map(|part| part.click(inside, pane))
+        {
+            Some(Outcome::Ignored) | None => Outcome::Handled,
+            Some(done) => done,
+        }
     }
 
     fn cursor(&self) -> Option<Position> {
@@ -572,6 +616,11 @@ pub struct Tabs<A: App = NoApp> {
     theme: Theme,
     /// Its tabs in a column at the left, not a line on top.
     vertical: bool,
+    /// Where each tab was last drawn, and the shown part: what a click
+    /// is read in.
+    tab_areas: Vec<Rect>,
+    part_area: Rect,
+    origin: Position,
 }
 
 impl<A: App> Tabs<A> {
@@ -582,6 +631,9 @@ impl<A: App> Tabs<A> {
             parts: Arranged::new(),
             theme,
             vertical: false,
+            tab_areas: Vec::new(),
+            part_area: Rect::default(),
+            origin: Position::new(0, 0),
         }
     }
 
@@ -636,6 +688,8 @@ impl<A: App> Tabs<A> {
             let Some(row) = u16::try_from(index).ok().filter(|row| *row < area.height) else {
                 break;
             };
+            self.tab_areas
+                .push(Rect::new(area.x, area.y + row, width, 1));
             let text = crate::text::fit(&self.label(index, title), usize::from(width));
             let style = if index == self.parts.focus {
                 Theme::coloured(self.theme.focused).add_modifier(Modifier::BOLD)
@@ -645,6 +699,7 @@ impl<A: App> Tabs<A> {
             buf.set_stringn(area.x, area.y + row, text, usize::from(width), style);
         }
         let beside = Rect::new(area.x + width, area.y, area.width - width, area.height);
+        self.part_area = beside;
         if let Some((_, part)) = self.parts.focused_mut()
             && !beside.is_empty()
         {
@@ -668,6 +723,9 @@ impl<A: App> Tabs<A> {
 
 impl<A: App> Widget<A> for Tabs<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &PaneView<'_>) {
+        self.tab_areas.clear();
+        self.part_area = Rect::default();
+        self.origin = Position::new(area.x, area.y);
         if area.is_empty() {
             return;
         }
@@ -687,6 +745,8 @@ impl<A: App> Widget<A> for Tabs<A> {
             };
             let room = usize::from(area.right().saturating_sub(x));
             let (end, _) = buf.set_stringn(x, area.y, &text, room, style);
+            self.tab_areas
+                .push(Rect::new(x, area.y, end.saturating_sub(x), 1));
             x = end;
         }
         let below = Rect::new(
@@ -695,6 +755,7 @@ impl<A: App> Widget<A> for Tabs<A> {
             area.width,
             area.height.saturating_sub(1),
         );
+        self.part_area = below;
         if let Some((_, part)) = self.parts.focused_mut()
             && !below.is_empty()
         {
@@ -728,6 +789,24 @@ impl<A: App> Widget<A> for Tabs<A> {
         self.parts
             .focused_mut()
             .map_or(Outcome::Ignored, |(_, part)| part.act(act, pane))
+    }
+
+    /// A click on a tab shows it; one on the part shown is the part's,
+    /// in its own cells.
+    fn click(&mut self, at: Position, pane: &mut PaneCtx<'_>) -> Outcome<A> {
+        let on = Position::new(self.origin.x + at.x, self.origin.y + at.y);
+        if let Some(index) = self.tab_areas.iter().position(|rect| rect.contains(on)) {
+            self.parts.focus = index;
+            return Outcome::Handled;
+        }
+        let rect = self.part_area;
+        if !rect.contains(on) {
+            return Outcome::Ignored;
+        }
+        let inside = Position::new(on.x - rect.x, on.y - rect.y);
+        self.parts
+            .focused_mut()
+            .map_or(Outcome::Ignored, |(_, part)| part.click(inside, pane))
     }
 
     fn cursor(&self) -> Option<Position> {
@@ -931,6 +1010,39 @@ mod tests {
             assert_eq!(stack.focus(), 0);
         });
         assert_eq!(stack.height(10), Some(2), "each part a line");
+    }
+
+    #[test]
+    fn a_click_gives_the_part_or_tab_under_it_the_focus() {
+        let mut stack: Stack = Stack::new(Axis::Down)
+            .part(Counter::new("k"))
+            .part(Counter::new("k"));
+        with_pane(|pane, view| {
+            let _ = screen(&mut stack, 4, 3, view);
+            assert_eq!(stack.focus(), 0);
+            assert!(matches!(
+                stack.click(Position::new(1, 1), pane),
+                Outcome::Handled
+            ));
+            assert_eq!(stack.focus(), 1, "the second part, clicked");
+            assert!(matches!(
+                stack.click(Position::new(1, 2), pane),
+                Outcome::Ignored
+            ));
+        });
+        let mut tabs: Tabs = Tabs::new(Theme::default())
+            .tab("one", Counter::new("k"))
+            .tab("two", Counter::new("k"));
+        with_pane(|pane, view| {
+            let lines = screen(&mut tabs, 20, 3, view);
+            let x = lines[0].find("TWO").unwrap_or(0);
+            let x = u16::try_from(x).unwrap_or(0);
+            assert!(matches!(
+                tabs.click(Position::new(x, 0), pane),
+                Outcome::Handled
+            ));
+            assert_eq!(tabs.shown(), 1);
+        });
     }
 
     #[test]

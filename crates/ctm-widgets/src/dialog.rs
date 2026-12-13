@@ -178,6 +178,14 @@ impl Dialog {
         self.text.text()[..self.text.cursor()].chars().count()
     }
 
+    /// A click at `at` (on the screen, as `hits` were placed, by
+    /// [`DialogView::buttons`]): the button under it chosen and answered.
+    pub fn click(&mut self, hits: &crate::button::Hits, at: Position) -> Option<Answer> {
+        let n = hits.at(at)?;
+        self.button = n;
+        Some(self.enter())
+    }
+
     /// Enter: the button chosen, answered.
     #[must_use]
     pub fn enter(&self) -> Answer {
@@ -273,6 +281,44 @@ impl<'a> DialogView<'a> {
         (Rect::new(x, y, width, height), lines)
     }
 
+    /// Its buttons, and the line they go on inside `at` (the box) after
+    /// `lines` of message.
+    fn button_row(&self, at: Rect, lines: usize) -> (crate::button::Buttons<'static>, Rect, u16) {
+        let mut y = at.y + 1;
+        y = y
+            .saturating_add(u16::try_from(lines).unwrap_or(u16::MAX))
+            .min(at.bottom().saturating_sub(1));
+        if self.dialog.kind == Kind::Prompt && y < at.bottom().saturating_sub(1) {
+            y += 1;
+        }
+        let y = (y + 1).min(at.bottom().saturating_sub(2));
+        let colour = if self.dialog.danger {
+            self.theme.danger
+        } else {
+            self.theme.focused
+        };
+        let row = crate::button::Buttons::new(self.dialog.buttons())
+            .chosen(Some(self.dialog.button))
+            .styles(Theme::coloured(colour), self.theme.plain())
+            .align(crate::button::Align::Right);
+        // Inside its lines, never on the box's edge: a cell from its left
+        // edge, two from its right, as the message's lines sit.
+        let inside = Rect::new(at.x + 2, at.y, at.width.saturating_sub(5), at.height);
+        (row, inside, y)
+    }
+
+    /// Where its buttons are drawn in `area`: what [`Dialog::click`]
+    /// reads a click with.
+    #[must_use]
+    pub fn buttons(&self, area: Rect) -> crate::button::Hits {
+        if area.width < 8 || area.height < 4 {
+            return crate::button::Hits::default();
+        }
+        let (at, lines) = self.placed(area);
+        let (row, inside, y) = self.button_row(at, lines.len());
+        row.place(inside, inside.x, y)
+    }
+
     /// Where a prompt's cursor is drawn in `area`.
     #[must_use]
     pub fn cursor(&self, area: Rect) -> Option<Position> {
@@ -330,38 +376,10 @@ impl Widget for DialogView<'_> {
             let field = Theme::coloured(theme.text).add_modifier(Modifier::UNDERLINED);
             buf.set_stringn(at.x + 2, y, " ".repeat(room), room, field);
             buf.set_stringn(at.x + 2, y, shown, room, field);
-            y += 1;
         }
         // The buttons, at the right of the last line inside.
-        let y = (y + 1).min(at.bottom().saturating_sub(2));
-        let labels: Vec<String> = self
-            .dialog
-            .buttons()
-            .iter()
-            .map(|label| format!("[ {label} ]"))
-            .collect();
-        let total: usize = labels.iter().map(|label| label.width() + 1).sum();
-        let mut x = at
-            .right()
-            .saturating_sub(2 + u16::try_from(total).unwrap_or(0));
-        for (n, label) in labels.iter().enumerate() {
-            let style = if n == self.dialog.button {
-                edge.add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            } else {
-                theme.plain()
-            };
-            // Inside its lines: never on the box's edge nor past it.
-            let inside = at.inner(ratatui::layout::Margin::new(1, 0));
-            crate::put_in(
-                buf,
-                inside,
-                (x.max(inside.x), y),
-                label,
-                label.width(),
-                style,
-            );
-            x += u16::try_from(label.width() + 1).unwrap_or(0);
-        }
+        let (row, inside, y) = self.button_row(at, lines.len());
+        row.draw(buf, inside, inside.x, y);
     }
 }
 
@@ -377,6 +395,27 @@ mod tests {
         // Wide glyphs two cells each: no line wider than asked.
         let lines = wrapped("日本語の文字です", 5);
         assert_eq!(lines, ["日本", "語の", "文字", "です"]);
+    }
+
+    #[test]
+    fn a_click_on_a_button_answers_it() {
+        let theme = Theme::default();
+        let mut dialog = Dialog::confirm("Quit", "Leave?").dangerous();
+        let area = Rect::new(0, 0, 40, 9);
+        let mut buf = Buffer::empty(area);
+        DialogView::new(&dialog, &theme).render(area, &mut buf);
+        let hits = DialogView::new(&dialog, &theme).buttons(area);
+        let Some(yes) = hits.rect(0) else {
+            panic!("Yes placed");
+        };
+        // Where it is drawn, too.
+        assert_eq!(buf[(yes.x, yes.y)].symbol(), "[");
+        assert_eq!(buf[(yes.x + 2, yes.y)].symbol(), "Y");
+        assert_eq!(
+            dialog.click(&hits, Position::new(yes.x + 1, yes.y)),
+            Some(Answer::Yes)
+        );
+        assert_eq!(dialog.click(&hits, Position::new(0, 0)), None);
     }
 
     #[test]

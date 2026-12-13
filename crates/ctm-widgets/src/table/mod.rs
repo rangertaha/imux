@@ -137,6 +137,8 @@ struct Drawn {
     marks: u16,
     popup: Option<Rect>,
     popup_rows: Option<Rect>,
+    /// An action's form, as drawn: its fields and buttons.
+    form: Option<crate::form::Drawn>,
     tabs: Vec<(Tab, u16, u16)>,
 }
 
@@ -663,6 +665,18 @@ impl Table {
         if !popup.contains(at) {
             if !matches!(self.popup, Popup::Form { .. }) {
                 self.popup = Popup::None;
+            }
+            return;
+        }
+        // An action's form: a field gone to, a button pressed.
+        if let (Popup::Form { form, .. }, Some(drawn)) = (&mut self.popup, &self.drawn.form) {
+            match form.click(drawn, at) {
+                Some(crate::form::Clicked::Submit) => self.form_key(Chord {
+                    ctrl: true,
+                    ..Chord::plain(Key::Char('s'))
+                }),
+                Some(crate::form::Clicked::Cancel) => self.popup = Popup::None,
+                Some(crate::form::Clicked::Field(_)) | None => {}
             }
             return;
         }
