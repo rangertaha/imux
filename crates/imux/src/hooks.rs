@@ -356,6 +356,21 @@ mod tests {
         hooked_with(shell, program, args, script, &[])
     }
 
+    /// Whether the bash on PATH is 4.4 or later, with `PS0`.
+    fn bash_has_ps0() -> bool {
+        std::process::Command::new("bash")
+            .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
+            .output()
+            .ok()
+            .and_then(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+            })
+            .is_some_and(|version| version >= 404)
+    }
+
     /// [`hooked`], the person's `files` (name, text) in its home.
     fn hooked_with(
         shell: Shell,
@@ -368,6 +383,11 @@ mod tests {
         // A folder each run: the tests run at once, two of one shell too.
         static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // bash's hook hears a command start by PS0, which bash has from
+        // 4.4 on (macOS's own is 3.2): an older one says no statuses.
+        if program == "bash" && !bash_has_ps0() {
+            return None;
+        }
         let dir =
             std::env::temp_dir().join(format!("imux-hooks-{}-{program}-{run}", std::process::id()));
         write(&dir).ok()?;
