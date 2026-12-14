@@ -1,5 +1,10 @@
 # imux
 
+[![CI](https://github.com/rangertaha/imux/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rangertaha/imux/actions/workflows/ci.yml)
+[![Docs](https://readthedocs.org/projects/imux/badge/?version=latest)](https://imux.readthedocs.io/en/latest/)
+[![Release](https://img.shields.io/github/v/release/rangertaha/imux)](https://github.com/rangertaha/imux/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **An i3-style tiling terminal multiplexer.** tmux's sessions, i3's tree:
 workspaces, split, tabbed, stacked and carousel layouts, floating panes.
 A server keeps every session alive while clients attach and detach, and
