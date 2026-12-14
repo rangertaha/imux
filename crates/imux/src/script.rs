@@ -2705,14 +2705,14 @@ fn task(def: &Object) {
     let read = || -> Result<_, String> {
         let command = def.get("command").ok_or("a task needs a command")?;
         // A line: the system's shell runs it, and it is what is shown.
-        let (command, shown): (Vec<String>, String) = match command.borrow_string_ref() {
-            Ok(line) => (crate::shell::script(&line), (*line).to_owned()),
-            Err(_) => {
-                let words: Vec<String> =
-                    rune::from_value(fresh(command, 0)).map_err(|err| format!("command: {err}"))?;
-                let shown = words.join(" ");
-                (words, shown)
-            }
+        let (command, shown): (Vec<String>, String) = if let Ok(line) = command.borrow_string_ref()
+        {
+            (crate::shell::script(&line), (*line).to_owned())
+        } else {
+            let words: Vec<String> =
+                rune::from_value(fresh(command, 0)).map_err(|err| format!("command: {err}"))?;
+            let shown = words.join(" ");
+            (words, shown)
         };
         if command.is_empty() || command.iter().all(|word| word.trim().is_empty()) {
             return Err("a task needs a command".to_owned());
