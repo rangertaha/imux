@@ -982,10 +982,9 @@ impl Passphrase {
     ///
     /// When it cannot be hashed (no randomness to be had, say).
     pub fn new(secret: &str) -> Result<Self, String> {
-        use argon2::password_hash::{PasswordHasher, SaltString, rand_core::OsRng};
-        let salt = SaltString::generate(&mut OsRng);
+        use argon2::password_hash::PasswordHasher;
         argon2::Argon2::default()
-            .hash_password(secret.as_bytes(), &salt)
+            .hash_password(secret.as_bytes())
             .map(|hash| Self(hash.to_string()))
             .map_err(|error| error.to_string())
     }
@@ -996,7 +995,7 @@ impl Passphrase {
     ///
     /// When `phc` is not a PHC string.
     pub fn from_phc(phc: &str) -> Result<Self, String> {
-        argon2::password_hash::PasswordHash::new(phc)
+        argon2::password_hash::phc::PasswordHash::new(phc)
             .map(|_| Self(phc.to_owned()))
             .map_err(|error| error.to_string())
     }
@@ -1011,7 +1010,7 @@ impl Passphrase {
     #[must_use]
     pub fn verify(&self, secret: &str) -> bool {
         use argon2::password_hash::PasswordVerifier;
-        argon2::password_hash::PasswordHash::new(&self.0).is_ok_and(|hash| {
+        argon2::password_hash::phc::PasswordHash::new(&self.0).is_ok_and(|hash| {
             argon2::Argon2::default()
                 .verify_password(secret.as_bytes(), &hash)
                 .is_ok()
@@ -1250,5 +1249,16 @@ mod tests {
         assert!(read.verify("open sesame"));
         assert!(!read.verify("open sesame "));
         assert!(Passphrase::from_phc("not a hash").is_err());
+    }
+
+    /// A hash stored before (another Argon2 library's, other parameters)
+    /// still reads and checks: its parameters are taken from it.
+    #[cfg(feature = "passphrase")]
+    #[test]
+    fn a_passphrase_kept_before_still_checks() {
+        let phc = "$argon2id$v=19$m=65536,t=3,p=4$PtXNCE9jMfEGmO5OaN4/lA$y1iSR9s/QjUe0XVLXIF2oMvws6glPDuFVr5TGbCHD04";
+        let read = Passphrase::from_phc(phc).unwrap_or_else(|error| panic!("{error}"));
+        assert!(read.verify("hunter42"));
+        assert!(!read.verify("hunter43"));
     }
 }
