@@ -1,4 +1,5 @@
-# The book's tools: pip install -r docs/requirements.txt
+# The book's tools (Python 3.13 or later, as Sphinx 9.2 asks):
+# pip install -r docs/requirements.txt
 sphinx==9.2.0
 myst-parser==5.2.0
 furo==2025.12.19
