@@ -1877,8 +1877,10 @@ mod tests {
     }
 
     /// Lines read one after another, each after its pause.
+    #[cfg(unix)]
     struct Paced(std::collections::VecDeque<(Duration, Vec<u8>)>);
 
+    #[cfg(unix)]
     impl io::Read for Paced {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let Some((pause, mut line)) = self.0.pop_front() else {
