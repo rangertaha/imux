@@ -23,8 +23,8 @@ $ imux streams -t dev -p 2                             # which streams are being
 
 A channel's connection reads until the pane closes, after its own
 writing ends; a reader whose connection is gone altogether (its program
-ended) is let go at once, no longer listed by `pane.streams` (on Windows,
-when the channel next carries something); `--send` only writes and ends with its input. A pane opened
+ended) is let go at once on Linux, no longer listed by `pane.streams`
+(elsewhere when the channel next carries something); `--send` only writes and ends with its input. A pane opened
 with `split` (`pane.open {"split": true}`) runs its program with stdout
 and stderr on pipes, both shown in the pane (stderr in red) and each its
 own stream; one opened with `gate` starts its program only once its

@@ -6410,7 +6410,8 @@ type Shared = Arc<std::sync::OnceLock<Arc<Shell>>>;
 
 /// A channel's reader done writing (`reading`, its bytes sent by
 /// `sender` on `connection`), let go as soon as its connection is gone
-/// altogether (its client ended): never listed as reading
+/// altogether (its client ended, where the system tells:
+/// [`crate::transport::hung_up`]): never listed as reading
 /// (`pane.streams`) until the channel next carries a word. Watched until
 /// then, its sender ends, or terminal `terminal` goes.
 fn let_go_when_gone(

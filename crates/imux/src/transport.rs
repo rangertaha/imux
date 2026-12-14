@@ -238,8 +238,9 @@ pub(crate) fn said_first(stream: &Stream) -> bool {
 /// Whether the other end of `stream` has hung up altogether (closed, its
 /// process gone), waited for up to `wait`: not one that only closed its
 /// writing side (`shutdown(SHUT_WR)`, a reader done writing), which a
-/// Unix socket tells apart (`POLLHUP` only once both sides are shut).
-#[cfg(unix)]
+/// Unix socket on Linux tells apart (`POLLHUP` only once both sides are
+/// shut; macOS says no hang-up at all).
+#[cfg(target_os = "linux")]
 pub(crate) fn hung_up(stream: &Stream, wait: std::time::Duration) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec};
     let wait = Timespec::try_from(wait).unwrap_or(Timespec {
@@ -255,10 +256,10 @@ pub(crate) fn hung_up(stream: &Stream, wait: std::time::Duration) -> bool {
     })
 }
 
-/// [`hung_up`] on a loopback port, which says a peer's close as it says
-/// its writing side shut: never told apart, so never said (a reader is
-/// let go when a write to it fails).
-#[cfg(not(unix))]
+/// [`hung_up`] where a peer's close is not told from its writing side
+/// shut (Windows' loopback port; macOS and the BSDs, whose sockets say
+/// no hang-up): never said, a reader let go when a write to it fails.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn hung_up(_stream: &Stream, wait: std::time::Duration) -> bool {
     std::thread::sleep(wait);
     false
