@@ -22,7 +22,7 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # rustup reads rust-toolchain.toml: the pinned channel with rustfmt and clippy.
       - run: rustup show active-toolchain || rustup toolchain install
       - run: make fmt-check
@@ -31,7 +31,7 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: make clippy
@@ -51,7 +51,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       # Every crate's tests, however many fail: each failure told at once.
@@ -62,7 +62,7 @@ jobs:
     name: Check (FreeBSD, NetBSD)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add x86_64-unknown-freebsd x86_64-unknown-netbsd
       - uses: Swatinem/rust-cache@v2
@@ -79,7 +79,7 @@ jobs:
       IMUX_TEST_PKCS11: /usr/lib/softhsm/libsofthsm2.so
       IMUX_TEST_PKCS11_PIN: "123456"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc
       - run: |
@@ -95,12 +95,12 @@ jobs:
     name: The docs' recordings still record
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - uses: Swatinem/rust-cache@v2
       - run: make casts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: casts
           path: docs/casts/*.cast
@@ -109,7 +109,7 @@ jobs:
     name: Performance gates
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - uses: Swatinem/rust-cache@v2
@@ -119,5 +119,5 @@ jobs:
     name: Dependencies
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
