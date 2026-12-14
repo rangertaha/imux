@@ -121,7 +121,7 @@ jobs:
     needs: [build, freebsd]
     if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.repository.private && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
-    # 12 crates, each new to crates.io the first time: its rate limit on new
+    # 11 crates, each new to crates.io the first time: its rate limit on new
     # crates makes the first publish take a while.
     timeout-minutes: 180
     environment:
