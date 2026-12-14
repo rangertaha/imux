@@ -117,7 +117,12 @@ fn ask_with(
     let mut tried = 0;
     loop {
         let mut stream = connect()?;
-        stream.set_read_timeout(wait)?;
+        // macOS refuses the option on a connection its server has closed
+        // (EINVAL), whose reads never wait: what it said is still read.
+        match stream.set_read_timeout(wait) {
+            Err(error) if error.kind() != io::ErrorKind::InvalidInput => return Err(error),
+            _ => {}
+        }
         // Refused as it was taken: read, never sent into a closed
         // connection (macOS then loses the reason).
         let sent = if crate::transport::said_first(&stream) {

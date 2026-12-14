@@ -479,6 +479,7 @@ fn an_agents_record_is_kept_only_while_there_are_agents() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
 fn an_agent_is_taken_on_after_its_session_crashed_and_came_back() {
     let (session, repo, _, _) = setup_as("crash", "");
     let ran = repo.join("ran");
@@ -582,6 +583,7 @@ fn crash(session: &Session) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
 fn an_agent_that_ended_is_never_run_again_after_a_crash() {
     let (session, repo, _, _) = setup_as("ended", "");
     let log = repo.join("agentlog");

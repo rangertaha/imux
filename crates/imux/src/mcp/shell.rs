@@ -1151,6 +1151,17 @@ mod tests {
         }
     }
 
+    /// Whether refusal `why` names process 4242's claim. Windows locks
+    /// the whole claim file, even against reading: who holds it is not
+    /// read there, only that another agent does.
+    fn by_4242(why: &str) -> bool {
+        why.contains(if cfg!(windows) {
+            "another agent"
+        } else {
+            "process 4242"
+        })
+    }
+
     /// What `may_write` says of `control`, its panes named.
     fn checked(claims: &Claims, control: &Control) -> Result<(), String> {
         let mut writes = Writes::default();
@@ -1192,7 +1203,7 @@ mod tests {
             panic!("the claim file opens");
         };
         assert!(other.lock().is_ok());
-        assert!(unclaimed(&socket, 4).is_err_and(|why| why.contains("process 4242")));
+        assert!(unclaimed(&socket, 4).is_err_and(|why| by_4242(&why)));
         assert!(claim(&socket, 4).is_err_and(|why| why.contains("another agent")));
         assert!(other.unlock().is_ok());
         assert!(unclaimed(&socket, 4).is_ok());
@@ -1227,7 +1238,7 @@ mod tests {
             Control::Close { pane: 4 },
         ] {
             assert!(
-                checked(&socket, &refused).is_err_and(|why| why.contains("process 4242")),
+                checked(&socket, &refused).is_err_and(|why| by_4242(&why)),
                 "{refused:?}"
             );
         }
@@ -1262,7 +1273,7 @@ mod tests {
         ] {
             let line = Control::Command(refused.to_owned());
             assert!(
-                checked(&socket, &line).is_err_and(|why| why.contains("process 4242")),
+                checked(&socket, &line).is_err_and(|why| by_4242(&why)),
                 "{refused}"
             );
             let called = call("command.run", json!({ "line": refused }));
