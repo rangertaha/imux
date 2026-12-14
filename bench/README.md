@@ -15,6 +15,9 @@ folder (or `$BENCH_DIR`), apart from yours.
 `gate.py IMUX` is what CI runs (`make perf-gate`): twelve idle panes,
 a million lines through one, typing through the client, judged by the
 server's own `session.metrics` (idle CPU, the flood's time, draw and
-key-to-frame p95, memory). Its limits are loose, to catch a change that
+key-to-frame p95, memory); then FDC3 with 50 panes on 10 channels: a
+frame with their colours drawn against one without (600 frames each),
+and 1000 broadcasts through `imux mcp`'s `broadcast_context`, their time
+and the server's CPU for each. `GATE_ONLY=fdc3` runs that part alone. Its limits are loose, to catch a change that
 makes imux several times slower on a shared machine; each can be set by
 environment (`GATE_FLOOD_S=10`).
