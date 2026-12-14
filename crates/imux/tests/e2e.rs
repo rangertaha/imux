@@ -3297,7 +3297,19 @@ fn a_watcher_typing_what_it_watches_for_into_a_nested_shell_stops() {
     std::thread::sleep(Duration::from_millis(500));
     typed(r#"echo loop""Q"#);
     let said = "on_output \"loopQ\": 8 triggers deep";
-    wait_for(said, || read(&log).contains(said));
+    let since = Instant::now();
+    while !read(&log).contains(said) {
+        // Not stopped: what the plugin said and the pane shows, told.
+        if since.elapsed() > Duration::from_secs(20) {
+            let shown = session.imux(&["capture", "-t", "nested", "-p", &pane, "-S", "60"]);
+            panic!(
+                "waited too long for {said}\nits log:\n{}\nthe pane:\n{}",
+                read(&log),
+                String::from_utf8_lossy(&shown.stdout)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // Its allowance of answers in the command's chain, then the depth.
     let heard = settled_notices(&session, "n");
     assert!((1..=80).contains(&heard), "{heard}");
