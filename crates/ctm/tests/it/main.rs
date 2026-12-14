@@ -4,7 +4,7 @@
 //! run to one of them:
 //!
 //! ```text
-//! cargo test -p ctm --test it moves::
+//! cargo test -p imux-ctm --test it moves::
 //! ```
 //!
 //! A test that needs a process of its own (it sets an environment
