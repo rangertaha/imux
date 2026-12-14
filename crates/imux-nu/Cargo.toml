@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+# Not on crates.io until its name is settled (imux-nu or nu_plugin_imux):
+# a published name can't be taken back.
+publish = false
 keywords = ["nushell", "nu-plugin", "terminal", "multiplexer", "imux"]
 
 # Nushell runs a plugin by a program named nu_plugin_*.
