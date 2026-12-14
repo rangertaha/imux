@@ -5,7 +5,8 @@
 Each release on [GitHub](https://github.com/rangertaha/imux/releases)
 carries imux built for Linux (x86_64, aarch64; glibc 2.35 or
 later), macOS (Apple silicon, Intel) and Windows (x86_64), for FreeBSD
-without the mesh and the store, and `SHA256SUMS`:
+without the mesh and the store, and `SHA256SUMS`. Each archive but
+FreeBSD's holds the [Nushell plugin](nushell.md) too (`nu_plugin_imux`):
 
 ```console
 $ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.2/imux-0.0.2-x86_64-unknown-linux-gnu.tar.gz

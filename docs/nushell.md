@@ -10,10 +10,12 @@ nu's `where`, `get`, `first` and `each` work on them.
 ## Install
 
 The plugin is built for one minor version of Nushell: 0.117 for this
-release. Install it, and register it with nu once:
+release. It comes in each release's archive beside imux (`nu_plugin_imux`,
+but the FreeBSD one's), and from crates.io as the crate `imux-nu`.
+Install it, and register it with nu once:
 
 ```console
-$ cargo install --locked --git https://github.com/rangertaha/imux imux-nu
+$ cargo install --locked imux-nu                 # or the release archive's nu_plugin_imux
 $ nu -c 'plugin add ~/.cargo/bin/nu_plugin_imux'
 ```
 
