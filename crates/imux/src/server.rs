@@ -5537,9 +5537,10 @@ impl Session {
                     self.manager.say(format!("script: {err}"));
                 }
             }
-            Action::Open(command, chain) => self.caused(chain, |session| {
+            Action::Open(command, cwd, chain) => self.caused(chain, |session| {
                 let spawn = Spawn {
                     command,
+                    cwd,
                     ..Spawn::default()
                 };
                 if session

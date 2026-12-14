@@ -62,8 +62,9 @@ pub(crate) enum Action {
     /// One of ctm's commands, and the chain it was asked in: a `trigger`
     /// in it is as deep, in the same chain.
     Command(String, Chain),
-    /// A terminal running this (the shell when empty).
-    Open(Vec<String>, Chain),
+    /// A terminal running this (the shell when empty), in this folder
+    /// (the session's when none).
+    Open(Vec<String>, Option<PathBuf>, Chain),
     /// Text typed into the focused terminal.
     Send(String, Chain),
     /// Something to say on the command line.
@@ -102,7 +103,7 @@ impl Action {
     fn bytes(&self) -> usize {
         match self {
             Self::Command(text, _) | Self::Send(text, _) | Self::Say(text) => text.len(),
-            Self::Open(words, _) => words.iter().map(String::len).sum(),
+            Self::Open(words, ..) => words.iter().map(String::len).sum(),
             Self::Notice(level, text, _) => level.len() + text.len(),
             Self::Publish(topic, data, _) => topic.len() + json_bytes(data),
             Self::Call { method, params, .. } => method.len() + json_bytes(params),
@@ -900,7 +901,7 @@ fn command(line: &str) {
 fn open(command: Vec<String>) {
     with(|r| {
         let chain = r.chain;
-        r.queue(Action::Open(command, chain));
+        r.queue(Action::Open(command, None, chain));
     });
 }
 
@@ -1627,11 +1628,12 @@ fn set_task(
         text
     };
     let at = Instant::now();
-    if let Some(task) = r
-        .tasks
-        .iter_mut()
-        .find(|task| task.script == script && task.name == name)
-    {
+    if let Some(task) = r.tasks.iter_mut().find(|task| {
+        task.script == script
+                && task.name == name
+                // Two runs of one name: a row each, each going with its own.
+                && (program.is_none() || task.program.is_none() || task.program == program)
+    }) {
         task.value = value;
         task.text = text;
         task.at = at;
@@ -1670,6 +1672,16 @@ fn done(name: &str) {
     });
 }
 
+/// Drops the tasks no one told of again for [`TASK_STALE`]: never one a
+/// program still running holds (an `imux::task` says nothing as it
+/// runs; it goes as its program ends).
+fn retain_live_tasks(r: &mut Registry) {
+    let programs = &r.programs;
+    r.tasks.retain(|task| {
+        task.at.elapsed() < TASK_STALE || task.program.is_some_and(|id| programs.contains_key(&id))
+    });
+}
+
 /// A task: its script (the monitor's chip), name, value (none: busy),
 /// text, and how long since it was told.
 pub(crate) type TaskRow = (String, String, Option<f64>, String, Duration);
@@ -1677,7 +1689,7 @@ pub(crate) type TaskRow = (String, String, Option<f64>, String, Duration);
 /// The tasks in progress, the stale dropped first.
 pub(crate) fn tasks() -> Vec<TaskRow> {
     with(|r| {
-        r.tasks.retain(|task| task.at.elapsed() < TASK_STALE);
+        retain_live_tasks(r);
         task_rows(r)
     })
 }
@@ -1687,7 +1699,7 @@ pub(crate) fn tasks() -> Vec<TaskRow> {
 /// none when not, nothing copied.
 pub(crate) fn tasks_changed(seen: &mut (usize, u64)) -> Option<Vec<TaskRow>> {
     with(|r| {
-        r.tasks.retain(|task| task.at.elapsed() < TASK_STALE);
+        retain_live_tasks(r);
         // Any task gone or made changes how many; one told again, how
         // many times one was set.
         let now = (r.tasks.len(), r.tasks_set);
@@ -2683,7 +2695,8 @@ fn run(command: Vec<String>, f: Function) {
 }
 
 /// `imux::task(#{ name, command, cwd, pane, done })`: `command` (a
-/// list, or a line `sh -c` runs) run as a task. Beside the session (by
+/// list, or a line the system's shell runs: `sh -c`, `cmd /C`) run as a
+/// task. Beside the session (by
 /// default): a progress row while it runs, a notice as it ends (done,
 /// or failed with its exit code and last line), and `done(output,
 /// code)` told. In a pane (`pane: true`): a terminal of its own running
@@ -2691,21 +2704,20 @@ fn run(command: Vec<String>, f: Function) {
 fn task(def: &Object) {
     let read = || -> Result<_, String> {
         let command = def.get("command").ok_or("a task needs a command")?;
-        let command: Vec<String> = match command.borrow_string_ref() {
-            Ok(line) => vec!["sh".to_owned(), "-c".to_owned(), (*line).to_owned()],
+        // A line: the system's shell runs it, and it is what is shown.
+        let (command, shown): (Vec<String>, String) = match command.borrow_string_ref() {
+            Ok(line) => (crate::shell::script(&line), (*line).to_owned()),
             Err(_) => {
-                rune::from_value(fresh(command, 0)).map_err(|err| format!("command: {err}"))?
+                let words: Vec<String> =
+                    rune::from_value(fresh(command, 0)).map_err(|err| format!("command: {err}"))?;
+                let shown = words.join(" ");
+                (words, shown)
             }
         };
         if command.is_empty() || command.iter().all(|word| word.trim().is_empty()) {
             return Err("a task needs a command".to_owned());
         }
         let name: Option<String> = field(def, "name")?;
-        let shown = if command.first().map(String::as_str) == Some("sh") {
-            command.last().cloned().unwrap_or_default()
-        } else {
-            command.join(" ")
-        };
         let name = name.unwrap_or_else(|| first_line(&shown, MOST_TASK_NAME).to_owned());
         // Where the session runs, else home when that place is gone.
         let cwd: Option<String> = field(def, "cwd")?.or_else(|| {
@@ -2726,8 +2738,13 @@ fn task(def: &Object) {
         r.acted += 1;
         let started = read.and_then(|(command, name, cwd, pane, done)| {
             if pane {
+                // In the folder it would run in beside the session.
+                let dir = cwd.map_or_else(|| r.script.dir.clone(), |cwd| r.script.dir.join(cwd));
+                if !dir.is_dir() {
+                    return Err(format!("no such folder: {}", dir.display()));
+                }
                 let chain = r.chain;
-                r.queue(Action::Open(command, chain));
+                r.queue(Action::Open(command, Some(dir), chain));
                 return Ok(());
             }
             may_start(r)?;
@@ -3845,11 +3862,17 @@ pub(crate) struct ScriptPane {
     /// top-left.
     widgets: Option<serde_json::Value>,
     hits: ctm_widgets::spec::Drawn,
-    /// When it last drew, and how large.
+    /// When it last asked its script what to draw, and how large.
     drawn: Option<(Instant, u16, u16)>,
+    /// When it last painted (what its script gave, again or anew).
+    painted: Option<Instant>,
     /// A key came since: draw again.
     changed: bool,
 }
+
+/// How often a script pane showing a busy bar paints: as often as the
+/// bar's sweep moves a cell (12 a second), its script not asked again.
+const SWEEP_FRAME: Duration = Duration::from_millis(80);
 
 impl ScriptPane {
     /// The pane `name` a script defined.
@@ -3862,6 +3885,7 @@ impl ScriptPane {
             widgets: None,
             hits: ctm_widgets::spec::Drawn::default(),
             drawn: None,
+            painted: None,
             changed: true,
         })
     }
@@ -3933,6 +3957,7 @@ impl Component for ScriptPane {
             self.widgets = widgets;
         }
         self.hits = ctm_widgets::spec::Drawn::default();
+        self.painted = Some(Instant::now());
         if let Some(widgets) = &self.widgets {
             let theme = ctm::Theme::default();
             let mut drawn = ctm_widgets::spec::draw(widgets, area, &theme, Instant::now(), buf);
@@ -3987,6 +4012,8 @@ impl Component for ScriptPane {
 
     fn stale(&self) -> bool {
         self.changed
+            // A busy bar shown: drawn again as often as it moves a cell.
+            || (self.hits.moving && self.painted.is_none_or(|at| at.elapsed() >= SWEEP_FRAME))
             || match (self.drawn, self.def().and_then(|def| def.every)) {
                 (Some((at, ..)), Some(every)) => at.elapsed() >= every,
                 (None, _) => true,
@@ -4047,7 +4074,7 @@ mod tests {
             take_actions(),
             [
                 Action::Command("split v".to_owned(), Chain::NONE),
-                Action::Open(vec!["htop".to_owned()], Chain::default()),
+                Action::Open(vec!["htop".to_owned()], None, Chain::default()),
                 Action::Send("ls\n".to_owned(), Chain::default()),
                 Action::Say("hello test".to_owned()),
                 Action::Notice("warn".to_owned(), "disk\n90%".to_owned(), Chain::NONE),
@@ -4523,6 +4550,32 @@ mod tests {
         );
     }
 
+    /// A task's row stays while its program runs, however long; two runs
+    /// of one name have a row each.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_task_keeps_its_row_and_each_run_its_own() {
+        run(r#"
+            pub fn main() {
+                imux::task(#{ name: "long", command: "sleep 1" });
+                imux::task(#{ name: "long", command: "sleep 1" });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(tasks().len(), 2, "a row each run");
+        // Told of last long ago: still there, its program running.
+        with(|r| {
+            for task in &mut r.tasks {
+                task.at = Instant::now()
+                    .checked_sub(TASK_STALE * 2)
+                    .unwrap_or(task.at);
+            }
+        });
+        assert_eq!(tasks().len(), 2, "kept while running");
+        hear_programs_until("their end", || programs().is_empty());
+        assert!(tasks().is_empty(), "gone with their programs");
+    }
+
     #[test]
     fn the_examples_run() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rune");
@@ -4630,7 +4683,7 @@ mod tests {
         assert_eq!(take_errors(), Vec::<String>::new());
         assert!(
             take_actions().iter().any(|action| matches!(action,
-                Action::Open(command, _) if command.last().map(String::as_str) == Some("df -h ."))),
+                Action::Open(command, Some(_), _) if command.last().map(String::as_str) == Some("df -h ."))),
             "df run in a pane"
         );
     }
@@ -4699,7 +4752,10 @@ mod tests {
         let text = "pub fn main() { if !imux::restored() { imux::open([]); } }";
         assert!(std::fs::write(&file, text).is_ok());
         start("fresh", std::slice::from_ref(&file), false);
-        assert_eq!(take_actions(), [Action::Open(Vec::new(), Chain::default())]);
+        assert_eq!(
+            take_actions(),
+            [Action::Open(Vec::new(), None, Chain::default())]
+        );
         start("back", &[file], true);
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!(take_errors(), Vec::<String>::new());
