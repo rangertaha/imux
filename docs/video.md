@@ -52,6 +52,23 @@ voice and posts it, linking the repository.
     in any language speaking a few JSON lines. The docs have the whole
     contract. imux is MIT: come build on it."
 
+## The README's tour
+
+The minute at the top of the README (`docs/img/tour.gif`, and
+`tour.mp4`) is recorded by `docs/video/record.py`: an imux session
+driven by keys in a terminal window on the display, recorded with OBS
+(a profile and scene collection of its own, the person's own settings
+put back as they were), cut and made a GIF and an MP4 with ffmpeg. Make
+it again after a change to how imux looks:
+
+```
+cargo build --release -p imux
+python3 docs/video/record.py target/release
+```
+
+It needs X11, OBS Studio, qterminal, tmux, xdotool and ffmpeg; under i3
+the window floats at 1600×900.
+
 ## Making it
 
 - Every scene is a scenario of `record.py` (`make casts`); the agents'

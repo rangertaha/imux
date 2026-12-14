@@ -10,7 +10,12 @@ workspaces, split, tabbed, stacked and carousel layouts, floating panes.
 A server keeps every session alive while clients attach and detach, and
 programs and AI agents drive it from the outside.
 
-![imux: four terminals tiled, each named](docs/img/hero.svg)
+![imux in use: panes tiled and named, tabbed and stacked, a floating pane, a plan of tasks, the scrollback searched, the pane search, the tree exploded](docs/img/tour.gif)
+
+A minute of imux, silent ([MP4](docs/img/tour.mp4)): tiling and naming
+panes, a column as tabs then stacked, a floating pane, `imux dag` running
+a plan a pane a task, a terminal's scrollback searched and selected, the
+pane search, the tree exploded.
 
 - **Tiling as i3 does it, modal as Neovim.** COMMAND, the default
   mode, holds i3's keys without `$mod`: `Return` opens a terminal,
