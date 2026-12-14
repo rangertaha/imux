@@ -4706,8 +4706,9 @@ fn contract_a_nushell_pane_shows_values_as_tables_keeps_its_state_and_takes_part
 
 /// A pane channel's reader whose client is gone is let go as it goes,
 /// not when the channel next carries a word; one only done writing (its
-/// input ended) reads on, still listed.
-#[cfg(unix)]
+/// input ended) reads on, still listed. On Linux, whose sockets tell a
+/// peer's close from its writing side shut.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_channel_reader_gone_is_let_go_without_a_word_published() {
     let session = Session::start("chgone");
