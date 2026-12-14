@@ -147,7 +147,7 @@ impl Fleet {
             "[ca]\nroot = \"{}\"\nmost = \"operator\"\nwait = 2\n{}",
             cert::key_to_text(&self.root.public()),
             chain
-                .map(|chain| format!("chain = \"{}\"\n", chain.display()))
+                .map(|chain| format!("chain = '{}'\n", chain.display()))
                 .unwrap_or_default()
         )
     }

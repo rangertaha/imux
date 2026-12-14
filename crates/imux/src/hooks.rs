@@ -322,7 +322,8 @@ mod tests {
         let zsh = env_for(Shell::Zsh, dir, secret, |key| {
             (key == "ZDOTDIR").then(|| "/home/me/.config/zsh".to_owned())
         });
-        assert!(zsh.contains(&("ZDOTDIR".to_owned(), "/run/imux/shell/zsh".to_owned())));
+        let zdotdir = dir.join("zsh").display().to_string();
+        assert!(zsh.contains(&("ZDOTDIR".to_owned(), zdotdir)));
         assert!(zsh.contains(&("IMUX_ZDOTDIR".to_owned(), "/home/me/.config/zsh".to_owned())));
         let bash = env_for(Shell::Bash, dir, secret, |key| {
             (key == "PROMPT_COMMAND").then(|| "history -a".to_owned())

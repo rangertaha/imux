@@ -384,10 +384,16 @@ fn same_file(file: &File, path: &Path) -> bool {
             (Err(_), _) => true,
         }
     }
+    // No file ids to compare here: the log only grows, so a file there
+    // smaller than the one open (or none) is a newer one, begun after
+    // this one was moved aside.
     #[cfg(not(unix))]
     {
-        let _ = (file, path);
-        true
+        match (file.metadata(), std::fs::metadata(path)) {
+            (Ok(open), Ok(there)) => there.len() >= open.len(),
+            (Ok(_), Err(_)) => false,
+            (Err(_), _) => true,
+        }
     }
 }
 

@@ -1709,7 +1709,18 @@ mod tests {
     /// `path`'s modified time set `ago` back.
     fn age(path: &std::path::Path, ago: std::time::Duration) {
         let at = std::time::SystemTime::now() - ago;
-        let file = std::fs::File::open(path).unwrap_or_else(|err| panic!("{err}"));
+        // A file or a folder. Unix sets its time through any handle;
+        // Windows only through one opened to write, a folder's with
+        // FILE_FLAG_BACKUP_SEMANTICS.
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            options.write(true).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        let file = options.open(path).unwrap_or_else(|err| panic!("{err}"));
         assert!(file.set_modified(at).is_ok());
     }
 

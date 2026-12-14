@@ -2873,7 +2873,12 @@ mod tests {
 
     #[test]
     fn the_defaults_read() {
-        let Ok(settings) = config(Some(&PathBuf::from("/dev/null"))) else {
+        // An empty file: the defaults alone (no /dev/null on Windows).
+        let empty = std::env::temp_dir().join(format!("imux-empty-{}", std::process::id()));
+        assert!(std::fs::write(&empty, "").is_ok());
+        let read = config(Some(&empty));
+        let _ = std::fs::remove_file(&empty);
+        let Ok(settings) = read else {
             panic!("the defaults read");
         };
         assert_eq!(settings.scrollback, term::SCROLLBACK);
@@ -2896,7 +2901,8 @@ mod tests {
         let Err(said) = config(Some(&main)) else {
             panic!("a line that does not read");
         };
-        assert!(said.contains("parts/b line 2"), "{said}");
+        let named = Path::new("parts").join("b").display().to_string();
+        assert!(said.contains(&format!("{named} line 2")), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
