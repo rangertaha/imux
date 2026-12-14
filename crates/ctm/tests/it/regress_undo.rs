@@ -367,3 +367,36 @@ fn a_workspace_closed_then_undone_puts_back_a_pane_its_place_still_shows() {
     let strip = |s: String| s.replace(['!', '^', '*'], "");
     assert_eq!(strip(all(&m)), strip(before));
 }
+
+/// A kill undone gives back the workspace's own split around a lone
+/// container (`h[v[h[2 3] 4]]`), never that container in its place: the
+/// direction new panes go in stays as it was. A case proptest found.
+#[test]
+fn undoing_a_kill_keeps_the_split_around_a_lone_container() {
+    let mut m = manager();
+    m.start();
+    for line in [
+        "workspace 2",
+        "workspace new",
+        "open",
+        "yank",
+        "put",
+        "move down",
+        "workspace new",
+        "workspace next",
+        "put",
+        "move left",
+        "move container to workspace 2",
+    ] {
+        let _ = m.command(line);
+        while m.overlay_open() {
+            crate::support::press(&mut m, "Escape");
+        }
+    }
+    let before = all(&m);
+    let _ = m.command("kill");
+    let _ = m.command("undo");
+    assert_eq!(m.tree().check(), Ok(()));
+    let strip = |s: String| s.replace(['!', '^', '*'], "");
+    assert_eq!(strip(all(&m)), strip(before));
+}

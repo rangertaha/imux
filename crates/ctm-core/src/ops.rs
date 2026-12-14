@@ -179,6 +179,10 @@ struct Beside {
     /// The container they shared: still theirs, the node goes back into
     /// it as it was.
     shared: NodeId,
+    /// Whether that container was its workspace's root: one that was not,
+    /// flattened into the root since, is made again inside it, the
+    /// root's own split kept.
+    shared_root: bool,
 }
 
 impl Spot {
@@ -1052,6 +1056,7 @@ impl Tree {
                     before,
                     pair,
                     shared: parent,
+                    shared_root: self.parent(parent).is_none(),
                 })
             })
             .collect()
@@ -1096,6 +1101,13 @@ impl Tree {
             // The container that took the root's place is one again.
             if self.container(sibling)?.children.len() >= 2 {
                 self.encapsulate(sibling)?;
+            }
+            // One that sat inside the root, flattened into it: made again
+            // inside the root, the root's own split as it was.
+            if !beside.shared_root {
+                let inner = *self.container(sibling)?.children.first()?;
+                let wrap = self.wrap_alone(inner, layout)?;
+                return Some((wrap, usize::from(!beside.before)));
             }
             self.con_mut(sibling)?.layout = layout;
             let at = if beside.before {
