@@ -2306,12 +2306,19 @@ fn replaced(shared: &Shared) -> Option<bool> {
 }
 
 /// A digest of the environment process `pid` was started with, where
-/// the system tells (`/proc`): it changes only with an `exec`.
+/// the system tells (`/proc`; macOS's `ps -E`, which reads it as the
+/// kernel keeps it): it changes only with an `exec`.
 fn image_of(pid: u32) -> Option<u64> {
     use std::hash::{Hash as _, Hasher as _};
     #[cfg(test)]
     tests::IMAGE_READS.with(|reads| reads.set(reads.get() + 1));
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let environ = match std::fs::read(format!("/proc/{pid}/environ")) {
+        Ok(environ) => environ,
+        Err(_) if cfg!(target_os = "macos") => {
+            ps_of(pid, &["-E", "-ww", "-o", "command="])?.into_bytes()
+        }
+        Err(_) => return None,
+    };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     environ.hash(&mut hasher);
     Some(hasher.finish())
@@ -2562,10 +2569,49 @@ fn tpgid_of(stat: &str) -> Option<u32> {
     rest.split_whitespace().nth(5)?.parse().ok()
 }
 
-/// The CPU time process `pid` has used, in clock ticks, where the
-/// system tells (`/proc`).
+/// The CPU time process `pid` has used, in clock ticks (a hundredth of
+/// a second), where the system tells (`/proc`; `ps` on macOS).
 fn cpu_of(pid: u32) -> Option<u64> {
-    cpu_in(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => cpu_in(&stat),
+        Err(_) if cfg!(target_os = "macos") => ps_time(&ps_of(pid, &["-o", "time="])?),
+        Err(_) => None,
+    }
+}
+
+/// `ps`'s CPU time (`[[DD-]HH:]MM:SS.cc`) in hundredths of a second.
+fn ps_time(time: &str) -> Option<u64> {
+    let (days, clock) = time.trim().split_once('-').unwrap_or(("0", time.trim()));
+    let mut seconds = 0.0_f64;
+    for part in clock.split(':') {
+        seconds = seconds * 60.0 + part.parse::<f64>().ok()?;
+    }
+    let days: f64 = days.parse().ok()?;
+    let ticks = ((days * 86_400.0 + seconds) * 100.0).round();
+    // A count of ticks, never negative and far within u64.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded, non-negative ticks"
+    )]
+    Some(ticks as u64)
+}
+
+/// What `ps` says of process `pid` with `args` (`-o FIELD=`), where it
+/// runs; none for no such process.
+fn ps_of(pid: u32, args: &[&str]) -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(args)
+        .args(["-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !said.is_empty()).then_some(said)
 }
 
 /// The CPU time in a line of `/proc/PID/stat`: its 14th and 15th fields
@@ -4542,8 +4588,18 @@ fn quiet_after_output(shared: &Shared, tty: &Path) -> bool {
 /// `sleep` in a shell's files, which is in the shell's own process group
 /// while job control is off), where the system tells.
 fn runs_a_program(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
-        .is_ok_and(|children| !children.trim().is_empty())
+    match std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
+        Ok(children) => !children.trim().is_empty(),
+        // `pgrep -P` says a child by its exit status.
+        Err(_) if cfg!(target_os = "macos") => std::process::Command::new("pgrep")
+            .args(["-P", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success()),
+        Err(_) => false,
+    }
 }
 
 /// Whether terminal `tty` echoes what is typed: not while a secret is
@@ -6363,6 +6419,27 @@ mod tests {
         let stat = "4242 (a b) c) S 1 4242 4242 34816 5150 4194560 0 0 0 0 17 5 0 0";
         assert_eq!(cpu_in(stat), Some(22));
         assert_eq!(cpu_in("4242 (sh) S 1"), None);
+    }
+
+    /// `ps`'s CPU time, as macOS writes it, in hundredths of a second.
+    #[test]
+    fn ps_cpu_time_is_read_in_ticks() {
+        assert_eq!(ps_time("0:00.12"), Some(12));
+        assert_eq!(ps_time(" 1:02.50\n"), Some(6250));
+        assert_eq!(ps_time("1:00:00.00"), Some(360_000));
+        assert_eq!(ps_time("2-00:00:01.00"), Some(17_280_100));
+        assert_eq!(ps_time("soon"), None);
+    }
+
+    /// `ps` asked of this process: what it says, on a system that has it.
+    #[cfg(unix)]
+    #[test]
+    fn ps_says_of_a_process() {
+        assert!(
+            ps_of(std::process::id(), &["-o", "pid="])
+                .is_some_and(|pid| pid == std::process::id().to_string())
+        );
+        assert_eq!(ps_of(u32::MAX - 1, &["-o", "pid="]), None);
     }
 
     /// The terminal's foreground group read from `/proc/PID/stat`, a

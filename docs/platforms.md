@@ -2,12 +2,9 @@
 
 ## Systems
 
-imux runs on Linux, the BSDs and Windows (10 and later, ConPTY): CI
-tests it on Linux and Windows and checks that it compiles for FreeBSD,
-NetBSD and macOS. macOS is not supported for now: it builds, but is
-neither tested nor released, and some of what imux learns of a pane's
-program (whether its shell was replaced with `exec`) is read from
-`/proc`, which macOS lacks. A session's socket is a Unix socket; on Windows it is a port on
+imux runs on Linux, macOS, the BSDs and Windows (10 and later, ConPTY):
+CI tests it on Linux, macOS and Windows and checks that it compiles for
+FreeBSD and NetBSD. A session's socket is a Unix socket; on Windows it is a port on
 the loopback, its number and a secret in the socket's file, which only
 its owner can read. A pane's working directory is saved from `/proc` on
 Linux, from `lsof` (every 30 s at most) on macOS and the BSDs; on Windows

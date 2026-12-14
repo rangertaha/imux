@@ -65,7 +65,7 @@ programs and AI agents drive it from the outside.
 
 ## Install
 
-Download an archive for Linux or Windows from the
+Download an archive for Linux, macOS or Windows from the
 [releases](https://github.com/rangertaha/imux/releases), or build it:
 
 ```console
@@ -100,7 +100,7 @@ The docs are on **[the site](https://rangertaha.github.io/imux/)**, on
 | [The extensions](docs/extensions.md) | imux dag, imux fleet, imux mesh, imux agents, history, search |
 | [AI agents (MCP)](docs/mcp.md) | `imux mcp` and its tools |
 | [Nushell](docs/nushell.md) | `nu_plugin_imux`: sessions and panes as nu tables, messages as a stream |
-| [Systems and terminals](docs/platforms.md) | Linux, BSDs, Windows (macOS not for now); colours and symbols; each system's keys; systemd |
+| [Systems and terminals](docs/platforms.md) | Linux, macOS, BSDs, Windows; colours and symbols; each system's keys; systemd |
 | [Performance](docs/performance.md) | what it costs, and the gates CI holds it to |
 | [Compared](docs/comparison.md) | imux, tmux, zellij and GNU screen |
 | [Development](docs/development.md) | the crates, `make check`, the ctm tutorial |
