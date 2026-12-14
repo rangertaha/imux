@@ -4330,9 +4330,24 @@ impl Component for Terminal {
                 .spawn(move || {
                     let since = std::time::Instant::now();
                     let mut prompted: Option<std::time::Instant> = None;
+                    // The editor reading with nothing waiting for it, for
+                    // a while: a line typed ahead (the person's, as the
+                    // files ran) is read, then run with the terminal
+                    // cooked again, where a Ctrl+V would be the
+                    // terminal's and the tab after it bare.
+                    let mut steady: Option<std::time::Instant> = None;
+                    let ready = |steady: &mut Option<std::time::Instant>| {
+                        if editor_reading(&tty) {
+                            let since = *steady.get_or_insert_with(std::time::Instant::now);
+                            since.elapsed() >= EDITOR_STEADY
+                        } else {
+                            *steady = None;
+                            false
+                        }
+                    };
                     while since.elapsed() < EDITOR_WAIT
                         && !shared.exited.load(Ordering::Acquire)
-                        && !editor_reading(&tty)
+                        && !ready(&mut steady)
                     {
                         // A prompt drawn with no editor reading after it
                         // (editing turned off): its shell reads lines.
@@ -4472,6 +4487,9 @@ const EDITOR_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const EDITOR_AFTER_PROMPT: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often it looks.
 const EDITOR_LOOK: std::time::Duration = std::time::Duration::from_millis(25);
+/// How long the editor reads, nothing waiting for it, before a script is
+/// typed: what was typed ahead is read and run first.
+const EDITOR_STEADY: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The path of the terminal `master` is the master of, where the system
 /// tells.
@@ -4488,21 +4506,22 @@ fn tty_of(master: &(dyn MasterPty + Send)) -> Option<PathBuf> {
 }
 
 /// Whether a line editor reads terminal `tty` (bash's readline, zsh's
-/// zle): it is not canonical, so a key reaches the editor as it is sent,
-/// a Ctrl+V the editor's to quote the next with. Opened only to look,
-/// never made anyone's controlling terminal.
+/// zle), nothing typed ahead waiting for it: it is not canonical, so a
+/// key reaches the editor as it is sent, a Ctrl+V the editor's to quote
+/// the next with. Opened only to look, never made anyone's controlling
+/// terminal.
 fn editor_reading(tty: &Path) -> bool {
     #[cfg(unix)]
     {
         use rustix::fs::{Mode, OFlags};
         let flags = OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        rustix::fs::open(tty, flags, Mode::empty())
-            .and_then(|fd| rustix::termios::tcgetattr(&fd))
-            .is_ok_and(|modes| {
+        rustix::fs::open(tty, flags, Mode::empty()).is_ok_and(|fd| {
+            rustix::termios::tcgetattr(&fd).is_ok_and(|modes| {
                 !modes
                     .local_modes
                     .contains(rustix::termios::LocalModes::ICANON)
-            })
+            }) && rustix::io::ioctl_fionread(&fd).is_ok_and(|waiting| waiting == 0)
+        })
     }
     #[cfg(not(unix))]
     {
