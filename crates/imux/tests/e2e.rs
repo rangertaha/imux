@@ -3299,8 +3299,10 @@ fn a_watcher_typing_what_it_watches_for_into_a_nested_shell_stops() {
     let said = "on_output \"loopQ\": 8 triggers deep";
     let since = Instant::now();
     while !read(&log).contains(said) {
-        // Not stopped: what the plugin said and the pane shows, told.
-        if since.elapsed() > Duration::from_secs(20) {
+        // Its 64 answers kept, then 8 deeper: some 72 rounds, near 20
+        // seconds on a slow machine (macOS's runner). Not stopped by a
+        // minute: what the plugin said and the pane shows, told.
+        if since.elapsed() > Duration::from_secs(60) {
             let shown = session.imux(&["capture", "-t", "nested", "-p", &pane, "-S", "60"]);
             panic!(
                 "waited too long for {said}\nits log:\n{}\nthe pane:\n{}",
