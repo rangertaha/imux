@@ -51,6 +51,7 @@ mod themes;
 mod transport;
 mod typed;
 mod typed_finder;
+mod warmup;
 mod wrap;
 
 use std::path::{Path, PathBuf};

@@ -345,6 +345,8 @@ impl History {
     /// kept on the entry it started as, or a command of its own when its
     /// start was not seen. `cause`: the command's, as it ran (not what
     /// the terminal's is once it ended), kept with the entry changed.
+    /// The command's words when it ended well (status 0), for what
+    /// follows a command ([`crate::warmup`]).
     pub(crate) fn finished(
         &mut self,
         terminal: u64,
@@ -353,9 +355,9 @@ impl History {
         took_ms: Option<u64>,
         now: u64,
         cause: Option<Chain>,
-    ) {
+    ) -> Option<String> {
         if !self.on {
-            return;
+            return None;
         }
         let running = self
             .typing
@@ -371,17 +373,14 @@ impl History {
                     .any(|entry| entry.id == *id && entry.kind == Kind::Command)
             }),
         };
-        let Some(entry) = id.and_then(|id| self.entries.iter_mut().find(|entry| entry.id == id))
-        else {
-            return;
-        };
+        let entry = id.and_then(|id| self.entries.iter_mut().find(|entry| entry.id == id))?;
         if entry.status.is_some() {
-            return;
+            return None;
         }
         // Not said (or not a status): ended, neither passed nor failed.
         let Some(status) = status else {
             entry.took_ms = took_ms;
-            return;
+            return None;
         };
         if status != 0 {
             self.stats.failed += 1;
@@ -390,8 +389,10 @@ impl History {
         entry.took_ms = took_ms;
         entry.cause = cause;
         let entry = entry.clone();
+        let ended_well = (status == 0).then(|| entry.text.clone());
         self.posted.retain(|posted| posted.id != entry.id);
         self.posted.push(entry);
+        ended_well
     }
 
     /// Entry `id` (a line typed, or a command already) made the command
@@ -457,6 +458,32 @@ impl History {
             .filter(|entry| seen.insert(entry.text.as_str()))
             .take(limit)
             .collect()
+    }
+
+    /// How many times `build` ran (as a command, ended well) and of them
+    /// how many the same terminal's next command was one `tests` takes:
+    /// what [`crate::warmup`] trusts.
+    pub(crate) fn followed(&self, build: &str, tests: impl Fn(&str) -> bool) -> (u32, u32) {
+        let build = build.trim();
+        let commands: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Command)
+            .collect();
+        let (mut seen, mut followed) = (0, 0);
+        for (at, entry) in commands.iter().enumerate() {
+            if entry.text.trim() != build || entry.status != Some(0) {
+                continue;
+            }
+            seen += 1;
+            let next = commands[at + 1..]
+                .iter()
+                .find(|next| next.terminal == entry.terminal);
+            if next.is_some_and(|next| tests(&next.text)) {
+                followed += 1;
+            }
+        }
+        (seen, followed)
     }
 
     /// The entry numbered `id`.
@@ -617,6 +644,27 @@ mod tests {
         );
         let posted = h.take_posted();
         assert!(posted.iter().any(|e| e.status == Some(2)));
+    }
+
+    #[test]
+    fn a_build_is_counted_followed_by_its_terminals_next_command_alone() {
+        let mut h = History::default();
+        let mut at = 1000;
+        let mut ran = |h: &mut History, terminal: u64, line: &str, code: u32| {
+            at += 100;
+            h.finished(terminal, Some(line), Some(code), None, at, None);
+        };
+        ran(&mut h, 1, "cargo build", 0);
+        ran(&mut h, 2, "ls", 0); // another terminal's: not next
+        ran(&mut h, 1, "cargo test", 0);
+        ran(&mut h, 1, "cargo build", 0);
+        ran(&mut h, 1, "git status", 0);
+        ran(&mut h, 1, "cargo build", 101); // failed: not counted
+        ran(&mut h, 1, "cargo test", 0);
+        ran(&mut h, 1, "cargo build", 0); // nothing next yet
+        let tests = |line: &str| line.starts_with("cargo test");
+        assert_eq!(h.followed("cargo build", tests), (3, 1));
+        assert_eq!(h.followed("make", tests), (0, 0));
     }
 
     #[test]

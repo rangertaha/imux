@@ -4820,3 +4820,65 @@ fn mcp_fdc3_tools_list_broadcast_raise_and_read_the_result() {
     assert_eq!(result["done"], true, "{result}");
     assert_eq!(result["result"]["shown"], true, "{result}");
 }
+
+/// A build the person mostly runs the tests after warms them once it has
+/// been seen enough: `cargo test --no-run` started in its folder, after
+/// the third, never before.
+#[test]
+fn a_build_mostly_tested_next_has_its_tests_built_early() {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-warm", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    // A stand-in cargo: each call's words, one a line.
+    let calls = dir.join("calls");
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let session = Session {
+        name: "warm".to_owned(),
+        dir,
+    };
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = session
+        .command(&["new", "-s", "warm", "-d"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let pane = hooked_bash(&session);
+    let said = |text: &str| {
+        session.call(
+            "pane.type",
+            &serde_json::json!({ "pane": pane, "text": text }).to_string(),
+        );
+    };
+    let lines = || std::fs::read_to_string(&calls).unwrap_or_default();
+    for round in 1..=3 {
+        said("cargo build\n");
+        wait_for("the build", || lines().matches("build").count() == round);
+        if round < 3 {
+            // Seen too few times: nothing warmed yet.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!lines().contains("--no-run"), "{}", lines());
+            said("cargo test\n");
+            wait_for("the tests", || lines().matches("test\n").count() == round);
+        }
+    }
+    wait_for("the tests built early", || {
+        lines().contains("test --no-run")
+    });
+    let operator = session.call("operator.read", "{}");
+    assert_eq!(
+        operator["speculation"]["shells"]["tests_warmed"], 1,
+        "{operator}"
+    );
+}

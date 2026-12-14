@@ -2827,10 +2827,18 @@ fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: Ma
         }
     };
     let took_ms = took.map(|took| u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
-    reading
-        .shell
-        .typed()
-        .finished(reading.id, cmdline, code, took_ms, now_ms(), cause);
+    let ended_well =
+        reading
+            .shell
+            .typed()
+            .finished(reading.id, cmdline, code, took_ms, now_ms(), cause);
+    // A build ended well: the session may warm its tests.
+    if let Some(line) = ended_well.filter(|line| crate::warmup::Warmup::of(line).is_some()) {
+        reading.shell.push(TermEvent::Built {
+            id: reading.id,
+            line,
+        });
+    }
     shared.keep_ended(code, took_ms, at, false);
     shared.ended.fetch_add(1, Ordering::AcqRel);
     if let Some(code) = code.filter(|code| *code != 0) {

@@ -68,6 +68,13 @@ pub(crate) enum TermEvent {
         /// Who told: `shell` or `exit`.
         from: String,
     },
+    /// A build ended well in pane `id`'s shell ([`crate::warmup`]).
+    Built {
+        /// The pane, as its terminal numbers it.
+        id: u64,
+        /// Its command line.
+        line: String,
+    },
     /// Pane `id`'s program, or its shell of a long command, has a notice
     /// for the person.
     Notice {

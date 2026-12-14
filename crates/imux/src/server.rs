@@ -5324,6 +5324,10 @@ impl Session {
                         session.manager.notify(level, title, &text, pane, &from);
                     });
                 }
+                TermEvent::Built { id, line } => {
+                    let pane = *panes.entry(id).or_insert_with(|| self.pane_of_terminal(id));
+                    self.built(pane, &line);
+                }
                 TermEvent::Exited {
                     id,
                     program,
@@ -5435,6 +5439,27 @@ impl Session {
     }
 
     /// The pane terminal `id` is in.
+    /// Build `line` ended well in `pane`: its tests warmed in its folder
+    /// when speculation is on and the person has mostly run them next.
+    fn built(&self, pane: Option<ctm::PaneId>, line: &str) {
+        if !self.manager.config().speculate {
+            return;
+        }
+        let (Some(warmup), Some(cwd)) = (
+            crate::warmup::Warmup::of(line),
+            pane.and_then(|pane| self.manager.pane_cwd(pane)),
+        ) else {
+            return;
+        };
+        let (seen, followed) = self
+            .shell
+            .typed()
+            .followed(line, |next| warmup.runs_tests(next));
+        if crate::warmup::trusted(seen, followed) {
+            crate::warmup::start(&warmup, &cwd, &self.shell);
+        }
+    }
+
     fn pane_of_terminal(&self, id: u64) -> Option<ctm::PaneId> {
         self.manager.all_panes().into_iter().find(|pane| {
             self.manager

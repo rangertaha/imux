@@ -49,6 +49,10 @@ pub(crate) struct Stats {
     /// opened, and read again.
     pub(crate) lines_kept: u32,
     pub(crate) lines_read: u32,
+    /// Tests built early after a build ([`crate::warmup`]), and of them
+    /// those whose build ended well.
+    pub(crate) tests_warmed: u32,
+    pub(crate) tests_built: u32,
 }
 
 impl Stats {

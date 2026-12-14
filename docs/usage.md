@@ -979,11 +979,23 @@ session takes no time at all). When `find` is your likely next action,
 what changed is read early: the history on a thread of its own, the
 panes one a turn of the loop, so a key never waits for more than one.
 
+And tests after a build: when a build ends well in a pane (`cargo build`
+or `check`, `go build`) and that same build has been followed by its
+tests at least half of the times it ran (three at least, the input
+history's record), the tests are built in the background meanwhile, in
+the pane's folder: `cargo test --no-run` with the build's own `-p`,
+`--workspace`, `--features` and `--release`, or `go test -run ^$` of the
+same packages. It only builds, at a low priority (`nice`), its output
+nowhere, one a folder at once; the run you type next finds them built,
+in the build tool's own cache. It needs the input history (`input-history
+on`, the default).
+
 `operator.read` says how it went (`speculation`: whether it is on and
 trusted, how often a guess told was right, and the shells started,
 used, wasted and the milliseconds saved; `find` opened, its average
 milliseconds, made early, opened with nothing left to read, and the
-lines taken as kept against read again), and `:stats` charts it.
+lines taken as kept against read again; `tests_warmed` and `tests_built`,
+the tests built early and how many of those builds went well), and `:stats` charts it.
 `speculate off` in the config stops it. For a host, the hook is
 `Components::speculate` (the likely actions, each with its chance) and
 `Components::settle` (each tick, to let early work go).
