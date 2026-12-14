@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "../../README.md"
+keywords = ["imux", "search", "embeddings", "semantic", "terminal"]
+categories = ["command-line-utilities", "text-processing"]
 
 [[bin]]
 name = "imux-search"

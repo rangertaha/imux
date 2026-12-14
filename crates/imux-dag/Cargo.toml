@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "../../README.md"
+keywords = ["imux", "dag", "tasks", "workflow", "terminal"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
 
 [[bin]]
 name = "imux-dag"

@@ -87,8 +87,8 @@ back); `?` shows every key, and a click on `M` opens the menu.
 
 ## Docs
 
-The docs are on **[the site](https://rangertaha.github.io/imux/)** and
-in [`docs/`](docs/index.md):
+The docs are on **[the site](https://rangertaha.github.io/imux/)**, on
+[Read the Docs](https://imux.readthedocs.io/) and in [`docs/`](docs/index.md):
 
 | | |
 |---|---|
