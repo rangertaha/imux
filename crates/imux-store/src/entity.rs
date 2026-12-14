@@ -409,6 +409,29 @@ pub(crate) mod mesh_peer {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// A mesh key, sealed: by its name (`node`, this machine's identity), its
+/// kind and public half in the clear, its private half sealed by the mesh
+/// (the store never sees it open).
+pub(crate) mod mesh_key {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "mesh_key")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) name: String,
+        pub(crate) kind: String,
+        pub(crate) public: String,
+        pub(crate) sealed: String,
+        pub(crate) at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// Where a session's node takes the machine's shell commands.
 pub(crate) mod mesh_door {
     use super::*;

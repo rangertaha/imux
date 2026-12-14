@@ -567,7 +567,7 @@ pub fn key_of_kind(path: &Path, ecdsa: bool) -> Result<Keypair, String> {
 
 #[cfg(unix)]
 #[expect(clippy::verbose_bit_mask, reason = "permission bits, read as such")]
-fn refuse_open(path: &Path) -> Result<(), String> {
+pub(crate) fn refuse_open(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
     let mode = std::fs::metadata(path)
         .map_err(|err| format!("{}: {err}", path.display()))?
@@ -587,7 +587,7 @@ fn refuse_open(path: &Path) -> Result<(), String> {
 
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "the same as on unix")]
-fn refuse_open(_: &Path) -> Result<(), String> {
+pub(crate) fn refuse_open(_: &Path) -> Result<(), String> {
     Ok(())
 }
 

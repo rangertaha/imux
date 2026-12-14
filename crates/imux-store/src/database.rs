@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::entity::{
     archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, fdc3_channel, mesh_config,
-    mesh_door, mesh_peer, mesh_trust, metric, note, perf_call, perf_node, span, typed,
+    mesh_door, mesh_key, mesh_peer, mesh_trust, metric, note, perf_call, perf_node, span, typed,
 };
 
 /// The database's file, in the folder it is given.
@@ -1495,6 +1495,53 @@ impl Database {
         });
     }
 
+    /// The mesh's keys, by name.
+    pub(crate) fn mesh_keys(&self) -> Result<Vec<mesh_key::Model>, String> {
+        self.ask(|conn| async move {
+            mesh_key::Entity::find()
+                .order_by_asc(mesh_key::Column::Name)
+                .all(&conn.db)
+                .await
+        })
+    }
+
+    /// Mesh key `name`, sealed as it was kept.
+    pub(crate) fn mesh_key(&self, name: String) -> Result<Option<mesh_key::Model>, String> {
+        self.run(None, |conn| async move {
+            mesh_key::Entity::find_by_id(name).one(&conn.db).await
+        })
+    }
+
+    /// Mesh key `row` kept, over the one of its name.
+    pub(crate) fn keep_mesh_key(&self, row: mesh_key::ActiveModel) -> Result<(), String> {
+        self.run(None, |conn| async move {
+            mesh_key::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(mesh_key::Column::Name)
+                        .update_columns([
+                            mesh_key::Column::Kind,
+                            mesh_key::Column::Public,
+                            mesh_key::Column::Sealed,
+                            mesh_key::Column::At,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        })
+    }
+
+    /// Mesh key `name` forgotten: whether there was one.
+    pub(crate) fn forget_mesh_key(&self, name: String) -> Result<bool, String> {
+        self.run(None, |conn| async move {
+            mesh_key::Entity::delete_by_id(name)
+                .exec(&conn.db)
+                .await
+                .map(|done| done.rows_affected > 0)
+        })
+    }
+
     /// The doors, of peer `id` if given.
     pub(crate) fn mesh_doors(&self, id: Option<String>) -> Result<Vec<mesh_door::Model>, String> {
         self.ask(move |conn| async move {
@@ -1662,6 +1709,7 @@ async fn define(db: &DatabaseConnection) -> Result<(), DbErr> {
         mesh_trust::Entity,
         mesh_peer::Entity,
         mesh_door::Entity,
+        mesh_key::Entity,
     );
     // What is asked by more than one column: a session's events and
     // archive, newest first; a session's spans in a window.

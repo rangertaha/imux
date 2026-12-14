@@ -382,7 +382,25 @@ change (looked at every second) and at each reload. A shell command's
 own node (`imux mesh run` with no session's node to use) holds the same
 revocations, the files' and the store's, and refuses to start when
 they cannot be read. Each session's peers' states are forgotten as its
-store starts and as it ends. Keys are never kept there.
+store starts and as it ends.
+
+The node's key is kept there too, sealed (`mesh_key`): the node seals it
+before it goes, with XChaCha20-Poly1305 under this machine's unlock key,
+so the database never holds it open, and a copy of the database (or of a
+backup) opens nothing on its own. The unlock key is a file of 32 random
+bytes, `unlock` in the state folder (mode 0600), so a node starts on its
+own after a reboot. The state folder keeps the sealed key's copy
+(`key.sealed`), which the node starts from, and which the store gives
+back when it is lost. A key kept open in the state folder before (`key`)
+is taken in, sealed, the first time a store answers, and the open file
+removed; with no store it stays as it was. `--key FILE` names a key
+that is used as it is and never sealed.
+
+```sh
+imux mesh key list               # the store's keys, and what the state folder holds
+imux mesh key export ~/web1.key  # the node's key, open, to a new file (0600)
+imux mesh key import ~/web1.key  # made this node's: sealed into both; its peer ID changes
+```
 
 Asked to end (SIGTERM, as its session stops it), the node takes its
 door away, keeps what it was told to (revocations, audit entries),

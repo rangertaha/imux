@@ -92,6 +92,20 @@ pub(crate) enum Keys {
         /// The file
         file: Option<PathBuf>,
     },
+    /// This node's keys: the store's (sealed) and the state folder's
+    List,
+    /// Write this node's key, open, to a new file (mode 0600): to move it
+    /// to another machine, or keep it somewhere safe
+    Export {
+        /// The file, made new
+        file: PathBuf,
+    },
+    /// Make the key in a file this node's: sealed into the store and the
+    /// state folder. Its peer ID changes: peers know it by the old one
+    Import {
+        /// The file (as `export` writes, or an old `key`)
+        file: PathBuf,
+    },
 }
 
 /// A key on a token, instead of in a file.
@@ -369,6 +383,9 @@ pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
         Keys::Show { file } => {
             let file = file.clone().unwrap_or_default();
             Ok(cert::key_to_text(&signer(token, None, &file)?.public()))
+        }
+        Keys::List | Keys::Export { .. } | Keys::Import { .. } => {
+            Err("the node's keys are its session's: imux mesh key list|export|import".to_owned())
         }
     }
 }

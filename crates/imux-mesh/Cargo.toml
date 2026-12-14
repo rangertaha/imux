@@ -43,6 +43,8 @@ base64.workspace = true
 # YubiKeys (and other tokens) over PKCS#11: keys that never leave them.
 cryptoki = "0.12"
 sha2 = "0.11"
+# Keys sealed before they go to the store's database (vault.rs).
+chacha20poly1305 = "0.11"
 # A token's P-256 signature (r, s) as the DER libp2p checks.
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 

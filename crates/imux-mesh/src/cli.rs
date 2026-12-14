@@ -24,7 +24,7 @@ use clap::{Parser, Subcommand};
 use crate::door;
 use crate::trust::Trust;
 use crate::{Ask, Audit, Config, Here, Local, Node, config, stored};
-use crate::{edit, pki, remote, tree};
+use crate::{edit, pki, remote, tree, vault};
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
@@ -155,11 +155,67 @@ enum Command {
     },
 }
 
-fn key_path(cli: &Cli) -> Result<PathBuf, String> {
-    cli.key
-        .clone()
-        .or_else(|| config::state_dir().map(|dir| dir.join("key")))
-        .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())
+/// Where the node's key is kept: sealed in the store and the state folder
+/// (`vault`).
+fn key_place(cli: &Cli) -> Result<vault::Place, String> {
+    Ok(vault::Place {
+        imux: imux_program(cli.imux.clone()),
+        session: cli
+            .session
+            .clone()
+            .or_else(|| std::env::var("IMUX_SESSION").ok()),
+        dir: config::state_dir()
+            .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())?,
+    })
+}
+
+/// The node's key: the file `--key` names, as it is; else the one kept
+/// sealed (`vault`).
+fn node_key(cli: &Cli) -> Result<libp2p::identity::Keypair, String> {
+    match &cli.key {
+        Some(file) => config::key(file),
+        None => key_place(cli)?.node_key(),
+    }
+}
+
+/// `imux mesh key list|export|import`.
+fn node_keys(cli: &Cli, what: &pki::Keys) -> Result<String, String> {
+    let place = key_place(cli)?;
+    match what {
+        pki::Keys::List => Ok(place.list().to_string()),
+        pki::Keys::Export { file } => {
+            let key = node_key(cli)?;
+            let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
+            imux_kernel::dirs::private_file(file, imux_kernel::dirs::Private::New)
+                .and_then(|mut out| std::io::Write::write_all(&mut out, &bytes))
+                .map_err(|err| format!("{}: {err}", file.display()))?;
+            Ok(json!({ "file": file.display().to_string(), "id": key.public().to_peer_id().to_string() })
+                .to_string())
+        }
+        pki::Keys::Import { file } => {
+            if !file.exists() {
+                return Err(format!("{}: no such file", file.display()));
+            }
+            let key = config::key(file)?;
+            let was = node_key(cli)
+                .ok()
+                .map(|was| was.public().to_peer_id().to_string());
+            // The open file in the state folder is the node's old one:
+            // taken in is the new one, so it goes.
+            let open = place.dir.join(vault::NODE_PLAIN);
+            if open.exists() && file.canonicalize().ok() != open.canonicalize().ok() {
+                std::fs::remove_file(&open).map_err(|err| format!("{}: {err}", open.display()))?;
+            }
+            place.take_in(&key)?;
+            Ok(json!({
+                "id": key.public().to_peer_id().to_string(),
+                "was": was,
+                "restart": "the node takes it at its next start: imux mesh stop; imux mesh start",
+            })
+            .to_string())
+        }
+        _ => Ok(String::new()),
+    }
 }
 
 /// A `mesh.call` answered: its number, the answer.
@@ -200,6 +256,9 @@ struct Extension {
     /// This machine's key: the node is started with it, at the start or
     /// when a configuration first comes (the store's, `mesh.reload`).
     key: libp2p::identity::Keypair,
+    /// Where that key is kept sealed (none: a file `--key` named, as it
+    /// is): sealed into the store as the store comes up.
+    keys: Option<vault::Place>,
     /// What the node tells the session goes here.
     to_session: mpsc::Sender<Local>,
     /// Whether imux store keeps the mesh's records: its configuration,
@@ -656,6 +715,14 @@ impl Extension {
         let configured = self.configured()?;
         if !self.stored {
             return Ok(());
+        }
+        // The node's key not yet sealed (the node began before the
+        // store): sealed into it now, as a shell command would.
+        if let Some(keys) = &self.keys
+            && !keys.dir.join(vault::NODE_SEALED).exists()
+            && let Err(err) = keys.take_in(&self.key)
+        {
+            eprintln!("imux mesh: its key sealed into the store: {err}");
         }
         if self.node.is_some() {
             self.retrust()?;
@@ -1357,20 +1424,24 @@ fn run(cli: &Cli) -> Result<(), String> {
             println!("{}", pki::certs(what)?);
             return Ok(());
         }
+        Some(Command::Key {
+            what: what @ (pki::Keys::List | pki::Keys::Export { .. } | pki::Keys::Import { .. }),
+            ..
+        }) => {
+            println!("{}", node_keys(cli, what)?);
+            return Ok(());
+        }
         Some(Command::Key { what, token }) => {
             println!("{}", pki::keys(what, token)?);
             return Ok(());
         }
         Some(Command::Login { how, token }) => {
-            println!(
-                "{}",
-                pki::login(how, token, &config::key(&key_path(cli)?)?)?
-            );
+            println!("{}", pki::login(how, token, &node_key(cli)?)?);
             return Ok(());
         }
         _ => {}
     }
-    let key = config::key(&key_path(cli)?)?;
+    let key = node_key(cli)?;
     let id = key.public().to_peer_id().to_string();
     if matches!(cli.command, Some(Command::Id)) {
         println!("{id}");
@@ -1465,6 +1536,11 @@ fn extension(
         asked: HashMap::new(),
         kept: HashMap::new(),
         key,
+        keys: if cli.key.is_none() {
+            key_place(cli).ok()
+        } else {
+            None
+        },
         to_session,
         stored: false,
         configured: None,
@@ -1563,7 +1639,7 @@ fn run_there(cli: &Cli) -> Result<i32, String> {
     else {
         return Ok(0);
     };
-    let key = config::key(&key_path(cli)?)?;
+    let key = node_key(cli)?;
     let path = cli
         .config
         .clone()

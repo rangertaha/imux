@@ -26,6 +26,7 @@ pub mod stored;
 pub mod token;
 mod tree;
 pub mod trust;
+pub mod vault;
 pub mod wire;
 
 pub use config::{Config, Peer};

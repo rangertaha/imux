@@ -360,3 +360,112 @@ fn the_mesh_keeps_its_records_in_the_store() {
     assert!(kept["config"]["peer"].get("dash").is_none(), "{kept}");
     assert!(kept["config"]["peer"].get("direct").is_some(), "{kept}");
 }
+
+#[test]
+fn the_node_key_is_sealed_into_the_store_and_moves_with_export_and_import() {
+    let dir = std::env::temp_dir().join(format!("imux-mesh-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extensions = dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&extensions).unwrap();
+    for name in ["mesh", "store"] {
+        std::fs::write(
+            extensions.join(format!("{name}.toml")),
+            format!(
+                "command = [{}]\nrole = \"admin\"\n",
+                Value::from(bin(&format!("imux-{name}")).display().to_string())
+            ),
+        )
+        .unwrap();
+    }
+    let state = dir.join("state/imux/mesh");
+    let session = Session { dir: dir.clone() };
+    // The key as an older imux kept it: open, in the state folder.
+    let open = state.join("key");
+    let before = libp2p::identity::Keypair::generate_ed25519();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(&open, before.to_protobuf_encoding().unwrap()).unwrap();
+    std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let id = before.public().to_peer_id().to_string();
+    assert!(
+        session
+            .run("imux", &["new", "-s", SESSION, "-d"])
+            .status
+            .success()
+    );
+
+    // Taken into the store sealed, as the store comes up: the same peer
+    // ID, the open file gone, a sealed copy in the state folder.
+    let keys = session.until("store.mesh.keys", "{}", |keys| {
+        keys[0]["public"] == id.as_str()
+    });
+    assert_eq!(keys[0]["name"], "node", "{keys}");
+    // The open key removed once its sealed copy is written, just after.
+    for _ in 0..100 {
+        if !open.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!open.exists(), "the open key removed");
+    let sealed = session
+        .call("store.mesh.sealed", r#"{"name":"node"}"#)
+        .unwrap();
+    let sealed = sealed["sealed"].as_str().unwrap().to_owned();
+    assert!(sealed.starts_with("imux-sealed-1:file:"), "{sealed}");
+    assert_eq!(
+        std::fs::read_to_string(state.join("key.sealed"))
+            .unwrap()
+            .trim(),
+        sealed
+    );
+    let said = session.run("imux-mesh", &["-t", SESSION, "id"]);
+    assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), id);
+
+    // The state folder's copy lost: given back by the store.
+    std::fs::remove_file(state.join("key.sealed")).unwrap();
+    let said = session.run("imux-mesh", &["-t", SESSION, "id"]);
+    assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), id, "{said:?}");
+    assert!(state.join("key.sealed").exists());
+
+    // Listed; exported open (0600); another key imported in its place.
+    let list = session.run("imux-mesh", &["-t", SESSION, "key", "list"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list["store"][0]["public"], id.as_str(), "{list}");
+    assert_eq!(list["folder"]["sealed"], true, "{list}");
+    assert_eq!(list["folder"]["open"], false, "{list}");
+    let out = dir.join("exported.key");
+    let exported = session.run(
+        "imux-mesh",
+        &["-t", SESSION, "key", "export", out.to_str().unwrap()],
+    );
+    assert!(exported.status.success(), "{exported:?}");
+    let back =
+        libp2p::identity::Keypair::from_protobuf_encoding(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(back.public().to_peer_id().to_string(), id);
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&out).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+    let refused = session.run(
+        "imux-mesh",
+        &["-t", SESSION, "key", "export", out.to_str().unwrap()],
+    );
+    assert!(!refused.status.success(), "never over a file there");
+
+    let other = libp2p::identity::Keypair::generate_ed25519();
+    let other_id = other.public().to_peer_id().to_string();
+    let file = dir.join("other.key");
+    std::fs::write(&file, other.to_protobuf_encoding().unwrap()).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let imported = session.run(
+        "imux-mesh",
+        &["-t", SESSION, "key", "import", file.to_str().unwrap()],
+    );
+    assert!(imported.status.success(), "{imported:?}");
+    let imported: Value = serde_json::from_slice(&imported.stdout).unwrap();
+    assert_eq!(imported["id"], other_id.as_str());
+    assert_eq!(imported["was"], id.as_str());
+    let keys = session.call("store.mesh.keys", "{}").unwrap();
+    assert_eq!(keys[0]["public"], other_id.as_str(), "{keys}");
+    let said = session.run("imux-mesh", &["-t", SESSION, "id"]);
+    assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), other_id);
+}

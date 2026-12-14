@@ -10,20 +10,20 @@
 //!   where, until when admitted), by session and peer ID: a session's
 //!   forgotten as its store starts and as it ends;
 //! * `mesh_door`: where each session's node takes the machine's shell
-//!   commands (`NAME.mesh`).
-//!
-//! Private keys are never kept here: they stay in their files, or on a
-//! hardware key.
+//!   commands (`NAME.mesh`);
+//! * `mesh_key`: the mesh's keys (`node`, this machine's identity), each
+//!   sealed by the mesh before it comes here: its kind and public half in
+//!   the clear, its private half never open in the database.
 
 use sea_orm::ActiveValue::Set;
 use serde_json::{Value, json};
 
 use crate::database::{Database, said};
-use crate::entity::mesh_peer;
+use crate::entity::{mesh_key, mesh_peer};
 
 /// The methods, and the role each needs: reading what grants access an
 /// operator may, changing it only an admin (the mesh's node is one).
-pub(crate) const METHODS: [(&str, imux_kernel::Role); 7] = {
+pub(crate) const METHODS: [(&str, imux_kernel::Role); 11] = {
     use imux_kernel::Role::{Admin, Operator, Viewer};
     [
         ("store.mesh.config", Operator),
@@ -33,6 +33,10 @@ pub(crate) const METHODS: [(&str, imux_kernel::Role); 7] = {
         ("store.mesh.peers", Viewer),
         ("store.mesh.doors", Viewer),
         ("store.mesh.door", Admin),
+        ("store.mesh.keys", Operator),
+        ("store.mesh.sealed", Admin),
+        ("store.mesh.seal", Admin),
+        ("store.mesh.forget_key", Admin),
     ]
 };
 
@@ -140,9 +144,54 @@ pub(crate) fn call(
             db.mesh_door(door, path, id, params["open"] != false)?;
             Ok(json!({}))
         })(),
+        "store.mesh.keys" => db.mesh_keys().map(|keys| {
+            keys.into_iter()
+                .map(|key| {
+                    json!({ "name": key.name, "kind": key.kind, "public": key.public, "at": said(key.at) })
+                })
+                .collect()
+        }),
+        "store.mesh.sealed" => (|| {
+            let name = text("name")?.ok_or("store.mesh.sealed takes {name}")?;
+            Ok(match db.mesh_key(name)? {
+                Some(key) => json!({
+                    "name": key.name, "kind": key.kind, "public": key.public,
+                    "sealed": key.sealed, "at": said(key.at),
+                }),
+                None => json!({ "sealed": null }),
+            })
+        })(),
+        "store.mesh.seal" => (|| {
+            let usage = "store.mesh.seal takes {name, kind, public, sealed}";
+            let (Some(name), Some(kind), Some(public), Some(sealed)) =
+                (text("name")?, text("kind")?, text("public")?, text("sealed")?)
+            else {
+                return Err(usage.to_owned());
+            };
+            // Sealed by the mesh, never an open key: one that does not say
+            // it is sealed is refused.
+            if !sealed.starts_with(SEALED) {
+                return Err(format!("{usage}: sealed is not a sealed key"));
+            }
+            db.keep_mesh_key(mesh_key::ActiveModel {
+                name: Set(name),
+                kind: Set(kind),
+                public: Set(public),
+                sealed: Set(sealed),
+                at: Set(chrono::Utc::now()),
+            })?;
+            Ok(json!({}))
+        })(),
+        "store.mesh.forget_key" => (|| {
+            let name = text("name")?.ok_or("store.mesh.forget_key takes {name}")?;
+            Ok(json!({ "forgotten": db.forget_mesh_key(name)? }))
+        })(),
         _ => return None,
     })
 }
+
+/// How a sealed key begins (`imux_mesh::vault`): what the store takes.
+const SEALED: &str = "imux-sealed-";
 
 /// A node's word on one of its peers (`mesh.peer`): kept as its last
 /// state, by session and peer ID.
@@ -217,6 +266,32 @@ mod tests {
             json!({ "path": "/run/imux/main.mesh", "id": "12D3KooWme", "open": false }),
         )?;
         assert_eq!(ask("store.mesh.doors", json!({}))?, json!([]));
+
+        // A key, sealed: listed without its sealed half, which only
+        // the call that asks for it by name gives.
+        let key = json!({
+            "name": "node", "kind": "ed25519", "public": "12D3KooWme",
+            "sealed": "imux-sealed-1:file:AAAA",
+        });
+        ask("store.mesh.seal", key)?;
+        let keys = ask("store.mesh.keys", json!({}))?;
+        assert_eq!(keys[0]["public"], "12D3KooWme");
+        assert!(keys[0].get("sealed").is_none(), "{keys}");
+        let sealed = ask("store.mesh.sealed", json!({ "name": "node" }))?;
+        assert_eq!(sealed["sealed"], "imux-sealed-1:file:AAAA");
+        assert_eq!(
+            ask("store.mesh.sealed", json!({ "name": "other" }))?["sealed"],
+            Value::Null
+        );
+        // An open key is never taken.
+        let open =
+            json!({ "name": "node", "kind": "ed25519", "public": "x", "sealed": "CAESQ..." });
+        assert!(ask("store.mesh.seal", open).is_err());
+        assert_eq!(
+            ask("store.mesh.forget_key", json!({ "name": "node" }))?["forgotten"],
+            true
+        );
+        assert_eq!(ask("store.mesh.keys", json!({}))?, json!([]));
 
         // A peer's last state, by session and ID.
         for connected in [true, false] {

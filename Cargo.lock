@@ -3166,6 +3166,7 @@ name = "imux-mesh"
 version = "0.0.2"
 dependencies = [
  "base64 0.23.1",
+ "chacha20poly1305",
  "clap",
  "crossterm",
  "cryptoki",
