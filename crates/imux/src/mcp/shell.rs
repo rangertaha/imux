@@ -368,7 +368,9 @@ fn written(control: &Control, writes: &mut Writes) {
         Control::Type { pane, .. } | Control::Keys { pane, .. } | Control::Replay { pane, .. } => {
             writes.panes.push(*pane);
         }
-        Control::Close { pane } => writes.panes.push(Some(*pane)),
+        Control::Close { pane } | Control::Resize { pane, .. } => {
+            writes.panes.push(Some(*pane));
+        }
         Control::Pane { pane, line } if pane_line_writes(line) => writes.panes.push(*pane),
         // One word: a pane's own command (`define`), a quitting word.
         Control::Pane { line, .. } if !several_words(line) => writes.any = true,

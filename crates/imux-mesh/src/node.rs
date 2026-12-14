@@ -3338,19 +3338,38 @@ impl Ran {
     }
 
     /// The peer's side, `back`: what it types into `input`, at its typing
-    /// rate. Told when it ends (closed or reset): the peer gone. The task
+    /// rate, and its terminal's size as it changes, pane `pane` sized to
+    /// it. Told when it ends (closed or reset): the peer gone. The task
     /// is the caller's: it ends with the run, however long a typing
     /// charge it waits out, the stream's half with it.
     fn hear(
         &self,
+        pane: u64,
         mut back: futures::io::ReadHalf<libp2p::Stream>,
         mut input: Option<tokio::process::ChildStdin>,
     ) -> (oneshot::Receiver<()>, Aborting) {
         use tokio::io::AsyncWriteExt as _;
         let (gone, went) = oneshot::channel();
         let typing = self.typing.clone();
+        let (local, role, tty) = (self.local.clone(), self.role, self.tty);
         let task = tokio::spawn(async move {
             while let Ok(Some((tag, bytes))) = wire::frame(&mut back).await {
+                if tag == wire::SIZE {
+                    // Only a run's with a terminal; its answer not waited
+                    // for, so typing goes on as it is sized.
+                    let size = serde_json::from_slice(&bytes).ok();
+                    if let (true, Some(size)) = (tty, run_size(size.as_ref())) {
+                        let (reply, _) = oneshot::channel();
+                        let resize = Local::Call {
+                            method: "pane.resize".to_owned(),
+                            params: json!({ "pane": pane, "size": size }),
+                            role,
+                            reply,
+                        };
+                        let _ = local.send(resize).await;
+                    }
+                    continue;
+                }
                 let (wire::INPUT, Some(to), Some(typing)) = (tag, input.as_mut(), typing.as_ref())
                 else {
                     continue;
@@ -3390,7 +3409,7 @@ impl Ran {
         let (back, mut to) = futures::AsyncReadExt::split(stream);
         let code = self.exit_of(pane, started.events.stdout.take().ok_or("no events")?);
         let input = started.input.as_mut().and_then(|input| input.stdin.take());
-        let (mut went, _hearing) = self.hear(back, input);
+        let (mut went, _hearing) = self.hear(pane, back, input);
         let mut from = started.output.stdout.take().ok_or("no output")?;
         let mut buffer = vec![0; 16 * 1024];
         // The first at once: the peer told it is kept alive, so it may

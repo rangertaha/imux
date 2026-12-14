@@ -141,6 +141,7 @@ segment is an extension's own, so only an extension makes one).
 | `chat.who` | viewer | `{}` | `{"me", "members": [{"key", "name", "status", "at_ms", "agent"}]}` | who has been in the chat in the last five minutes, by name |
 | `pane.clear_errors` | operator | `{"pane"?}` | `{"cleared"}` | clears a pane's errors (every pane's, when none is given): its weight off the tree, as Space e c |
 | `pane.focus` | operator | `{"pane"}` | `{"pane"}` | focuses a pane, showing its workspace |
+| `pane.resize` | operator | `{"pane", "size"}` | `{"pane", "sized"}` | sizes a terminal pane to `size` [rows, cols] while no client draws it (a remote run's, its watcher's terminal resized); `sized` false when one does: the layout's size holds |
 | `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |
 | `pane.layout` | operator | `{"pane", "layout"}` | `{"pane"}` | lays a tiled pane out in a container of its own (the one it is alone in, else a new one in its place), as `split v` and `layout LAYOUT` do the focused pane: `cards`, `carousel`, `tabbed`, `stacking`, `splitv` or `splith`; the focus, and a pane shown fullscreen, left as they are; refused, nothing changed, inside a locked group or with no room for it |
 | `pane.run` | operator | `{"pane"?, "line"}` | `{"pane", "said"}` | runs one of a terminal pane's commands (`clear`, `scroll`, `paste`) |

@@ -662,6 +662,35 @@ fn a_pane_opened_with_a_size_has_it_until_it_is_drawn() {
 }
 
 #[test]
+fn a_pane_no_client_draws_is_resized_and_its_program_told() {
+    let session = Session::start("resized");
+    let opened = session.call(
+        "pane.open",
+        r#"{"command":["sh","-c","trap 'stty size' WINCH; stty size; while :; do sleep 0.1; done"],"size":[24,80]}"#,
+    );
+    let pane = opened["pane"].to_string();
+    let shows = |text: &str| {
+        let shown = session.imux(&["capture", "-t", "resized", "-p", &pane]);
+        String::from_utf8_lossy(&shown.stdout).contains(text)
+    };
+    wait_for("its first size", || shows("24 80"));
+    let sized = session.call(
+        "pane.resize",
+        &format!(r#"{{"pane":{pane},"size":[30,100]}}"#),
+    );
+    assert_eq!(sized["sized"], true, "{sized}");
+    wait_for("its new size, as its program reads it", || shows("30 100"));
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "resized",
+        "pane.resize",
+        &format!(r#"{{"pane":{pane},"size":[0,100]}}"#),
+    ]);
+    assert!(!out.status.success(), "a size of nought: {out:?}");
+}
+
+#[test]
 fn a_client_that_never_reads_is_let_go_and_the_session_runs_on() {
     use std::io::Write as _;
     let session = Session::start("slow");

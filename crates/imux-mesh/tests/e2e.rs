@@ -321,6 +321,36 @@ fn two_sessions_call_each_other_within_their_roles() {
     let _ = running.wait();
     assert_eq!(code, Some(Some(4)), "run --tty never ended");
 
+    // With --tty, the pane there follows this terminal's size: run in a
+    // pane of a's, which is resized (no client draws either).
+    let watcher = a
+        .call(
+            "pane.open",
+            &serde_json::json!({
+                "command": [env!("CARGO_BIN_EXE_imux-mesh"), "run", "--tty", "b", "--",
+                    "sh", "-c", "trap 'stty size' WINCH; stty size; while :; do sleep 0.1; done"],
+                "size": [24, 80],
+            })
+            .to_string(),
+        )
+        .unwrap()["pane"]
+        .to_string();
+    let read_watcher = |text: &'static str| {
+        a.until("pane.read", &format!("{{\"pane\":{watcher}}}"), |read| {
+            read.as_ref()
+                .is_ok_and(|read| read["text"].as_str().unwrap().contains(text))
+        })
+    };
+    read_watcher("24 80").unwrap();
+    a.call(
+        "pane.resize",
+        &format!("{{\"pane\":{watcher},\"size\":[30,100]}}"),
+    )
+    .unwrap();
+    read_watcher("30 100").unwrap();
+    a.call("pane.close", &format!("{{\"pane\":{watcher}}}"))
+        .unwrap();
+
     // Every run is a connection of a's key: each closes its own as it
     // ends, so more runs than b lets a peer hold at once
     // (imux_mesh::MOST_PER_PEER) still each get one.

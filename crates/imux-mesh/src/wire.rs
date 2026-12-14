@@ -54,6 +54,11 @@ pub const INPUT: u8 = 3;
 /// program (`"start": "go"`). A node that does not wait for it skips it.
 pub const GO: u8 = 4;
 
+/// A run's frame of the peer's terminal size, `[rows, cols]` (`--tty`),
+/// as it changes: its pane sized to it while no client there draws it.
+/// A node that does not know it skips it.
+pub const SIZE: u8 = 5;
+
 /// The largest frame a run takes.
 pub const MOST_FRAME: usize = 1 << 20;
 

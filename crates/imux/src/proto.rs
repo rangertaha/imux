@@ -319,6 +319,15 @@ pub(crate) enum Control {
         /// The pane.
         pane: u32,
     },
+    /// Sizes a terminal pane no client draws (a remote run's, as its
+    /// watcher's terminal is resized); one a client draws keeps the
+    /// layout's size.
+    Resize {
+        /// The pane.
+        pane: u32,
+        /// Its new size.
+        size: crate::term::PaneSize,
+    },
     /// Closes a pane, ending its program.
     Close {
         /// The pane.
@@ -453,6 +462,7 @@ impl Control {
             | Self::Snippet { .. }
             | Self::Focus { .. }
             | Self::Close { .. }
+            | Self::Resize { .. }
             | Self::Layout { .. }
             | Self::Reload
             | Self::Run { .. }

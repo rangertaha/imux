@@ -432,6 +432,44 @@ pub(crate) fn run(
     })
 }
 
+/// This terminal's size to `frames` ([`wire::SIZE`]) each time it changes,
+/// for as long as the run goes: told by SIGWINCH, looked at twice a
+/// second where there is none.
+async fn sizes(frames: tokio::sync::mpsc::Sender<(u8, Vec<u8>)>) {
+    #[cfg(unix)]
+    let mut changed =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).ok();
+    let mut last = crossterm::terminal::size().ok();
+    loop {
+        #[cfg(unix)]
+        match changed.as_mut() {
+            Some(changed) => {
+                if changed.recv().await.is_none() {
+                    return;
+                }
+            }
+            None => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+        #[cfg(not(unix))]
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = crossterm::terminal::size().ok();
+        if now == last {
+            continue;
+        }
+        last = now;
+        let Some(size) = now.and_then(run_size) else {
+            continue;
+        };
+        if frames
+            .send((wire::SIZE, size.to_string().into_bytes()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
 /// A terminal's size, `(cols, rows)`, as a run asks for it (`[rows,
 /// cols]`, rows 1 to 1000, columns 2 to 1000, as a pane takes it): none
 /// when it is not known (0).
@@ -534,22 +572,34 @@ async fn ran_in(node: &str, pipe: Pipe, tty: bool) -> Result<i32, String> {
         .await
         .map_err(|err| format!("{node}: {err}"))?;
     // This side stays open while it runs: its end is this one gone,
-    // which closes the pane there.
+    // which closes the pane there. Its frames, typing and the terminal's
+    // size as it changes, go by one writer.
     if tty {
+        let (frames, mut sending) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(16);
         tokio::spawn(async move {
-            let (mut stdin, mut buffer) = (tokio::io::stdin(), vec![0; 16 * 1024]);
-            while let Ok(read) = stdin.read(&mut buffer).await {
-                if read == 0
-                    || wire::send_frame(&mut to, wire::INPUT, &buffer[..read])
-                        .await
-                        .is_err()
-                {
+            while let Some((tag, bytes)) = sending.recv().await {
+                if wire::send_frame(&mut to, tag, &bytes).await.is_err() {
                     break;
                 }
             }
             // Stdin ended: this side held open all the same.
             std::future::pending::<()>().await;
         });
+        let typed = frames.clone();
+        tokio::spawn(async move {
+            let (mut stdin, mut buffer) = (tokio::io::stdin(), vec![0; 16 * 1024]);
+            while let Ok(read) = stdin.read(&mut buffer).await {
+                if read == 0
+                    || typed
+                        .send((wire::INPUT, buffer[..read].to_vec()))
+                        .await
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(sizes(frames));
     }
     let mut stdout = tokio::io::stdout();
     let mut plain = (!tty).then(Unterminal::default);

@@ -315,7 +315,10 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    before or after `run` alike: `imux mesh run -t build web1 -- make`):
    stdin sent as frames typed into
    the pane, at the peer's typing rate, the terminal raw; its size sent
-   only when known, within what a pane takes. Without `--tty` the pane
+   only when known, within what a pane takes, and sent again each time
+   it changes (a window resized, a split moved), the pane there sized to
+   it (`pane.resize`) while no client there draws it: one that does
+   gives it the size of its place in the layout. Without `--tty` the pane
    still is a terminal, but its output comes out as the program wrote
    it: nothing is echoed there, and the terminal's `\n` → `\r\n` is
    undone here; what the terminal answers a program's queries (`ESC [
@@ -472,6 +475,5 @@ to a default is a change to this document first.
 
 - The node's own key held in a YubiKey, as people's are ([PKI](pki.md)),
   so it cannot be copied off its machine (T5).
-- A remote pane's size following the pane watching it (`run --tty`).
 - The tree showing fleet-wide events (the store keeps them:
   `store.events {"topic":"mesh.event"}`).

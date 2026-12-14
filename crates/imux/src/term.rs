@@ -3910,6 +3910,10 @@ impl Component for Terminal {
             ),
             ("clear".to_owned(), "forget the scrollback".to_owned()),
             (
+                "size <rows> <cols>".to_owned(),
+                "its size until it is drawn again (a remote run's)".to_owned(),
+            ),
+            (
                 "iterm [on|off|editor [imux|shell]]".to_owned(),
                 "input box below, output above in blocks; whose line editor the box is".to_owned(),
             ),
@@ -3979,6 +3983,20 @@ impl Component for Terminal {
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
             "send" => self.typed(&unescape(rest), pane),
+            "size" => {
+                let mut words = rest.split_whitespace().map(str::parse::<u16>);
+                let size = match (words.next(), words.next(), words.next()) {
+                    (Some(Ok(rows)), Some(Ok(cols)), None) => PaneSize::try_from((rows, cols)),
+                    _ => Err(format!("a size is {SIZE}")),
+                };
+                match size {
+                    Ok(size) => {
+                        self.resize(size.rows().get(), size.cols().get());
+                        self.shared.dirty.store(true, Ordering::Relaxed);
+                    }
+                    Err(why) => pane.fail(why),
+                }
+            }
             "key" => {
                 let modes = Modes {
                     application_cursor: self.shared.parser().screen().application_cursor(),

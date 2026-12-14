@@ -347,6 +347,11 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         "pane.focus" => Control::Focus {
             pane: needs_pane()?,
         },
+        "pane.resize" => Control::Resize {
+            pane: needs_pane()?,
+            size: params::given(params, "size", crate::term::SIZE, crate::term::size_of)?
+                .ok_or_else(|| format!("\"size\" is {}", crate::term::SIZE))?,
+        },
         "pane.close" => Control::Close {
             pane: needs_pane()?,
         },

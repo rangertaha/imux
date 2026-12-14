@@ -3906,6 +3906,7 @@ impl Session {
                 Ok(json!({ "pane": pane }))
             }
             Control::Close { pane } => self.close_called(pane),
+            Control::Resize { pane, size } => self.resize_called(pane, size),
             Control::Layout { pane, layout } => self.layout_called(pane, &layout),
             other => self.control_session(other),
         }
@@ -3914,6 +3915,35 @@ impl Session {
     /// `pane.close` of pane `pane`. The last pane closed ends the
     /// session: an admin's to do (as kill-session is), never an
     /// extension's below it.
+    /// `pane.resize`: pane `pane` sized to `size`, unless a client draws
+    /// it, whose layout gives it its size at every frame.
+    fn resize_called(
+        &mut self,
+        pane: u32,
+        size: crate::term::PaneSize,
+    ) -> Result<serde_json::Value, String> {
+        let id = self.typed_into(Some(pane), "size")?;
+        if self.drawn(id) {
+            return Ok(serde_json::json!({ "pane": pane, "sized": false }));
+        }
+        self.in_pane(id, &format!("size {} {}", size.rows(), size.cols()))?;
+        Ok(serde_json::json!({ "pane": pane, "sized": true }))
+    }
+
+    /// Whether a client draws pane `id`: shown on its view's workspace,
+    /// the view in the manager; in its view at all, another's.
+    fn drawn(&self, id: ctm::PaneId) -> bool {
+        self.clients.values().any(|client| {
+            if client.shown() == self.active {
+                self.manager.pane_shown(id)
+            } else {
+                self.views
+                    .get(client.shown())
+                    .is_some_and(|view| view.shows(id))
+            }
+        })
+    }
+
     fn close_called(&mut self, pane: u32) -> Result<serde_json::Value, String> {
         let id = self.pane(Some(pane))?;
         if self

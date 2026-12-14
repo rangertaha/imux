@@ -231,6 +231,13 @@ pub(crate) const METHODS: &[Method] = &[
         "focuses a pane, showing its workspace",
     ),
     method(
+        "pane.resize",
+        Operator,
+        r#"{"pane", "size"}"#,
+        r#"{"pane", "sized"}"#,
+        "sizes a terminal pane to `size` [rows, cols] while no client draws it (a remote run's, its watcher's terminal resized); `sized` false when one does: the layout's size holds",
+    ),
+    method(
         "pane.close",
         Operator,
         r#"{"pane"}"#,
@@ -728,7 +735,7 @@ mod tests {
                     method.name,
                     &serde_json::json!({
                         "pane": 1, "text": "x", "line": "x", "name": "x", "id": 1,
-                        "layout": "cards",
+                        "layout": "cards", "size": [24, 80],
                     })
                 )
                 .is_ok(),
