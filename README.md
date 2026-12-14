@@ -94,6 +94,7 @@ in [`docs/`](docs/index.md):
 | [Streams](docs/streams.md) and [extending](docs/extending.md) | programs reading and writing panes; the kernel's protocol and API |
 | [The extensions](docs/extensions.md) | imux dag, imux fleet, imux mesh, imux agents, history, search |
 | [AI agents (MCP)](docs/mcp.md) | `imux mcp` and its tools |
+| [Nushell](docs/nushell.md) | `nu_plugin_imux`: sessions and panes as nu tables, messages as a stream |
 | [Systems and terminals](docs/platforms.md) | Linux, BSDs, Windows (macOS not for now); colours and symbols; each system's keys; systemd |
 | [Performance](docs/performance.md) | what it costs, and the gates CI holds it to |
 | [Compared](docs/comparison.md) | imux, tmux, zellij and GNU screen |

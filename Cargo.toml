@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh"]
+members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
 # The patched crates (vt100, libp2p-swarm, libp2p-stream, rune;
 # vendor/README.md): not members.
 exclude = ["vendor"]

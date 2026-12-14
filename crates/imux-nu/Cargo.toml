@@ -1,0 +1,25 @@
+[package]
+name = "imux-nu"
+description = "Nushell plugin for imux: list, start and drive imux sessions from nu, their panes, commands, output and events as nu's tables and records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["nushell", "nu-plugin", "terminal", "multiplexer", "imux"]
+
+# Nushell runs a plugin by a program named nu_plugin_*.
+[[bin]]
+name = "nu_plugin_imux"
+path = "src/main.rs"
+
+[dependencies]
+# The plugin protocol, and nu's values. A plugin works with the nu of its
+# minor version only: these move with the nu it is for.
+nu-plugin = "0.117"
+nu-protocol = "0.117"
+serde_json.workspace = true
+
+[lints]
+workspace = true
