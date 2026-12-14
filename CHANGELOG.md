@@ -1,0 +1,81 @@
+# Changelog
+
+What changed in each release. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/) (before 1.0, a minor
+version may break things).
+
+## [Unreleased]
+
+The workspace is at 0.0.2, not yet tagged.
+
+### Added
+
+- One `imux` program: the extensions (dag, agents, fleet, store, search,
+  mesh) are compiled in, started and stopped by name, and shown on the
+  bar's `:services` chips.
+- Pane kinds: the `iterm` (a terminal typed into from a box below its
+  output, with OSC 133 command blocks), `nu` (nushell lines), `table`,
+  `candles` and `ladder` panes filled by a source writing JSON lines.
+- ctm-widgets: a reusable table (sorting, filters, actions, alerts and a
+  trading-desk colour code), candlestick chart, depth ladder, buttons,
+  more form inputs, and widget specs that Rune scripts can draw.
+- FDC3: context channels on panes, a desktop agent routing intents, the
+  chooser and the channels pane, channels kept in the store.
+- Rune scripting: progress, actions, timers, programs, widgets and
+  tasks.
+- The store moved to SQLite through SeaORM: runs, output archive,
+  metrics, audit log, input history, notes and chat.
+- Startup scripts per pane, layout export and import with scripts,
+  titles and descriptions; compact panes; pointer panes (one terminal in
+  several places).
+- `min_width` and `min_height` in the config, per pane kind; terminals
+  and tables get at least 40 cells across by default.
+- `pane.layout` for extensions, and `pane.open`'s `"room": "tabs"`:
+  both act on the panes named, never moving the focus.
+- imux-nu, a Nushell plugin (`nu_plugin_imux`) that drives sessions from
+  nu. It is not on crates.io yet.
+- `imux list --json`.
+- The first run writes a full example config, every default commented.
+- `make demo`: a walk through imux in one session, watched live.
+- The docs are a book, built with Sphinx and published on GitHub Pages
+  and Read the Docs.
+- The library crates publish to crates.io on a version tag; `ctm` is
+  published as `imux-ctm`.
+
+### Changed
+
+- Four modes only, COMMAND, INPUT, VISUAL and RESIZE, with imux's other
+  keys in one leader tree (`Space`, `$mod+o`).
+- Tiling follows i3 exactly; imux's extras never change an i3 command.
+- RESIZE goes past a pane's least size, down to a cell.
+- A left click on another pane focuses it and puts it in INPUT.
+- Drawing a frame is about a sixth faster.
+
+### Fixed
+
+- Undoing a kill keeps the workspace's split around a lone container.
+- A startup script never holds back what is typed while it waits, so a
+  passphrase gets its answer and Ctrl+C stops slow shell files.
+- MCP: cancels inside a batch, a cancelled call's slot given back at
+  once, long command lines pasted whole, and a shell without hooks done
+  only once its prompt is back.
+- Session records a saved layout names, or a live session holds, are
+  never swept.
+- Many fixes across the iterm, store, mesh permissions, mouse, feeds,
+  dag runs, widgets and Windows support.
+
+### Removed
+
+- macOS support, for now: its CI test job and release builds are gone.
+  The code still compiles for macOS in CI.
+
+## [0.0.1] - 2026-12-04
+
+The first release: i3-style tiling of terminal panes in sessions kept by
+a server, Rune scripting, the MCP server, per-client views, copy mode,
+the fuzzy finder, extensions (dag, agents, fleet, store, search) and the
+mesh between sessions.
+
+[Unreleased]: https://github.com/rangertaha/imux/commits/develop
+[0.0.1]: https://github.com/rangertaha/imux/releases/tag/v0.0.1
