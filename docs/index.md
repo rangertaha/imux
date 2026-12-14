@@ -88,6 +88,7 @@ scripting
 extending
 extensions
 mcp
+nushell
 ui-tutorial
 ```
 

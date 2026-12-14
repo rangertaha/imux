@@ -30,6 +30,10 @@ allow = [
   "Unlicense",
 ]
 confidence-threshold = 0.8
+# pwd (nu-path's, for imux-nu): a public domain dedication, for it alone.
+exceptions = [
+  { allow = ["CC-PDDC"], crate = "pwd" },
+]
 
 [bans]
 multiple-versions = "warn"
