@@ -475,8 +475,10 @@ mod tests {
         // Writes past the cap, then a mark once the poll below has had
         // its chance, then waits.
         let cap = LOG_CAP / 1024 + 1;
+        // In bytes: macOS's head takes no `k`.
+        let bytes = cap * 1024;
         let script = format!(
-            "head -c {cap}k /dev/zero; while [ ! -e '{0}.go' ]; do sleep 0.02; done; echo after; sleep 30",
+            "head -c {bytes} /dev/zero; while [ ! -e '{0}.go' ]; do sleep 0.02; done; echo after; sleep 30",
             log.display()
         );
         let command = vec!["sh".to_owned(), "-c".to_owned(), script];

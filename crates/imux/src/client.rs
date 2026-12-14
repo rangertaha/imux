@@ -819,8 +819,12 @@ mod tests {
             &Request::Control(Control::Panes),
             Some(Duration::from_secs(2)),
         );
-        assert!(matches!(asked, Ok((_, Ok(Some(Reply::Control(Err(why))))))
-                if why == "pane 9: no such pane"));
+        assert!(
+            matches!(&asked, Ok((_, Ok(Some(Reply::Control(Err(why))))))
+                if why == "pane 9: no such pane"),
+            "{:?}",
+            asked.as_ref().map(|(_, reply)| reply)
+        );
     }
 
     #[test]
@@ -841,8 +845,12 @@ mod tests {
             &Request::Control(Control::Panes),
             Some(Duration::from_secs(2)),
         );
-        assert!(replies.is_empty(), "tried until answered");
-        assert!(matches!(asked, Ok((_, Ok(Some(Reply::Control(Ok(said)))))) if said == "ran"));
+        let said = asked.as_ref().map(|(_, reply)| reply);
+        assert!(replies.is_empty(), "tried until answered: {said:?}");
+        assert!(
+            matches!(&asked, Ok((_, Ok(Some(Reply::Control(Ok(said)))))) if said == "ran"),
+            "{said:?}"
+        );
     }
 
     /// A service method's own error, however it ends ("try again
@@ -861,7 +869,11 @@ mod tests {
             Some(Duration::from_secs(2)),
         );
         assert_eq!(asked, 1, "asked once");
-        assert!(matches!(answer, Ok((_, Ok(Some(Reply::Control(Err(why))))))
-                if why.ends_with("try again shortly")));
+        assert!(
+            matches!(&answer, Ok((_, Ok(Some(Reply::Control(Err(why))))))
+                if why.ends_with("try again shortly")),
+            "{:?}",
+            answer.as_ref().map(|(_, reply)| reply)
+        );
     }
 }
