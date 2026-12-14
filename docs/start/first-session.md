@@ -12,7 +12,7 @@ With Rust installed:
 $ cargo install --locked --git https://github.com/rangertaha/imux imux
 ```
 
-Releases with ready-built programs for Linux, macOS and Windows are on
+Releases with ready-built programs for Linux and Windows are on
 [GitHub](https://github.com/rangertaha/imux/releases);
 [Install and build](../install.md) has every way.
 

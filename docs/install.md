@@ -8,8 +8,9 @@ title: Install and build
 
 Each release on [GitHub](https://github.com/rangertaha/imux/releases)
 carries imux built for Linux (x86_64, aarch64; glibc 2.35 or
-later), macOS (Apple silicon, Intel) and Windows (x86_64), for FreeBSD
-without the mesh and the store, and `SHA256SUMS`:
+later) and Windows (x86_64), for FreeBSD without the mesh and the
+store, and `SHA256SUMS`. macOS is not supported for now: it builds, but
+neither tested nor released.
 
 ```console
 $ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.2/imux-0.0.2-x86_64-unknown-linux-gnu.tar.gz
@@ -32,7 +33,7 @@ session) or `imux NAME start` (this one). `--no-default-features` builds it
 without the mesh, the store and search's Model2Vec models (features
 `mesh`, `store` and `models`; search then goes by hashed words), which
 need C and C++ a cross build may lack: buildable for the BSDs, and for
-Windows and macOS from Linux.
+Windows (and macOS) from Linux.
 
 imux is not on crates.io yet: it builds with patched `vt100` and
 `libp2p-swarm` and `libp2p-stream` (`vendor/`), which a crates.io package cannot carry.
