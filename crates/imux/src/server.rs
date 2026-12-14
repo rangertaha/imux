@@ -6408,6 +6408,30 @@ fn serve_attached(id: u64, reader: &mut Stream, msgs: &mpsc::SyncSender<Msg>) {
 /// stream's connection reads and writes through.
 type Shared = Arc<std::sync::OnceLock<Arc<Shell>>>;
 
+/// A channel's reader done writing (`reading`, its bytes sent by
+/// `sender` on `connection`), let go as soon as its connection is gone
+/// altogether (its client ended): never listed as reading
+/// (`pane.streams`) until the channel next carries a word. Watched until
+/// then, its sender ends, or terminal `terminal` goes.
+fn let_go_when_gone(
+    reading: &mut Option<crate::streams::Reading<'_>>,
+    sender: &std::thread::JoinHandle<()>,
+    connection: &Stream,
+    streams: &crate::streams::Hub,
+    terminal: u64,
+) {
+    while reading.is_some() && !sender.is_finished() && streams.has(terminal) {
+        if crate::transport::hung_up(connection, HANG_UP_LOOK) {
+            drop(reading.take());
+        }
+    }
+}
+
+/// How long a channel's reader done writing is watched at a time for its
+/// connection's end ([`crate::transport::hung_up`]): between looks, its
+/// pane gone or its sender ended is seen.
+const HANG_UP_LOOK: Duration = Duration::from_millis(500);
+
 /// Serves a connection to pane `pane`'s stream `name`: the terminal found
 /// by the loop, the answer sent, then bytes each way.
 fn connect_stream(
@@ -6528,6 +6552,9 @@ fn connect_stream(
     // pane goes or the reader.
     if crate::streams::read_only(name) {
         drop(reading.take());
+    }
+    if let Some(sender) = &sender {
+        let_go_when_gone(&mut reading, sender, &reader, streams, terminal);
     }
     if let Some(sender) = sender
         && (reading.is_none() || streams.has(terminal))
