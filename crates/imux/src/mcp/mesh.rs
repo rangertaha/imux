@@ -248,6 +248,8 @@ mod tests {
         assert_eq!(tail_of(&mut short, 25), (b"ok\n".to_vec(), 0));
     }
 
+    // A signal (INT) and the exit it asks for: Unix's.
+    #[cfg(unix)]
     #[test]
     fn a_run_stopped_is_signalled_first_and_ends_as_it_asks() {
         // A program that ends on SIGINT as `imux mesh run` does (its
@@ -267,6 +269,8 @@ mod tests {
         assert!(since.elapsed() < STOP_WAIT);
     }
 
+    // A signal (INT) and the exit it asks for: Unix's.
+    #[cfg(unix)]
     #[test]
     fn a_cancelled_run_ends_at_once_signalled_and_is_not_answered() {
         use std::sync::Arc;

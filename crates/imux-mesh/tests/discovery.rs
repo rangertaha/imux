@@ -217,7 +217,7 @@ async fn a_private_network_lets_in_only_those_with_its_key() {
     let to_home = |pnet: Option<&std::path::Path>| {
         format!(
             "{}[peer.home]\naddr = [\"{}\"]\nid = \"{}\"\n",
-            pnet.map(|key| format!("pnet = \"{}\"\n", key.display()))
+            pnet.map(|key| format!("pnet = '{}'\n", key.display()))
                 .unwrap_or_default(),
             home.listening[0],
             home.id

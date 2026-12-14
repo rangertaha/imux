@@ -1425,14 +1425,19 @@ mod tests {
         ) else {
             panic!("the plan reads");
         };
-        plan.resolve_paths(std::path::Path::new("/plans"));
-        assert_eq!(plan.tasks["a"].cwd.as_deref(), Some("/plans/sub"));
+        let plans = std::path::Path::new("/plans");
+        plan.resolve_paths(plans);
+        let sub = plans.join("sub").display().to_string();
+        assert_eq!(plan.tasks["a"].cwd.as_deref(), Some(sub.as_str()));
         assert_eq!(plan.tasks["b"].cwd.as_deref(), Some("/abs"));
         // A node's folder is the node's.
         assert_eq!(plan.tasks["c"].cwd.as_deref(), Some("there"));
         let home = imux_kernel::dirs::home().unwrap_or_default();
         assert_eq!(plan.tasks["d"].cwd.as_deref(), home.join("home-d").to_str());
-        assert_eq!(plan.pipes[0].to, End::File("/plans/out.log".to_owned()));
+        assert_eq!(
+            plan.pipes[0].to,
+            End::File(plans.join("out.log").display().to_string())
+        );
         assert_eq!(
             plan.pipes[1].to,
             End::File(home.join("b.log").display().to_string())

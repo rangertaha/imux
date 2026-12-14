@@ -402,7 +402,9 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
     type_in(&mut m, "util");
     press(&mut m, "Return");
     let shown = screen(&mut m, 100, 30);
-    assert!(shown.contains("src/core/util.rs"), "{shown}");
+    // As the system writes a path: src\core\util.rs on Windows.
+    let found = std::path::Path::new("src").join("core").join("util.rs");
+    assert!(shown.contains(&found.display().to_string()), "{shown}");
     // Enter on it: what to insert, each form of its path.
     press(&mut m, "Return");
     let shown = screen(&mut m, 100, 30);
@@ -413,7 +415,7 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
     );
     // The full path, as far as the box shows it (a long temp folder, as
     // macOS has, is cut at its edge).
-    let path = root.join("src/core/util.rs").display().to_string();
+    let path = root.join(&found).display().to_string();
     let said = shown
         .lines()
         .find_map(|line| line.split_once("4. PATH: "))

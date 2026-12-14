@@ -89,7 +89,7 @@ impl Fleet {
             cert::key_to_text(&self.root.public()),
             tags,
             chain
-                .map(|chain| format!("chain = \"{}\"\n", chain.display()))
+                .map(|chain| format!("chain = '{}'\n", chain.display()))
                 .unwrap_or_default()
         )
     }

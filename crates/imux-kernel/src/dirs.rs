@@ -453,7 +453,11 @@ fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs
     let mut options = std::fs::OpenOptions::new();
     match how {
         Private::New => options.write(true).create_new(true),
-        Private::Append => options.append(true).create(true),
+        // Readable too: a file opened to append alone has no read or
+        // write access as Windows counts it, and LockFileEx (File::lock,
+        // which every lock file here takes) refuses it, "Access is
+        // denied". Its writes still go to its end.
+        Private::Append => options.read(true).append(true).create(true),
         Private::Log => options.write(true).create(true).truncate(true),
     };
     options.open(path)
