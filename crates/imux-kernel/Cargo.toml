@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "../../README.md"
+keywords = ["imux", "router", "services", "ipc", "terminal"]
+categories = ["command-line-interface"]
 
 [dependencies]
 # One reading of a length of time (`duration`), shared with the config.

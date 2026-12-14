@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in imux doesn't work as it should
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+      description: Keys pressed, commands run, config lines that matter.
+      placeholder: |
+        1. imux new work
+        2. Return, Return
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`imux --version`, or the commit you built"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Debian 13, x86_64
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal you attach from
+      placeholder: kitty 0.44, inside tmux 3.5
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: Anything imux printed, or its log. Remove secrets first.
+      render: text
