@@ -25,7 +25,7 @@ serde_json.workspace = true
 pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
 # Images drawn in the terminal (the `images` feature): kitty, iTerm2 and
 # sixel where the terminal has them, half blocks elsewhere.
-ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"], optional = true }
+ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"], optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
 # Text highlighted by its language (the `highlight` feature): pure Rust
 # regexes, the bundled syntaxes and themes.
