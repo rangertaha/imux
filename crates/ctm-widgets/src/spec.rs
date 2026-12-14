@@ -10,8 +10,10 @@
 //!   sparkline or buttons a line), and what is left is shared by the
 //!   rest (a list, a table, a box, rows, cols);
 //! - `{"box": part, "title": "…"}`: a part in a box;
-//! - `{"gauge": 42, "label", "min", "max", "unit", "warn", "danger"}`: a
-//!   reading against its range ([`crate::gauge`]);
+//! - `{"gauge": 42, "label", "min", "max", "unit", "warn", "danger",
+//!   "falling"}`: a reading against its range ([`crate::gauge`]), high
+//!   readings the bad ones, or low ones with `"falling": true` (warn
+//!   and danger then at or below);
 //! - `{"progress": 40, "label"}`: a bar to 100, `null` sweeping (busy)
 //!   ([`crate::progress`]);
 //! - `{"sparkline": [1, 4, 2], "label"}` ([`crate::sparks`]);
@@ -67,11 +69,21 @@ pub struct Hit {
     pub value: Value,
 }
 
-/// Where a drawn spec's clickable parts went.
+/// Where a drawn spec's clickable parts went, and whether it moves.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drawn {
     /// Each clickable part's cells, in the order drawn.
     pub hits: Vec<Hit>,
+    /// Whether it showed something that moves on its own (a busy bar's
+    /// sweep): to draw again while it shows, as often as it moves.
+    pub moving: bool,
+}
+
+/// When busy bars began sweeping: one time for all, so a bar drawn again
+/// goes on from where it was, never from its start.
+fn sweep_began() -> Instant {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *BEGAN.get_or_init(Instant::now)
 }
 
 impl Drawn {
@@ -286,6 +298,9 @@ impl Drawing<'_, '_> {
         if let Some(danger) = number("danger") {
             gauge = gauge.danger_at(danger);
         }
+        if part.get("falling").and_then(Value::as_bool) == Some(true) {
+            gauge = gauge.falling();
+        }
         gauge.set(number("gauge").unwrap_or(0.0));
         crate::gauge::GaugeView::new(&gauge, self.theme).render(area, self.buf);
     }
@@ -293,7 +308,14 @@ impl Drawing<'_, '_> {
     fn progress(&mut self, part: &Value, area: Rect) {
         let label = part.get("label").and_then(Value::as_str).unwrap_or("");
         let done = part.get("progress").and_then(Value::as_f64);
-        let mut progress = crate::progress::Progress::new(label, done.map(|_| 100), self.now);
+        // Busy: swept from one start for all, so each draw moves it on.
+        let began = if done.is_some() {
+            self.now
+        } else {
+            self.drawn.moving = true;
+            sweep_began().min(self.now)
+        };
+        let mut progress = crate::progress::Progress::new(label, done.map(|_| 100), began);
         if let Some(done) = done {
             #[expect(
                 clippy::cast_possible_truncation,
@@ -463,6 +485,44 @@ mod tests {
         assert!(lines[0].contains("cpu"), "{lines:?}");
         assert!(lines[1].contains("job"), "{lines:?}");
         assert!(lines[3].contains("a part is"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_busy_bar_sweeps_on_between_draws_and_says_it_moves() {
+        let ui = json!({"progress": null, "label": "busy"});
+        let area = Rect::new(0, 0, 40, 1);
+        let at = |now: Instant| {
+            let mut buf = Buffer::empty(area);
+            let drawn = draw(&ui, area, &Theme::default(), now, &mut buf);
+            let line: String = (0..40).map(|x| buf[(x, 0)].symbol()).collect();
+            (line, drawn.moving)
+        };
+        let now = sweep_began() + std::time::Duration::from_secs(5);
+        let (first, moving) = at(now);
+        let (later, _) = at(now + std::time::Duration::from_millis(500));
+        assert!(moving, "a busy bar moves");
+        assert_ne!(first, later, "swept on");
+        assert!(!screen(&json!({"progress": 40}), 40, 1).1.moving);
+    }
+
+    #[test]
+    fn a_falling_gauge_takes_low_readings_for_the_bad_ones() {
+        let style = |ui: &Value| {
+            let area = Rect::new(0, 0, 30, 1);
+            let mut buf = Buffer::empty(area);
+            draw(ui, area, &Theme::default(), Instant::now(), &mut buf);
+            (0..30).map(|x| buf[(x, 0)].fg).collect::<Vec<_>>()
+        };
+        let all_passed = json!({"gauge": 100, "label": "p", "warn": 99, "danger": 50});
+        let falling =
+            json!({"gauge": 100, "label": "p", "warn": 99, "danger": 50, "falling": true});
+        let plain = json!({"gauge": 100, "label": "p"});
+        assert_ne!(
+            style(&all_passed),
+            style(&plain),
+            "rising: 100 is past danger"
+        );
+        assert_eq!(style(&falling), style(&plain), "falling: 100 is fine");
     }
 
     #[test]

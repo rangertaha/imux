@@ -51,7 +51,7 @@ pub fn main() {
                     #{ box: #{ list: names, selected: state.on, id: "tasks" }, title: "Tasks", size: 18 },
                     #{ box: #{ table: state.runs, headings: ["task", "result", "exit", "said"] }, title: "Runs" },
                 ] },
-                #{ gauge: share, label: "passed", unit: "%", warn: 99, danger: 50 },
+                #{ gauge: share, label: "passed", unit: "%", warn: 99, danger: 50, falling: true },
                 #{ buttons: ["Run", "In a pane", "Clear"], id: "do" },
             ] }
         },

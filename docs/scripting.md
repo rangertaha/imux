@@ -168,7 +168,7 @@ pane is drawn again after a click, a key, a resize, or `every`.
 | `"text"`, `#{ text, tone }` | lines of text; `tone` `dim`, `bold`, `ok`, `warn`, `danger` or `info` |
 | `#{ rows: [..] }`, `#{ cols: [..] }` | parts one under another, or side by side |
 | `#{ box: part, title }` | a part in a box |
-| `#{ gauge: 42, label, min, max, unit, warn, danger }` | a reading against its range |
+| `#{ gauge: 42, label, min, max, unit, warn, danger, falling }` | a reading against its range: high readings the bad ones, or low ones with `falling: true` |
 | `#{ progress: 40, label }` | a bar to 100; `()` sweeps (busy) |
 | `#{ sparkline: [1, 4, 2], label }` | a sparkline |
 | `#{ list: [..], selected, id }` | lines, one marked; a click gives its number |
@@ -211,13 +211,15 @@ The script runs only when the pane is due (a click, a key, a resize,
 ## Tasks
 
 `imux::task(#{ name, command, cwd, pane, done })` runs `command` (a
-list, or a line that `sh -c` runs) as a task. By default it runs beside
+list, or a line the system's shell runs: `sh -c`, `cmd /C` on Windows)
+as a task. By default it runs beside
 the session, as `imux::run` does: it has a progress row while it runs,
 and a notice when it ends (`task build done`, or `task build failed
 (exit 3): ` and its last line). Then `done(output, code)` is told its
 output and exit code. `name` is the command when left out, and `cwd` is
 taken from the script's folder. With `pane: true` it runs in a terminal
-pane of its own instead, to watch and type into. `imux::run`'s bounds
+pane of its own instead, in the same folder, to watch and type into;
+`done` is not told then, as the pane shows how it ended. `imux::run`'s bounds
 hold: a viewer's call starts none, and 32 programs run at most.
 
 ```rust
