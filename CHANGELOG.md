@@ -36,6 +36,9 @@ The workspace is at 0.0.2, not yet tagged.
 - imux-nu, a Nushell plugin (`nu_plugin_imux`) that drives sessions from
   nu. It is not on crates.io yet.
 - `imux list --json`.
+- On macOS, `ps` and `pgrep` tell what Linux reads from `/proc`: whether
+  a shell was replaced by `exec`, the CPU time a program used, and
+  whether a shell runs a program of its own.
 - The first run writes a full example config, every default commented.
 - `make demo`: a walk through imux in one session, watched live.
 - The docs are a book, built with Sphinx and published on GitHub Pages
@@ -64,11 +67,6 @@ The workspace is at 0.0.2, not yet tagged.
   never swept.
 - Many fixes across the iterm, store, mesh permissions, mouse, feeds,
   dag runs, widgets and Windows support.
-
-### Removed
-
-- macOS support, for now: its CI test job and release builds are gone.
-  The code still compiles for macOS in CI.
 
 ## [0.0.1] - 2026-12-04
 

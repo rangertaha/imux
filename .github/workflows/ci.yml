@@ -37,9 +37,8 @@ jobs:
       - run: make clippy
       - run: rustup target add x86_64-pc-windows-gnu x86_64-apple-darwin
       # Without the mesh, the store and model downloads: their crypto (C)
-      # does not cross-build here. The Windows test job builds them
-      # natively, warnings refused. macOS is not supported for now (its
-      # tests are off): it is still kept compiling here.
+      # does not cross-build here. The Windows and macOS test jobs build
+      # them natively, warnings refused.
       - run: cargo clippy -p imux --all-targets --no-default-features --target x86_64-pc-windows-gnu -- -D warnings
       - run: cargo clippy -p imux --all-targets --no-default-features --target x86_64-apple-darwin -- -D warnings
 
@@ -48,12 +47,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # macOS: a short temp folder (its own, /var/folders/…/T/, leaves a
+      # test session's socket path past the 104 bytes a socket's may be),
+      # and a bash of today: its own 3.2 has no PS0, so the shell hook
+      # tells no command's end, and it greets with a notice about zsh;
+      # and GNU coreutils, for the `timeout` tests run (macOS has none).
+      - if: runner.os == 'macOS'
+        run: |
+          brew install bash coreutils
+          echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+          echo "BASH_SILENCE_DEPRECATION_WARNING=1" >> "$GITHUB_ENV"
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       # Every crate's tests, however many fail: each failure told at once.
       - run: cargo test --workspace --no-fail-fast
       - run: cargo build --release -p imux

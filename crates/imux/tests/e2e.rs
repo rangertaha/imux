@@ -2337,8 +2337,8 @@ fn mcp_exec_bash_ends_and_leaves_the_pane_usable() {
 
 #[test]
 #[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "a shell's exec is told apart from a printed prompt through /proc only"
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "a shell's exec is told apart from a printed prompt through /proc or macOS's ps only"
 )]
 fn mcp_a_command_printing_a_prompt_mark_then_waiting_runs_on_to_its_end() {
     let session = Session::start("s9mark");
