@@ -1073,6 +1073,75 @@ impl<A: App> Manager<A> {
         None
     }
 
+    /// As [`Self::open_saved_beside`] (`beside` some) or
+    /// [`Self::open_saved`] (none) when that found no room: the pane put
+    /// as a tab beside `beside` when it is tiled on the workspace
+    /// showing (its own container made tabs), else beside the focused
+    /// tiled pane there, the two sharing its place as tabs made for room
+    /// ([`crate::tree::Tree::insert_pane_as_tabs`]). Never by moving the
+    /// focus first: a float with the focus, or a pane shown fullscreen,
+    /// keeps it as any opening leaves it. Refused (no room even so), the
+    /// tree is left exactly as it was.
+    pub fn open_saved_as_tabs(
+        &mut self,
+        name: &str,
+        saved: &serde_json::Value,
+        beside: Option<PaneId>,
+    ) -> Option<PaneId> {
+        if let Some(id) = self.the_single(name) {
+            return Some(id);
+        }
+        let current = self.tree.current();
+        let named = beside.filter(|id| {
+            self.tree.leaf(*id).is_some() && self.tree.workspace_of(*id) == Some(current)
+        });
+        let Some(target) = named.or_else(|| self.tree.focused_tiled(current)) else {
+            self.fail("no pane to share a place with");
+            return None;
+        };
+        let id = self.made(name, Some(saved))?;
+        let before = self.tree.clone();
+        if self.tree.insert_pane_as_tabs(target, id, named.is_some()) && self.fits() {
+            return Some(id);
+        }
+        self.tree = before;
+        self.panes.remove(&id);
+        self.fail(Self::NO_ROOM);
+        None
+    }
+
+    /// Lays tiled pane `pane` out in a container of its own of `layout`
+    /// ([`crate::tree::Tree::lay_out_pane`]), the focus and a pane shown
+    /// fullscreen left as they are: what a program lays out of its own
+    /// panes, never whatever has the focus. Refused, with why, when the
+    /// pane is not tiled, is in a locked group, or the layout leaves no
+    /// room: the tree as it was.
+    ///
+    /// # Errors
+    ///
+    /// Why it was refused.
+    pub fn lay_out_pane(
+        &mut self,
+        pane: PaneId,
+        layout: crate::tree::Layout,
+    ) -> Result<(), String> {
+        if !self.panes.contains_key(&pane) {
+            return Err(format!("no pane {}", pane.get()));
+        }
+        let before = self.tree.clone();
+        if self.tree.lay_out_pane(pane, layout).is_none() {
+            return Err(format!(
+                "pane {} is not tiled, or is inside a locked group",
+                pane.get()
+            ));
+        }
+        if self.fits() {
+            return Ok(());
+        }
+        self.tree = before;
+        Err(Self::NO_ROOM.to_owned())
+    }
+
     /// Opens a new pane of component `name`, made from `saved`, floating
     /// over the tiling with the focus (over a pane shown fullscreen too,
     /// which stays): a popup. None when there is no such component.

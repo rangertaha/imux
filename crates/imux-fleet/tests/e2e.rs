@@ -315,3 +315,64 @@ fn a_run_on_a_screen_with_no_room_opens_as_tabs() {
     assert_eq!(result["nodes"]["a"]["state"], "ok", "{result}");
     assert_eq!(result["nodes"]["b"]["state"], "ok", "{result}");
 }
+
+#[test]
+fn a_run_leaves_a_pane_shown_fullscreen_so_and_focused() {
+    let fixture = Fixture::new(
+        "fullscreen",
+        "[node.a]\nssh = \"a\"\n[node.b]\nssh = \"b\"\n",
+    );
+    // Room for a second terminal beside the first (40 cells each, least).
+    fixture.attach_sized(100, 24);
+    let opened = fixture.run(&["open", "-t", "fleet", "--", "sleep", "60"]);
+    assert!(opened.status.success(), "{opened:?}");
+    fixture
+        .call(
+            "command.run",
+            &serde_json::json!({ "line": "fullscreen toggle" }),
+        )
+        .unwrap();
+    let focused = |fixture: &Fixture| {
+        let panes = fixture.call("pane.list", &serde_json::json!({})).unwrap();
+        panes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["focused"] == true)
+            .and_then(|pane| pane["pane"].as_u64())
+            .unwrap()
+    };
+    let full = focused(&fixture);
+    let started = fixture.fleet_run("a,b", "sleep 5");
+    assert_eq!(started["panes"].as_object().unwrap().len(), 2, "{started}");
+    assert_eq!(focused(&fixture), full, "the focus stays");
+    // Fullscreen, as the saved layout says.
+    let file = fixture.dir.join("now.layout");
+    let out = fixture.run(&[
+        "run",
+        "-t",
+        "fleet",
+        &format!("export-layout {}", file.display()),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let layout: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(layout["tree"]["workspaces"]["1"]["fullscreen"], full);
+    // The run's deck holds the run's panes alone: never the person's.
+    let nodes = layout["tree"]["nodes"].as_array().unwrap();
+    let parent_of = |pane: u64| {
+        nodes
+            .iter()
+            .find(|node| node["value"]["kind"]["pane"] == pane)
+            .map(|node| node["value"]["parent"].clone())
+            .unwrap()
+    };
+    let run_panes: Vec<u64> = started["panes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|pane| pane.as_u64().unwrap())
+        .collect();
+    assert_eq!(parent_of(run_panes[0]), parent_of(run_panes[1]));
+    assert_ne!(parent_of(full), parent_of(run_panes[0]), "{layout}");
+}

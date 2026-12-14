@@ -2416,6 +2416,150 @@ fn mcp_a_stray_prompt_mark_never_makes_a_shell_not_hooked_wait_for_its_end() {
     assert!(said["output"].as_str().unwrap().contains("hi-2"), "{said}");
 }
 
+/// A pane running dash (a shell imux does not hook), its first prompt
+/// drawn.
+fn dash_pane(session: &Session) -> u64 {
+    let home = session.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let params = serde_json::json!({ "command": ["dash"], "env": { "HOME": home, "PS1": "$ " } });
+    let pane = session.call("pane.open", &params.to_string())["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("dash's prompt", || {
+        let read = session.call(
+            "pane.read",
+            &serde_json::json!({ "pane": pane }).to_string(),
+        );
+        read["text"].as_str().unwrap_or("").contains('$')
+    });
+    pane
+}
+
+/// A shell not hooked is done only once its prompt is drawn again: a
+/// builtin waiting on input (`read`) is still running, however quiet; and
+/// output that did not end its line does not keep the prompt.
+#[test]
+fn mcp_a_shell_not_hooked_is_done_only_at_its_prompt_again() {
+    let session = Session::start("s14dash");
+    let pane = dash_pane(&session);
+    let (text, error) = mcp_tool(
+        &session,
+        "run_shell_command",
+        &serde_json::json!({"pane":pane,"command":"read v; echo got=$v","timeout_ms":2000}),
+    );
+    assert!(!error, "{text}");
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said["done"], false, "{said}");
+    let pane = dash_pane(&session);
+    let (text, error) = mcp_tool(
+        &session,
+        "run_shell_command",
+        &serde_json::json!({"pane":pane,"command":"printf 'a\\nb'","timeout_ms":5000}),
+    );
+    assert!(!error, "{text}");
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said["done"], true, "{said}");
+    assert_eq!(said["output"], "a\nb", "{said}");
+}
+
+/// A long line goes to a shell that takes pastes as one paste: read
+/// whole, run, its output its own.
+#[test]
+fn mcp_a_long_command_line_is_read_whole() {
+    if Command::new("zsh").arg("-fc").arg("true").status().is_err() {
+        return;
+    }
+    let session = Session::start("s14long");
+    let home = session.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // A .zshrc, so no first-run menu asks for one.
+    std::fs::write(home.join(".zshrc"), "PS1='%% '\n").unwrap();
+    // zsh's line editor takes typed keys one by one, slowly on a long line.
+    let params = serde_json::json!({ "command": ["zsh"], "env": { "HOME": home } });
+    let pane = session.call("pane.open", &params.to_string())["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("the shell hooked", || {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["pane"] == pane && p["status"]["shell"]["hooked"] == true)
+    });
+    let command = format!(": {}; echo END-$((2+3))", "x".repeat(60_000));
+    let (text, error) = mcp_tool(
+        &session,
+        "run_shell_command",
+        &serde_json::json!({"pane":pane,"command":command,"timeout_ms":10_000}),
+    );
+    assert!(!error, "{text}");
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said["done"], true, "{said}");
+    assert_eq!(said["exit_code"], 0, "{said}");
+    assert!(
+        said["output"].as_str().unwrap().ends_with("END-5"),
+        "{said}"
+    );
+}
+
+/// A hooked shell that has not read the line typed (stopped here) keeps
+/// its pane claimed past the call's timeout: the next command refused,
+/// never typed in behind it; taken again once the line has run.
+#[test]
+fn mcp_a_line_its_shell_has_not_read_keeps_the_pane() {
+    use std::io::{BufRead as _, Write as _};
+    let session = Session::start("s14unread");
+    let pane = hooked_bash(&session);
+    let pid = session
+        .call("pane.list", "{}")
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pane"] == pane)
+        .and_then(|p| p["status"]["pid"].as_u64())
+        .unwrap();
+    let signal = |sig: &str| {
+        let sent = Command::new("kill")
+            .args([sig, &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    };
+    let mut child = session
+        .command(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: u64, command: &str| -> (String, bool) {
+        let call = serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+            "name":"run_shell_command","arguments":{"pane":pane,"command":command,"timeout_ms":1500}}});
+        writeln!(stdin, "{call}").unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        tool_text(&[serde_json::from_str(&line).unwrap()], id)
+    };
+    signal("-STOP");
+    let (text, error) = ask(1, "echo FIRST-$((1+1))");
+    assert!(!error, "{text}");
+    assert!(text.contains("not yet read"), "{text}");
+    let (text, error) = ask(2, "echo SECOND");
+    assert!(error && text.contains("still"), "refused: {text}");
+    signal("-CONT");
+    let mut third = (String::new(), true);
+    wait_for("the pane let go", || {
+        third = ask(3, "echo THIRD-$((1+2))");
+        !third.1
+    });
+    assert!(third.0.contains("THIRD-3"), "{}", third.0);
+    assert!(!third.0.contains("SECOND"), "{}", third.0);
+    drop(stdin);
+    let _ = child.wait();
+}
+
 /// Request `json` as a frame on the wire.
 fn frame(json: &str) -> Vec<u8> {
     let mut frame = vec![1];
@@ -3398,6 +3542,190 @@ fn forgetting_a_copy_of_a_layout_keeps_the_records_the_first_needs() {
     let out = session.imux(&["forget", "fga"]);
     assert!(out.status.success(), "{out:?}");
     assert!(!record.exists(), "named by no layout: forgotten");
+}
+
+// Room made as tabs (`pane.open`'s `"room": "tabs"`) and `pane.layout`:
+// on the panes named, never by moving the focus.
+
+/// A client attached at `cols` by `rows` that reads what it is sent (in
+/// the background), so the session lays its panes out on that screen.
+fn attach_reading(session: &Session, cols: u16, rows: u16) -> std::os::unix::net::UnixStream {
+    use std::io::{Read as _, Write as _};
+    let mut client = std::os::unix::net::UnixStream::connect(
+        session.dir.join(format!("run/{}.sock", session.name)),
+    )
+    .unwrap();
+    let attach = format!(r#"{{"Attach":{{"cols":{cols},"rows":{rows}}}}}"#);
+    let mut frame = vec![1];
+    frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(attach.as_bytes());
+    client.write_all(&frame).unwrap();
+    let mut reader = client.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        while reader.read(&mut buffer).is_ok_and(|read| read > 0) {}
+    });
+    wait_for("the client attached", || {
+        let views = session.imux(&["views", "-t", &session.name]);
+        String::from_utf8_lossy(&views.stdout).contains("1 attached")
+    });
+    client
+}
+
+/// The session's tree, as `export-layout` writes it, but for the next
+/// pane number (a pane made and refused takes one, as any open does).
+fn tree_now(session: &Session) -> serde_json::Value {
+    let file = session.dir.join("tree.layout");
+    let _ = std::fs::remove_file(&file);
+    let out = session.imux(&[
+        "cmd",
+        "-t",
+        &session.name,
+        &format!("export-layout {}", file.display()),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let layout: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+    let mut tree = layout["tree"].clone();
+    tree.as_object_mut().unwrap().remove("next_pane");
+    tree
+}
+
+/// `pane.open` with `params`: the pane, or why it was refused.
+fn try_open(session: &Session, params: &serde_json::Value) -> Result<u64, String> {
+    let out = session.imux(&[
+        "call",
+        "-t",
+        &session.name,
+        "pane.open",
+        &params.to_string(),
+    ]);
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    Ok(answer["pane"].as_u64().unwrap())
+}
+
+/// Feed panes opened in a container of `layout` until one is refused
+/// for want of room.
+fn fill(session: &Session, layout: &str) {
+    session.call(
+        "command.run",
+        &serde_json::json!({ "line": format!("layout {layout}") }).to_string(),
+    );
+    let feed = serde_json::json!({ "kind": "feed" });
+    for _ in 0..60 {
+        if let Err(err) = try_open(session, &feed) {
+            assert!(err.contains("no room"), "{err}");
+            return;
+        }
+    }
+    panic!("the cards never filled");
+}
+
+/// The focused pane, as `pane.list` says.
+fn focused_pane(session: &Session) -> u64 {
+    let panes = session.call("pane.list", "{}");
+    panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pane| pane["focused"] == true)
+        .and_then(|pane| pane["pane"].as_u64())
+        .unwrap()
+}
+
+/// The pane workspace 1 shows fullscreen, in `tree`.
+fn fullscreen_of(tree: &serde_json::Value) -> serde_json::Value {
+    tree["workspaces"]["1"]["fullscreen"].clone()
+}
+
+/// The containers in `tree` holding exactly one child: what a wrapper
+/// left behind would be.
+fn containers_of_one(tree: &serde_json::Value) -> usize {
+    tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| {
+            node["value"]["parent"].is_object()
+                && node["value"]["kind"]["container"]["children"]
+                    .as_array()
+                    .is_some_and(|children| children.len() == 1)
+        })
+        .count()
+}
+
+#[test]
+fn room_as_tabs_opens_or_leaves_the_tree_exactly_as_it_was() {
+    let session = Session::start("roomfill");
+    let _client = attach_reading(&session, 60, 16);
+    fill(&session, "cards");
+    let tabs = serde_json::json!({ "kind": "feed", "room": "tabs" });
+    let mut refused = false;
+    for _ in 0..60 {
+        let before = tree_now(&session);
+        match try_open(&session, &tabs) {
+            Ok(_) => {}
+            Err(err) => {
+                assert!(err.contains("no room"), "{err}");
+                assert_eq!(tree_now(&session), before, "refused: nothing changed");
+                refused = true;
+                break;
+            }
+        }
+    }
+    assert!(refused, "room ran out at last");
+}
+
+#[test]
+fn room_as_tabs_and_a_pane_laid_out_keep_a_pane_shown_fullscreen() {
+    let session = Session::start("roomfull");
+    let _client = attach_reading(&session, 60, 16);
+    // Side by side till no column is left: tabs take a row, which is.
+    fill(&session, "splith");
+    session.call("command.run", r#"{"line":"fullscreen toggle"}"#);
+    let full = focused_pane(&session);
+    assert_eq!(fullscreen_of(&tree_now(&session)), full);
+    // Beside none: beside the focused tiled pane, the focus left on it.
+    let opened = try_open(
+        &session,
+        &serde_json::json!({ "kind": "feed", "room": "tabs" }),
+    )
+    .unwrap();
+    assert_eq!(focused_pane(&session), full);
+    assert_eq!(fullscreen_of(&tree_now(&session)), full);
+    // A pane laid out by name, as fleet and dag lay out their first one.
+    session.call(
+        "pane.layout",
+        &serde_json::json!({ "pane": opened, "layout": "cards" }).to_string(),
+    );
+    assert_eq!(focused_pane(&session), full);
+    assert_eq!(fullscreen_of(&tree_now(&session)), full);
+}
+
+#[test]
+fn room_as_tabs_beside_a_popup_opens_and_leaves_no_wrapper_once_closed() {
+    let session = Session::start("roompop");
+    let _client = attach_reading(&session, 60, 16);
+    // Side by side till no column is left: tabs take a row, which is.
+    fill(&session, "splith");
+    let before = containers_of_one(&tree_now(&session));
+    session.call("pane.popup", r#"{"command":["sleep","60"]}"#);
+    let opened = try_open(
+        &session,
+        &serde_json::json!({ "kind": "feed", "room": "tabs" }),
+    )
+    .unwrap();
+    session.call(
+        "pane.close",
+        &serde_json::json!({ "pane": opened }).to_string(),
+    );
+    assert_eq!(
+        containers_of_one(&tree_now(&session)),
+        before,
+        "no container of one left behind"
+    );
 }
 
 /// A client attached to `session` in a terminal `rows` by `cols`, what

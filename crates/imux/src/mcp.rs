@@ -178,7 +178,8 @@ fn parsed<W: Write>(line: &[u8], out: &std::sync::Mutex<W>) -> io::Result<Option
 }
 
 /// Whether `message` cancels a request (`notifications/cancelled`): its
-/// flag, if it is in flight, set.
+/// flag, if it is in flight, set. Read of each member of a batch too
+/// ([`uncancelled`]).
 fn cancels(message: &Value, in_flight: &InFlight) -> bool {
     if message.get("method").and_then(Value::as_str) != Some("notifications/cancelled") {
         return false;
@@ -191,6 +192,28 @@ fn cancels(message: &Value, in_flight: &InFlight) -> bool {
         flag.store(true, Ordering::Release);
     }
     true
+}
+
+/// The members of a line (a batch's, or a lone message) left to answer:
+/// each cancel among them done as it is read (a notification, never
+/// answered), and a request of the same line that a cancel after it
+/// names left out, as one cancelled before it began.
+fn uncancelled(members: Vec<Value>, in_flight: &InFlight) -> Vec<Value> {
+    let mut kept: Vec<Value> = Vec::with_capacity(members.len());
+    for member in members {
+        if cancels(&member, in_flight) {
+            let asked = &member["params"]["requestId"];
+            kept.retain(|earlier| {
+                earlier.get("method").is_none()
+                    || earlier
+                        .get("id")
+                        .is_none_or(|id| key_of(id) != key_of(asked))
+            });
+        } else {
+            kept.push(member);
+        }
+    }
+    kept
 }
 
 /// `members` as jobs: each slow request with an id put in flight, so a
@@ -322,9 +345,6 @@ fn serve_on<W: Write + Send>(
             let Some(message) = parsed(&bytes, out)? else {
                 continue;
             };
-            if cancels(&message, &in_flight) {
-                continue;
-            }
             let batch = message.is_array();
             let members = match message {
                 Value::Array(members) => members,
@@ -332,6 +352,10 @@ fn serve_on<W: Write + Send>(
             };
             if members.is_empty() {
                 say(out, &failure(&Value::Null, -32600, "an empty batch"))?;
+                continue;
+            }
+            let members = uncancelled(members, &in_flight);
+            if members.is_empty() {
                 continue;
             }
             if !members.iter().any(slow) {
@@ -443,11 +467,27 @@ fn answer(dir: &Path, start: Starter<'_>, message: &Value) -> Option<Value> {
             }
         }
         "tools/call" => {
+            // A call the protocol itself gets wrong (no such tool, its
+            // arguments no object) is a protocol error, not a tool's.
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            if !tools().iter().any(|tool| tool["name"] == name) {
+                return Some(failure(
+                    &id,
+                    -32602,
+                    &format!("no tool {name:?}: tools/list lists them"),
+                ));
+            }
+            let args = match params.get("arguments") {
+                None => json!({}),
+                Some(args) if args.is_object() => args.clone(),
+                Some(_) => {
+                    return Some(failure(
+                        &id,
+                        -32602,
+                        "arguments: an object, each argument by its name",
+                    ));
+                }
+            };
             match call(dir, start, name, &args) {
                 // Their lists hold the newest first: the oldest cut.
                 Ok(text) if matches!(name, "input_history" | "search_notes") => {
@@ -1190,15 +1230,84 @@ fn socket(dir: &Path, args: &Value) -> Result<PathBuf, String> {
     }
 }
 
+/// Asks the session `args` names to do `control`, waited for as long as
+/// it may take ([`client::wait_for`]: a call, which the session may route
+/// to a service that answers late, as long as the session waits on it and
+/// a little more). A call is waited for where a cancel is seen
+/// ([`cancellable`]): a client that cancels it has its slot back at once,
+/// not when the service answers.
 fn control(dir: &Path, args: &Value, control: Control) -> Result<Value, String> {
-    // A call reaches a service, which may answer late (a mesh peer, a
-    // node restarted): waited for as long as a call may wait.
-    let wait = if matches!(control, Control::Call { .. }) {
-        CALL_WAIT
-    } else {
-        Duration::from_secs(10)
-    };
-    client::control_waiting(&socket(dir, args)?, control, wait)
+    let socket = socket(dir, args)?;
+    if !matches!(control, Control::Call { .. }) {
+        return client::control(&socket, control);
+    }
+    cancellable(move || client::control(&socket, control))?
+}
+
+/// The most waits given up on (their requests cancelled) still blocked
+/// on threads of their own; past it, one more is waited on in place.
+const MOST_ABANDONED: usize = 64;
+
+/// The waits given up on still blocked.
+static ABANDONED: AtomicUsize = AtomicUsize::new(0);
+
+/// `work`'s result, done on a thread of its own and waited for in steps
+/// of [`POLL`], so a cancel of the request this thread answers is seen
+/// between them: then [`CANCELLED`], the work left to end by itself (it
+/// is bounded: a socket's wait). With no thread to be had, or too many
+/// left blocked already ([`MOST_ABANDONED`]), it is done in place.
+fn cancellable<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    if ABANDONED.load(Ordering::Acquire) >= MOST_ABANDONED {
+        return Ok(work());
+    }
+    let (send, done) = std::sync::mpsc::sync_channel(1);
+    // Given back if no thread is to be had.
+    let kept = Arc::new(std::sync::Mutex::new(Some(work)));
+    let given = Arc::clone(&kept);
+    let gone = Arc::new(AtomicBool::new(false));
+    let left = Arc::clone(&gone);
+    let spawned = std::thread::Builder::new()
+        .name("imux-mcp-wait".to_owned())
+        .spawn(move || {
+            let work = given
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(work) = work {
+                let _ = send.send(work());
+            }
+            // Given up on first: its count is this thread's to take back.
+            if left.swap(true, Ordering::AcqRel) {
+                ABANDONED.fetch_sub(1, Ordering::AcqRel);
+            }
+        });
+    if spawned.is_err() {
+        let work = kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        return work
+            .map(|work| work())
+            .ok_or_else(|| "no answer".to_owned());
+    }
+    loop {
+        match done.recv_timeout(POLL) {
+            Ok(result) => return Ok(result),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the session gave no answer".to_owned());
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if cancelled() {
+            // Counted before it is said left, so the thread's count down
+            // never comes first; the thread ended already: taken back.
+            ABANDONED.fetch_add(1, Ordering::AcqRel);
+            if gone.swap(true, Ordering::AcqRel) {
+                ABANDONED.fetch_sub(1, Ordering::AcqRel);
+            }
+            return Err(CANCELLED.to_owned());
+        }
+    }
 }
 
 /// The longest `start_service` waits for a service to provide its
@@ -1251,9 +1360,6 @@ fn start_service(dir: &Path, args: &Value) -> Result<String, String> {
         std::thread::sleep(POLL);
     }
 }
-
-/// How long a method call through the session is waited for.
-const CALL_WAIT: Duration = Duration::from_secs(60);
 
 /// What `wait_for` looking for text in a terminal's rows has seen: on
 /// its main screen, rows are counted from the first ever written, so
@@ -1728,5 +1834,129 @@ mod tests {
             answers[1],
             json!([{"jsonrpc": "2.0", "id": 2, "result": {}}])
         );
+    }
+
+    /// A batch's cancel is done as a lone one is: the call in flight it
+    /// names stopped and not answered, one of its own batch never begun.
+    #[test]
+    fn a_cancel_in_a_batch_is_done() {
+        let started = Instant::now();
+        let ping = json!({"jsonrpc": "2.0", "id": 3, "method": "ping"});
+        let answers = served(&[tool_call(1), json!([cancel(1), ping])], 8, 3_000);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the cancel stopped it"
+        );
+        assert_eq!(
+            answers,
+            vec![json!([{"jsonrpc": "2.0", "id": 3, "result": {}}])]
+        );
+        // A call cancelled later in its own batch: never answered.
+        let answers = served(&[json!([tool_call(4), cancel(4)])], 8, 3_000);
+        assert!(answers.is_empty(), "{answers:?}");
+    }
+
+    /// No such tool, or arguments that are no object: the protocol's
+    /// error (-32602), not a tool's.
+    #[test]
+    fn a_call_the_protocol_gets_wrong_is_a_protocol_error() {
+        let dir = Path::new("/nonexistent");
+        let asked = |params: Value| {
+            let call = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": params});
+            answer(dir, &nothing, &call).unwrap_or_default()
+        };
+        assert_eq!(asked(json!({"name": "nope"}))["error"]["code"], -32602);
+        assert_eq!(asked(json!({}))["error"]["code"], -32602);
+        for args in [json!([]), json!("x"), json!(5), Value::Null] {
+            let said = asked(json!({"name": "list_panes", "arguments": args}));
+            assert_eq!(said["error"]["code"], -32602, "{said}");
+        }
+        // Left out: none given.
+        let said = asked(json!({"name": "read_pane"}));
+        assert_eq!(said["result"]["isError"], true, "{said}");
+    }
+
+    /// Lines read one after another, each after its pause.
+    struct Paced(std::collections::VecDeque<(Duration, Vec<u8>)>);
+
+    impl io::Read for Paced {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some((pause, mut line)) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            std::thread::sleep(pause);
+            let n = line.len().min(buf.len());
+            buf[..n].copy_from_slice(&line[..n]);
+            if n < line.len() {
+                self.0.push_front((Duration::ZERO, line.split_off(n)));
+            }
+            Ok(n)
+        }
+    }
+
+    /// A call to a method that never answers, cancelled, gives its slot
+    /// back at once: the next call is taken, not answered busy.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_call_gives_its_slot_back() {
+        let dir = std::env::temp_dir().join(format!("imux-mcp-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = paths::socket(&dir, "s");
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket);
+        assert!(listener.is_ok(), "{listener:?}");
+        let Ok(listener) = listener else { return };
+        // A session that takes the call and never answers (for a while).
+        std::thread::spawn(move || {
+            if let Ok((held, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+                drop(held);
+            }
+        });
+        let answering = |message: &Value| -> Option<Value> {
+            if message["params"]["name"] == "call_method" {
+                let asked = Control::Call {
+                    method: "never".to_owned(),
+                    params: json!({}),
+                };
+                if let Err(why) = control(&dir, &json!({"session": "s"}), asked)
+                    && why == CANCELLED
+                {
+                    return None;
+                }
+            }
+            Some(json!({ "jsonrpc": "2.0", "id": message.get("id")?, "result": {} }))
+        };
+        let blocking = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "call_method", "arguments": {}}});
+        let lines = [
+            (Duration::ZERO, blocking),
+            (Duration::from_millis(300), cancel(1)),
+            (Duration::from_millis(500), tool_call(2)),
+        ];
+        let paced = Paced(
+            lines
+                .into_iter()
+                .map(|(pause, line)| (pause, (line.to_string() + "\n").into_bytes()))
+                .collect(),
+        );
+        let out = std::sync::Mutex::new(Vec::new());
+        let started = Instant::now();
+        let served = serve_on(&mut io::BufReader::new(paced), &out, &answering, 1);
+        assert!(served.is_ok(), "{served:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "not held by the call"
+        );
+        let out = out.into_inner().unwrap_or_default();
+        let answers: Vec<Value> = String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert_eq!(
+            answers,
+            vec![json!({"jsonrpc": "2.0", "id": 2, "result": {}})]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

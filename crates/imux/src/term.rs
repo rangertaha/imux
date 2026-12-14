@@ -620,10 +620,10 @@ struct Shared {
     osc_cwd: Mutex<Option<PathBuf>>,
     /// What caused what it does ([`Causes`]).
     caused: Mutex<Caused>,
-    /// What was typed while a startup script waits for its shell's line
-    /// editor ([`Terminal::start`]): held, then typed after the script,
-    /// so nothing runs before it. None when no script waits.
-    held: Mutex<Option<Vec<u8>>>,
+    /// Something but Enter reached its input since its shell last said
+    /// a command ended ([`ended_said`]): an integration saying only ends
+    /// says one at every Enter, an empty one too, its last code again.
+    line_typed: AtomicBool,
 }
 
 impl Shared {
@@ -687,7 +687,7 @@ impl Shared {
             progress: Mutex::new(None),
             osc_cwd: Mutex::new(None),
             caused: Mutex::new(Caused::default()),
-            held: Mutex::new(None),
+            line_typed: AtomicBool::new(false),
         }
     }
 
@@ -801,6 +801,14 @@ impl Shared {
         };
     }
 
+    /// `bytes` reached its input: a line typed, unless they are Enter
+    /// alone ([`Shared::line_typed`]).
+    fn typed_in(&self, bytes: &[u8]) {
+        if bytes.iter().any(|byte| !matches!(byte, b'\r' | b'\n')) {
+            self.line_typed.store(true, Ordering::Release);
+        }
+    }
+
     /// The chain what it does now is caused in, if a script caused it.
     /// While its shell says a command runs: what started the command
     /// (an answer typed to it is no new cause: a watcher answering each
@@ -812,7 +820,8 @@ impl Shared {
     /// stops at the depth limit as anywhere else. So it stays for
     /// [`crate::script::TOLD_FOR`] after the command ended, nothing typed
     /// since: what its end makes (`pane.failed`, its history entry) is
-    /// heard in its chain, however long it ran. Else what
+    /// heard in its chain, however long it ran; where its shell says only
+    /// ends, the command's is what reached its input before it. Else what
     /// last reached its input within [`crate::script::TOLD_FOR`], as a
     /// shell not hooked says nothing of its commands. Failing those, the
     /// chain it was opened in.
@@ -827,7 +836,11 @@ impl Shared {
                 && caused.ended.is_some_and(|(end, number)| {
                     number == started && at <= end && end.elapsed() < crate::script::TOLD_FOR
                 });
-            if !running && !ending {
+            if ending && started == 0 {
+                // No start ever said (an integration saying only ends):
+                // the command was what reached its input before its end.
+                cause
+            } else if !running && !ending {
                 (at.elapsed() < crate::script::TOLD_FOR)
                     .then_some(cause)
                     .flatten()
@@ -1215,13 +1228,10 @@ impl Terminal {
             self.shared.parser().screen_mut().set_scrollback(0);
         }
         self.shared.reached(crate::script::cause_now());
-        // A startup script still waits to be typed: this comes after it.
-        if let Some(held) = lock(&self.shared.held).as_mut()
-            && held.len() + bytes.len() <= MOST_HELD
-        {
-            held.extend_from_slice(bytes);
-            return Ok(());
-        }
+        self.shared.typed_in(bytes);
+        // Straight in, at once, a startup script waiting or not: a
+        // shell's files asking (a passphrase) get the answer, a Ctrl+C
+        // stops them.
         write_all(&self.writer, bytes)
     }
 
@@ -2734,8 +2744,8 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
 /// (133;C then 133;D) says the marks are an integration's that says its
 /// ends ([`Shared::ends_said`]); a lone end (a file shown holding one)
 /// says nothing of the kind. Where no start was ever said (an
-/// integration that says only ends and prompts), each end is a command's,
-/// recorded with no time.
+/// integration that says only ends and prompts), an end after a line
+/// typed (more than Enter) is a command's, recorded with no time.
 fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: MarkedAt) {
     let shared = &reading.shared;
     // A shell that says its command line as it ends (bash): its block
@@ -2743,8 +2753,9 @@ fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: Ma
     iterm_pane::said_named(&mut lock(&shared.said), cmdline, at.numbering);
     // The command's cause, read while it still runs: its entry is told
     // in it, not in what the terminal's is once it ended.
-    let cause = shared.cause();
+    let mut cause = shared.cause();
     let began = lock(&shared.running_since).take();
+    let line_typed = shared.line_typed.swap(false, Ordering::AcqRel);
     *lock(&shared.progress) = None;
     shared.marks.fetch_add(1, Ordering::AcqRel);
     shared.commands_said.store(true, Ordering::Release);
@@ -2759,7 +2770,15 @@ fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: Ma
         // ended unsaid already, an integration's end said at every
         // prompt), so no second record of one, nor a failure.
         None if shared.started.load(Ordering::Acquire) > 0 => return,
-        None => None,
+        // No start ever said: an end is a command's only where a line
+        // was typed since the last (an empty Enter says its last code
+        // again), and heard in the chain of what typed it, however
+        // long it ran.
+        None if !line_typed => return,
+        None => {
+            cause = lock(&shared.caused).last.and_then(|(cause, _, _)| cause);
+            None
+        }
     };
     let took_ms = took.map(|took| u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
     reading
@@ -4219,17 +4238,18 @@ impl Component for Terminal {
         // A tab quoted (Ctrl+V) before the shell's line editor reads is
         // the terminal's to quote: the editor would get it bare and
         // complete. Such a script waits for the editor, on a thread of
-        // its own, however long the shell's files take; what is typed
-        // meanwhile is held and typed after it. A shell with no editor
-        // (dash) reads lines as the terminal cooks them, its Ctrl+V the
-        // terminal's: typed at once.
+        // its own, however long the shell's files take. What a person
+        // types meanwhile is never held: it goes in at once (an answer
+        // to a question its files ask, a Ctrl+C stopping them) and, a
+        // line typed before the script, runs first. A shell with no
+        // editor (dash, `bash --noediting`) reads lines as the terminal
+        // cooks them, its Ctrl+V the terminal's: typed at once.
         if quote_tabs
             && keys.contains('\t')
-            && has_line_editor(&self.spawn.program())
+            && has_line_editor(&self.spawn.command)
             && let Some(tty) = tty_of(self.master.as_ref())
         {
-            self.shared.reached(crate::script::cause_now());
-            *lock(&self.shared.held) = Some(Vec::new());
+            let cause = crate::script::cause_now();
             let writer = Arc::clone(&self.writer);
             let shared = Arc::clone(&self.shared);
             let typed = keys.clone();
@@ -4252,18 +4272,21 @@ impl Component for Terminal {
                         if prompt && prompted.is_none() {
                             prompted = Some(std::time::Instant::now());
                         }
+                        // A shell not given the hooks draws no mark: its
+                        // screen gone quiet after it wrote is its prompt.
+                        if !shared.given_hooks && quiet_after_output(&shared, &tty) {
+                            break;
+                        }
                         std::thread::sleep(EDITOR_LOOK);
                     }
-                    let mut held = lock(&shared.held);
+                    // Its cause is the script's, typed now.
+                    shared.reached(cause);
+                    shared.typed_in(typed.as_bytes());
                     let _ = write_all(&writer, typed.as_bytes());
-                    if let Some(after) = held.take().filter(|after| !after.is_empty()) {
-                        let _ = write_all(&writer, &after);
-                    }
                 });
             if made.is_ok() {
                 return true;
             }
-            *lock(&self.shared.held) = None;
         }
         self.send(keys.as_bytes()).is_ok()
     }
@@ -4375,9 +4398,6 @@ const EDITOR_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// it waits for the editor still: a shell with editing turned off reads
 /// lines as the terminal cooks them, and gets the script then.
 const EDITOR_AFTER_PROMPT: std::time::Duration = std::time::Duration::from_secs(1);
-/// The most typed while a startup script waits that is held for after
-/// it ([`Shared::held`]); more goes in as it comes.
-const MOST_HELD: usize = 1 << 20;
 /// How often it looks.
 const EDITOR_LOOK: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -4432,19 +4452,101 @@ fn quotes_tabs(program: &str) -> bool {
     )
 }
 
-/// Whether `program` (a file name) is a shell that starts a line editor
-/// of its own once its files are read (bash's readline, zsh's zle): a
-/// startup script with tabs waits for it ([`Terminal::start`]). `sh` is
-/// one where it is bash or zsh by another name; dash is not.
-fn has_line_editor(program: &str) -> bool {
+/// Whether `command` (a pane's, empty for the person's shell) runs a
+/// shell that starts a line editor of its own once its files are read
+/// (bash's readline, zsh's zle): a startup script with tabs waits for it
+/// ([`Terminal::start`]). `sh` is one where it is bash or zsh by another
+/// name; dash is not. Nor is one told to edit nothing (`bash
+/// --noediting`, `zsh +Z`, `--nozle`) or given a command (`-c`): it
+/// never starts one, so a script waiting for it would wait its whole
+/// minute.
+fn has_line_editor(command: &[String]) -> bool {
+    let spawn = Spawn {
+        command: command.to_vec(),
+        ..Spawn::default()
+    };
+    let program = spawn.program();
+    let args = command.get(1..).unwrap_or_default();
+    let said = |flag: &str| args.iter().any(|arg| arg == flag);
+    if said("-c") {
+        return false;
+    }
+    let bash = || !said("--noediting");
+    let zsh = || {
+        let off = said("--nozle")
+            || said("--no-zle")
+            || args
+                .iter()
+                .any(|arg| arg.starts_with('+') && arg.contains('Z'))
+            || args.windows(2).any(|pair| {
+                matches!(
+                    (pair[0].as_str(), pair[1].as_str()),
+                    ("-o", "nozle" | "no_zle") | ("+o", "zle")
+                )
+            });
+        !off
+    };
     match program.trim_start_matches('-') {
-        "bash" | "zsh" => true,
-        "sh" => std::fs::canonicalize("/bin/sh").map_or(true, |real| {
-            real.file_name()
+        "bash" => bash(),
+        "zsh" => zsh(),
+        "sh" => {
+            let real = std::fs::canonicalize("/bin/sh").ok();
+            match real
+                .as_deref()
+                .and_then(Path::file_name)
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("bash") || name.starts_with("zsh"))
-        }),
+            {
+                Some(name) if name.starts_with("zsh") => zsh(),
+                Some(name) if !name.starts_with("bash") => false,
+                _ => bash(),
+            }
+        }
         _ => false,
+    }
+}
+
+/// Whether the screen of `shared`'s program, a shell on terminal `tty`,
+/// has stood quiet a while ([`EDITOR_AFTER_PROMPT`]) after it wrote, the
+/// shell itself in front and idle (no program its files run, `sleep`,
+/// `ssh`) and echoing what is typed (no secret asked for, `read -s`): a
+/// shell not given the hooks drew its prompt, as far as can be told.
+fn quiet_after_output(shared: &Shared, tty: &Path) -> bool {
+    let pid = lock(&shared.child).process_id();
+    shared.bytes.load(Ordering::Relaxed) > 0
+        && now_ms().saturating_sub(shared.wrote.load(Ordering::Relaxed))
+            >= u64::try_from(EDITOR_AFTER_PROMPT.as_millis()).unwrap_or(u64::MAX)
+        && shell_in_front(pid)
+        && !pid.is_some_and(runs_a_program)
+        && echoing(tty)
+}
+
+/// Whether process `pid` runs a program of its own (a child waited for:
+/// `sleep` in a shell's files, which is in the shell's own process group
+/// while job control is off), where the system tells.
+fn runs_a_program(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .is_ok_and(|children| !children.trim().is_empty())
+}
+
+/// Whether terminal `tty` echoes what is typed: not while a secret is
+/// read (`read -s`, a passphrase). Taken to when it cannot be told.
+fn echoing(tty: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        rustix::fs::open(tty, flags, Mode::empty())
+            .and_then(|fd| rustix::termios::tcgetattr(&fd))
+            .map_or(true, |modes| {
+                modes
+                    .local_modes
+                    .contains(rustix::termios::LocalModes::ECHO)
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tty;
+        true
     }
 }
 
@@ -4752,6 +4854,18 @@ mod tests {
         command: impl FnOnce(&Path) -> Vec<String>,
         typed_after: u64,
     ) -> Option<(String, String, std::time::Duration)> {
+        typed_startup_with(name, command, typed_after, b"echo person >> order\r", 2)
+    }
+
+    /// [`typed_startup`], `typed` the person's keys, done once `order`
+    /// holds `lines` lines and the script's last line ran.
+    fn typed_startup_with(
+        name: &str,
+        command: impl FnOnce(&Path) -> Vec<String>,
+        typed_after: u64,
+        typed: &[u8],
+        lines: usize,
+    ) -> Option<(String, String, std::time::Duration)> {
         let dir = std::env::temp_dir().join(format!("imux-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).ok()?;
@@ -4770,9 +4884,11 @@ mod tests {
         let script = "cat > here <<'EOF'\n\tkept\nEOF\necho script >> order\ntouch done";
         assert!(pane.start(script));
         std::thread::sleep(std::time::Duration::from_millis(typed_after));
-        assert!(pane.send(b"echo person >> order\r").is_ok());
+        assert!(pane.send(typed).is_ok());
         let done = within(std::time::Duration::from_secs(20), || {
-            std::fs::read_to_string(dir.join("order")).is_ok_and(|order| order.lines().count() == 2)
+            dir.join("done").exists()
+                && std::fs::read_to_string(dir.join("order"))
+                    .is_ok_and(|order| order.lines().count() == lines)
         });
         let took = since.elapsed();
         let here = std::fs::read_to_string(dir.join("here")).unwrap_or_default();
@@ -4807,10 +4923,10 @@ mod tests {
     }
 
     /// Bash whose files take longer than a moment (conda, nvm): the
-    /// script waits for its line editor, its tabs kept, and what is
-    /// typed meanwhile runs after it.
+    /// script waits for its line editor, its tabs kept; what is typed
+    /// meanwhile is never held: it went in first, so it runs first.
     #[test]
-    fn a_startup_script_waits_for_a_slow_bash_and_what_is_typed_meanwhile_follows() {
+    fn a_startup_script_waits_for_a_slow_bash_and_what_is_typed_meanwhile_goes_first() {
         let Ok(bash) = which_bash() else {
             return;
         };
@@ -4826,7 +4942,108 @@ mod tests {
             return;
         };
         assert_eq!(here, "\tkept\n");
-        assert_eq!(order, "script\nperson\n");
+        assert_eq!(order, "person\nscript\n");
+    }
+
+    /// A shell's files asking (a passphrase, `read -s`) while a startup
+    /// script waits: the person's answer reaches them, and the script
+    /// runs after, its tabs kept.
+    #[test]
+    fn a_question_a_slow_bash_s_files_ask_gets_the_person_s_answer_then_the_script_runs() {
+        let Ok(bash) = which_bash() else {
+            return;
+        };
+        let Some((here, order, _)) = typed_startup_with(
+            "startup-read",
+            |dir| {
+                let rc = dir.join("read.rc");
+                let _ = std::fs::write(
+                    &rc,
+                    "sleep 1\nread -s -p 'passphrase: ' pw\necho \"rc $pw\" >> order\n",
+                );
+                vec![bash, "--rcfile".to_owned(), rc.display().to_string()]
+            },
+            1500,
+            b"secret\r",
+            2,
+        ) else {
+            return;
+        };
+        assert_eq!(order, "rc secret\nscript\n");
+        assert_eq!(here, "\tkept\n");
+    }
+
+    /// A person's Ctrl+C while a startup script waits for slow files
+    /// (`sleep 8`) stops them at once: the script runs well before.
+    #[test]
+    fn a_ctrl_c_typed_while_a_startup_script_waits_stops_slow_files() {
+        let Ok(bash) = which_bash() else {
+            return;
+        };
+        let Some((here, order, took)) = typed_startup_with(
+            "startup-intr",
+            |dir| {
+                let rc = dir.join("intr.rc");
+                let _ = std::fs::write(&rc, "sleep 8\n");
+                vec![bash, "--rcfile".to_owned(), rc.display().to_string()]
+            },
+            800,
+            b"\x03",
+            1,
+        ) else {
+            return;
+        };
+        assert_eq!(here, "\tkept\n");
+        assert_eq!(order, "script\n");
+        assert!(took < std::time::Duration::from_secs(6), "{took:?}");
+    }
+
+    /// A bash that never starts its line editor (`--noediting`, or
+    /// editing turned off in its files, no hooks to say its prompt) gets
+    /// its script in moments, not after the minute's wait.
+    #[test]
+    fn a_startup_script_into_a_bash_editing_nothing_goes_in_moments() {
+        let Ok(bash) = which_bash() else {
+            return;
+        };
+        for (name, off) in [("startup-noedit", true), ("startup-setoff", false)] {
+            let Some((here, order, took)) = typed_startup(
+                name,
+                |dir| {
+                    let rc = dir.join("plain.rc");
+                    let text = if off { "" } else { "set +o emacs +o vi\n" };
+                    let _ = std::fs::write(&rc, text);
+                    let mut command = vec![bash.clone()];
+                    if off {
+                        command.push("--noediting".to_owned());
+                    }
+                    command.extend(["--rcfile".to_owned(), rc.display().to_string()]);
+                    command
+                },
+                2000,
+            ) else {
+                return;
+            };
+            assert_eq!(here, "\tkept\n", "{name}");
+            assert_eq!(order, "script\nperson\n", "{name}");
+            assert!(took < std::time::Duration::from_secs(5), "{name}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_told_to_edit_nothing_has_no_line_editor() {
+        let words =
+            |line: &str| -> Vec<String> { line.split_whitespace().map(str::to_owned).collect() };
+        assert!(has_line_editor(&words("/bin/bash")));
+        assert!(has_line_editor(&words("-zsh")));
+        assert!(has_line_editor(&words("bash --norc -O extglob")));
+        assert!(!has_line_editor(&words("bash --noediting")));
+        assert!(!has_line_editor(&words("bash -c make")));
+        assert!(!has_line_editor(&words("zsh +Z")));
+        assert!(!has_line_editor(&words("zsh --nozle")));
+        assert!(!has_line_editor(&words("zsh -o nozle")));
+        assert!(!has_line_editor(&words("dash")));
+        assert!(!has_line_editor(&words("python3")));
     }
 
     fn which_bash() -> Result<String, ()> {
@@ -6021,13 +6238,14 @@ mod tests {
     /// A lone end with a code (a file shown holding one, no start said
     /// before it) is no integration that says its ends: a start after it
     /// still goes stale. Where no start was ever said (an integration
-    /// saying only ends and prompts), that end is recorded, failure and
-    /// all, with no time.
+    /// saying only ends and prompts), that end, a line typed before it,
+    /// is recorded, failure and all, with no time.
     #[test]
     fn a_lone_end_is_recorded_and_vouches_for_no_start() {
         use crate::osc::Osc;
         let reading = reader_of(Box::new(NoChild), None);
         let shared = Arc::clone(&reading.shared);
+        shared.typed_in(b"exit 3\r");
         told(&reading, Osc::Ended(Some(3), None), None, AT);
         assert_eq!(shared.ended.load(Ordering::Acquire), 1, "recorded");
         assert_eq!(shared.failures.load(Ordering::Acquire), 1, "its failure");
@@ -6043,6 +6261,58 @@ mod tests {
             || lock(&shared.running_since).is_none(),
         );
         assert!(stale, "the start after a lone end went stale");
+    }
+
+    /// An integration saying only ends says one at every Enter, its last
+    /// code again: `false` and three empty Enters are one failure.
+    #[test]
+    fn empty_enters_after_a_failure_in_a_shell_saying_only_ends_fail_once() {
+        use crate::osc::Osc;
+        let reading = reader_of(Box::new(NoChild), None);
+        let shared = Arc::clone(&reading.shared);
+        // Its first prompt's end, nothing typed: no command's.
+        told(&reading, Osc::Ended(Some(0), None), None, AT);
+        assert_eq!(shared.ended.load(Ordering::Acquire), 0);
+        for key in [&b"f"[..], b"alse", b"\r"] {
+            shared.typed_in(key);
+        }
+        told(&reading, Osc::Ended(Some(1), None), None, AT);
+        for _ in 0..3 {
+            shared.typed_in(b"\r");
+            told(&reading, Osc::Ended(Some(1), None), None, AT);
+        }
+        assert_eq!(shared.ended.load(Ordering::Acquire), 1, "one record");
+        assert_eq!(shared.failures.load(Ordering::Acquire), 1, "one failure");
+    }
+
+    #[test]
+    fn a_lone_end_after_a_script_typed_is_heard_in_its_chain() {
+        let reading = reader_of(Box::new(NoChild), None);
+        let s = Arc::clone(&reading.shared);
+        let b = Chain::deep(3);
+        told(&reading, crate::osc::Osc::Ended(Some(0), None), None, AT);
+        crate::script::causing(b, || s.reached(crate::script::cause_now()));
+        told(&reading, crate::osc::Osc::Ended(Some(1), None), None, AT);
+        assert_eq!(s.cause(), Some(b));
+    }
+
+    /// A line a script typed into a shell saying only ends, the command
+    /// running past [`crate::script::TOLD_FOR`]: its end, and what its
+    /// end makes, are heard in the script's chain still.
+    #[test]
+    fn a_lone_end_long_after_a_script_typed_is_heard_in_its_chain() {
+        let reading = reader_of(Box::new(NoChild), None);
+        let s = Arc::clone(&reading.shared);
+        let b = Chain::deep(3);
+        told(&reading, crate::osc::Osc::Ended(Some(0), None), None, AT);
+        crate::script::causing(b, || {
+            s.reached(crate::script::cause_now());
+            s.typed_in(b"sleep 3; false\r");
+        });
+        std::thread::sleep(crate::script::TOLD_FOR + std::time::Duration::from_millis(200));
+        told(&reading, crate::osc::Osc::Ended(Some(1), None), None, AT);
+        assert_eq!(s.ended.load(Ordering::Acquire), 1);
+        assert_eq!(s.cause(), Some(b));
     }
 
     /// Marks that said a start's end, then a prompt drawn while a start

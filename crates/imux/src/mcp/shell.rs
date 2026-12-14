@@ -210,7 +210,7 @@ fn claim(claims: &Claims, pane: u32) -> Result<Claim, String> {
     let mut ours = claimed();
     if ours.iter().any(|(at, id)| at == claims && *id == pane) {
         return Err(format!(
-            "pane {pane} still runs this agent's command: wait for its answer, or ask for new_pane"
+            "pane {pane} still runs this agent's command (or its shell still reads its line): wait for it, or ask for new_pane"
         ));
     }
     let path = claims.path(pane);
@@ -498,7 +498,7 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         crate::host::pane_number(args.get("pane"))?
     };
     let (pane, _) = pane_of(&socket, pane)?;
-    let _claim = claim(&Claims::at(&socket)?, pane)?;
+    let held = claim(&Claims::at(&socket)?, pane)?;
     // Looked at once claimed: no other agent's command starts after.
     let (pane, status) = pane_of(&socket, Some(pane))?;
     let shell = &status["shell"];
@@ -519,13 +519,19 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     // all before it), so the command is not run joined to it.
     press(&socket, pane, &["Ctrl+e", "Ctrl+u"])?;
     let before = read(&socket, pane, READ_BACK)?;
-    let typed = crate::host::control_of(
+    let typed = Typed {
+        before: before.as_str(),
+        command: command.as_str(),
+        done: false,
+        alternate: shell["alternate"] == true,
+    };
+    let line = crate::host::control_of(
         "pane.type",
-        &json!({ "pane": pane, "text": format!("{command}\n") }),
+        &json!({ "pane": pane, "text": line_of(&command, status["bracketed_paste"] == true) }),
     )?;
-    client::control(&socket, typed)?;
+    client::control(&socket, line)?;
     let since = Instant::now();
-    let waited = match wait(&socket, pane, said_before, hooked, timeout) {
+    let waited = match wait(&socket, pane, said_before, hooked, timeout, typed) {
         // The client cancelled: the command it asked for interrupted.
         Err(why) if why == super::CANCELLED => {
             let _ = press(&socket, pane, &["Ctrl+c"]);
@@ -543,37 +549,15 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         ended_unsaid(&socket, pane, &mut notes)?;
     }
     let typed = Typed {
-        before: before.as_str(),
-        command: command.as_str(),
         done: waited.done,
-        alternate: shell["alternate"] == true,
+        ..typed
     };
     let output = if waited.closed {
         Err("it closed".to_owned())
     } else {
         output(&socket, pane, record.as_ref(), typed, &mut notes)
     };
-    match output {
-        Ok((output, lost)) => {
-            if lost > 0 {
-                notes.push(format!(
-                    "its first {lost} lines scrolled out of the pane's scrollback: they are lost (send the output to a file to keep it whole)"
-                ));
-            }
-            answer["output"] = json!(cut_output(&super::shape::lines(&output, most)));
-        }
-        // The command closed its pane (exit, exec): nothing to read.
-        Err(_) if waited.closed => {
-            answer["output"] = json!("");
-            notes.push(format!(
-                "pane {pane} closed: the command ended its shell (exit, or exec of a program that ended); its output went with it"
-            ));
-        }
-        Err(why) => {
-            answer["output"] = json!("");
-            notes.push(format!("its pane could not be read after it: {why}"));
-        }
-    }
+    answer["output"] = json!(said_output(output, waited.closed, pane, most, &mut notes));
     if waited.done && waited.hooked {
         let record = record.unwrap_or(Value::Null);
         answer["exit_code"] = record["exit_code"].clone();
@@ -581,7 +565,26 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     } else {
         answer["duration_ms"] = json!(u64::try_from(since.elapsed().as_millis()).unwrap_or(0));
     }
-    if !waited.done {
+    // A hooked shell that never said the command started is still
+    // reading its line (a long one, typed into a slow editor): the pane
+    // kept claimed until it starts, so the next command is not typed
+    // into the line behind it.
+    let unread = !waited.done
+        && waited.hooked
+        && waited.shell["started"].as_u64().unwrap_or(0) <= said_before.started;
+    if unread {
+        notes.push(format!(
+            "its shell has not yet read the whole line after {}ms (it never said the command started): pane {pane} stays claimed until it starts or a new prompt is drawn; wait_for pane {pane}, read_pane, or press_keys Ctrl+c",
+            timeout.as_millis()
+        ));
+        linger(
+            socket.clone(),
+            pane,
+            held,
+            said_before.started,
+            &shell["prompt_row"],
+        );
+    } else if !waited.done {
         notes.push(format!(
             "still running after {}ms: wait_for pane {pane}, read_pane, or press_keys Ctrl+c",
             timeout.as_millis()
@@ -595,6 +598,91 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         answer["note"] = json!(notes.join("; "));
     }
     Ok(answer.to_string())
+}
+
+/// The output a command's answer gives of what was read after it
+/// (`output`, and how many of its lines were lost), cut to its last
+/// `most` lines; empty, noted, when its pane `closed` or could not be
+/// read.
+fn said_output(
+    output: Result<(String, u64), String>,
+    closed: bool,
+    pane: u32,
+    most: usize,
+    notes: &mut Vec<String>,
+) -> String {
+    match output {
+        Ok((output, lost)) => {
+            if lost > 0 {
+                notes.push(format!(
+                    "its first {lost} lines scrolled out of the pane's scrollback: they are lost (send the output to a file to keep it whole)"
+                ));
+            }
+            cut_output(&super::shape::lines(&output, most))
+        }
+        // The command closed its pane (exit, exec): nothing to read.
+        Err(_) if closed => {
+            notes.push(format!(
+                "pane {pane} closed: the command ended its shell (exit, or exec of a program that ended); its output went with it"
+            ));
+            String::new()
+        }
+        Err(why) => {
+            notes.push(format!("its pane could not be read after it: {why}"));
+            String::new()
+        }
+    }
+}
+
+/// What typing `command` sends its pane: the line and Return; pasted
+/// whole (bracketed) where the program reading it asked for that
+/// (`bracketed`: zsh, bash from 5.1), so a long line is read as one
+/// paste, never key by key by a line editor slower than its typing.
+fn line_of(command: &str, bracketed: bool) -> String {
+    if bracketed {
+        format!("\x1b[200~{command}\x1b[201~\n")
+    } else {
+        format!("{command}\n")
+    }
+}
+
+/// The longest a pane is kept claimed for a line its shell has not yet
+/// read ([`linger`]).
+const UNREAD_WAIT: Duration = Duration::from_secs(300);
+
+/// Pane `pane`'s `claim` kept, on a thread of its own, until its shell
+/// says a command started after `started` had, it draws a prompt other
+/// than the one at `prompt_row` (the line given up: Ctrl+c), the pane
+/// closes or the session stops answering, or [`UNREAD_WAIT`] passes:
+/// until then another command (this agent's or another's) is refused it
+/// as one running there is. With no thread to be had, let go at once.
+fn linger(socket: PathBuf, pane: u32, claim: Claim, started: u64, prompt_row: &Value) {
+    let prompt_row = prompt_row.clone();
+    let _ = std::thread::Builder::new()
+        .name("imux-mcp-unread".to_owned())
+        .spawn(move || {
+            let _claim = claim;
+            let since = Instant::now();
+            while since.elapsed() < UNREAD_WAIT {
+                std::thread::sleep(super::POLL);
+                let Ok(Some(row)) = row_of(&socket, Some(pane)) else {
+                    return;
+                };
+                if !still_unread(&row["status"]["shell"], started, &prompt_row) {
+                    return;
+                }
+            }
+        });
+}
+
+/// Whether a pane's shell (`shell`, its status) still reads the line
+/// typed after `started` commands had started, at the prompt that began
+/// at `prompt_row`: no command said started since, and that prompt still
+/// the one shown.
+fn still_unread(shell: &Value, started: u64, prompt_row: &Value) -> bool {
+    shell["hooked"] == true
+        && shell["started"].as_u64().unwrap_or(0) <= started
+        && shell["prompt_row"] == *prompt_row
 }
 
 /// A command as it was typed: what its pane showed `before` (on the
@@ -850,8 +938,11 @@ fn said_ended(shell: &Value, before: Before, hooked: bool) -> (bool, bool) {
 /// says one more ended than `before`; a shell that says nothing of it
 /// (not hooked, and no command said started since it was typed: a mark
 /// a file shown held, a program's `printf` of one, says nothing), until
-/// its screen stays the same for [`QUIET`]. A shell `hooked` as the
-/// command started is waited on for its signed end alone: a mark a
+/// its screen stays the same for [`QUIET`] with the prompt it was
+/// `typed` at drawn again as its last line ([`prompt_back`]): a quiet
+/// screen alone is no end (`read v` waiting, a builtin's busy loop, a
+/// program that is no shell reading what is typed). A shell `hooked` as
+/// the command started is waited on for its signed end alone: a mark a
 /// program prints (`read`'s prompt, a file shown) never makes it be
 /// waited on as one not hooked. Its pane closing (`exit`) ends the
 /// wait, done.
@@ -861,7 +952,9 @@ fn wait(
     before: Before,
     hooked: bool,
     timeout: Duration,
+    typed: Typed<'_>,
 ) -> Result<Waited, String> {
+    let prompt = lines_of(typed.before).last().copied().unwrap_or("");
     let since = Instant::now();
     let mut last = String::new();
     let mut same = Instant::now();
@@ -892,7 +985,13 @@ fn wait(
             if text != last || !status["running"].is_null() {
                 last = text;
                 same = Instant::now();
-            } else if same.elapsed() >= QUIET {
+            } else if same.elapsed() >= QUIET
+                && prompt_back(
+                    prompt,
+                    lines_of(&text).last().copied().unwrap_or(""),
+                    typed.command,
+                )
+            {
                 return Ok(Waited {
                     done: true,
                     hooked: false,
@@ -958,10 +1057,40 @@ fn output_of(before: &str, after: &str, command: &str, ended: bool) -> String {
             .map_or(0, |at| at + 1)
     };
     let mut output: &[&str] = after.get(from..).unwrap_or(&[]);
-    if ended {
-        output = &output[..output.len() - prompt_lines(&before, output)];
+    if !ended {
+        return output.join("\n");
     }
-    output.join("\n")
+    let drawn = prompt_lines(&before, output);
+    output = &output[..output.len() - drawn];
+    let mut output = output.join("\n");
+    // Output that did not end its last line has the prompt drawn after
+    // it on that line (`printf 'a\nb'`: `b$`): the prompt cut from it.
+    let prompt = before.last().map_or("", |line| line.trim());
+    if drawn == 0 && !prompt.is_empty() && output.trim_end().ends_with(prompt) {
+        let kept = output.trim_end().len() - prompt.len();
+        output.truncate(kept);
+        output.truncate(output.trim_end().len());
+    }
+    output
+}
+
+/// Whether the prompt a command was typed at (`prompt`, the last line
+/// its pane showed before, trimmed) is drawn again as the pane's last
+/// line `shown` (trimmed), so the shell (not hooked: it says nothing)
+/// reads its next command: the same text at that line's end (after
+/// output that did not end its line, too); or, the prompt's text changed
+/// (`cd` to a folder it names), one ending with the same mark (`$`, `#`,
+/// `%`, `>`) on a line that is not the command's own (`command`, typed
+/// after the prompt). None for an empty prompt: nothing to know it by.
+fn prompt_back(prompt: &str, shown: &str, command: &str) -> bool {
+    let (prompt, shown) = (prompt.trim(), shown.trim());
+    let Some(mark) = prompt.chars().last() else {
+        return false;
+    };
+    if shown.ends_with(prompt) && !shown.ends_with(command) {
+        return true;
+    }
+    matches!(mark, '$' | '#' | '%' | '>') && shown.ends_with(mark) && !shown.ends_with(command)
 }
 
 /// How many of the last lines of `output` are the prompt drawn after
@@ -1056,6 +1185,64 @@ mod tests {
         assert_eq!(output_of(before, &after, "echo one", true), "one");
         let after = format!("{before} true\nctx-line\n$");
         assert_eq!(output_of(before, &after, "true", true), "");
+    }
+
+    /// Output that did not end its line has the next prompt drawn on it:
+    /// the prompt cut, the output kept.
+    #[test]
+    fn a_prompt_drawn_after_output_with_no_line_end_is_cut() {
+        let before = "$ ls\nold\n$ ";
+        let after = "$ ls\nold\n$ printf 'a\\nb'\na\nb$ \n";
+        assert_eq!(output_of(before, after, "printf 'a\\nb'", true), "a\nb");
+        // Output ending with the prompt's mark, its line ended: kept.
+        let after = "$ ls\nold\n$ echo 5$\n5$\n$ \n";
+        assert_eq!(output_of(before, after, "echo 5$", true), "5$");
+        // Still running: nothing taken for a prompt.
+        let after = "$ ls\nold\n$ printf 'a$'\na$";
+        assert_eq!(output_of(before, after, "printf 'a$'", false), "a$");
+    }
+
+    /// A shell not hooked is done only once the prompt it was typed at is
+    /// drawn again: never while its line is the last (`read v`, a busy
+    /// loop, a program that is no shell).
+    #[test]
+    fn a_shell_not_hooked_is_done_only_at_its_prompt_again() {
+        let command = "read v; echo got=$v";
+        assert!(!prompt_back("$", "$ read v; echo got=$v", command));
+        assert!(!prompt_back("$", "", command));
+        assert!(prompt_back("$", "$", command));
+        assert!(prompt_back("$", "b$", "printf 'a\\nb'"));
+        // A prompt that names its folder, after `cd`.
+        assert!(prompt_back("me@h:~$", "me@h:/tmp$", "cd /tmp"));
+        assert!(!prompt_back("me@h:~$", "me@h:~$ cd /tmp", "cd /tmp"));
+        // No prompt to know it by: never.
+        assert!(!prompt_back("", "anything", "wc -c"));
+        // A line that is not the prompt's, in a pane running no shell.
+        assert!(!prompt_back("hello", "wc -c", "wc -c"));
+    }
+
+    /// A line goes whole as a bracketed paste where its shell asked for
+    /// that; typed otherwise.
+    #[test]
+    fn a_line_is_pasted_where_the_shell_takes_pastes() {
+        assert_eq!(line_of("ls -l", true), "\x1b[200~ls -l\x1b[201~\n");
+        assert_eq!(line_of("ls -l", false), "ls -l\n");
+    }
+
+    /// A line still read by its shell keeps its pane claimed until a
+    /// command starts, a new prompt is drawn, or the shell is no longer
+    /// hooked.
+    #[test]
+    fn a_line_still_read_keeps_its_pane_until_it_starts() {
+        let at = json!(40);
+        let reading = json!({ "hooked": true, "started": 5, "prompt_row": 40 });
+        assert!(still_unread(&reading, 5, &at));
+        let started = json!({ "hooked": true, "started": 6, "prompt_row": null });
+        assert!(!still_unread(&started, 5, &at));
+        let given_up = json!({ "hooked": true, "started": 5, "prompt_row": 42 });
+        assert!(!still_unread(&given_up, 5, &at));
+        let gone = json!({ "hooked": false, "started": 5, "prompt_row": 40 });
+        assert!(!still_unread(&gone, 5, &at));
     }
 
     /// A shell imux did not hook is taken at its word only for a command
