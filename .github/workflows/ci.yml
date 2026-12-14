@@ -56,10 +56,12 @@ jobs:
       # macOS: a short temp folder (its own, /var/folders/…/T/, leaves a
       # test session's socket path past the 104 bytes a socket's may be),
       # and a bash of today: its own 3.2 has no PS0, so the shell hook
-      # tells no command's end, and it greets with a notice about zsh.
+      # tells no command's end, and it greets with a notice about zsh;
+      # and GNU coreutils, for the `timeout` tests run (macOS has none).
       - if: runner.os == 'macOS'
         run: |
-          brew install bash
+          brew install bash coreutils
+          echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
           echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
           echo "BASH_SILENCE_DEPRECATION_WARNING=1" >> "$GITHUB_ENV"
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"

@@ -476,6 +476,7 @@ fn two_sessions_call_each_other_within_their_roles() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
 fn a_node_asked_to_end_leaves_and_takes_its_door_away_at_once() {
     let a = Node::new("meshterm");
     std::fs::write(
@@ -545,6 +546,7 @@ fn signal(signal: &str, pid: u32) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
 fn a_run_over_tcp_is_byte_exact_and_ends_when_its_node_does() {
     let (a, b) = (Node::new("meshtcpa"), Node::new("meshtcpb"));
     let (a_id, b_id) = (a.id(), b.id());
@@ -712,6 +714,7 @@ fn children_of(node: &Node, words: &[&str]) -> usize {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
 fn a_viewer_starts_no_more_than_its_most_of_imux_processes_on_a_node() {
     let (a, b) = (Node::new("meshcapa"), Node::new("meshcapb"));
     let (a_id, b_id) = (a.id(), b.id());

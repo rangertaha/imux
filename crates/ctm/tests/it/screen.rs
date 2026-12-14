@@ -414,12 +414,16 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
         "{shown}"
     );
     // The full path, as far as the box shows it (a long temp folder, as
-    // macOS has, is cut at its edge).
+    // macOS has, is cut at its edge), quoted where the shell needs it
+    // (a Windows path's backslashes).
     let path = root.join(&found).display().to_string();
     let said = shown
         .lines()
         .find_map(|line| line.split_once("4. PATH: "))
-        .map(|(_, rest)| rest.split('│').next().unwrap_or_default().trim_end())
+        .map(|(_, rest)| {
+            let said = rest.split('│').next().unwrap_or_default().trim_end();
+            said.strip_prefix('\'').unwrap_or(said)
+        })
         .unwrap_or_default();
     assert!(said.len() > 8 && path.starts_with(said), "{shown}");
     // 3: the filename typed into the pane, the explorer gone.

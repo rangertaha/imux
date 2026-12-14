@@ -927,15 +927,16 @@ fn a_gated_task_killed_is_said_killed_and_its_summary_says_why() {
     );
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "{said}");
-    assert!(said.contains("FAIL  pk: killed (Killed)\n"), "{said}");
-    assert!(said.contains("FAIL  plain: killed (Killed)\n"), "{said}");
+    // The system's name for the signal: "Killed", or "Killed: 9" (macOS).
+    assert!(said.contains("FAIL  pk: killed (Killed"), "{said}");
+    assert!(said.contains("FAIL  plain: killed (Killed"), "{said}");
     let summary: Vec<&str> = said
         .lines()
         .filter(|line| line.starts_with("pk ") || line.starts_with("plain "))
         .collect();
     assert_eq!(summary.len(), 2, "{said}");
     for line in summary {
-        assert!(line.contains("failed (killed (Killed))"), "{said}");
+        assert!(line.contains("failed (killed (Killed"), "{said}");
     }
 }
 
@@ -993,6 +994,7 @@ impl Session {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
 fn a_run_cut_off_by_a_crash_is_ended_as_the_session_comes_back_never_run_again() {
     let session = Session::start_served("dag-crash");
     let ran = session.dir.join("ran");

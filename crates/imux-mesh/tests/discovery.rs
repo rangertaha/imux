@@ -207,7 +207,7 @@ async fn a_private_network_lets_in_only_those_with_its_key() {
     );
     let home = node(
         &format!(
-            "listen = [\"/ip4/127.0.0.1/tcp/0\"]\npnet = \"{}\"\n{peers}",
+            "listen = [\"/ip4/127.0.0.1/tcp/0\"]\npnet = '{}'\n{peers}",
             ours.display()
         ),
         home_key,
@@ -233,7 +233,7 @@ async fn a_private_network_lets_in_only_those_with_its_key() {
 
     // QUIC cannot carry the key: refused, not silently open.
     let quic = format!(
-        "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\npnet = \"{}\"\n",
+        "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\npnet = '{}'\n",
         ours.display()
     );
     assert!(Config::parse(&quic).unwrap_err().contains("QUIC"));

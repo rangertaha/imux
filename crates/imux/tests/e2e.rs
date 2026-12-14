@@ -98,6 +98,16 @@ fn kill_left(dir: &Path) {
     }
 }
 
+/// The first bash on the PATH, as a shell's path: a bash of today
+/// where the system's own is old (macOS's 3.2, which hooks no shell).
+fn bash() -> std::path::PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("bash"))
+        .find(|bash| bash.is_file())
+        .unwrap_or_else(|| "/bin/bash".into())
+}
+
 /// Waits up to five seconds for `ready`.
 fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     let since = Instant::now();
@@ -1699,7 +1709,9 @@ fn a_relative_folder_given_to_imux_open_is_the_callers() {
     let pane: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
     // Read until its program has gone there: under load the first
     // reading can come before the shell has started in it.
-    let want = caller.join("sub").display().to_string();
+    // As the system names it: macOS's /tmp is /private/tmp.
+    let want = caller.join("sub").canonicalize().unwrap();
+    let want = want.display().to_string();
     wait_for("its folder", || {
         cwd_of(&session, pane).as_deref() == Some(want.as_str())
     });
@@ -2464,15 +2476,30 @@ fn reply_frame(stream: &mut impl std::io::Read) -> (u8, String) {
     (head[0], String::from_utf8_lossy(&payload).into_owned())
 }
 
+/// A connection to `socket`, tried again while refused: macOS refuses
+/// one past its queue of those not yet taken (128), where Linux waits.
+fn connect_waiting(socket: &std::path::Path) -> std::os::unix::net::UnixStream {
+    let since = Instant::now();
+    loop {
+        match std::os::unix::net::UnixStream::connect(socket) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionRefused
+                    && since.elapsed() < Duration::from_secs(5) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            connected => return connected.unwrap(),
+        }
+    }
+}
+
 #[test]
 fn connections_held_open_never_shut_the_socket() {
     use std::io::Read as _;
     let session = Session::start("csconn");
     let socket = session.dir.join("run/csconn.sock");
     // More than may wait at once, none sending a word.
-    let idle: Vec<_> = (0..300)
-        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
-        .collect();
+    let idle: Vec<_> = (0..300).map(|_| connect_waiting(&socket)).collect();
     // Those past the most are told why and closed at once; the rest
     // once they have sent nothing for a while.
     let mut last = idle.last().unwrap();
@@ -3496,7 +3523,7 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     };
     let out = session
         .command(&["new", "-s", "iterm", "-d"])
-        .env("SHELL", "/bin/bash")
+        .env("SHELL", bash())
         .output()
         .unwrap();
     assert!(out.status.success(), "the session starts: {out:?}");
@@ -3650,7 +3677,7 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
     };
     let out = session
         .command(&["new", "-s", "shelled", "-d"])
-        .env("SHELL", "/bin/bash")
+        .env("SHELL", bash())
         .output()
         .unwrap();
     assert!(out.status.success(), "the session starts: {out:?}");
