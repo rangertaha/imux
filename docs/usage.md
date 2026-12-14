@@ -1,7 +1,3 @@
----
-title: Using imux
----
-
 # Using imux
 
 ![Four terminals tiled, each named](img/hero.svg)
@@ -13,6 +9,7 @@ $ imux                          # attach to session 0, starting it if needed
 $ imux new -s work              # a new session named work
 $ imux new -s logs -d -- htop   # started detached, running htop
 $ imux ls                       # the running sessions, and the saved ones
+$ imux ls --json                # the same as JSON, for a program
 $ imux attach -t work           # back to one (alias: a)
 $ imux attach -r -t work        # watch it: q or Escape detaches
 $ imux rename -t work dev       # rename one
@@ -551,7 +548,7 @@ paste goes in the box and never runs by itself: Enter runs it.
 
 - `Up` and `Down` move between the box's lines, then through the
   commands run before: this pane's first, then the session's, then every
-  session's the store keeps (with `imux-store` running and the input
+  session's the store keeps (with `imux store` running and the input
   history on; read when `Up` first needs them, again a minute later). What
   is typed picks only the commands beginning with it, as fish's do.
   `Ctrl+r` opens the input-history finder; what you pick goes in the box.
@@ -1298,7 +1295,7 @@ with its value now (`set hints   off · on|off`), and once a name is
 typed, each value it takes (`now` beside the one it has). The settings:
 `theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`, `mode_chip`, `os`, `glyphs`, `option_as_alt`,
 `compact`, `numbers`, `node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
-`input-history`, `default_pane`, `iterm_editor`, `timeoutlen` and `editor`. A value the config would
+`input-history`, `default_pane`, `iterm_editor`, `min_width`, `min_height`, `timeoutlen` and `editor`. A value the config would
 refuse is refused, and nothing is written; so is one holding a newline
 or another control character (a value is one line).
 

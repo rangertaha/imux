@@ -1,7 +1,3 @@
----
-title: "U8: sources of nodes"
----
-
 # U8: pods, hosts and cloud inventories as panes
 
 ```mermaid

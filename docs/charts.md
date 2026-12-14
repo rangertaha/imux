@@ -1,7 +1,3 @@
----
-title: The candles and ladder panes
----
-
 # The candles and ladder panes
 
 Two panes that a source fills the way it fills a [table](table.md):

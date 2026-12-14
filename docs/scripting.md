@@ -1,7 +1,3 @@
----
-title: Scripting in Rune
----
-
 # Scripting in Rune
 
 A session runs `~/.config/imux/init.rn`, then `~/.config/imux/plugins/*.rn`

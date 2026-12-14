@@ -1,7 +1,3 @@
----
-title: Performance
----
-
 # Performance
 
 `vendor/vt100` patches the terminal emulator so a scrolled line reuses

@@ -1,7 +1,3 @@
----
-title: Streams
----
-
 # Streams
 
 ![A program reads one pane's output and feeds another](diagrams/streams.svg)

@@ -1,7 +1,3 @@
----
-title: imux
----
-
 # imux
 
 **An i3-style tiling terminal multiplexer.** tmux's sessions, i3's tree:

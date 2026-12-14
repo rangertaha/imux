@@ -1,7 +1,7 @@
 //! A log tailer, a small app on ctm-app: files followed as they grow, a
 //! pane each, their lines by level, filtered, up to a million each.
 //!
-//! `make example-tail FILES="/var/log/syslog app.log"`; with none, a demo
+//! `make example NAME=tail FILES="/var/log/syslog app.log"`; with none, a demo
 //! log written as it runs. In a pane: `e` `w` `i` `d` `t` show or hide a
 //! level, `/` a filter (Esc clears it), `k` holds, `G` follows again.
 //! `$mod+h j k l` between panes; `:q` quits.

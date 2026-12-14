@@ -1,7 +1,3 @@
----
-title: The video, storyboarded
----
-
 # The video: a tour of imux, storyboarded
 
 A tour for YouTube, about twelve minutes, one use case a scene. Each

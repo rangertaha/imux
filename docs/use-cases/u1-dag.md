@@ -1,7 +1,3 @@
----
-title: "U1: a DAG of tasks"
----
-
 # U1: a DAG of tasks, each in a pane
 
 ```mermaid

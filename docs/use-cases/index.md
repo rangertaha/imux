@@ -1,7 +1,3 @@
----
-title: Use cases
----
-
 # Use cases
 
 What imux is for, one page each: a diagram first, then how, then where

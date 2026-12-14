@@ -1,7 +1,3 @@
----
-title: imux, tmux, zellij and GNU screen compared
----
-
 # imux, tmux, zellij and GNU screen, side by side
 
 As of December 2026. The tmux, zellij and screen columns come from each
@@ -38,7 +34,7 @@ Versions compared: **imux 0.0.2**, **tmux 3.8** (2026-09-09)
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
 | **Language, license** | Rust, MIT | C, ISC [1] | Rust, MIT [11] | C, GPL-3.0-or-later [25] |
-| **Platforms** | Linux, macOS, the BSDs, Windows 10+ (ConPTY; a loopback port with a secret for the socket); CI tests Linux, macOS and Windows | OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris; no native Windows [5][2] | Linux, macOS, native Windows since 0.44 [11][13] | Unix-like systems [25] |
+| **Platforms** | Linux, the BSDs, Windows 10+ (ConPTY; a loopback port with a secret for the socket); CI tests Linux and Windows. macOS: not supported for now | OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris; no native Windows [5][2] | Linux, macOS, native Windows since 0.44 [11][13] | Unix-like systems [25] |
 | **Processes** | One server per session; the client is a thin relay | One server holding many sessions [3] | One server per session; protobuf IPC that survives upgrades since 0.44 [11][13] | One process per session [26] |
 | **Socket** | `$XDG_RUNTIME_DIR/imux/NAME.sock` (or `$IMUX_DIR`), in a folder only its owner can open | `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`; `-L`, `-S` [3] | `$XDG_RUNTIME_DIR/zellij/…`; `ZELLIJ_SOCKET_DIR` [13] | `$SCREENDIR` or a compile-time folder [22] |
 | **Detach and attach** | `$mod+Shift+e`, the menu's SESSION; `imux attach -t NAME` | Yes [3] | Yes; read-only `zellij watch` [11][19] | `-d`, `-r`, `-x`, `-RR` [22] |

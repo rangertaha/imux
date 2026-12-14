@@ -1,7 +1,3 @@
----
-title: "U2: streams between tasks"
----
-
 # U2: streams between tasks
 
 ```mermaid

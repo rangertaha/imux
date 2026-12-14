@@ -1,7 +1,3 @@
----
-title: Writing plugins, scripts and services
----
-
 # Writing plugins, scripts and services
 
 This page builds up from a one-line script to a plugin with its own

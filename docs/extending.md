@@ -1,7 +1,3 @@
----
-title: Extending imux
----
-
 # Extending imux
 
 imux is a small core (the multiplexer and its kernel) that programs

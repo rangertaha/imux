@@ -394,7 +394,7 @@ or an agent's `mesh_join`) adds the network's addresses (`--bootstrap`,
 `--ca-most`) with this node's chain (`--chain FILE`), and with
 `mesh.join`'s `peers`, peers named outright. The secrets are read from
 files, never typed where `ps` shows them, and kept in files of their own
-in the state folder (`network.pnet`, `network.chain`, mode 0600). The
+in the state folder (`network-N.pnet`, `network-N.chain`, mode 0600). The
 configuration, in the store or in mesh.toml, names those files. No
 answer repeats a secret. With no `--listen` and none before, the node
 listens on port 4001: TCP with a private key (QUIC cannot carry one),

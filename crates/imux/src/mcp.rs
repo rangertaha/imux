@@ -1643,8 +1643,8 @@ mod tests {
     }
 
     /// Serves `lines` with `most` slow requests at once, each tool call
-    /// waiting `ms` milliseconds (a call to `cancel_me`: until
-    /// cancelled); the lines answered, in the order said.
+    /// waiting `ms` milliseconds, or until cancelled; the lines answered,
+    /// in the order said.
     fn served(lines: &[Value], most: usize, ms: u64) -> Vec<Value> {
         let answering = |message: &Value| -> Option<Value> {
             if message["method"] == "tools/call" {

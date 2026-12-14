@@ -178,7 +178,7 @@ the application to the runner.
        }
    }
 
-``make example-tutorial-1``: one pane, ``Hello from a pane.``, and
+``make example NAME=tutorial-1``: one pane, ``Hello from a pane.``, and
 ``:q`` quits.
 
 Step 2: panes tiled
@@ -406,7 +406,7 @@ makes it a pane, its keys and its help with it.
 
 ``create`` returns ``Box::new(people())`` for ``"people"``. In the list
 ``j`` / ``k`` move along the rows, ``h`` / ``l`` the columns, ``s``
-sorts by the column. ``make example-gallery`` shows every widget.
+sorts by the column. ``make example NAME=gallery`` shows every widget.
 
 Step 5: live data
 -----------------

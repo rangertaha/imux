@@ -11,7 +11,6 @@ SESSION ?= dev
 ARGS    ?=
 
 BIN     := target/release/imux
-# Every program imux ships: the core and its extensions.
 # One program: its extensions are part of it (imux mesh, imux store, …).
 PROGRAMS := imux
 # The programs they were before, taken away by uninstall.
@@ -19,7 +18,8 @@ FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
 .PHONY: help casts shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
-        check doc deny install uninstall examples clean dist cluster cluster-test cluster-down
+        check doc deny install uninstall examples clean dist cluster cluster-test cluster-down \
+        book diagrams help-check perf-gate
 
 ##@ General
 

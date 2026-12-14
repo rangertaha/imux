@@ -1,8 +1,8 @@
 //! The gallery: every widget of ctm-widgets, live, a tab each, its keys
 //! on its pane's status line.
 //!
-//! `make example-gallery`, or `TAB=tree make example-gallery` to open on
-//! one. The tabs run down the left: `$mod+j` / `$mod+k` tab to tab;
+//! `make example NAME=gallery`, or `make example NAME=gallery TAB=tree`
+//! to open on one. The tabs run down the left: `$mod+j` / `$mod+k` tab to tab;
 //! each part's own keys inside it (`?` lists them). `:q` quits.
 #![allow(
     clippy::disallowed_methods,

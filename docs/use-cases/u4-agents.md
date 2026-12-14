@@ -1,7 +1,3 @@
----
-title: "U4: agents in panes"
----
-
 # U4: an AI agent running sub-agents in panes
 
 ```mermaid

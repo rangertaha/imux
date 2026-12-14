@@ -1,7 +1,3 @@
----
-title: TUI design patterns
----
-
 # TUI design patterns
 
 The patterns imux's screen is built from, each with the reason it is that

@@ -1,7 +1,3 @@
----
-title: The table pane
----
-
 # The table pane
 
 A table pane shows a table that a source fills: a script, a plugin, a

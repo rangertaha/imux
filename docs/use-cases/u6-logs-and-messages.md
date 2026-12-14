@@ -1,7 +1,3 @@
----
-title: "U6: logs and messages"
----
-
 # U6: logs of many services, and messages to every node
 
 ```mermaid

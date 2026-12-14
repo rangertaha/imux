@@ -1,7 +1,3 @@
----
-title: "U7: approval gates"
----
-
 # U7: rollouts with a person's approval
 
 ```mermaid
