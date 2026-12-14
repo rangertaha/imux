@@ -4674,3 +4674,35 @@ fn contract_a_nushell_pane_shows_values_as_tables_keeps_its_state_and_takes_part
     let _ = events.kill();
     let _ = events.wait();
 }
+
+/// A pane channel's reader whose client is gone is let go as it goes,
+/// not when the channel next carries a word; one only done writing (its
+/// input ended) reads on, still listed.
+#[cfg(unix)]
+#[test]
+fn a_channel_reader_gone_is_let_go_without_a_word_published() {
+    let session = Session::start("chgone");
+    let pane = session.call("pane.list", "{}")[0]["pane"].as_u64().unwrap();
+    let readers = |session: &Session| {
+        let open = session.call("pane.streams", &format!(r#"{{"pane":{pane}}}"#));
+        open["open"]
+            .as_array()
+            .and_then(|open| open.iter().find(|stream| stream["stream"] == "talk"))
+            .and_then(|stream| stream["readers"].as_u64())
+            .unwrap_or(0)
+    };
+    // Its input at its end at once (stdin from /dev/null): done writing.
+    let (mut reader, _) = session.follow(pane, "talk");
+    wait_for("the channel read", || readers(&session) == 1);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(readers(&session), 1, "done writing, it reads on");
+    reader.kill().unwrap();
+    let _ = reader.wait();
+    let since = Instant::now();
+    wait_for("the reader let go", || readers(&session) == 0);
+    assert!(
+        since.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        since.elapsed()
+    );
+}

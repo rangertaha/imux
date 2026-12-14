@@ -235,6 +235,35 @@ pub(crate) fn said_first(stream: &Stream) -> bool {
     said
 }
 
+/// Whether the other end of `stream` has hung up altogether (closed, its
+/// process gone), waited for up to `wait`: not one that only closed its
+/// writing side (`shutdown(SHUT_WR)`, a reader done writing), which a
+/// Unix socket tells apart (`POLLHUP` only once both sides are shut).
+#[cfg(unix)]
+pub(crate) fn hung_up(stream: &Stream, wait: std::time::Duration) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec};
+    let wait = Timespec::try_from(wait).unwrap_or(Timespec {
+        tv_sec: 1,
+        tv_nsec: 0,
+    });
+    // No event asked for: a hang-up or an error is said whatever is.
+    let mut fds = [PollFd::new(stream, PollFlags::empty())];
+    rustix::event::poll(&mut fds, Some(&wait)).is_ok_and(|_| {
+        fds[0]
+            .revents()
+            .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+    })
+}
+
+/// [`hung_up`] on a loopback port, which says a peer's close as it says
+/// its writing side shut: never told apart, so never said (a reader is
+/// let go when a write to it fails).
+#[cfg(not(unix))]
+pub(crate) fn hung_up(_stream: &Stream, wait: std::time::Duration) -> bool {
+    std::thread::sleep(wait);
+    false
+}
+
 /// Connects to the session at `socket`.
 pub(crate) fn connect(socket: &Path) -> io::Result<Stream> {
     imp::connect(socket)
