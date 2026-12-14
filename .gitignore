@@ -13,8 +13,7 @@ PLAN.md
 __pycache__/
 *.pyc
 
-# Editors' swap and backup files (Dia's ui.dia~, ui.dia.autosave~), and
-# Dia's autosaves.
+# Editors' swap and backup files.
 *.swp
 *.swo
 *~

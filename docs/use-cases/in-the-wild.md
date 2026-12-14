@@ -1,7 +1,3 @@
----
-title: Use cases in the wild
----
-
 # Use cases in the wild, and how imux fits
 
 What people use terminal multiplexers for today, gathered from

@@ -179,7 +179,13 @@ enum Command {
     },
     /// Lists the running sessions, and the saved layouts `new` restores
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// As JSON: a list of `{"name", "state"}` (`running`, `busy`,
+        /// `saved`), a running one's `panes`, `clients`, `size` and
+        /// `started` (Unix seconds) too
+        #[arg(long)]
+        json: bool,
+    },
     /// Ends a session and every program in it, its saved layout forgotten
     Kill {
         /// The session [default: this one, else 0]
@@ -1380,48 +1386,72 @@ fn age(started: u64) -> String {
     }
 }
 
-fn list(dir: &Path) {
-    let mut any = false;
-    for name in paths::sessions(dir) {
-        let socket = paths::socket(dir, &name);
-        let Ok(info) = client::info(&socket) else {
-            if transport::answers(&socket) {
-                // Busy (starting, restoring a big layout) or an older
-                // build's: running all the same, its socket kept.
-                println!("{name}: running, not answering");
-                any = true;
-            } else {
-                // A socket no server answers on is left from one that died.
+fn list(dir: &Path, json: bool) {
+    let sessions = sessions_listed(dir);
+    if json {
+        println!("{}", serde_json::Value::Array(sessions));
+        return;
+    }
+    if sessions.is_empty() {
+        println!("no sessions");
+    }
+    for session in &sessions {
+        let name = session["name"].as_str().unwrap_or_default();
+        match session["state"].as_str() {
+            // Starting, restoring a big layout, or an older build's:
+            // running all the same, its socket kept.
+            Some("busy") => println!("{name}: running, not answering"),
+            Some("saved") => println!("{name}: saved (imux new -s {name} restores it)"),
+            _ => {
+                let count = session["panes"].as_u64().unwrap_or(0);
+                let panes = if count == 1 { "pane" } else { "panes" };
+                let attached = match (session["clients"].as_u64(), session["size"].as_array()) {
+                    (Some(n), Some(size)) if n > 0 => {
+                        format!(" ({n} attached, {}x{})", size[0], size[1])
+                    }
+                    _ => String::new(),
+                };
+                let started = session["started"].as_u64().unwrap_or(0);
+                println!("{name}: {count} {panes}, up {}{attached}", age(started));
+            }
+        }
+    }
+}
+
+/// The sessions in `dir`, running (each asked what it is), then those
+/// saved that `new` restores: what `imux list` shows. A socket no server
+/// answers on, left from one that died, is removed.
+fn sessions_listed(dir: &Path) -> Vec<serde_json::Value> {
+    let mut sessions = Vec::new();
+    let running = paths::sessions(dir);
+    for name in &running {
+        let socket = paths::socket(dir, name);
+        match client::info(&socket) {
+            Ok(info) => sessions.push(serde_json::json!({
+                "name": info.name,
+                "state": "running",
+                "panes": info.panes,
+                "clients": info.clients,
+                "size": info.size.map(|(cols, rows)| [cols, rows]),
+                "started": info.started,
+            })),
+            Err(_) if transport::answers(&socket) => {
+                sessions.push(serde_json::json!({ "name": name, "state": "busy" }));
+            }
+            Err(_) => {
                 let _ = std::fs::remove_file(&socket);
             }
-            continue;
-        };
-        any = true;
-        let attached = match (info.clients, info.size) {
-            (0, _) | (_, None) => String::new(),
-            (n, Some((cols, rows))) => format!(" ({n} attached, {cols}x{rows})"),
-        };
-        let panes = if info.panes == 1 { "pane" } else { "panes" };
-        println!(
-            "{}: {} {panes}, up {}{attached}",
-            info.name,
-            info.panes,
-            age(info.started)
-        );
+        }
     }
-    let running = paths::sessions(dir);
     for name in paths::state_dir()
         .map(|state| paths::saved_sessions(&state))
         .unwrap_or_default()
     {
         if !running.contains(&name) {
-            any = true;
-            println!("{name}: saved (imux new -s {name} restores it)");
+            sessions.push(serde_json::json!({ "name": name, "state": "saved" }));
         }
     }
-    if !any {
-        println!("no sessions");
-    }
+    sessions
 }
 
 pub(crate) fn session_name(name: &str) -> Result<&str, String> {
@@ -2276,9 +2306,9 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             mcp::serve(&dir, &starter).map_err(|err| err.to_string())
         }
-        Some(Command::List) => {
+        Some(Command::List { json }) => {
             chat::move_kept();
-            list(&dir);
+            list(&dir, json);
             Ok(())
         }
         Some(Command::Kill { name, keep }) => {

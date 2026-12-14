@@ -237,7 +237,7 @@ pub(super) struct ItermPane {
     /// unfolded as it is let go, unless it dragged.
     folding: Option<BlockKey>,
     /// The box is the shell's own line editor: every key goes to it, and
-    /// the box shows its line ([`Terminal::shell_line`]).
+    /// the box shows its line ([`draw_shell_line`]).
     shell_editor: bool,
     /// A shell without command marks: the rows the box's lines were sent
     /// at, each drawn as `❯ ` and the line, not the shell's prompt and

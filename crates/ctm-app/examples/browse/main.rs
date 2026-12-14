@@ -2,7 +2,7 @@
 //! list, sorted by any column, and the record under the cursor in an
 //! inspector beside it.
 //!
-//! `make example-browse FILE=data.csv` (or `.tsv`, `.json` (an array of
+//! `make example NAME=browse FILE=data.csv` (or `.tsv`, `.json` (an array of
 //! objects, or one object), `.ndjson` / `.jsonl`); with no file, a sample.
 //! The list: `j` / `k`, `h` / `l` columns, `s` sorts by the cursor's
 //! column. The inspector: `l` / `h` open and close, `y` copies a value,

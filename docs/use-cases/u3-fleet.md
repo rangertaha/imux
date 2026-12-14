@@ -1,7 +1,3 @@
----
-title: "U3: a fleet"
----
-
 # U3: a fleet, panes on hundreds of machines
 
 ```mermaid

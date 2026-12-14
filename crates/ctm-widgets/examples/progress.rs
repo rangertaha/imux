@@ -1,7 +1,8 @@
 //! Progress bars: determinate, a group lined up, and one with no total.
 //!
-//! Runs until every bar is done, or `q`. Until ctm-app's runner lands, it
-//! drives the terminal itself with ratatui.
+//! Runs until every bar is done, or `q`. It drives the terminal itself
+//! with ratatui: ctm-app, whose runner the other examples use, is built on
+//! this crate (its gallery shows these bars in a pane).
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"

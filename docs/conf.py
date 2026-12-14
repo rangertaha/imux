@@ -16,9 +16,6 @@ exclude_patterns = [
     "_build",
     "shots",
     "casts/record.py",
-    "*.dia",
-    "*.dia~",
-    "*.autosave~",
 ]
 # Rune is written as Rust here; its `template ${strings}` are not
 # Rust's, highlighted as far as they go without a warning.

@@ -1,7 +1,3 @@
----
-title: The kernel and the extensions
----
-
 # The kernel and the extensions
 
 ## Kernel and services

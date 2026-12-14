@@ -1,7 +1,3 @@
----
-title: "U9: agents across machines"
----
-
 # U9: agents orchestrating agents across machines
 
 ```mermaid

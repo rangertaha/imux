@@ -1,7 +1,3 @@
----
-title: Systems, terminals and running as a service
----
-
 # Systems, terminals and running as a service
 
 ## Systems

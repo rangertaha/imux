@@ -1,7 +1,3 @@
----
-title: AI agents (MCP)
----
-
 # AI agents (MCP)
 
 `imux mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)

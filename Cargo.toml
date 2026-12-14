@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh"]
-# vt100, patched for a faster scroll (vendor/README.md): not a member.
+# The patched crates (vt100, libp2p-swarm, libp2p-stream, rune;
+# vendor/README.md): not members.
 exclude = ["vendor"]
 
 [workspace.package]
@@ -17,7 +18,6 @@ ctm-core = { path = "crates/ctm-core", version = "0.0.2" }
 ctm = { path = "crates/ctm", version = "0.0.2" }
 ctm-data = { path = "crates/ctm-data", version = "0.0.2" }
 ctm-widgets = { path = "crates/ctm-widgets", version = "0.0.2" }
-ctm-app = { path = "crates/ctm-app", version = "0.0.2" }
 imux-kernel = { path = "crates/imux-kernel", version = "0.0.2" }
 imux-fleet = { path = "crates/imux-fleet", version = "0.0.2" }
 imux-mesh = { path = "crates/imux-mesh", version = "0.0.2" }
@@ -29,14 +29,10 @@ imux-search = { path = "crates/imux-search", version = "0.0.2", default-features
 async-trait = "0.1"
 # The clock at the right end of the bar, and the time a record is shown at.
 chrono = "0.4"
-# The time zones `:set tz` names (`Asia/Dubai`).
-chrono-tz = "0.10.4"
 # OSC 52: copied text to the terminal's clipboard, base64.
 base64 = "0.23.1"
 # The binary's command line: the connection flags, from their doc comments.
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
-# The config folder under the platform's per-user config directory.
-directories = "6.0"
 # Drawing, and the terminal through the crossterm it re-exports.
 ratatui = "0.30"
 # The crossterm ratatui re-exports (the one version), its terminal read by
@@ -101,9 +97,9 @@ debug = false
 
 [patch.crates-io]
 vt100 = { path = "vendor/vt100" }
-# libp2p-swarm 0.48.0 pins wasm-bindgen-futures (wasm targets only), which
-# conflicted with SurrealDB's js-sys (gone since the store moved to SQLite):
-# the pin relaxed (vendor/README.md).
+# libp2p-swarm 0.48.0 pins wasm-bindgen-futures (wasm targets only)
+# exactly, and with it js-sys =0.3.85: every other crate's js-sys (chrono's)
+# held back to it. The pin relaxed (vendor/README.md).
 libp2p-swarm = { path = "vendor/libp2p-swarm" }
 # libp2p-stream 0.5.0-alpha, its inbound streams given a backlog, not one
 # slot that drops the next (vendor/README.md).

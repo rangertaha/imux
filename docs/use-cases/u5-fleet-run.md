@@ -1,7 +1,3 @@
----
-title: "U5: one command across servers"
----
-
 # U5: one command across tagged servers, as cards
 
 ```mermaid

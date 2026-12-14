@@ -1,7 +1,3 @@
----
-title: Architecture
----
-
 # Architecture
 
 imux is a lean core and a kernel that extensions join. The core keeps

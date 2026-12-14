@@ -11,7 +11,7 @@ a tool call Claude Code, or any MCP client, can make:
 * wait_for and read_pane: the lead waits on the board, not on each pane,
   then reads the panes of those that failed;
 * spawn_agent, read_agent, answer_agent, agent_result: an agent CLI in a
-  pane (needs imux-agents in the session; --agent CLI to try it).
+  pane (needs `imux agents` on in the session; --agent CLI to try it).
 
 Watch it from another terminal: `imux attach -t crew -r`.
 
@@ -31,7 +31,7 @@ compose project (`docker compose exec`), each service its own image.
 
 With --cluster (a cluster from `make cluster`), the crew runs in its host
 session, `cluster`, and NAME@NODE=COMMAND runs COMMAND in that container
-over the mesh (`imux-mesh run`). Each such worker says it is done from
+over the mesh (`imux mesh run`). Each such worker says it is done from
 inside its container (`imux pub crew.done` there): the board here hears
 it only through the node's crew.* channel, a QUIC stream of its own.
 """
@@ -98,10 +98,8 @@ def say(text):
 
 
 def mesh_program(imux):
-    """imux-mesh: beside the imux program in use, else on PATH."""
-    found = shutil.which(imux) or imux
-    beside = os.path.join(os.path.dirname(found), "imux-mesh")
-    return beside if os.path.exists(beside) else "imux-mesh"
+    """The mesh's command: `imux mesh`, of the imux program in use."""
+    return [imux, "mesh"]
 
 
 def on_node(name, node, command, cluster, mesh):
@@ -110,7 +108,7 @@ def on_node(name, node, command, cluster, mesh):
     over its channel)."""
     there = (f"{command}; code=$?; imux pub crew.done {shlex.quote(name + ' exit ')}\"$code\"; "
              "exit $code")
-    return (f"{shlex.quote(mesh)} --config {shlex.quote(os.path.join(cluster, 'host/mesh.toml'))} "
+    return (f"{shlex.join(mesh)} --config {shlex.quote(os.path.join(cluster, 'host/mesh.toml'))} "
             f"--key {shlex.quote(os.path.join(cluster, 'host/key'))} run {shlex.quote(node)} -- "
             f"sh -c {shlex.quote(there)}")
 
@@ -120,7 +118,7 @@ def agent_on_node(name, node, cli, args, cluster, mesh):
     repository there (/work), saying it is done from there as a worker
     does (crew.done, back over the node's channel)."""
     there = 'name=$1; shift; "$@"; code=$?; imux pub crew.agent "$name exit $code"; exit $code'
-    return [mesh, "--config", os.path.join(cluster, "host/mesh.toml"),
+    return [*mesh, "--config", os.path.join(cluster, "host/mesh.toml"),
             "--key", os.path.join(cluster, "host/key"), "run", node, "--cwd", "/work", "--",
             "sh", "-c", there, "sh", name, cli, "{prompt}", *args]
 
@@ -228,7 +226,7 @@ def run_agents(mcp, session, agents, cwd, timeout, cli=None, command=None, waiti
             spawned = json.loads(mcp.call("spawn_agent", session=session, prompt=prompt, cwd=cwd,
                                           name=name, worktree=not own, **how))
         except RuntimeError as err:
-            say(f"no agent {name}: {err} (imux-agents in the session's extensions?)")
+            say(f"no agent {name}: {err} (`imux agents enable`, or `imux agents start` in the session?)")
             return [name for name, _ in agents]
         say(f"agent {name}: pane {spawned.get('pane')}: {prompt}")
 

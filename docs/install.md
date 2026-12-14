@@ -1,7 +1,3 @@
----
-title: Install and build
----
-
 # Install and build
 
 ## Install

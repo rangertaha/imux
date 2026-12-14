@@ -1,7 +1,3 @@
----
-title: Development
----
-
 # Development
 
 The workspace's crates, in `crates/`. **ctm**, the component tile

@@ -289,19 +289,6 @@ fn dangling_target(path: &std::path::Path) -> std::path::PathBuf {
     at
 }
 
-/// Adds `bytes` to kept record `path`, after what it holds, the whole
-/// written again ([`write_whole`]). What it holds read strictly first
-/// ([`read_kept`]): one unreadable refuses the write, never taken for an
-/// empty record and written over (what it held lost).
-pub fn append_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut all = read_kept(path)?.into_bytes();
-    if !all.is_empty() && !all.ends_with(b"\n") {
-        all.push(b'\n');
-    }
-    all.extend_from_slice(bytes);
-    write_whole(path, &all)
-}
-
 /// Private file `path`'s bytes, opened as [`read_kept`] opens one (a
 /// link refused, only its owner's file read); one not there is an error
 /// (`NotFound`), told apart from one that cannot be read.
