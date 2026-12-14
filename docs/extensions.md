@@ -535,10 +535,12 @@ time, when the store has none, and is from then on only the fallback),
 the revocations (joined with any the files hold: never fewer), the audit
 trail, each peer's last state, and where each session's node takes the
 machine's shell commands. Without a store, the files are used as
-before; one that comes up later takes them over. The node's own key is
-kept there sealed, under an unlock key only this machine holds
-(`imux mesh key list|export|import`, [docs/mesh.md](mesh.md#where-its-records-are-kept));
-the CA's and people's keys stay in files, or on a YubiKey.
+before; one that comes up later takes them over. On a machine with a
+YubiKey, the node's own key is kept there sealed to it, opened with a
+touch and its PIN (`imux mesh key seal|list|export|import`, `imux mesh unlock`,
+[docs/mesh.md](mesh.md#where-its-records-are-kept)); without one it
+stays in its file. The CA's and people's keys stay in files, or on a
+YubiKey.
 
 ```sh
 imux mesh config show                               # what the node takes, as TOML

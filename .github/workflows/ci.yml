@@ -89,6 +89,7 @@ jobs:
       SOFTHSM2_CONF: ${{ github.workspace }}/softhsm2.conf
       IMUX_TEST_PKCS11: /usr/lib/softhsm/libsofthsm2.so
       IMUX_TEST_PKCS11_PIN: "123456"
+      IMUX_PKCS11_PIN: "123456"
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
@@ -99,8 +100,10 @@ jobs:
           softhsm2-util --init-token --free --label imux --pin 123456 --so-pin 654321
           # P-256 with ID 02: where libykcs11 puts PIV slot 9c.
           pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 02 --label ca
+          # P-256 with ID 03 (PIV slot 9d) that may derive: the mesh's keys sealed to it.
+          pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 03 --label unlock --usage-derive
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p imux-mesh --test token -- --nocapture
+      - run: cargo test -p imux-mesh --test token --test stored -- --nocapture
 
   casts:
     name: The docs' recordings still record

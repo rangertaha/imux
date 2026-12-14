@@ -100,11 +100,19 @@ pub(crate) enum Keys {
         /// The file, made new
         file: PathBuf,
     },
-    /// Make the key in a file this node's: sealed into the store and the
-    /// state folder. Its peer ID changes: peers know it by the old one
+    /// Make the key in a file this node's (sealed to the `YubiKey` when
+    /// one is set up). Its peer ID changes: peers know it by the old one
     Import {
         /// The file (as `export` writes, or an old `key`)
         file: PathBuf,
+    },
+    /// Seal this node's key to a `YubiKey` (--pkcs11 MODULE): kept in the
+    /// store, opened with its PIN and a touch; the open key file removed
+    Seal {
+        /// The PIV slot holding the key (ykman piv keys generate
+        /// --touch-policy ALWAYS 9d)
+        #[arg(default_value = "9d")]
+        slot: String,
     },
 }
 
@@ -133,7 +141,7 @@ pub(crate) fn signer(
         return Ok(Box::new(crate::token::Token::open(
             module,
             slot.unwrap_or(&token.slot),
-            &pin,
+            Some(&pin),
         )?));
     }
     if !file.exists() {
@@ -384,7 +392,7 @@ pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
             let file = file.clone().unwrap_or_default();
             Ok(cert::key_to_text(&signer(token, None, &file)?.public()))
         }
-        Keys::List | Keys::Export { .. } | Keys::Import { .. } => {
+        Keys::List | Keys::Export { .. } | Keys::Import { .. } | Keys::Seal { .. } => {
             Err("the node's keys are its session's: imux mesh key list|export|import".to_owned())
         }
     }

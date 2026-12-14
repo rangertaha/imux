@@ -271,14 +271,14 @@ mod tests {
         // the call that asks for it by name gives.
         let key = json!({
             "name": "node", "kind": "ed25519", "public": "12D3KooWme",
-            "sealed": "imux-sealed-1:file:AAAA",
+            "sealed": "imux-sealed-1:piv:9d:AAAA",
         });
         ask("store.mesh.seal", key)?;
         let keys = ask("store.mesh.keys", json!({}))?;
         assert_eq!(keys[0]["public"], "12D3KooWme");
         assert!(keys[0].get("sealed").is_none(), "{keys}");
         let sealed = ask("store.mesh.sealed", json!({ "name": "node" }))?;
-        assert_eq!(sealed["sealed"], "imux-sealed-1:file:AAAA");
+        assert_eq!(sealed["sealed"], "imux-sealed-1:piv:9d:AAAA");
         assert_eq!(
             ask("store.mesh.sealed", json!({ "name": "other" }))?["sealed"],
             Value::Null

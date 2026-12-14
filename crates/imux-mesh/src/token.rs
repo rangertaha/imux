@@ -1,12 +1,14 @@
 //! Keys on tokens, over PKCS#11: a `YubiKey`'s PIV slots (through
 //! `libykcs11`), or any token (`SoftHSM` in tests). P-256 keys that never
-//! leave the token: it signs, imux never sees them.
+//! leave the token: it signs, and agrees a secret (ECDH) to open what was
+//! sealed to it; imux never sees them.
 
 use std::path::Path;
 
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use cryptoki::mechanism::Mechanism;
-use cryptoki::object::{Attribute, AttributeType, ObjectClass, ObjectHandle};
+use cryptoki::mechanism::elliptic_curve::{EcKdf, Ecdh1DeriveParams};
+use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass, ObjectHandle};
 use cryptoki::session::{Session, UserType};
 use cryptoki::types::AuthPin;
 use libp2p::identity::PublicKey;
@@ -19,8 +21,13 @@ pub struct Token {
     // Kept for as long as the session is.
     _context: Pkcs11,
     session: Session,
-    key: ObjectHandle,
+    /// The private key: none when it cannot be seen (no PIN given, and
+    /// the token shows it only once logged in).
+    key: Option<ObjectHandle>,
     public: PublicKey,
+    /// The public key's point, SEC1 uncompressed (65 bytes).
+    point: Vec<u8>,
+    slot: String,
 }
 
 impl std::fmt::Debug for Token {
@@ -56,8 +63,9 @@ pub fn key_id(slot: &str) -> Result<Vec<u8>, String> {
 
 impl Token {
     /// The key in `slot` of the first token `module` finds, logged in
-    /// with `pin`.
-    pub fn open(module: &Path, slot: &str, pin: &str) -> Result<Self, String> {
+    /// with `pin` when one is given (a slot with no PIN asked, a
+    /// `YubiKey`'s made so, needs none).
+    pub fn open(module: &Path, slot: &str, pin: Option<&str>) -> Result<Self, String> {
         let shown = module.display();
         let context = Pkcs11::new(module).map_err(|err| format!("{shown}: {err}"))?;
         match context.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
@@ -76,9 +84,11 @@ impl Token {
         let session = context
             .open_ro_session(token)
             .map_err(|err| format!("{shown}: {err}"))?;
-        session
-            .login(UserType::User, Some(&AuthPin::from(pin.to_owned())))
-            .map_err(|err| format!("{shown}: the PIN: {err}"))?;
+        if let Some(pin) = pin {
+            session
+                .login(UserType::User, Some(&AuthPin::from(pin.to_owned())))
+                .map_err(|err| format!("{shown}: the PIN: {err}"))?;
+        }
         let id = key_id(slot)?;
         let find = |class| {
             session
@@ -91,7 +101,10 @@ impl Token {
                         .ok_or_else(|| format!("{shown}: no key in {slot}"))
                 })
         };
-        let key = find(ObjectClass::PRIVATE_KEY)?;
+        let key = find(ObjectClass::PRIVATE_KEY).ok();
+        if key.is_none() && pin.is_some() {
+            find(ObjectClass::PRIVATE_KEY)?;
+        }
         let point = session
             .get_attributes(find(ObjectClass::PUBLIC_KEY)?, &[AttributeType::EcPoint])
             .map_err(|err| format!("{shown}: {err}"))?
@@ -101,23 +114,77 @@ impl Token {
                 _ => None,
             })
             .ok_or_else(|| format!("{shown}: the key in {slot} is not an EC key"))?;
+        let point = sec1_of(&point).to_vec();
         let public = public_of_point(&point)?;
         Ok(Self {
             _context: context,
             session,
             key,
             public,
+            point,
+            slot: slot.to_owned(),
         })
+    }
+
+    /// The public key's point, SEC1 uncompressed: what is sealed to.
+    #[must_use]
+    pub fn point(&self) -> &[u8] {
+        &self.point
+    }
+
+    fn private(&self) -> Result<ObjectHandle, String> {
+        self.key.ok_or_else(|| {
+            format!(
+                "the key in {} is not shown without the PIN (IMUX_PKCS11_PIN, or imux mesh unlock)",
+                self.slot
+            )
+        })
+    }
+
+    /// The secret agreed (ECDH, P-256) with the point `other`, SEC1
+    /// uncompressed: its x coordinate, as the token derives it. A
+    /// `YubiKey` made to want a touch waits for one.
+    pub fn agree(&self, other: &[u8]) -> Result<Vec<u8>, String> {
+        let params = Ecdh1DeriveParams::new(EcKdf::null(), other);
+        let template = [
+            Attribute::Class(ObjectClass::SECRET_KEY),
+            Attribute::KeyType(KeyType::GENERIC_SECRET),
+            Attribute::Token(false),
+            Attribute::Sensitive(false),
+            Attribute::Extractable(true),
+            Attribute::ValueLen(32.into()),
+        ];
+        let derived = self
+            .session
+            .derive_key(&Mechanism::Ecdh1Derive(params), self.private()?, &template)
+            .map_err(|err| format!("the token's agreement: {err}"))?;
+        let value = self
+            .session
+            .get_attributes(derived, &[AttributeType::Value])
+            .map_err(|err| format!("the token's agreement: {err}"))?
+            .into_iter()
+            .find_map(|attribute| match attribute {
+                Attribute::Value(value) => Some(value),
+                _ => None,
+            });
+        let _ = self.session.destroy_object(derived);
+        value.ok_or_else(|| "the token's agreement: no value".to_owned())
+    }
+}
+
+/// A token's `CKA_EC_POINT` as the point itself, out of the DER OCTET
+/// STRING it often comes in.
+fn sec1_of(point: &[u8]) -> &[u8] {
+    match point {
+        [0x04, 0x41, rest @ ..] if rest.len() == 65 => rest,
+        point => point,
     }
 }
 
 /// A P-256 public key from a token's `CKA_EC_POINT`: the point, often in
 /// a DER OCTET STRING.
 fn public_of_point(point: &[u8]) -> Result<PublicKey, String> {
-    let sec1 = match point {
-        [0x04, 0x41, rest @ ..] if rest.len() == 65 => rest,
-        point => point,
-    };
+    let sec1 = sec1_of(point);
     libp2p::identity::ecdsa::PublicKey::try_from_bytes(sec1)
         .map(PublicKey::from)
         .map_err(|err| format!("the token's key is not P-256: {err}"))
@@ -133,7 +200,7 @@ impl Signer for Token {
         let digest = sha2::Sha256::digest(message);
         let raw = self
             .session
-            .sign(&Mechanism::Ecdsa, self.key, &digest)
+            .sign(&Mechanism::Ecdsa, self.private()?, &digest)
             .map_err(|err| format!("the token: {err}"))?;
         let signature = p256::ecdsa::Signature::from_slice(&raw)
             .map_err(|err| format!("the token's signature: {err}"))?;

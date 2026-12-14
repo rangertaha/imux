@@ -46,7 +46,7 @@ sha2 = "0.11"
 # Keys sealed before they go to the store's database (vault.rs).
 chacha20poly1305 = "0.11"
 # A token's P-256 signature (r, s) as the DER libp2p checks.
-p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std"] }
 
 [lints]
 workspace = true

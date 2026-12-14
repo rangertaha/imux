@@ -384,23 +384,46 @@ revocations, the files' and the store's, and refuses to start when
 they cannot be read. Each session's peers' states are forgotten as its
 store starts and as it ends.
 
-The node's key is kept there too, sealed (`mesh_key`): the node seals it
-before it goes, with XChaCha20-Poly1305 under this machine's unlock key,
-so the database never holds it open, and a copy of the database (or of a
-backup) opens nothing on its own. The unlock key is a file of 32 random
-bytes, `unlock` in the state folder (mode 0600), so a node starts on its
-own after a reboot. The state folder keeps the sealed key's copy
-(`key.sealed`), which the node starts from, and which the store gives
-back when it is lost. A key kept open in the state folder before (`key`)
-is taken in, sealed, the first time a store answers, and the open file
-removed; with no store it stays as it was. `--key FILE` names a key
-that is used as it is and never sealed.
+On a machine with a YubiKey, the node's key is kept there too, sealed to
+the YubiKey (`mesh_key`). The node seals it before it goes, so the
+database never holds it open, and nothing on the disk opens it: a copy
+of the database, a backup or the whole disk is not enough. The key is
+sealed to a P-256 key in one of the YubiKey's PIV slots (9d, made to want
+a touch), through a throwaway key's ECDH with it and XChaCha20-Poly1305;
+sealing needs only its public key, and opening needs the YubiKey to
+agree the secret: its PIN and a touch. The node opens its key as it
+starts.
+
+The state folder keeps the sealed key's copy (`key.sealed`), which the
+node starts from, and which the store gives back when it is lost, and
+`unlock`, which names the YubiKey's slot (no secret). A machine with no
+YubiKey set up keeps its key as it always did, open in the state folder
+(`key`, mode 0600), and never in the store. `--key FILE` names a key that
+is used as it is and never sealed.
 
 ```sh
-imux mesh key list               # the store's keys, and what the state folder holds
+ykman piv keys generate --touch-policy ALWAYS 9d pub.pem   # once, on the YubiKey
+imux mesh key seal --pkcs11 /usr/lib/x86_64-linux-gnu/libykcs11.so 9d   # sealed to it: PIN, a touch
+imux mesh unlock                 # the session's node, locked at its start: PIN, a touch
+imux mesh key list               # the store's keys, the YubiKey, what the state folder holds
 imux mesh key export ~/web1.key  # the node's key, open, to a new file (0600)
-imux mesh key import ~/web1.key  # made this node's: sealed into both; its peer ID changes
+imux mesh key import ~/web1.key  # made this node's; its peer ID changes
 ```
+
+`imux mesh key seal` seals the key and opens it again (the touch)
+before it removes the open file, so a key that would not open is never
+the only one left. `libykcs11` wants a certificate in the slot to show
+its key, so give it one (`ykman piv certificates generate`, or any
+certificate holding its public key).
+
+PKCS#11 shows a private key only once logged in, so opening a sealed
+key takes the YubiKey's PIV PIN as well as the touch: shell commands
+ask for it on the terminal (not shown), or take `IMUX_PKCS11_PIN`. The
+session's node has no terminal: with no `IMUX_PKCS11_PIN` in its
+session's environment it starts locked (`mesh.peers` says so), and
+`imux mesh unlock`, in any terminal, asks for the PIN and gives it to
+it (`mesh.unlock`, an admin's); it opens its key (the touch) and
+starts.
 
 Asked to end (SIGTERM, as its session stops it), the node takes its
 door away, keeps what it was told to (revocations, audit entries),

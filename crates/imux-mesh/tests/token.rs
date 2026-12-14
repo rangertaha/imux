@@ -20,7 +20,7 @@ fn a_ca_on_a_token_signs_what_checks_out() {
         return;
     };
     let pin = std::env::var("IMUX_TEST_PKCS11_PIN").unwrap_or_else(|_| "123456".to_owned());
-    let token = Token::open(module.as_ref(), "9c", &pin).unwrap();
+    let token = Token::open(module.as_ref(), "9c", Some(&pin)).unwrap();
     let now = 1_800_000_000;
     let root = Keypair::generate_ecdsa();
     let ca_cert = Cert::sign(
@@ -63,5 +63,5 @@ fn a_ca_on_a_token_signs_what_checks_out() {
         .is_err()
     );
     // A wrong PIN is refused.
-    assert!(Token::open(module.as_ref(), "9c", "000000").is_err());
+    assert!(Token::open(module.as_ref(), "9c", Some("000000")).is_err());
 }

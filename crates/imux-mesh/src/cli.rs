@@ -56,6 +56,9 @@ enum Command {
     /// Print this node's peer ID (its key made when there is none), to
     /// put in other nodes' allow lists
     Id,
+    /// Open this node's key, sealed to a `YubiKey`: its PIN asked here (not
+    /// shown), then a touch; the session's node, locked, starts
+    Unlock,
     /// The fleet's CA: made, and signing certificates (docs/pki.md)
     Ca {
         #[command(subcommand)]
@@ -166,6 +169,8 @@ fn key_place(cli: &Cli) -> Result<vault::Place, String> {
             .or_else(|| std::env::var("IMUX_SESSION").ok()),
         dir: config::state_dir()
             .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())?,
+        pin: None,
+        ask: true,
     })
 }
 
@@ -178,8 +183,26 @@ fn node_key(cli: &Cli) -> Result<libp2p::identity::Keypair, String> {
     }
 }
 
-/// `imux mesh key list|export|import`.
-fn node_keys(cli: &Cli, what: &pki::Keys) -> Result<String, String> {
+/// `imux mesh unlock`: the PIN asked here, given to the session's node,
+/// which opens its key (a touch) and starts.
+fn unlock_node(cli: &Cli) -> Result<Value, String> {
+    let imux = imux_program(cli.imux.clone());
+    let pin = std::env::var("IMUX_PKCS11_PIN")
+        .ok()
+        .or_else(vault::ask_pin)
+        .ok_or("the YubiKey's PIN: asked on a terminal, or IMUX_PKCS11_PIN")?;
+    eprintln!("imux mesh: touch the YubiKey when it blinks");
+    stored::call_waiting(
+        &imux,
+        cli.session.as_deref(),
+        "mesh.unlock",
+        &json!({ "pin": pin }),
+        std::time::Duration::from_secs(60),
+    )
+}
+
+/// `imux mesh key list|export|import|seal`.
+fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<String, String> {
     let place = key_place(cli)?;
     match what {
         pki::Keys::List => Ok(place.list().to_string()),
@@ -206,11 +229,31 @@ fn node_keys(cli: &Cli, what: &pki::Keys) -> Result<String, String> {
             if open.exists() && file.canonicalize().ok() != open.canonicalize().ok() {
                 std::fs::remove_file(&open).map_err(|err| format!("{}: {err}", open.display()))?;
             }
-            place.take_in(&key)?;
+            match place.unlock()? {
+                Some(unlock) => place.take_in(&unlock, &key)?,
+                None => place.keep_open(&key)?,
+            }
             Ok(json!({
                 "id": key.public().to_peer_id().to_string(),
                 "was": was,
                 "restart": "the node takes it at its next start: imux mesh stop; imux mesh start",
+            })
+            .to_string())
+        }
+        pki::Keys::Seal { slot } => {
+            let module = token
+                .pkcs11
+                .as_ref()
+                .ok_or("the YubiKey's module: --pkcs11 (libykcs11.so)")?;
+            let key = node_key(cli)?;
+            let unlock = vault::Unlock::token(module, slot)?;
+            // Sealed and opened again (a touch) before the unlock is
+            // written and the open file goes.
+            place.take_in(&unlock, &key)?;
+            unlock.write(&place.dir.join(vault::UNLOCK))?;
+            Ok(json!({
+                "id": key.public().to_peer_id().to_string(),
+                "yubikey": unlock.said(),
             })
             .to_string())
         }
@@ -255,7 +298,8 @@ struct Extension {
     kept: HashMap<String, tokio::task::JoinHandle<()>>,
     /// This machine's key: the node is started with it, at the start or
     /// when a configuration first comes (the store's, `mesh.reload`).
-    key: libp2p::identity::Keypair,
+    /// None while it is locked: sealed to a `YubiKey`, no PIN given yet.
+    key: Option<libp2p::identity::Keypair>,
     /// Where that key is kept sealed (none: a file `--key` named, as it
     /// is): sealed into the store as the store comes up.
     keys: Option<vault::Place>,
@@ -340,7 +384,8 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 13] = [
+const METHODS: [(&str, Role); 14] = [
+    ("mesh.unlock", Role::Admin),
     ("mesh.config", Role::Operator),
     ("mesh.configure", Role::Admin),
     ("mesh.peer", Role::Admin),
@@ -485,6 +530,11 @@ impl Extension {
     /// store has none of is kept there from now) and the node started
     /// with it; off, saying why, when there is none.
     fn begin(&mut self) -> Result<(), String> {
+        if self.key.is_none() {
+            "locked: its key is sealed to a YubiKey; imux mesh unlock (its PIN, a touch)"
+                .clone_into(&mut self.off);
+            return Ok(());
+        }
         let configured = match self.configured() {
             // mesh.toml and the store both changed while apart: off until
             // the person says which to keep.
@@ -716,13 +766,13 @@ impl Extension {
         if !self.stored {
             return Ok(());
         }
-        // The node's key not yet sealed (the node began before the
-        // store): sealed into it now, as a shell command would.
+        // The node's key sealed while no store ran: its copy given to
+        // the store now (no touch: it stays sealed).
         if let Some(keys) = &self.keys
-            && !keys.dir.join(vault::NODE_SEALED).exists()
-            && let Err(err) = keys.take_in(&self.key)
+            && let Some(key) = &self.key
+            && let Err(err) = keys.give_store(key)
         {
-            eprintln!("imux mesh: its key sealed into the store: {err}");
+            eprintln!("imux mesh: its sealed key given to the store: {err}");
         }
         if self.node.is_some() {
             self.retrust()?;
@@ -752,6 +802,7 @@ impl Extension {
     /// The node started with `config`, holding `trust`: its door opened,
     /// its channels kept.
     fn start(&mut self, config: Config, trust: Trust) -> Result<(), String> {
+        let key = self.key.clone().ok_or("locked: imux mesh unlock")?;
         let share = config.share.clone();
         if !share.is_empty() {
             self.session.send(&ToKernel::Subscribe {
@@ -767,7 +818,7 @@ impl Extension {
         };
         let started = self.runtime.block_on(Node::start(
             config,
-            self.key.clone(),
+            key,
             here,
             self.to_session.clone(),
             audit,
@@ -979,6 +1030,27 @@ impl Extension {
     /// `mesh.reload`: the configuration read again (the store's, else
     /// mesh.toml's); the topics shared follow it. The node started, when
     /// it was off.
+    /// `mesh.unlock {pin}`: the node's key opened with the `YubiKey`'s PIN
+    /// (and a touch), and the node started with it.
+    fn unlock(&mut self, params: &Value) -> Result<Value, String> {
+        if self.key.is_some() {
+            return Ok(json!({ "id": self.id, "unlocked": true }));
+        }
+        let pin = imux_kernel::params::text(params, "pin")?
+            .ok_or("mesh.unlock takes {pin}: imux mesh unlock asks for it")?;
+        let mut place = self
+            .keys
+            .clone()
+            .ok_or("its key is a file (--key): nothing to unlock")?;
+        place.pin = Some(pin);
+        place.ask = false;
+        let key = place.node_key()?;
+        self.id = key.public().to_peer_id().to_string();
+        self.key = Some(key);
+        self.begin()?;
+        Ok(json!({ "id": self.id, "unlocked": true, "off": self.off }))
+    }
+
     fn reload(&mut self) -> Result<Value, String> {
         let value = self.configured()?.ok_or_else(|| {
             format!(
@@ -1088,6 +1160,7 @@ impl Extension {
                     self.ask(|reply| Ask::Revoke { peer, why, reply })
                 })
                 .and_then(|revoked| revoked),
+            "mesh.unlock" => self.unlock(params),
             "mesh.reload" => self.reload(),
             "mesh.config" => self.config(),
             "mesh.configure" => self.configure(params),
@@ -1401,6 +1474,10 @@ fn run(cli: &Cli) -> Result<(), String> {
             println!("{}", edit::join(&imux, cli.session.as_deref(), args)?);
             return Ok(());
         }
+        Some(Command::Unlock) => {
+            println!("{}", unlock_node(cli)?);
+            return Ok(());
+        }
         Some(Command::Leave { forget_peers }) => {
             let imux = imux_program(cli.imux.clone());
             let params = json!({ "forget_peers": forget_peers });
@@ -1425,10 +1502,14 @@ fn run(cli: &Cli) -> Result<(), String> {
             return Ok(());
         }
         Some(Command::Key {
-            what: what @ (pki::Keys::List | pki::Keys::Export { .. } | pki::Keys::Import { .. }),
-            ..
+            what:
+                what @ (pki::Keys::List
+                | pki::Keys::Export { .. }
+                | pki::Keys::Import { .. }
+                | pki::Keys::Seal { .. }),
+            token,
         }) => {
-            println!("{}", node_keys(cli, what)?);
+            println!("{}", node_keys(cli, what, token)?);
             return Ok(());
         }
         Some(Command::Key { what, token }) => {
@@ -1441,7 +1522,18 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         _ => {}
     }
-    let key = node_key(cli)?;
+    let key = match node_key(cli) {
+        Ok(key) => Some(key),
+        // The session's node, its key sealed to a YubiKey and no PIN to
+        // open it with: it starts locked, for imux mesh unlock.
+        Err(err) if cli.command.is_none() && err.contains(vault::LOCKED) => None,
+        Err(err) => return Err(err),
+    };
+    if cli.command.is_none() {
+        let path = config_path(cli.config.clone())?;
+        return extension(cli, key, path);
+    }
+    let key = key.ok_or("the node's key: locked")?;
     let id = key.public().to_peer_id().to_string();
     if matches!(cli.command, Some(Command::Id)) {
         println!("{id}");
@@ -1457,7 +1549,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         _ => {}
     }
-    extension(cli, key, id, path)
+    extension(cli, Some(key), path)
 }
 
 /// How a shell command of `cli` reaches the mesh: through its session's
@@ -1492,10 +1584,13 @@ fn config_path(given: Option<PathBuf>) -> Result<PathBuf, String> {
 /// session ends.
 fn extension(
     cli: &Cli,
-    key: libp2p::identity::Keypair,
-    id: String,
+    key: Option<libp2p::identity::Keypair>,
     path: PathBuf,
 ) -> Result<(), String> {
+    let id = key
+        .as_ref()
+        .map(|key| key.public().to_peer_id().to_string())
+        .unwrap_or_default();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
