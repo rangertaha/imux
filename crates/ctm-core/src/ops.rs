@@ -494,6 +494,81 @@ impl Tree {
         true
     }
 
+    /// Puts new pane `pane` beside tiled pane `beside` as a tab, for room
+    /// where a pane beside it had none: `beside`'s container laid out as
+    /// tabs (which hold any number) when `share` and it is a container of
+    /// its own (never the workspace, whose every pane it would tab), else
+    /// `beside` alone put in tabs made for room ([`Container::room`]),
+    /// the new pane after it (the same tabs again, when `beside` is in
+    /// some already). Nothing else of the tree changes: the focus goes to
+    /// the new pane as any opening's does ([`Self::focus_new`], a pane
+    /// shown fullscreen kept). False when `beside` is not tiled.
+    pub fn insert_pane_as_tabs(&mut self, beside: PaneId, pane: PaneId, share: bool) -> bool {
+        let Some(leaf) = self.leaf(beside) else {
+            return false;
+        };
+        let node = self.outside_lock(leaf);
+        let Some((parent, index)) = self.place(node) else {
+            return false;
+        };
+        let Some(con) = self.container(parent) else {
+            return false;
+        };
+        let (into, at) = if con.room {
+            (parent, index + 1)
+        } else if share && self.parent(parent).is_some() {
+            self.set_container_layout(parent, Layout::TabbedH);
+            (parent, index + 1)
+        } else {
+            let Some(wrap) = self.wrap_alone(node, Layout::TabbedH) else {
+                return false;
+            };
+            if let Some(held) = self.con_mut(wrap) {
+                held.room = true;
+            }
+            (wrap, 1)
+        };
+        let leaf = self.new_leaf(pane);
+        self.attach(into, at, leaf);
+        self.focus_new(pane);
+        true
+    }
+
+    /// Lays tiled pane `pane` out in a container of its own of `layout`,
+    /// as `split v` and `layout …` do the focused pane, the focus and a
+    /// pane shown fullscreen left as they are: the container it is alone
+    /// in already (never the workspace's), else a new one in its place.
+    /// None when `pane` is not tiled, or is inside a locked group (whose
+    /// inside is never laid out again); else the container.
+    pub fn lay_out_pane(&mut self, pane: PaneId, layout: Layout) -> Option<NodeId> {
+        let leaf = self.leaf(pane)?;
+        if self.lock_of(leaf).is_some() || self.pane_locked(pane) {
+            return None;
+        }
+        let (parent, _) = self.place(leaf)?;
+        let con = self.container(parent)?;
+        if con.children.len() == 1 && self.parent(parent).is_some() && !con.locked {
+            self.set_container_layout(parent, layout);
+            return Some(parent);
+        }
+        self.wrap_alone(leaf, layout)
+    }
+
+    /// Puts node `id` alone in a new container of `layout`, in its place
+    /// and with its share: the container. None for a root.
+    fn wrap_alone(&mut self, id: NodeId, layout: Layout) -> Option<NodeId> {
+        let (parent, index) = self.place(id)?;
+        let weight = self.node(id)?.weight;
+        let wrap = self.new_container(layout, Some(parent));
+        self.set_weight(wrap, weight);
+        *self.con_mut(parent)?.children.get_mut(index)? = wrap;
+        self.con_mut(wrap)?.children.push(id);
+        let inner = self.nodes.get_mut(id)?;
+        inner.parent = Some(wrap);
+        inner.weight = 1.0;
+        Some(wrap)
+    }
+
     /// `kill`: closes the focused node, a pane or a container with every
     /// pane in it. The note names the panes that went, for the caller to
     /// drop what it keeps of them.

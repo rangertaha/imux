@@ -95,7 +95,7 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "restore_gated"?, "no_echo"?, "owned"?, "beside"?, "size"?, "room"?}"#,
         r#"{"pane"}"#,
-        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), an `iterm` (a terminal typed into from a box below its output), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `gate`: its program waits until its `gate` stream is written to; `restore_gated`: a gated pane brought back from the session's saved layout waits at its gate still (for a caller that keeps a record and opens or closes it), else it comes back running its program, and a layout exported never keeps a gate; `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `\"owned\": false, \"existing\": true`; `\"room\": \"tabs\"`: with no room for it, `beside`'s container becomes tabs (beside none, the focused pane and the new one share its place as tabs) and it opens there, never refused for want of room alone",
+        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), an `iterm` (a terminal typed into from a box below its output), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `gate`: its program waits until its `gate` stream is written to; `restore_gated`: a gated pane brought back from the session's saved layout waits at its gate still (for a caller that keeps a record and opens or closes it), else it comes back running its program, and a layout exported never keeps a gate; `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `\"owned\": false, \"existing\": true`; `\"room\": \"tabs\"`: with no room for it, it opens as a tab: `beside`'s container becomes tabs (beside none, the focused tiled pane and the new one share its place as tabs, which go again once only that pane is left in them), the focus and a pane shown fullscreen left as they are; refused even so, nothing is changed",
     ),
     method(
         "pane.popup",
@@ -236,6 +236,13 @@ pub(crate) const METHODS: &[Method] = &[
         r#"{"pane"}"#,
         r#"{"pane"}"#,
         "closes a pane, ending its program",
+    ),
+    method(
+        "pane.layout",
+        Operator,
+        r#"{"pane", "layout"}"#,
+        r#"{"pane"}"#,
+        "lays a tiled pane out in a container of its own (the one it is alone in, else a new one in its place), as `split v` and `layout LAYOUT` do the focused pane: `cards`, `carousel`, `tabbed`, `stacking`, `splitv` or `splith`; the focus, and a pane shown fullscreen, left as they are; refused, nothing changed, inside a locked group or with no room for it",
     ),
     method(
         "pane.run",
@@ -719,7 +726,10 @@ mod tests {
             assert!(
                 crate::host::control_of(
                     method.name,
-                    &serde_json::json!({"pane": 1, "text": "x", "line": "x", "name": "x", "id": 1})
+                    &serde_json::json!({
+                        "pane": 1, "text": "x", "line": "x", "name": "x", "id": 1,
+                        "layout": "cards",
+                    })
                 )
                 .is_ok(),
                 "{} is answered",

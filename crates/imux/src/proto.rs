@@ -324,6 +324,14 @@ pub(crate) enum Control {
         /// The pane.
         pane: u32,
     },
+    /// Lays a pane out in a container of its own, the focus left where it
+    /// is (`pane.layout`).
+    Layout {
+        /// The pane.
+        pane: u32,
+        /// The layout, as `layout` names it: `cards`, `tabbed`, `splitv`.
+        layout: String,
+    },
     /// Reads the config file again.
     Reload,
     /// The views: names, their clients, who follows whom, their panes.
@@ -445,6 +453,7 @@ impl Control {
             | Self::Snippet { .. }
             | Self::Focus { .. }
             | Self::Close { .. }
+            | Self::Layout { .. }
             | Self::Reload
             | Self::Run { .. }
             | Self::Rename(_)

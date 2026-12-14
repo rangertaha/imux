@@ -998,9 +998,16 @@ fn record_path(id: &str) -> Option<PathBuf> {
 
 /// Removes the records beside `own` (other sessions' agents, and those
 /// set aside unreadable) not written in [`KEPT_FOR`]: the sessions they
-/// were kept for are gone.
+/// were kept for are gone. A record `ID.json` goes only when its
+/// session's records may ([`imux_kernel::kept::may_forget`]): never one
+/// a saved layout names, whose agents' panes, brought back gated, would
+/// wait for it however old, nor a live session's.
 fn sweep_records(own: &Path) {
     let Some(dir) = own.parent() else {
+        return;
+    };
+    // imux's state folder: `agents/` is in it.
+    let Some(state) = dir.parent() else {
         return;
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1017,7 +1024,13 @@ fn sweep_records(own: &Path) {
                     .modified()
                     .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= KEPT_FOR))
         });
-        if old {
+        // One set aside (`ID.json.…`) is read by nothing: age is enough.
+        let forgettable = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_none_or(|id| imux_kernel::kept::may_forget(state, id, false));
+        if old && forgettable {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -1414,11 +1427,25 @@ mod tests {
     }
     #[test]
     fn other_sessions_records_long_left_are_removed() {
-        let dir = std::env::temp_dir().join(format!("imux-agents-sweep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let state = std::env::temp_dir().join(format!("imux-agents-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let dir = state.join("agents");
         assert!(std::fs::create_dir_all(&dir).is_ok());
+        assert!(std::fs::create_dir_all(state.join("ids")).is_ok());
+        // A saved layout names session `named`; session `live` runs.
+        assert!(std::fs::write(state.join("g4.json"), r#"{"id":"named"}"#).is_ok());
+        let live = std::fs::File::create(state.join("ids/live.lock"));
+        let live = live.unwrap_or_else(|err| panic!("{err}"));
+        assert!(live.try_lock().is_ok());
         let week = std::time::SystemTime::now() - Duration::from_hours(8 * 24);
-        for name in ["own.json", "old.json", "old.json.unreadable", "new.json"] {
+        for name in [
+            "own.json",
+            "old.json",
+            "old.json.unreadable",
+            "new.json",
+            "named.json",
+            "live.json",
+        ] {
             assert!(std::fs::write(dir.join(name), "{}").is_ok());
             if name != "new.json" {
                 let file = std::fs::File::options().write(true).open(dir.join(name));
@@ -1430,6 +1457,9 @@ mod tests {
         assert!(dir.join("new.json").exists(), "written lately");
         assert!(!dir.join("old.json").exists());
         assert!(!dir.join("old.json.unreadable").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(dir.join("named.json").exists(), "a saved layout names it");
+        assert!(dir.join("live.json").exists(), "its session runs");
+        drop(live);
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

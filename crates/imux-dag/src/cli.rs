@@ -325,18 +325,24 @@ impl Run {
             .ok_or("pane.open gave no pane")?;
         if self.first.is_none() {
             self.first = Some(pane);
-            // The tasks' panes in a container of their own, laid out: a
-            // layout refused ends the run, as a workspace refused does.
-            let _ = self
-                .session
-                .call("command.run", json!({ "line": "split v" }));
+            // The tasks' panes in a container of their own, laid out:
+            // the first task's pane named, never whatever has the focus.
+            // A layout refused ends the run, as a workspace refused does;
+            // the pane gone already (its task done, its pane not kept)
+            // leaves nothing to lay out.
             let laid = self
                 .scheduler
                 .plan()
                 .settings
                 .layout_line()
-                .and_then(|line| self.session.call("command.run", json!({ "line": line })));
-            if let Err(err) = laid {
+                .and_then(|line| {
+                    let layout = line.strip_prefix("layout ").unwrap_or(&line);
+                    self.session
+                        .call("pane.layout", json!({ "pane": pane, "layout": layout }))
+                });
+            if let Err(err) = laid
+                && !err.ends_with(&format!("no pane {pane}"))
+            {
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
                 let err = format!("the layout: {err}");
                 self.refused = Some(err.clone());
@@ -623,15 +629,18 @@ impl Run {
         }
     }
 
-    /// Task in pane `pane` ended with `code`.
-    fn ended(&mut self, pane: u32, code: Option<u32>) {
-        self.ended_by(pane, code, None);
+    /// Task in pane `pane` ended as its pane closed (closed by someone, or
+    /// past its timeout): no code, and no pane left to keep.
+    fn closed(&mut self, pane: u32) {
+        self.ended_by(pane, None, None, false);
     }
 
     /// Task in pane `pane` ended with `code`, or killed by `signal` (its
     /// name, as the session says it): a signal's end is said as one, its
-    /// code no code of the task's own.
-    fn ended_by(&mut self, pane: u32, code: Option<u32>, signal: Option<&str>) {
+    /// code no code of the task's own. `open`: its pane is still there,
+    /// kept when the plan keeps them; one closed is never kept (nor
+    /// recorded as kept, a gate nobody could open).
+    fn ended_by(&mut self, pane: u32, code: Option<u32>, signal: Option<&str>, open: bool) {
         let how = signal.map_or_else(
             || {
                 format!(
@@ -651,7 +660,7 @@ impl Run {
             return;
         };
         // A finished task's pane, kept: closed first when room is short.
-        if self.scheduler.plan().settings.keep && !matches!(ended, Ended::Retry(_)) {
+        if open && self.scheduler.plan().settings.keep && !matches!(ended, Ended::Retry(_)) {
             self.finished.push_back(pane);
             self.kept_panes.insert(name.clone(), pane);
         }
@@ -747,7 +756,7 @@ impl Run {
         }
         for pane in close {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
-            self.ended(pane, None);
+            self.closed(pane);
         }
     }
 
@@ -882,7 +891,7 @@ impl Run {
                         .and_then(|code| u32::try_from(code).ok());
                     if let Some(pane) = pane {
                         // Killed by a signal, when the session says so.
-                        self.ended_by(pane, code, data["signal"].as_str());
+                        self.ended_by(pane, code, data["signal"].as_str(), true);
                     }
                 }
                 // A task's pane closed before its program was heard to end.
@@ -894,9 +903,17 @@ impl Run {
                         .and_then(|pane| u32::try_from(pane).ok())
                     {
                         if self.scheduler.task_in(pane).is_some() {
-                            self.ended(pane, None);
+                            self.closed(pane);
                         } else {
                             self.decided(pane, false);
+                        }
+                        // A finished task's kept pane closed while the run
+                        // runs: kept no more, its record told (the lock
+                        // held, [`kept_pane_closed`] leaves it alone).
+                        if self.kept_panes.values().any(|kept| *kept == pane) {
+                            self.kept_panes.retain(|_, kept| *kept != pane);
+                            self.finished.retain(|kept| *kept != pane);
+                            self.write_record();
                         }
                     }
                 }
@@ -1145,25 +1162,33 @@ fn session_id(session: &mut Session) -> Option<String> {
 /// which it may change. Made only as a run claims its id there
 /// ([`claim_id`]).
 fn records_dir(id: &str) -> Option<PathBuf> {
-    Some(runs_home()?.join(id))
+    Some(state_folder()?.join(RUNS).join(id))
 }
 
-/// The folder every session's runs folder is in.
-fn runs_home() -> Option<PathBuf> {
-    Some(imux_kernel::dirs::state_home()?.join("imux/dag/runs"))
+/// imux's state folder (`$XDG_STATE_HOME/imux`): its saved layouts, and
+/// every session's runs folder in [`RUNS`].
+fn state_folder() -> Option<PathBuf> {
+    Some(imux_kernel::dirs::state_home()?.join("imux"))
 }
+
+/// The folder in the state folder every session's runs folder is in.
+const RUNS: &str = "dag/runs";
 
 /// How long a session's runs folder is kept untouched, its runs' locks
 /// not held, before a dag extension of another session removes it: the
 /// session it was kept for is gone (killed, or ended by a crash and
-/// started afresh), or has run no plan since.
+/// started afresh), or has run no plan since. Never one a saved layout
+/// names, or a live session's ([`imux_kernel::kept::may_forget`]): that
+/// session brought back comes back to it, however old.
 const KEPT_FOR: Duration = Duration::from_hours(7 * 24);
 
-/// Removes the runs folders in `home` (each session's, [`records_dir`])
-/// that none of `home`'s files touched in [`KEPT_FOR`] and no run still
-/// running holds a lock in, but `own`, this session's.
-fn sweep_runs(home: &Path, own: &str) {
-    let Ok(entries) = std::fs::read_dir(home) else {
+/// Removes the runs folders in state folder `state`'s [`RUNS`] (each
+/// session's, [`records_dir`]) that none of their files touched in
+/// [`KEPT_FOR`], no run still running holds a lock in, and whose
+/// session's records may go ([`imux_kernel::kept::may_forget`]), but
+/// `own`, this session's.
+fn sweep_runs(state: &Path, own: &str) {
+    let Ok(entries) = std::fs::read_dir(state.join(RUNS)) else {
         return;
     };
     for entry in entries.flatten() {
@@ -1171,6 +1196,13 @@ fn sweep_runs(home: &Path, own: &str) {
         // A folder of this user's, never a link followed.
         let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir());
         if !is_dir || entry.file_name() == own || !untouched_for(&dir, KEPT_FOR) {
+            continue;
+        }
+        let forgettable = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|id| imux_kernel::kept::may_forget(state, id, false));
+        if !forgettable {
             continue;
         }
         let held = std::fs::read_dir(&dir).is_ok_and(|files| {
@@ -1456,8 +1488,8 @@ fn at_gate(session: &mut Session, pane: u64) -> bool {
 fn take_over(session: &mut Session) -> Result<Option<PathBuf>, String> {
     let own = session_id(session);
     let records = own.as_deref().and_then(records_dir);
-    if let (Some(home), Some(own)) = (runs_home(), &own) {
-        sweep_runs(&home, own);
+    if let (Some(state), Some(own)) = (state_folder(), &own) {
+        sweep_runs(&state, own);
     }
     let left = records
         .as_deref()
@@ -1739,9 +1771,14 @@ mod tests {
     #[test]
     fn other_sessions_folders_long_left_are_removed_held_or_own_ones_kept() {
         let week = std::time::Duration::from_hours(8 * 24);
-        let home = std::env::temp_dir().join(format!("imux-dag-sweep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        for name in ["old", "own", "held", "new"] {
+        let state = std::env::temp_dir().join(format!("imux-dag-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let home = state.join(super::RUNS);
+        // A saved layout names session `named`: brought back, it comes
+        // back to its runs, however old.
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        assert!(std::fs::write(state.join("g4.json"), r#"{"id":"named"}"#).is_ok());
+        for name in ["old", "own", "held", "new", "named"] {
             assert!(std::fs::create_dir_all(home.join(name)).is_ok());
             let file = home.join(name).join("r.lock");
             assert!(std::fs::write(&file, "").is_ok());
@@ -1753,13 +1790,14 @@ mod tests {
         let held =
             std::fs::File::open(home.join("held/r.lock")).unwrap_or_else(|err| panic!("{err}"));
         assert!(held.try_lock().is_ok());
-        super::sweep_runs(&home, "own");
+        super::sweep_runs(&state, "own");
         assert!(!home.join("old").exists(), "untouched a week, no lock held");
         assert!(home.join("own").exists(), "this session's");
         assert!(home.join("held").exists(), "a run still runs");
         assert!(home.join("new").exists(), "touched lately");
+        assert!(home.join("named").exists(), "a saved layout names it");
         drop(held);
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]

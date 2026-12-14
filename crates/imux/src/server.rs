@@ -2980,8 +2980,11 @@ impl Session {
 
     /// `pane.open`'s pane of `component`, made from `saved`, opened
     /// beside `beside` (where `open` puts one, with none): with no room
-    /// and `room_as_tabs`, room made as tabs ([`Self::room_as_tabs`])
-    /// and opened again.
+    /// and `room_as_tabs`, opened again as a tab beside `beside` (beside
+    /// none, the focused tiled pane), in one step that either opens it or
+    /// leaves the tree exactly as it was, the focus never moved first
+    /// ([`ctm::Manager::open_saved_as_tabs`]). The one place an extension
+    /// opening panes (fleet, dag) finds room.
     fn open_called(
         &mut self,
         component: &str,
@@ -2989,49 +2992,37 @@ impl Session {
         beside: Option<ctm::PaneId>,
         room_as_tabs: bool,
     ) -> Result<ctm::PaneId, String> {
-        let open = |server: &mut Self| match beside {
-            Some(id) => server.manager.open_saved_beside(component, saved, id),
-            None => server.manager.open_saved(component, saved),
+        let opened = match beside {
+            Some(id) => self.manager.open_saved_beside(component, saved, id),
+            None => self.manager.open_saved(component, saved),
         };
-        if let Some(id) = open(self) {
+        if let Some(id) = opened {
             return Ok(id);
         }
         let why = self.not_opened();
         if !(room_as_tabs && why.contains("no room")) {
             return Err(why);
         }
-        self.room_as_tabs(beside)
-            .map_err(|err| format!("{why}; as tabs: {err}"))?;
-        open(self).ok_or_else(|| self.not_opened())
+        self.manager
+            .open_saved_as_tabs(component, saved, beside)
+            .ok_or_else(|| format!("{why}; as tabs: {}", self.not_opened()))
     }
 
-    /// Room made as tabs for a pane `pane.open` found none for (its
-    /// `"room": "tabs"`): `beside`'s container laid out as tabs, which
-    /// hold any number; beside none (or one not on the workspace
-    /// showing), the focused pane put in a container of its own, as
-    /// tabs, so the new pane shares its place and nothing else of the
-    /// layout changes. The focus is left where it was. The one place an
-    /// extension opening panes (fleet, dag) finds room.
-    fn room_as_tabs(&mut self, beside: Option<ctm::PaneId>) -> Result<(), String> {
-        let tree = self.manager.tree();
-        let current = tree.current();
-        let was = tree.focused();
-        let beside = beside.filter(|id| tree.workspace_of(*id) == Some(current));
-        let target = beside.or(was).ok_or("no pane to share a place with")?;
-        let lines: &[&str] = if beside.is_some() {
-            &["layout tabbed"]
-        } else {
-            &["split v", "layout tabbed"]
+    /// `pane.layout`: pane `pane` laid out in a container of its own of
+    /// `layout` (a word `layout` takes), the focus and a pane shown
+    /// fullscreen as they were: what an extension lays out of the panes
+    /// it names, never of whatever has the focus.
+    fn layout_called(&mut self, pane: u32, layout: &str) -> Result<serde_json::Value, String> {
+        let id = self.pane(Some(pane))?;
+        let line = format!("layout {layout}");
+        let Ok(ctm::Command::Layout(ctm::LayoutArg::Set(layout))) = line.parse::<ctm::Command>()
+        else {
+            return Err(format!(
+                "no layout {layout:?}: cards, carousel, tabbed, stacking, splitv or splith"
+            ));
         };
-        self.manager.focus_pane(target);
-        let laid = lines.iter().try_for_each(|line| {
-            self.command(line)?;
-            self.manager.take_failure().map_or(Ok(()), Err)
-        });
-        if let Some(was) = was {
-            self.manager.focus_pane(was);
-        }
-        laid
+        self.manager.lay_out_pane(id, layout)?;
+        Ok(serde_json::json!({ "pane": pane }))
     }
 
     /// `config` the session's from now: every view's, not only the one
@@ -3915,6 +3906,7 @@ impl Session {
                 Ok(json!({ "pane": pane }))
             }
             Control::Close { pane } => self.close_called(pane),
+            Control::Layout { pane, layout } => self.layout_called(pane, &layout),
             other => self.control_session(other),
         }
     }
@@ -7179,16 +7171,17 @@ fn forget_logs(socket: &Path, name: &str) {
 /// one of whose runs still runs (its lock held) is left as it is. Called
 /// with the id's lock held (or none to be had), its own layout deleted:
 /// nothing is deleted while another saved layout (a copy) names the id,
-/// as it would come back to them.
+/// as it would come back to them ([`imux_kernel::kept::may_forget`]).
 fn forget_records(id: &str) {
     if let Some(state) = imux_kernel::dirs::state_home().map(|home| home.join("imux")) {
-        forget_records_in(&state, id);
+        forget_records_in(&state, id, true);
     }
 }
 
-/// [`forget_records`] in state folder `state`.
-fn forget_records_in(state: &Path, id: &str) {
-    if !plainly_an_id(id) || named_by_a_layout(state, id) {
+/// [`forget_records`] in state folder `state`; `held_here`: the id's
+/// lock is this process's (else one a live session holds keeps them).
+fn forget_records_in(state: &Path, id: &str, held_here: bool) {
+    if !imux_kernel::kept::may_forget(state, id, held_here) {
         return;
     }
     // A folder of this user's, never a link followed.
@@ -7197,13 +7190,6 @@ fn forget_records_in(state: &Path, id: &str) {
         let _ = std::fs::remove_dir_all(&runs);
     }
     let _ = std::fs::remove_file(state.join("agents").join(format!("{id}.json")));
-}
-
-/// Whether a saved layout in state folder `state` names session id `id`.
-fn named_by_a_layout(state: &Path, id: &str) -> bool {
-    crate::paths::saved_sessions(state)
-        .iter()
-        .any(|name| layout_id(&crate::paths::saved(state, name)).is_some_and(|named| named == id))
 }
 
 /// Whether a run in dag's run folder `runs` still runs: one of its locks
@@ -7511,13 +7497,13 @@ mod id_tests {
         assert!(std::fs::write(&agents, "{}").is_ok());
         assert!(std::fs::write(state.join("copy.json"), r#"{"id":"abc"}"#).is_ok());
         assert!(std::fs::write(state.join("other.json"), r#"{"id":"def"}"#).is_ok());
-        forget_records_in(&state, "abc");
+        forget_records_in(&state, "abc", false);
         assert!(
             agents.exists() && runs.is_dir(),
             "the copy comes back to them"
         );
         assert!(std::fs::remove_file(state.join("copy.json")).is_ok());
-        forget_records_in(&state, "abc");
+        forget_records_in(&state, "abc", false);
         assert!(
             !agents.exists() && !runs.exists(),
             "named by none: forgotten"
@@ -7822,7 +7808,9 @@ const RECALLED: usize = 1000;
 /// word, and, when it ended on purpose, what a run still
 /// running kept by its id, left as it was by [`Session::finish`],
 /// forgotten ([`forget_records`]) once no run in its run folder holds its
-/// lock, [`RUNS_END`] at most: the id held still meanwhile.
+/// lock, [`RUNS_END`] at most. The id's lock file is gone by then
+/// ([`Session::finish`] let the id go), so a session that took the id
+/// meanwhile holds it anew: asked, it keeps the records.
 fn forget_records_once_ended(session: Session, shell: Arc<Shell>) {
     std::thread::sleep(Duration::from_millis(100));
     let forgets = !session.keep;
@@ -7840,7 +7828,7 @@ fn forget_records_once_ended(session: Session, shell: Arc<Shell>) {
     while runs_held(&runs) && since.elapsed() < RUNS_END {
         std::thread::sleep(Duration::from_millis(50));
     }
-    forget_records_in(&state, id);
+    forget_records_in(&state, id, false);
 }
 
 #[cfg(test)]

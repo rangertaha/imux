@@ -151,13 +151,12 @@ impl Extension {
     fn run_pane(&mut self, ssh: &[String], name: &str, last: Option<u32>) -> Result<u32, String> {
         let opened = self.pane(ssh, name, true, true, last)?;
         if last.is_none() {
-            // The run's panes in a deck of their own.
+            // The run's panes in a deck of their own: the pane named,
+            // never whatever has the focus (the person's, behind a pane
+            // shown fullscreen).
             let _ = self
                 .session
-                .call("command.run", json!({ "line": "split v" }));
-            let _ = self
-                .session
-                .call("command.run", json!({ "line": "layout cards" }));
+                .call("pane.layout", json!({ "pane": opened, "layout": "cards" }));
         }
         Ok(opened)
     }

@@ -267,6 +267,36 @@ fn room_as_tabs(params: &Value) -> Result<bool, String> {
     }
 }
 
+/// `pane.read` with `params`: its rows (`"rows"`), or what it shows
+/// with scrollback lines before it.
+fn read_of(params: &Value) -> Result<Control, String> {
+    let pane = pane_number(params.get("pane"))?;
+    Ok(match params.get("rows") {
+        Some(rows) => {
+            let row = |at: usize| {
+                rows.get(at)
+                    .and_then(Value::as_u64)
+                    .ok_or("\"rows\": [from, to], rows counted from the first (pane.list's status.shell.output_rows)")
+            };
+            Control::ReadRows {
+                pane,
+                from: row(0)?,
+                to: row(1)?,
+                last_cols: rows
+                    .get(2)
+                    .and_then(Value::as_u64)
+                    .and_then(|cols| u16::try_from(cols).ok()),
+            }
+        }
+        None => Control::Read {
+            pane,
+            scrollback: imux_kernel::params::count(params, "scrollback")?.map_or(Ok(0), |n| {
+                usize::try_from(n).map_err(|_| "\"scrollback\": too many".to_owned())
+            })?,
+        },
+    })
+}
+
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.
 pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String> {
@@ -282,30 +312,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
     }
     Ok(match method {
         "pane.list" => Control::Panes,
-        "pane.read" => match params.get("rows") {
-            Some(rows) => {
-                let row = |at: usize| {
-                    rows.get(at)
-                        .and_then(Value::as_u64)
-                        .ok_or("\"rows\": [from, to], rows counted from the first (pane.list's status.shell.output_rows)")
-                };
-                Control::ReadRows {
-                    pane: pane()?,
-                    from: row(0)?,
-                    to: row(1)?,
-                    last_cols: rows
-                        .get(2)
-                        .and_then(Value::as_u64)
-                        .and_then(|cols| u16::try_from(cols).ok()),
-                }
-            }
-            None => Control::Read {
-                pane: pane()?,
-                scrollback: params::count(params, "scrollback")?.map_or(Ok(0), |n| {
-                    usize::try_from(n).map_err(|_| "\"scrollback\": too many".to_owned())
-                })?,
-            },
-        },
+        "pane.read" => read_of(params)?,
         "pane.type" => Control::Type {
             pane: pane()?,
             text: needs("text")?,
@@ -342,6 +349,10 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         },
         "pane.close" => Control::Close {
             pane: needs_pane()?,
+        },
+        "pane.layout" => Control::Layout {
+            pane: needs_pane()?,
+            layout: needs("layout")?,
         },
         "pane.run" => Control::Pane {
             pane: pane()?,

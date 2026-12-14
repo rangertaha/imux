@@ -120,9 +120,13 @@ as they are; in bash, zsh, sh or dash a tab is typed after Ctrl+V,
 so a here-doc keeps its tabs instead of completing (other programs get
 the tab as it is). In bash or zsh such a script waits for the line
 editor to read, however long your shell's files take (a minute at
-most), or for a prompt drawn with editing off; what you type meanwhile
-is held and typed after the script, so it never runs first. dash reads
-lines as the terminal cooks them: its script is typed at once. Setting
+most), or for a prompt drawn with editing off (in a shell imux did not
+hook, the screen quiet a second after it wrote, the shell itself in
+front). What you type meanwhile is never held: it goes in at once, so
+your files get the answer to what they ask (a passphrase) and Ctrl+C
+stops them; a line you typed before the script runs before it. dash,
+`bash --noediting` and `zsh +Z` read lines as the terminal cooks them:
+their script is typed at once. Setting
 it runs nothing; `startup` alone takes it away. `label` and `describe`
 take the rest of the line too.
 

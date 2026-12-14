@@ -288,6 +288,12 @@ pub struct Container {
     /// split, laid out again or opened into (`lock` toggles it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// Whether it was made to give a pane room beside another
+    /// ([`Tree::insert_pane_as_tabs`]): left with one child, it gives way
+    /// to that child ([`Tree::tidy`]), never a container of one left
+    /// behind once the panes made room for are gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub room: bool,
 }
 
 /// What a node is.
@@ -1273,6 +1279,7 @@ impl Tree {
                 label: None,
                 last_split: None,
                 locked: false,
+                room: false,
             }),
         })
     }
@@ -1464,7 +1471,8 @@ impl Tree {
     /// Keeps the tree as i3 keeps it: an empty container goes
     /// (`con_on_remove_child`), and a split holding one split across it
     /// that runs along its own container gives way to that one's
-    /// children (`tree_flatten`); a container of one is left as it is.
+    /// children (`tree_flatten`); a container of one is left as it is,
+    /// unless it was made for room ([`Container::room`]).
     /// The focus that was on a float gone goes where i3's focus stack
     /// sends it. An empty workspace goes too, unless it is showing or
     /// pinned; a root laid out as tabs or a stack hands that layout to a
@@ -1602,6 +1610,7 @@ impl Tree {
                 self.normalize(child, false)
             };
             let Some(node) = node else { continue };
+            let node = self.room_given_way(node);
             if let Some(inner) = self.redundant(node, axis) {
                 let (grand, inner_focus) = {
                     let con = self.container(inner)?;
@@ -1647,6 +1656,28 @@ impl Tree {
             self.refocus(id);
         }
         Some(id)
+    }
+
+    /// The node that takes container `id`'s place: its one child when it
+    /// is a container made for room ([`Container::room`]) and the panes
+    /// made room for are gone, the child given its share; else itself.
+    fn room_given_way(&mut self, id: NodeId) -> NodeId {
+        let Some(con) = self.container(id) else {
+            return id;
+        };
+        let [only] = con.children[..] else {
+            return id;
+        };
+        if !con.room || con.locked {
+            return id;
+        }
+        let weight = self.nodes.get(id).map_or(1.0, |node| node.weight);
+        if let Some(child) = self.nodes.get_mut(only) {
+            child.weight = weight;
+        }
+        self.nodes.remove(id);
+        self.rescope(id, only);
+        only
     }
 
     /// The inner container when node `id`, a child of a container along
@@ -1894,6 +1925,9 @@ impl Tree {
             }
             if con.children.is_empty() {
                 return node.parent.is_none();
+            }
+            if con.room && !con.locked && con.children.len() == 1 {
+                return false;
             }
             let axis = con.layout.axis();
             con.children

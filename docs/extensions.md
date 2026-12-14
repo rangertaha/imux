@@ -260,8 +260,10 @@ still running, is removed as a dag extension starts.
 When the session has no room for a task's pane (the default `keep =
 true` keeps every finished task's pane), the tasks' container becomes
 tabs, which hold any number (no room for the first task's pane: it and
-the focused pane share that pane's place, as tabs; the session does
-this for any extension that asks, `pane.open`'s `"room": "tabs"`);
+the focused pane share that pane's place, as tabs, gone again once the
+tasks' panes close; the session does this for any extension that asks,
+`pane.open`'s `"room": "tabs"`, and never moves the focus or ends a
+pane shown fullscreen to do it);
 failing that, the oldest finished task's
 kept pane is closed, and the next, until the new one opens.
 
@@ -335,7 +337,9 @@ any command start: a pane the session will not open closes the rest, and
 the command runs on no node. Past what cards hold on the screen, the
 run's panes become tabs, which hold any number; with no room on the
 screen even for the first, the run and the focused pane share that
-pane's place, as tabs. `fleet.result`'s `seconds` is how long the run
+pane's place, as tabs, which go again once the run's panes close. The
+deck is made of the run's own panes, never of the pane you are in: the
+focus, and a pane shown fullscreen, stay as they were. `fleet.result`'s `seconds` is how long the run
 took, from its start to its last node's end (to now while one runs). A
 node's result is `ok`,
 `failed` with its `exit_code`, or `killed` with the `signal` when the

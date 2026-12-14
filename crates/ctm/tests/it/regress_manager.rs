@@ -544,3 +544,139 @@ fn a_view_swapped_out_with_its_map_open_is_read_as_its_map_would_leave_it() {
         "where its focus is, not the map's row"
     );
 }
+
+// Round fourteen: room made as tabs for an extension's pane, and its
+// layouts, act on the panes named, never by moving the focus.
+
+/// The tree as JSON: compared whole, every node and focus in it, but
+/// for the next pane number (a pane made and refused takes one, as any
+/// open refused does).
+fn tree_json(m: &Manager) -> Value {
+    let mut json = ok(serde_json::to_value(m.tree()), "the tree is written");
+    if let Some(tree) = json.as_object_mut() {
+        tree.remove("next_pane");
+    }
+    json
+}
+
+#[test]
+fn room_as_tabs_leaves_a_pane_shown_fullscreen_so_and_focused() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let full = focused(&m);
+    let _ = m.command("fullscreen toggle");
+    let _ = crate::support::screen(&mut m, 60, 16);
+    let opened = m.open_saved_as_tabs("table", &Value::Null, None);
+    assert!(opened.is_some(), "{:?}", m.take_failure());
+    assert_eq!(focused(&m), full, "{}", crate::shape::now(m.tree()));
+    let shown = m.tree().current_workspace().and_then(|ws| ws.fullscreen);
+    assert_eq!(shown, Some(full), "{}", crate::shape::now(m.tree()));
+    assert_eq!(m.tree().check(), Ok(()));
+}
+
+#[test]
+fn room_as_tabs_with_a_float_focused_shares_the_focused_tiled_pane() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let tiled = focused(&m);
+    let float = some(
+        m.open_saved_floating("table", &Value::Null),
+        "a float opens",
+    );
+    assert_eq!(focused(&m), float);
+    let _ = crate::support::screen(&mut m, 60, 16);
+    let opened = some(
+        m.open_saved_as_tabs("table", &Value::Null, None),
+        "opened beside the tiled pane, never refused for the float",
+    );
+    let leaf = some(m.tree().leaf(opened), "tiled");
+    let parent = some(m.tree().parent(leaf), "in a container");
+    assert_eq!(m.tree().panes_under(parent), [tiled, opened]);
+    assert_eq!(m.tree().check(), Ok(()));
+}
+
+#[test]
+fn room_as_tabs_refused_leaves_the_tree_exactly_as_it_was() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let first = focused(&m);
+    let _ = m.command("layout cards");
+    let _ = crate::support::screen(&mut m, 60, 16);
+    // Filled, one above another, until even tabs are refused: the tabs'
+    // line wants a row no pane has to spare.
+    let mut refused = false;
+    for _ in 0..40 {
+        if m.open_saved("table", &Value::Null).is_some() {
+            continue;
+        }
+        let _ = m.take_failure();
+        let before = tree_json(&m);
+        if m.open_saved_as_tabs("table", &Value::Null, None).is_none() {
+            assert_eq!(tree_json(&m), before, "{}", crate::shape::now(m.tree()));
+            refused = true;
+            break;
+        }
+        // Room found, in tabs: the next beside a pane outside them.
+        m.focus_pane(first);
+    }
+    assert!(
+        refused,
+        "the screen filled: {}",
+        crate::shape::now(m.tree())
+    );
+}
+
+#[test]
+fn a_container_made_for_room_goes_with_the_panes_made_room_for() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let person = focused(&m);
+    let _ = crate::support::screen(&mut m, 60, 16);
+    let first = some(m.open_saved_as_tabs("table", &Value::Null, None), "one");
+    let second = some(m.open_saved_as_tabs("table", &Value::Null, None), "two");
+    // The second shares the same tabs, never tabs in tabs.
+    let leaf = some(m.tree().leaf(second), "tiled");
+    let parent = some(m.tree().parent(leaf), "in tabs");
+    assert_eq!(m.tree().panes_under(parent).len(), 3);
+    m.close_pane(first);
+    m.close_pane(second);
+    let leaf = some(m.tree().leaf(person), "the person's pane");
+    let root = some(m.tree().current_workspace(), "a workspace").root;
+    assert_eq!(
+        m.tree().parent(leaf),
+        Some(root),
+        "{}",
+        crate::shape::now(m.tree())
+    );
+    assert!(m.tree().is_minimal());
+}
+
+#[test]
+fn a_pane_laid_out_by_name_leaves_the_focus_and_fullscreen() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let named = focused(&m);
+    press(&mut m, "$mod+Return");
+    let full = focused(&m);
+    let _ = m.command("fullscreen toggle");
+    let _ = crate::support::screen(&mut m, 60, 16);
+    ok(
+        m.lay_out_pane(named, ctm::Layout::Cards),
+        "the pane named is laid out",
+    );
+    assert_eq!(focused(&m), full);
+    let shown = m.tree().current_workspace().and_then(|ws| ws.fullscreen);
+    assert_eq!(shown, Some(full));
+    let leaf = some(m.tree().leaf(named), "tiled");
+    let deck = some(m.tree().parent(leaf), "in a container");
+    let con = some(m.tree().container(deck), "a container");
+    assert_eq!(con.layout, ctm::Layout::Cards);
+    assert_eq!(con.children.len(), 1, "of its own");
+    let leaf = some(m.tree().leaf(full), "tiled");
+    assert_ne!(
+        m.tree().parent(leaf),
+        Some(deck),
+        "the focused pane untouched"
+    );
+    assert_eq!(m.tree().check(), Ok(()));
+}

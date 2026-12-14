@@ -56,12 +56,18 @@ alone (a file shown holding one) says nothing of the kind, and a prompt
 drawn while a start runs with its end unsaid takes it back (a shell
 that says no ends took over). An end said with no command running adds
 no record, unless the marks never said a start: an integration that
-says only ends and prompts has each end recorded, code and failure, with
-no time.
-In a shell not hooked, it waits for the output to settle and
-says the code is unknown; the output is what the pane added after the
-command's line, the new prompt left out (as many lines as the prompt it
-was typed at, none for an empty one). A command that closes its pane
+says only ends and prompts has an end recorded, code and failure, with
+no time, where a line was typed since its last (an empty Enter, whose
+end says the last code again, adds none).
+In a shell not hooked, it waits for the output to settle with the
+prompt the command was typed at drawn again as the pane's last line (or,
+its text changed by a `cd`, one ending with the same `$`, `#`, `%` or
+`>`), and says the code is unknown; a quiet pane alone is no end (`read
+v` waiting, a builtin's busy loop, a program that is no shell): past
+`timeout_ms` it answers `done: false`. The output is what the pane added
+after the command's line, the new prompt left out (as many lines as the
+prompt it was typed at, none for an empty one; drawn on the output's
+last line where that line was not ended, `printf 'a\nb'`, cut from it). A command that closes its pane
 (`exit`) is done, its output gone with the pane, said so. Its exit
 code, time and output are its own: the pane keeps the last eight
 commands ended, each by its number, so a line typed ahead that ends
@@ -118,8 +124,16 @@ Not held back: a script's own listener typing into the focused pane
 (`imux::send`), which runs in the session, not through `imux mcp`; an
 extension started; and a script's command named as one of those let
 be, which the session runs as the script's. Whatever was left typed on
-the pane's line is cleared first (`Ctrl+e`, `Ctrl+u`). A command holding a control character (a tab, an
-escape) is refused: the terminal would take it as keys. It waits
+the pane's line is cleared first (`Ctrl+e`, `Ctrl+u`). The line goes
+in as one bracketed paste where the shell asked for pastes so (zsh, bash
+from 5.1), so a long line is read whole, never key by key by a line
+editor slower than the typing; typed otherwise. A hooked shell that has
+not said the command started when `timeout_ms` runs out is still
+reading the line: the answer says so, and the pane stays claimed until
+the command starts, a new prompt is drawn (`Ctrl+c`), or five minutes
+pass, so the next command is refused rather than typed in behind it. A
+command holding a control character (a tab, an escape) is refused: the
+terminal would take it as keys. It waits
 `timeout_ms` (two minutes by default, five at most); the output is cut
 to its last `max_lines` (200) and 50,000 characters as JSON writes
 them (a quote or a newline in two), from a line's start, said so.
@@ -139,12 +153,17 @@ context.
 
 A tool call or a resource read is answered on a thread of its own, so
 pings, other calls and cancellations (`notifications/cancelled`) are
-taken while one waits; a cancelled call stops waiting, its command is
-interrupted, and it is not answered. At most 32 are answered at once:
-one more is answered with error -32000 (busy), to ask again later. An
-id still being answered is not taken again (-32600). A batch (protocol
-revisions before 2025-06-18) with a call in it is answered on a thread
-too, each call in it cancellable by its id.
+taken while one waits; a cancelled call stops waiting (a `call_method`
+waiting on a service that does not answer too), its command is
+interrupted, and it is not answered, its place free at once. At most 32
+are answered at once: one more is answered with error -32000 (busy), to
+ask again later. An id still being answered is not taken again
+(-32600). A batch (protocol revisions before 2025-06-18) with a call in
+it is answered on a thread too, each call in it cancellable by its id;
+a cancel inside a batch is done as a lone one is (one naming a call
+earlier in the same batch: that call is never begun). A call of no
+such tool, or with `arguments` that are no object, is a protocol error
+(-32602), not a tool's.
 
 `examples/mcp/ask.py` calls one tool from a shell, as an agent calls it:
 the tools with their hints, a command run in a pane of its own, a

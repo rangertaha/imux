@@ -340,7 +340,9 @@ person typing to it); past those each answer goes one deeper, so a
 watcher typing what it watches for into a shell or REPL the command
 runs (`bash`, `ssh`, `python3`) stops at the depth too. What the
 command's end makes (its `pane.failed`) is heard in its chain however
-long it ran, while nothing was typed after it ended; its
+long it ran, while nothing was typed after it ended (where the shell
+says only ends, no starts, the command is the line typed before its
+end, heard in what typed it); its
 `input.history` entry is heard in that chain whatever was typed after,
 as each entry is heard in what caused it when it was
 kept, not in whatever is in effect when it is told. A snippet kept by a
