@@ -61,6 +61,8 @@ start/panes
 start/layouts
 start/workspaces
 start/finding-your-way
+start/scrolling
+start/config
 start/next
 ```
 
