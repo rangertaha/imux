@@ -383,7 +383,23 @@ def monitor():
     return "imux · :monitor, every pane in progress in a list"
 
 
-SCENES = {"hero": hero, "tabbed": tabbed, "stacked": stacked, "floating": floating,
+def scrollback():
+    """A terminal's scrollback in VISUAL: a search's matches marked, a
+    selection made across the log."""
+    type_line("clear; git log --color=always --format='%C(yellow)%h%Creset %<(80,trunc)%s' | head -60", 1.0)
+    keys("v", pause=0.4)          # VISUAL
+    keys("Enter", pause=0.6)      # into the scrollback
+    keys("/", pause=0.3)
+    for char in "fix":
+        subprocess.run([*TMUX, "send-keys", "-t", "shot", "-l", char], check=True)
+    keys("Enter", pause=0.6)
+    keys("n", pause=0.3)
+    keys("V", pause=0.3)          # a selection of whole lines
+    keys("j", "j", "j", pause=0.3)
+    return "imux · the scrollback: a search's matches marked, three lines selected"
+
+
+SCENES = {"hero": hero, "scrollback": scrollback, "tabbed": tabbed, "stacked": stacked, "floating": floating,
           "explode": explode, "menu": menu, "carousel": carousel, "command": command, "dag": dag,
           "places": places, "compact": compact,
           "monitor": monitor}

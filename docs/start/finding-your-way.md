@@ -34,4 +34,4 @@ the layouts.
 Type part of a pane's name, program or output; the list shows the most
 used first, with a preview.
 
-Next: [Where next](next.md).
+Next: [scrolling and copying](scrolling.md).
