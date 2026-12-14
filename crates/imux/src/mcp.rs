@@ -558,6 +558,7 @@ fn tools() -> Vec<Value> {
     tools.extend(agent_tools(&session));
     tools.extend(perf_tools(&session));
     tools.extend(action_tools(&session));
+    tools.extend(fdc3_tools(&session));
     tools.push(tool(
         "search_notes",
         "The person's notes holding every word of text (all when left out), the newest saved first: each one's id, title (its first line) and when",
@@ -747,6 +748,51 @@ fn action_tools(session: &Value) -> Vec<Value> {
                 "params": { "type": "object", "description": "Its parameters (default {})" },
             }),
             &["name"],
+        ),
+    ]
+}
+
+/// The tools for FDC3's channels and intents: its host methods, by the
+/// same roles (a viewer lists, an operator broadcasts and raises).
+fn fdc3_tools(session: &Value) -> Vec<Value> {
+    let context = json!({ "type": "object", "description": "An FDC3 context: a JSON object with a `type`, as {\"type\": \"fdc3.instrument\", \"id\": {\"ticker\": \"AAPL\"}}" });
+    vec![
+        tool(
+            "list_channels",
+            "FDC3's user channels: each one's id, name, colour and description, the panes on it, and the type of the last context broadcast on it",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "broadcast_context",
+            "Broadcasts an FDC3 context on a channel: kept as the channel's newest of its type and told to every pane on it, which may act on it (a chart showing the instrument)",
+            &json!({
+                "session": session,
+                "context": context,
+                "channel": { "type": "string", "description": "The channel, by its id or name (list_channels); the focused pane's when left out" },
+            }),
+            &["context"],
+        ),
+        tool(
+            "raise_intent",
+            "Raises an FDC3 intent (ViewChart, ViewNews...) with a context: told to the one pane or app that handles it, or the target named when several do (refused, saying which). Its handler's result comes later: intent_result with the id it answers",
+            &json!({
+                "session": session,
+                "intent": { "type": "string", "description": "The intent's name" },
+                "context": context,
+                "target_pane": { "type": "integer", "description": "The handler pane, when several take it" },
+                "target_app": { "type": "string", "description": "The handler app (a service or script), when several take it" },
+            }),
+            &["intent", "context"],
+        ),
+        tool(
+            "intent_result",
+            "A raised intent as it stands: its handler, and its result once the handler gave one (kept ten minutes)",
+            &json!({
+                "session": session,
+                "id": { "type": "integer", "description": "The id raise_intent answered" },
+            }),
+            &["id"],
         ),
     ]
 }
@@ -1050,8 +1096,13 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "mesh_call" => mesh::call(dir, args),
         "mesh_run" => mesh::run(dir, args),
         "input_history" | "search_notes" | "read_note" | "save_note" | "chat_send"
-        | "chat_read" | "chat_who" | "list_actions" | "trigger_action" => {
+        | "chat_read" | "chat_who" | "list_actions" | "trigger_action" | "list_channels"
+        | "broadcast_context" | "raise_intent" | "intent_result" => {
             let method = match name {
+                "list_channels" => "fdc3.channels",
+                "broadcast_context" => "fdc3.broadcast",
+                "raise_intent" => "fdc3.raise",
+                "intent_result" => "fdc3.raised",
                 "list_actions" => "action.list",
                 "trigger_action" => "action.trigger",
                 "chat_send" => "chat.send",

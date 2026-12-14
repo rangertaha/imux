@@ -193,6 +193,10 @@ session's overview.
 | `input_history` | what the person typed and pasted, the commands their shells ran (with how each ended), their snippets: `text`, `kind`, `limit` |
 | `list_actions`  | the actions the session's [Rune scripts](scripting.md#actions-messages-with-parameters) registered: each one's name, description, parameters and their types, and the script's name |
 | `trigger_action` | one of them triggered (`name`, `params`): its parameters checked as the script declared them, its listeners run; it acts, so it needs an operator's session |
+| `list_channels` | [FDC3](fdc3.md)'s user channels: each one's id, name, colour, the panes on it and the type of its last context (`fdc3.channels`) |
+| `broadcast_context` | an FDC3 `context` broadcast on a `channel` (the focused pane's when left out), told to every pane on it (`fdc3.broadcast`) |
+| `raise_intent` | an FDC3 `intent` raised with a `context`, told to its one handler or the `target_pane`/`target_app` named; answers the raise's `id` (`fdc3.raise`) |
+| `intent_result` | a raise by its `id`: its handler, and its result once it came (`fdc3.raised`) |
 
 `wait_for` looks for text in a terminal's main screen by its rows, so
 `fresh` finds new text however much scrolls away meanwhile. In a hooked

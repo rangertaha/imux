@@ -4706,3 +4706,87 @@ fn a_channel_reader_gone_is_let_go_without_a_word_published() {
         since.elapsed()
     );
 }
+
+/// A tool's answer in `imux mcp`'s `answers`, by its request id: its
+/// text read as JSON.
+fn tool_json(answers: &[serde_json::Value], id: u64) -> serde_json::Value {
+    let answer = answers.iter().find(|answer| answer["id"] == id).unwrap();
+    assert_ne!(answer["result"]["isError"], true, "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+/// FDC3 through MCP: the channels listed, a context broadcast on one, an
+/// intent raised to its handler and its result read back.
+#[test]
+fn mcp_fdc3_tools_list_broadcast_raise_and_read_the_result() {
+    let session = Session::start("s35fdc3");
+    let pane = session.call("pane.list", "{}")[0]["pane"].as_u64().unwrap();
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{pane},"channel":"red"}}"#),
+    );
+    session.call(
+        "fdc3.intent.add",
+        &format!(r#"{{"pane":{pane},"intent":"ViewChart","contexts":["fdc3.instrument"]}}"#),
+    );
+    let call = |id: u64, name: &str, arguments: serde_json::Value| {
+        serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments}})
+    };
+    let aapl = serde_json::json!({"type":"fdc3.instrument","id":{"ticker":"AAPL"}});
+    let answers = mcp(
+        &session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            call(2, "list_channels", serde_json::json!({"session":"s35fdc3"})),
+            call(
+                3,
+                "broadcast_context",
+                serde_json::json!({"session":"s35fdc3","channel":"red","context":aapl}),
+            ),
+            call(
+                4,
+                "raise_intent",
+                serde_json::json!({"session":"s35fdc3","intent":"ViewChart","context":aapl}),
+            ),
+        ],
+    );
+    let channels = tool_json(&answers, 2);
+    let red = channels["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["name"] == "Red")
+        .unwrap_or_else(|| panic!("{channels}"))
+        .clone();
+    assert!(
+        red["panes"].to_string().contains(&pane.to_string()),
+        "{red}"
+    );
+    let broadcast = tool_json(&answers, 3);
+    assert_eq!(broadcast["type"], "fdc3.instrument", "{broadcast}");
+    let kept = session.call("fdc3.context", r#"{"channel":"red"}"#);
+    assert_eq!(kept["context"]["id"]["ticker"], "AAPL", "{kept}");
+    let raised = tool_json(&answers, 4);
+    assert_eq!(raised["intent"], "ViewChart", "{raised}");
+    let id = raised["id"].as_u64().unwrap();
+    session.call(
+        "fdc3.result",
+        &format!(r#"{{"id":{id},"result":{{"shown":true}}}}"#),
+    );
+    let answers = mcp(
+        &session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            call(
+                2,
+                "intent_result",
+                serde_json::json!({"session":"s35fdc3","id":id}),
+            ),
+        ],
+    );
+    let result = tool_json(&answers, 2);
+    assert_eq!(result["done"], true, "{result}");
+    assert_eq!(result["result"]["shown"], true, "{result}");
+}
