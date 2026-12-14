@@ -21,7 +21,7 @@ clap.workspace = true
 imux-kernel.workspace = true
 # Static embeddings (Model2Vec, MIT): small, fast on a CPU, pure Rust
 # with fancy-regex; hf-hub fetches a model once, into its cache.
-model2vec-rs = { version = "0.5.1", default-features = false, features = ["fancy-regex"], optional = true }
+model2vec-rs = { version = "0.6.0", default-features = false, features = ["fancy-regex"], optional = true }
 
 [features]
 default = ["download"]
