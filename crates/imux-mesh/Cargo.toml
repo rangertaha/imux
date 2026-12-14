@@ -37,7 +37,7 @@ crossterm.workspace = true
 libp2p-stream = "0.5.0-alpha"
 # The wire: messages as Protobuf (docs/mesh.md), declared in Rust.
 prost = "0.14"
-rand = "0.9"
+rand = "0.10"
 # Keys and certificates written as text.
 base64.workspace = true
 # YubiKeys (and other tokens) over PKCS#11: keys that never leave them.
