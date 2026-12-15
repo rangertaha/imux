@@ -82,10 +82,13 @@ folder. The raise is answered at once with `"launching"` (the new
 pane's number) and no handler. The program takes it by declaring the
 intent like any handler (`imux fdc3 add ViewChart fdc3.instrument`);
 the raise is then told to it, and the raising pane hears `raised`. A
-raise made while the handler is still starting waits on the same pane;
-once it has declared the intent, raises go straight to it. A handler
+raise made while the handler is still starting waits on the same pane,
+whatever its context's type: a block starts one program at a time.
+Once it has declared the intent, raises go straight to it. A handler
 that does not declare the intent within 30 seconds ends the raise, and
-`fdc3.raised` says why. A raise that names its handler (`--to-pane`,
+`fdc3.raised` says why; while its pane stays open, a raise for that
+block is refused, said why, never another pane started for it. Close
+the pane to have the next raise start it again. A raise that names its handler (`--to-pane`,
 `--to-app`) never starts one. The first `intent` block that takes the
 intent and context's type is the one used.
 

@@ -18,7 +18,7 @@
 //! Nothing here runs until a method is called: a session that does not
 //! use FDC3 pays nothing for it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -148,6 +148,28 @@ pub(crate) struct Agent {
     /// The channels, once the session changed them: until then, the
     /// config's.
     channels: Option<Vec<ctm::ChannelDef>>,
+    /// The handlers started for raises no one took, by the command the
+    /// config's `intent` block runs: one each, never a second started
+    /// while it starts, nor a pane more for each raise once it failed.
+    started: HashMap<String, Started>,
+}
+
+/// A handler started for a raise ([`Agent::started`]).
+#[derive(Debug, Clone, Copy)]
+struct Started {
+    pane: u32,
+    at: Instant,
+}
+
+/// A handler started for an `intent` block, as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Starting {
+    /// Starting in this pane, within [`LAUNCH_WAIT`]: a raise more waits
+    /// on it.
+    Waiting(u32),
+    /// Started in this pane, which never declared the intent in time:
+    /// nothing more is started till it is closed.
+    Failed(u32),
 }
 
 /// A change to the channels.
@@ -363,15 +385,33 @@ impl Agent {
         Ok((self.next, raise))
     }
 
-    /// The pane a handler for `intent` with a context of type `kind` is
-    /// being started in, for a raise still waiting on it: a raise more
-    /// waits on the same, never a second started.
-    pub(crate) fn launching(&self, intent: &str, kind: &str) -> Option<u32> {
-        self.raised.values().find_map(|raised| {
-            let launching = raised.launching.as_ref()?;
-            (raised.intent == intent && launching.kind == kind && raised.at.elapsed() < LAUNCH_WAIT)
-                .then_some(launching.pane)
+    /// The handler the `intent` block that runs `run` started, its pane
+    /// one of `open`: whatever type of context it was started for, a
+    /// raise more waits on it, never a second started.
+    pub(crate) fn starting(&self, run: &str, open: &HashSet<u32>) -> Option<Starting> {
+        let started = self
+            .started
+            .get(run)
+            .filter(|started| open.contains(&started.pane))?;
+        Some(if started.at.elapsed() < LAUNCH_WAIT {
+            Starting::Waiting(started.pane)
+        } else {
+            Starting::Failed(started.pane)
         })
+    }
+
+    /// The `intent` block that runs `run` started its handler in pane
+    /// `pane`. Those whose panes are no longer `open` are forgotten.
+    pub(crate) fn start(&mut self, run: &str, pane: u32, open: &HashSet<u32>) {
+        self.started
+            .retain(|_, started| open.contains(&started.pane));
+        self.started.insert(
+            run.to_owned(),
+            Started {
+                pane,
+                at: Instant::now(),
+            },
+        );
     }
 
     /// Raises `intent` with `context` (from pane `from`) for the handler
@@ -435,6 +475,10 @@ impl Agent {
             })
             .collect();
         told.sort_by_key(|(id, ..)| *id);
+        // Started and taking its raises: no longer starting.
+        if let (Handler::Pane(pane), false) = (handler, told.is_empty()) {
+            self.started.retain(|_, started| started.pane != *pane);
+        }
         told
     }
 
@@ -645,7 +689,10 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{Agent, ChannelChange, Delivery, Handler, Instant, LAUNCH_WAIT, MOST_TYPES, Raise};
+    use super::{
+        Agent, ChannelChange, Delivery, Handler, HashSet, Instant, LAUNCH_WAIT, MOST_TYPES, Raise,
+        Starting,
+    };
     use serde_json::{Value, json};
 
     fn channel(id: &str) -> ctm::ChannelDef {
@@ -803,10 +850,17 @@ mod tests {
         let Ok(first) = agent.launch("ViewChart", &instrument("AAPL"), Some(3), 9) else {
             panic!("launched");
         };
-        // A raise more waits on the same pane; another type starts its own.
-        assert_eq!(agent.launching("ViewChart", "fdc3.instrument"), Some(9));
-        assert_eq!(agent.launching("ViewChart", "fdc3.contact"), None);
-        assert_eq!(agent.launching("ViewNews", "fdc3.instrument"), None);
+        // A raise more waits on the same pane, whatever its type: one
+        // block, one program started.
+        let open: HashSet<u32> = [3, 9].into();
+        agent.start("chart", 9, &open);
+        assert_eq!(agent.starting("chart", &open), Some(Starting::Waiting(9)));
+        assert_eq!(agent.starting("news", &open), None);
+        assert_eq!(
+            agent.starting("chart", &[3].into()),
+            None,
+            "its pane closed"
+        );
         let Ok(second) = agent.launch("ViewChart", &instrument("MSFT"), None, 9) else {
             panic!("launched");
         };
@@ -841,7 +895,7 @@ mod tests {
             Vec::<Delivery>::new(),
             "once"
         );
-        assert_eq!(agent.launching("ViewChart", "fdc3.instrument"), None);
+        assert_eq!(agent.starting("chart", &open), None, "started");
         assert_eq!(
             agent.raised(first).map(|raised| raised["handler"].clone()),
             Some(pane.json())
@@ -852,12 +906,18 @@ mod tests {
         let Ok(late) = agent.launch("ViewNews", &instrument("IBM"), None, 11) else {
             panic!("launched");
         };
-        if let (Some(raised), Some(long_ago)) = (
+        let open: HashSet<u32> = [11].into();
+        agent.start("news", 11, &open);
+        if let (Some(raised), Some(started), Some(long_ago)) = (
             agent.raised.get_mut(&late),
+            agent.started.get_mut("news"),
             Instant::now().checked_sub(LAUNCH_WAIT),
         ) {
             raised.at = long_ago;
+            started.at = long_ago;
         }
+        // Failed, its pane still open: nothing more started for it.
+        assert_eq!(agent.starting("news", &open), Some(Starting::Failed(11)));
         let Some(ended) = agent.raised(late) else {
             panic!("kept");
         };
@@ -868,7 +928,6 @@ mod tests {
                 .is_some_and(|why| why.contains("never took ViewNews")),
             "{ended}"
         );
-        assert_eq!(agent.launching("ViewNews", "fdc3.instrument"), None);
         assert_eq!(
             agent.launched(&Handler::Pane(11), "ViewNews", &[]),
             Vec::<Delivery>::new()
