@@ -632,17 +632,23 @@ impl Agents {
         })
     }
 
-    /// Reads on what each agent's CLI says it used: every agent's, or
-    /// only those still running (`running`).
-    fn read_tokens(&mut self, running: bool) {
+    /// Reads on what each agent's CLI says it used: an ended one's once
+    /// more, then never again.
+    fn read_tokens(&mut self) {
         let Some(dir) = usage::claude_dir() else {
             return;
         };
         for agent in self.known.values_mut() {
-            if running && agent.exit.is_some() && agent.tokens.tokens().total() > 0 {
+            let Some(session) = &agent.session else {
                 continue;
-            }
-            if let Some(session) = &agent.session {
+            };
+            if agent.exit.is_some() {
+                // Ended: read once more, then never again (one that
+                // never wrote a file is not looked for on every tick).
+                if !agent.tokens.closed() {
+                    agent.tokens.close(&dir, session);
+                }
+            } else {
                 agent.tokens.update(&dir, session);
             }
         }
@@ -655,7 +661,7 @@ impl Agents {
         if self.settings.token_budget.is_none() && self.settings.total_token_budget.is_none() {
             return false;
         }
-        self.read_tokens(true);
+        self.read_tokens();
         self.settings
             .total_token_budget
             .is_some_and(|most| self.total_tokens() >= most)
@@ -674,7 +680,7 @@ impl Agents {
         match method {
             "agent.spawn" => self.spawn(params).map(|spawned| spawned.to_value()),
             "agent.list" => Ok(Value::Array({
-                self.read_tokens(false);
+                self.read_tokens();
 
                 self.known
                     .iter()
@@ -699,7 +705,7 @@ impl Agents {
                 Ok(json!({ "agent": name }))
             }
             "agent.result" => {
-                self.read_tokens(false);
+                self.read_tokens();
                 let (name, agent) = self.agent(params)?;
                 let about = Self::about(&name, agent);
                 let changes = agent.worktree.as_ref().map(|(path, _, base)| {
@@ -721,16 +727,24 @@ impl Agents {
             "agent.remove" => {
                 // Every parameter read before anything is taken away.
                 let delete = params::flag(params, "delete_worktree")?;
-                let (name, agent) = self.agent(params)?;
-                let pane = agent.pane;
-                let worktree = agent.worktree.clone();
-                let used = agent.tokens.tokens().total();
-                self.removed_tokens = self.removed_tokens.saturating_add(used);
-                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                let (name, _) = self.agent(params)?;
                 // Forgotten whatever the clean-up finds: a worktree gone
                 // already (deleted by hand) is told, never an agent left
                 // that cannot be removed.
-                self.known.remove(&name);
+                let Some(mut agent) = self.known.remove(&name) else {
+                    return Err(format!("no agent {name}"));
+                };
+                let pane = agent.pane;
+                let worktree = agent.worktree.clone();
+                // Read before it is counted: what it used since the last
+                // read (none, with no budget set) counts all the same.
+                let used = match (usage::claude_dir(), &agent.session) {
+                    (Some(dir), Some(session)) => agent.tokens.close(&dir, session),
+                    _ => agent.tokens.tokens(),
+                }
+                .total();
+                self.removed_tokens = self.removed_tokens.saturating_add(used);
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
                 self.write_record();
                 self.bar();
                 let mut warning = None;
@@ -908,9 +922,9 @@ impl Agents {
         let Some(path) = &self.record else {
             return;
         };
-        // No agents: no record (a session that never spawns one leaves
-        // none).
-        if self.known.is_empty() {
+        // No agents, and none removed that used tokens: no record (a
+        // session that never spawns one leaves none).
+        if self.known.is_empty() && self.removed_tokens == 0 {
             if let Err(err) = std::fs::remove_file(path)
                 && err.kind() != std::io::ErrorKind::NotFound
             {
@@ -939,10 +953,13 @@ impl Agents {
                     "because": agent.because,
                     "ended": agent.exit.is_some(),
                     "exit_code": agent.exit.and_then(|Exit(code)| code),
+                    "tokens": agent.tokens.tokens().total(),
                 })
             })
             .collect();
-        let text = json!({ "agents": agents }).to_string();
+        // What removed agents used: `total_token_budget` counts it after
+        // a restart too.
+        let text = json!({ "agents": agents, "removed_tokens": self.removed_tokens }).to_string();
         if let Err(err) = imux_kernel::dirs::write_whole(path, text.as_bytes()) {
             eprintln!("imux agents: {}: {err}", path.display());
         }
@@ -972,7 +989,32 @@ impl Agents {
             .unwrap_or_default();
         let listed: Vec<Value> = panes.as_array().cloned().unwrap_or_default();
         let mut gated = Vec::new();
-        for left in recorded(&record, &listed) {
+        self.removed_tokens = self
+            .removed_tokens
+            .saturating_add(record["removed_tokens"].as_u64().unwrap_or(0));
+        let taken = recorded(&record, &listed);
+        // The agents not taken (their panes gone) are forgotten, but what
+        // they used is counted, as a removed agent's is: read once more
+        // when a token budget is set, else as recorded.
+        let dir = (self.settings.token_budget.is_some()
+            || self.settings.total_token_budget.is_some())
+        .then(usage::claude_dir)
+        .flatten();
+        for agent in record["agents"].as_array().into_iter().flatten() {
+            let name = agent["agent"].as_str().unwrap_or_default();
+            if self.known.contains_key(name) || taken.iter().any(|left| left.name == name) {
+                continue;
+            }
+            let recorded = agent["tokens"].as_u64().unwrap_or(0);
+            let read = match (&dir, agent["session"].as_str()) {
+                (Some(dir), Some(session)) => {
+                    usage::Reader::default().close(dir, session).total()
+                }
+                _ => 0,
+            };
+            self.removed_tokens = self.removed_tokens.saturating_add(recorded.max(read));
+        }
+        for left in taken {
             if self.known.contains_key(&left.name) {
                 continue;
             }

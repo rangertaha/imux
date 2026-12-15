@@ -84,13 +84,33 @@ pub struct Reader {
     /// The messages counted.
     seen: BTreeSet<String>,
     tokens: Tokens,
+    /// The project folder the session's own file was found in: looked in
+    /// alone from then on, never every project again.
+    project: Option<PathBuf>,
+    /// Read for the last time (its agent ended): never read again.
+    closed: bool,
 }
 
 impl Reader {
     /// What it used: read on from where the last read stopped, in the
     /// files of session `session` under Claude Code's folder `dir`.
     pub fn update(&mut self, dir: &Path, session: &str) -> Tokens {
-        for file in session_files(dir, session) {
+        if self.closed {
+            return self.tokens;
+        }
+        let files = if let Some(project) = &self.project {
+            project_files(project, session)
+        } else {
+            let files = session_files(dir, session);
+            let own = format!("{session}.jsonl");
+            self.project = files
+                .iter()
+                .find(|file| file.file_name().is_some_and(|name| *name == *own))
+                .and_then(|file| file.parent())
+                .map(Path::to_path_buf);
+            files
+        };
+        for file in files {
             let from = self.read.get(&file).copied().unwrap_or(0);
             let (lines, to) = new_lines(&file, from);
             self.read.insert(file, to);
@@ -110,30 +130,52 @@ impl Reader {
     pub const fn tokens(&self) -> Tokens {
         self.tokens
     }
+
+    /// Read once more, for the last time: its agent ended, so nothing
+    /// more is written, and it is never looked for again (one that never
+    /// wrote a file included).
+    pub fn close(&mut self, dir: &Path, session: &str) -> Tokens {
+        let tokens = self.update(dir, session);
+        self.closed = true;
+        tokens
+    }
+
+    /// Whether it was read for the last time ([`Reader::close`]).
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.closed
+    }
 }
 
 /// Session `session`'s files: its own, in whichever project folder, and
 /// its agents'.
 fn session_files(dir: &Path, session: &str) -> Vec<PathBuf> {
-    let name = format!("{session}.jsonl");
     let mut files = Vec::new();
     let Ok(projects) = std::fs::read_dir(dir.join("projects")) else {
         return files;
     };
     for project in projects.flatten() {
-        let project = project.path();
-        let own = project.join(&name);
-        if own.is_file() {
-            files.push(own);
-        }
-        if let Ok(agents) = std::fs::read_dir(project.join(session).join("subagents")) {
-            files.extend(
-                agents
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl")),
-            );
-        }
+        files.extend(project_files(&project.path(), session));
+    }
+    files.sort();
+    files
+}
+
+/// Session `session`'s files in project folder `project`: its own and
+/// its agents'.
+fn project_files(project: &Path, session: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let own = project.join(format!("{session}.jsonl"));
+    if own.is_file() {
+        files.push(own);
+    }
+    if let Ok(agents) = std::fs::read_dir(project.join(session).join("subagents")) {
+        files.extend(
+            agents
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl")),
+        );
     }
     files.sort();
     files
@@ -279,6 +321,57 @@ mod tests {
         assert_eq!(reader.update(&dir, "s1").total(), 1178);
         // Another session's files are not its.
         assert_eq!(Reader::default().update(&dir, "s2"), Tokens::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn its_project_is_looked_in_alone_once_found_and_a_closed_one_is_read_no_more() {
+        let dir = std::env::temp_dir().join(format!("imux-usage-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = dir.join("projects/-work-repo");
+        let Ok(()) = std::fs::create_dir_all(&project) else {
+            panic!("the folders");
+        };
+        let Ok(()) = std::fs::write(project.join("s1.jsonl"), reply("m1", 1, 1, 0, 0)) else {
+            panic!("the session file");
+        };
+        let mut reader = Reader::default();
+        assert_eq!(reader.update(&dir, "s1").total(), 2);
+        assert_eq!(reader.project.as_deref(), Some(project.as_path()));
+        // A file of the same name in another project is not looked for.
+        let other = dir.join("projects/-elsewhere");
+        let Ok(()) = std::fs::create_dir_all(&other) else {
+            panic!("the other folder");
+        };
+        let Ok(()) = std::fs::write(other.join("s1.jsonl"), reply("m9", 100, 0, 0, 0)) else {
+            panic!("the other file");
+        };
+        assert_eq!(reader.update(&dir, "s1").total(), 2);
+        // Closed: read once more, then never again.
+        let Ok(()) = std::fs::write(
+            project.join("s1.jsonl"),
+            format!("{}{}", reply("m1", 1, 1, 0, 0), reply("m2", 3, 0, 0, 0)),
+        ) else {
+            panic!("written");
+        };
+        assert_eq!(reader.close(&dir, "s1").total(), 5);
+        assert!(reader.closed());
+        let Ok(()) = std::fs::write(
+            project.join("s1.jsonl"),
+            format!(
+                "{}{}{}",
+                reply("m1", 1, 1, 0, 0),
+                reply("m2", 3, 0, 0, 0),
+                reply("m3", 7, 0, 0, 0)
+            ),
+        ) else {
+            panic!("written");
+        };
+        assert_eq!(reader.update(&dir, "s1").total(), 5);
+        // One that never wrote a file is closed all the same.
+        let mut never = Reader::default();
+        assert_eq!(never.close(&dir, "s3").total(), 0);
+        assert!(never.closed());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
