@@ -156,11 +156,23 @@ test_cluster() {
     done
     echo "ok: the host heard each node's crew.hello over its channel"
     # Back: the host publishes; each node hears it.
+    pids=""
     for node in $(nodes); do
         compose exec -T "$node" sh -c "imux sub -t $node -n 1 crew.back > /tmp/back" &
+        pids="$pids $!"
     done
-    sleep 1
-    "$BIN/imux" pub -t "$SESSION" crew.back "from the host"
+    # Said again until each node has heard it: a hundred subscribers take
+    # a while to start, and one not listening yet misses a single word.
+    tries=0
+    while :; do
+        "$BIN/imux" pub -t "$SESSION" crew.back "from the host"
+        left=0
+        for pid in $pids; do kill -0 "$pid" 2>/dev/null && left=$((left + 1)); done
+        [ "$left" -eq 0 ] && break
+        tries=$((tries + 1))
+        [ "$tries" -ge 120 ] && { echo "FAIL: $left nodes never heard the host"; exit 1; }
+        sleep 2
+    done
     wait
     for node in $(nodes); do
         compose exec -T "$node" grep -q "from the host" /tmp/back \
