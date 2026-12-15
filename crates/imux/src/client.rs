@@ -51,7 +51,13 @@ impl Raw {
         if terminal::supports_keyboard_enhancement().unwrap_or(false) {
             execute!(
                 io::stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+                // The shifted key too, as the person's own layout makes it
+                // (`@` for Shift+2 in the US, `"` in the UK): read as that
+                // character, never guessed from a US keyboard's.
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+                )
             )?;
             guard.told_apart = true;
         }

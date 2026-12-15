@@ -111,11 +111,15 @@ impl Tree {
     pub fn tile_back(&mut self, pane: PaneId) -> Option<Note> {
         let n = self.current;
         let float = self.float_of(pane)?;
+        // Beside that node, as every insert anchors: outside a locked
+        // group it is in (after the group), never into one.
         let place = float.back.and_then(|back| {
-            (self.workspace_of_node(back.beside) == Some(n))
-                .then(|| self.place(back.beside))
+            let anchor = self.outside_lock(back.beside);
+            let after = back.after || anchor != back.beside;
+            (self.workspace_of_node(anchor) == Some(n))
+                .then(|| self.place(anchor))
                 .flatten()
-                .map(|(parent, index)| (parent, index + usize::from(back.after)))
+                .map(|(parent, index)| (parent, index + usize::from(after)))
         });
         let Some((parent, index)) = place else {
             self.set_focus(pane);
@@ -126,7 +130,14 @@ impl Tree {
         ws.float_focus = None;
         ws.scope = None;
         let leaf = self.new_leaf(pane);
-        self.attach(parent, index, leaf);
+        // Into the workspace's own container as every insert there goes
+        // (its `workspace_layout`).
+        let root = self.ensure_workspace(n);
+        if parent == root {
+            self.attach_to_root(n, root, index, leaf);
+        } else {
+            self.attach(parent, index, leaf);
+        }
         self.tidy();
         self.set_focus(pane);
         Some(Note::Tiled)

@@ -3068,11 +3068,12 @@ fn a_listener_opening_a_pane_for_each_pane_opened_stops_and_so_does_a_focus_hook
     let _ = session.imux(&["kill", "-t", "breed"]);
 
     // A focus hook moving the focus: each move its command causes runs
-    // the hook one deeper, refused 8 deep.
+    // the hook one deeper, refused 8 deep. `focus pane next` goes round
+    // the panes whatever `focus_wrapping` says.
     let session = with_plugin(
         "flip",
         r#"pub fn main() {
-    imux::on("focus", |title| imux::command("focus next"));
+    imux::on("focus", |title| imux::command("focus pane next"));
 }
 "#,
     );

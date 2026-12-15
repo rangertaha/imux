@@ -17,9 +17,24 @@ pub fn chord(event: &KeyEvent) -> Option<Chord> {
     if event.kind == KeyEventKind::Release {
         return None;
     }
-    let mods = event.modifiers;
+    let mut mods = event.modifiers;
     let mut shift = mods.contains(KeyModifiers::SHIFT);
-    let key = match event.code {
+    // Ctrl+i, Ctrl+[ and Ctrl+m are the bytes of Tab, Esc and Enter: a
+    // terminal that tells keys apart reports them as themselves, read
+    // here as every other terminal sends them, so a key bound to Tab
+    // (vim's Ctrl+i), Esc or Enter is reached by either.
+    let code = match event.code {
+        KeyCode::Char(c @ ('i' | '[' | 'm')) if mods == KeyModifiers::CONTROL => {
+            mods = KeyModifiers::NONE;
+            match c {
+                'i' => KeyCode::Tab,
+                '[' => KeyCode::Esc,
+                _ => KeyCode::Enter,
+            }
+        }
+        code => code,
+    };
+    let key = match code {
         KeyCode::Char(' ') => Key::Space,
         // A capital is its letter with Shift, where Shift gives it back:
         // one whose lower case is more than one letter (İ), or which
@@ -34,9 +49,11 @@ pub fn chord(event: &KeyEvent) -> Option<Chord> {
             }
         }
         // A terminal that tells keys apart (kitty's keyboard protocol)
-        // reports the key under a symbol with Shift held (`3`, Shift):
-        // taken as the character it makes, as every other terminal sends
-        // it (`#`).
+        // reports the shifted character itself, Shift taken off, when it
+        // reports alternate keys (the client asks it to). One that does
+        // not reports the key under a symbol with Shift held (`3`, Shift):
+        // taken as the character a US keyboard makes (`#`), the last
+        // guess.
         KeyCode::Char(c) => {
             let made = if shift { shifted_char(c) } else { None };
             shift = false;
@@ -95,6 +112,34 @@ mod tests {
         // Space keeps its Shift: $mod+Shift+space is not $mod+space.
         let space = read(KeyCode::Char(' '), mods);
         assert_eq!((space.key, space.shift), (Key::Space, true));
+    }
+
+    #[test]
+    fn a_layout_s_shifted_character_reported_is_taken_as_it_is() {
+        // A UK keyboard's Alt+Shift+2, the terminal reporting its shifted
+        // key (crossterm takes Shift off): `"`, never the US `@`.
+        let quote = chord(&event(KeyCode::Char('"'), KeyModifiers::ALT));
+        assert_eq!(
+            quote.map(|chord| (chord.key, chord.shift)),
+            Some((Key::Char('"'), false))
+        );
+        // German Shift+7 is `/`: kept, not turned into the US `?`.
+        let slash = chord(&event(KeyCode::Char('/'), KeyModifiers::ALT));
+        assert_eq!(slash.map(|chord| chord.key), Some(Key::Char('/')));
+    }
+
+    #[test]
+    fn ctrl_i_left_bracket_and_m_are_tab_esc_and_enter() {
+        for (c, key) in [('i', Key::Tab), ('[', Key::Esc), ('m', Key::Enter)] {
+            let read = chord(&event(KeyCode::Char(c), KeyModifiers::CONTROL));
+            assert_eq!(read, Some(Chord::plain(key)), "Ctrl+{c}");
+        }
+        // With Shift or Alt too, a chord of its own.
+        let alt = chord(&event(
+            KeyCode::Char('i'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ));
+        assert_eq!(alt.map(|chord| chord.key), Some(Key::Char('i')));
     }
 
     #[test]

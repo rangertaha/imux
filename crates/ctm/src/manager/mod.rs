@@ -221,6 +221,9 @@ pub(crate) enum Target {
     Group(NodeId),
     /// A row of the monitor: its pane, brought into view.
     Reach(PaneId),
+    /// The monitor's box (its title, what no row covers): over the
+    /// panes, so a press there is on neither their grips nor their lines.
+    Monitor,
 }
 
 /// One tab of the picker after Open, as the host orders them: a group
@@ -664,6 +667,9 @@ pub struct Manager<A: App = NoApp> {
     /// The last click on a floating pane's grip, when and which: a second
     /// soon after tiles it again where it was ([`Tree::tile_back`]).
     last_grip: Option<(std::time::Instant, PaneId)>,
+    /// The pane a drag just lifted out of the tiling: its release is the
+    /// lift's end, never a click on its grip (nor the first of a double).
+    lifted: Option<PaneId>,
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
@@ -860,6 +866,7 @@ impl<A: App> Manager<A> {
             overlay: None,
             last_click: None,
             last_grip: None,
+            lifted: None,
             jumps: Jumps::default(),
             replaced: false,
             shows: Shows::default(),
@@ -1646,8 +1653,18 @@ impl<A: App> Manager<A> {
         }
         // Waited for nothing: what the keys before it run (a sequence
         // whole, or the first key's own binding), then this key as it
-        // comes.
-        self.run_waited(&had);
+        // comes. Keys that ran nothing (a prefix bound to nothing alone,
+        // as vim's g, z and Ctrl+w are) take this one with them, as vim
+        // drops the rest of a command it does not know: `gd` never runs
+        // d.
+        let ran = self.run_waited(&had);
+        if !had.is_empty() && !ran {
+            self.reader.reset();
+            self.path = None;
+            let typed: Vec<String> = keys.iter().map(ToString::to_string).collect();
+            self.fail(format!("{}: no such keys", typed.join(" ")));
+            return true;
+        }
         false
     }
 
@@ -1655,18 +1672,17 @@ impl<A: App> Manager<A> {
     /// whole when they are a sequence of their own (`$mod+z q` beside
     /// `$mod+z q q`), as Neovim runs a mapping a longer one begins with;
     /// else the first key's own binding.
-    fn run_waited(&mut self, keys: &[Chord]) {
+    /// Whether they ran anything.
+    fn run_waited(&mut self, keys: &[Chord]) -> bool {
         if keys.len() > 1
             && let (_, Some(command)) = self.sequence_of(keys)
         {
             self.reader.reset();
             self.path = None;
             self.run(&command);
-            return;
+            return true;
         }
-        if let Some(first) = keys.first() {
-            self.run_first_of(*first);
-        }
+        keys.first().is_some_and(|first| self.run_first_of(*first))
     }
 
     /// Whether a sequence goes on from `keys`, and what `keys` run whole:
@@ -1685,8 +1701,9 @@ impl<A: App> Manager<A> {
     }
 
     /// The first key of a sequence that went no further: its own binding
-    /// in the mode (a `$mod` key's in COMMAND's), if it has one.
-    fn run_first_of(&mut self, first: Chord) {
+    /// in the mode (a `$mod` key's in COMMAND's), if it has one. Whether
+    /// it had.
+    fn run_first_of(&mut self, first: Chord) -> bool {
         let bound = self
             .config
             .mode_binding(&self.mode, &first)
@@ -1697,11 +1714,13 @@ impl<A: App> Manager<A> {
                     .flatten()
             })
             .cloned();
-        if let Some(command) = bound {
-            self.path = None;
-            self.run(&command);
-            self.model.pressed(&first.to_string());
-        }
+        let Some(command) = bound else {
+            return false;
+        };
+        self.path = None;
+        self.run(&command);
+        self.model.pressed(&first.to_string());
+        true
     }
 
     /// A sequence's first key waited past `timeoutlen` with no more: its
@@ -1714,7 +1733,7 @@ impl<A: App> Manager<A> {
             return false;
         }
         if let Some((keys, _)) = self.sequence.take() {
-            self.run_waited(&keys);
+            let _ = self.run_waited(&keys);
             self.settle_mode(true);
             self.after();
         }
@@ -2241,7 +2260,7 @@ impl<A: App> Manager<A> {
             MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
         ) && let Some((keys, _)) = self.sequence.take()
         {
-            self.run_waited(&keys);
+            let _ = self.run_waited(&keys);
             self.settle_mode(true);
         }
         let at = Position::new(mouse.column, mouse.row);
@@ -2304,7 +2323,7 @@ impl<A: App> Manager<A> {
         // The right button on a line between panes holds it, to resize
         // them by a drag; anywhere else, the pane's menu.
         if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
-            if !self.grab_border(target, at) {
+            if !(self.grab_float_edge(target, at) || self.grab_border(target, at)) {
                 self.right_click(at);
             }
             return;
@@ -2348,6 +2367,10 @@ impl<A: App> Manager<A> {
     fn held_drag(&mut self, kind: MouseEventKind, gesture: Option<Gesture>, at: Position) -> bool {
         match (kind, gesture) {
             (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Float(pane, from, float))) => {
+                // Moved: not a click, so no half of a double one.
+                if at != from {
+                    self.last_grip = None;
+                }
                 self.drag_float((pane, from, float), at);
                 true
             }
@@ -2370,6 +2393,11 @@ impl<A: App> Manager<A> {
             }
             // A floating pane's grip let go where it went down: a click;
             // a second soon after, the pane tiled again where it was.
+            (MouseEventKind::Up(MouseButton::Left), Some(Gesture::Float(pane, _, _)))
+                if self.lifted.take() == Some(pane) =>
+            {
+                true
+            }
             (MouseEventKind::Up(MouseButton::Left), Some(Gesture::Float(pane, from, _)))
                 if at == from =>
             {
@@ -2498,7 +2526,7 @@ impl<A: App> Manager<A> {
                     self.fail(why);
                 }
             }
-            None => return,
+            Some(Target::Monitor) | None => return,
         }
         self.after();
     }
@@ -3647,11 +3675,15 @@ impl<A: App> Manager<A> {
         let Some(pane) = self.hits.grip_at(at) else {
             return false;
         };
-        // Another floating pane over it: that one's lines, not this grip.
-        if let Some(Target::Pane(over)) = target
-            && over != pane
-            && self.tree.float_of(over).is_some()
-        {
+        // What is drawn on top there is the grip's: its own pane, or a
+        // tiled neighbour whose line it sits on. Anything else drawn over
+        // it (a floating pane, the monitor, the bar) takes the press.
+        let under = match target {
+            None => true,
+            Some(Target::Pane(over)) => over == pane || self.tree.float_of(over).is_none(),
+            Some(_) => false,
+        };
+        if !under {
             return false;
         }
         if let Some(float) = self.tree.float_of(pane) {
@@ -3760,6 +3792,8 @@ impl<A: App> Manager<A> {
         );
         self.tree.float_to(pane, x, y);
         self.after();
+        self.lifted = Some(pane);
+        self.last_grip = None;
         self.mouse_held = self
             .tree
             .float_of(pane)

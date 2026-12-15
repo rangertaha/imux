@@ -3211,7 +3211,7 @@ mod tests {
             "the pane's"
         );
         assert!(
-            matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 6)
+            matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 3)
         );
         assert!(
             matches!(config.leader.get(&Key::Char('s')), Some(Leader::Group(Some(name), keys)) if name == "session" && keys.get(&Key::Char('s')) == Some(&Leader::Run(Command::Stats)))

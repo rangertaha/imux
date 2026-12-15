@@ -153,6 +153,8 @@ impl<A: App> Manager<A> {
         }
         crate::text::clear(buf, area);
         buf.set_style(area, theme.plain());
+        // The box over the panes, then its rows over it.
+        self.hits.put(area, crate::manager::Target::Monitor);
         let title = format!(" Monitor · {count} in progress");
         crate::text::put(buf, area.x, area.y, &title, usize::from(width), theme.dim());
         if count == 0 {

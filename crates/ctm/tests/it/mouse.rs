@@ -1312,3 +1312,115 @@ fn a_double_click_on_a_floating_pane_s_mode_letter_puts_it_back_where_it_was() {
     }
     assert_eq!(now(m.tree()), "h[1 2* 3]");
 }
+
+/// A floating pane sized by its lines with the right button too, as the
+/// left: a right press on its line holds it, never opens the menu.
+#[test]
+fn a_right_drag_on_a_floating_pane_s_line_sizes_it() {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert!(m.command("floating toggle").is_ok());
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = terminal(&mut m, 80, 24);
+    let pane = m.tree().focused().unwrap_or_else(|| panic!("a pane"));
+    let was = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
+    let placed = m
+        .shown(area)
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .map_or_else(|| panic!("shown"), |(_, area)| *area);
+    let (right, bottom) = (placed.right() - 1, placed.bottom() - 1);
+    for (kind, (x, y)) in [
+        (MouseEventKind::Down(MouseButton::Right), (right, bottom)),
+        (
+            MouseEventKind::Drag(MouseButton::Right),
+            (right + 6, bottom + 2),
+        ),
+        (
+            MouseEventKind::Up(MouseButton::Right),
+            (right + 6, bottom + 2),
+        ),
+    ] {
+        m.update(Event::Mouse(MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+    let grown = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
+    assert!(grown.w > was.w && grown.h > was.h, "{was:?} then {grown:?}");
+    assert!(!m.overlay_open(), "no menu");
+}
+
+/// A pane lifted out of the tiling by a drag, let go: its release ends
+/// the lift, never the first click of a double one, so a click on its
+/// letter soon after leaves it floating.
+#[test]
+fn a_click_soon_after_a_lift_leaves_the_pane_floating() {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "$mod+Return $mod+v $mod+Return");
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = terminal(&mut m, 80, 24);
+    let lower = m
+        .shown(area)
+        .iter()
+        .map(|(_, area)| *area)
+        .max_by_key(|area| area.y)
+        .unwrap_or_else(|| panic!("two panes"));
+    let at = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let (x, y) = (lower.x, lower.y);
+    m.update(Event::Mouse(at(
+        MouseEventKind::Down(MouseButton::Left),
+        x,
+        y,
+    )));
+    m.update(Event::Mouse(at(
+        MouseEventKind::Drag(MouseButton::Left),
+        x + 1,
+        y - 1,
+    )));
+    m.update(Event::Mouse(at(
+        MouseEventKind::Up(MouseButton::Left),
+        x + 1,
+        y - 1,
+    )));
+    let pane = m.tree().focused().unwrap_or_else(|| panic!("a pane"));
+    assert!(
+        m.tree().float_of(pane).is_some(),
+        "lifted: {}",
+        now(m.tree())
+    );
+    let _ = terminal(&mut m, 80, 24);
+    let corner = m
+        .shown(area)
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .map_or_else(|| panic!("shown"), |(_, area)| *area);
+    m.update(Event::Mouse(at(
+        MouseEventKind::Down(MouseButton::Left),
+        corner.x,
+        corner.y,
+    )));
+    m.update(Event::Mouse(at(
+        MouseEventKind::Up(MouseButton::Left),
+        corner.x,
+        corner.y,
+    )));
+    assert!(
+        m.tree().float_of(pane).is_some(),
+        "still floating: {}",
+        now(m.tree())
+    );
+}

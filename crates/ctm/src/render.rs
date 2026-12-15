@@ -1072,6 +1072,7 @@ impl<A: App> Manager<A> {
             Letter::In(Theme::coloured(colour))
         };
         let grip = self.draw_top_left(placed.area, letter, named, theme, buf);
+        let grip = grip_or_corner(grip, placed.area, sides);
         // A floating pane's progress as it is drawn; a tiled one's over
         // the outline ([`Self::draw_lines`]).
         if placed.floating {
@@ -2106,4 +2107,14 @@ pub(crate) fn placed_running<A: App>(manager: &Manager<A>, id: PaneId) -> Option
         60..3600 => format!("{}m{:02}s", secs / 60, secs % 60),
         _ => format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60),
     })
+}
+/// A pane's grip: where its letter was drawn, else (no letter, with
+/// `mode_chip off`) its top line's corner, so a pane with a top line is
+/// never left with none to move by.
+fn grip_or_corner(grip: Rect, area: Rect, sides: Borders) -> Rect {
+    if grip.is_empty() && sides.contains(Borders::TOP) {
+        Rect::new(area.x, area.y, 1, 1).intersection(area)
+    } else {
+        grip
+    }
 }

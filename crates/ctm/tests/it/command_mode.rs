@@ -310,12 +310,19 @@ fn command_s_vim_keys_fold_walk_and_move_the_tree_s_nodes() {
     // terminals shown again, in places of their own.
     press(&mut m, "a y Shift+p");
     assert_eq!(crate::shape::now(m.tree()), "h[h[4* 5 6] h[1 3 2]]");
-    assert_eq!(after(&mut m, "z Shift+m"), "h[t[t[4* 5 6] t[1 3 2]]]");
-    assert_eq!(after(&mut m, "z Shift+r"), "h[h[h[4* 5 6] h[1 3 2]]]");
+    // Every container but the workspace's own, and back: the tree as it
+    // was, no level added.
+    assert_eq!(after(&mut m, "z Shift+m"), "h[t[4* 5 6] t[1 3 2]]");
+    assert_eq!(after(&mut m, "z Shift+r"), "h[h[4* 5 6] h[1 3 2]]");
     // vim's window keys: the next pane, focus right, close.
-    assert_eq!(after(&mut m, "ctrl+w w"), "h[h[h[4 5* 6] h[1 3 2]]]");
-    assert_eq!(after(&mut m, "ctrl+w l"), "h[h[h[4 5 6*] h[1 3 2]]]");
-    assert_eq!(after(&mut m, "x"), "h[h[h[4 5*] h[1 3 2]]]");
+    assert_eq!(after(&mut m, "ctrl+w w"), "h[h[4 5* 6] h[1 3 2]]");
+    assert_eq!(after(&mut m, "ctrl+w l"), "h[h[4 5 6*] h[1 3 2]]");
+    assert_eq!(after(&mut m, "x"), "h[h[4 5*] h[1 3 2]]");
+    // A locked group is never folded by zM, nor what is in it.
+    press(&mut m, "a");
+    let _ = m.command("lock");
+    let _ = m.command("focus right");
+    assert_eq!(after(&mut m, "z Shift+m"), "h[h[4 5] t[1 3 2*]]");
 }
 
 /// COMMAND's other vim keys: a pane below (o), the split's way turned
@@ -343,4 +350,22 @@ fn command_s_vim_keys_open_below_turn_jump_and_change_workspace() {
     // gt: the next tab of a tabbed container.
     press(&mut m, "w g t");
     assert_ne!(m.tree().focused(), before, "the next tab");
+}
+
+/// A prefix bound to nothing alone (g, z, Ctrl+w) with a key that goes
+/// no further: both dropped, as vim drops a command it does not know,
+/// never the second run as a key of its own (`g d` is not `d`).
+#[test]
+fn an_unknown_key_after_a_prefix_runs_nothing() {
+    let mut m = crate::support::manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let was = crate::shape::now(m.tree());
+    for keys in ["g d", "z d", "ctrl+w x"] {
+        press(&mut m, keys);
+        assert_eq!(crate::shape::now(m.tree()), was, "{keys}");
+    }
+    // A key that has a binding of its own still runs after a prefix that
+    // has one too: nothing else changed.
+    press(&mut m, "d");
+    assert_ne!(crate::shape::now(m.tree()), was, "d alone deletes");
 }
