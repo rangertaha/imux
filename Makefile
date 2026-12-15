@@ -94,11 +94,13 @@ test-imux: ## Run the imux crate's tests only
 clippy: ## Lint the workspace with warnings as errors
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 
+# Not --all: that takes in path dependencies too, the vendored crates,
+# whose code stays as released (vendor/README.md).
 fmt: ## Format the code
-	$(CARGO) fmt --all
+	$(CARGO) fmt
 
 fmt-check: ## Check formatting without changing files
-	$(CARGO) fmt --all -- --check
+	$(CARGO) fmt -- --check
 
 deny: ## Audit dependencies with cargo-deny (needs cargo-deny installed)
 	$(CARGO) deny check
