@@ -139,7 +139,10 @@ jobs:
           else
             dnf remove -y imux
           fi
-          ! command -v imux
+          # The files, not `command -v`: bash keeps the path it found.
+          test ! -e /usr/bin/imux
+          test ! -e /usr/bin/nu_plugin_imux
+          test ! -e /usr/lib/systemd/user/imux@.service
 
   release:
     name: Publish the release
