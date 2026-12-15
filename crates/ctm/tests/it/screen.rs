@@ -235,6 +235,36 @@ fn by_default_the_focused_pane_alone_is_outlined_in_the_accent() {
 }
 
 #[test]
+fn the_focus_s_lines_are_heavy_by_default_or_thin_or_double_as_set() {
+    // h[1 2 3*]: pane 3's left line is the focus's, pane 1's right one
+    // another's.
+    let keys = "$mod+Return $mod+Return $mod+Return";
+    let theme = Theme::default();
+    for (config, focus) in [
+        ("", "┃"),
+        ("focus_lines heavy\n", "┃"),
+        ("focus_lines double\n", "║"),
+        ("focus_lines thin\n", "│"),
+    ] {
+        let mut m = if config.is_empty() {
+            crate::support::plain_manager()
+        } else {
+            manager_with(config)
+        };
+        press(&mut m, keys);
+        let shown = screen(&mut m, 80, 24);
+        assert_eq!(symbol_at(&mut m, 52, 5), focus, "{config}{shown}");
+        assert_eq!(colour_at(&mut m, 52, 5), Some(theme.focused), "{config}");
+        assert_eq!(
+            symbol_at(&mut m, 26, 5),
+            "│",
+            "another's thin: {config}{shown}"
+        );
+    }
+    assert!(ctm::Config::parse("focus_lines thick\n").is_err());
+}
+
+#[test]
 fn lines_are_rounded_or_square_or_sit_on_their_cells_edge() {
     // h[1 v[2 3]]: pane 3's top line, pane 1's right line.
     let keys = "$mod+Return $mod+Return $mod+v $mod+Return";

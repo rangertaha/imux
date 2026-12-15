@@ -160,7 +160,9 @@ program's name (`zsh`), only the mode's letter in its corner
 `node_numbers on` its place comes first (`2 · build logs`, `2`). Its
 tab, card or row in a finder still names it (`zsh 2`).
 
-Lines only part panes, and are thin in every mode: a pane at the
+Lines only part panes, and are thin in every mode, but the focused
+pane's, a little heavier (`focus_lines heavy`, the default; `thin` as
+the others, or `double`): a pane at the
 screen's top has no top line (the bar is above it) unless it has a name
 to show, and one at its right edge no right line, so a pane alone has
 none at all and its program the whole screen below the bar. The
@@ -1043,6 +1045,7 @@ lines rounded             # panes', finders' and floats' lines: rounded (the
                           # edge (a top line on its row's top, a bottom line on
                           # its bottom, a side line on its inner side, no corners)
 focus_border lines        # box: the focused pane closed on all four sides
+focus_lines heavy         # the focus's lines: heavy (thicker), thin or double
 name_chip on              # off: no pane's name on its top line
 mode_chip on              # off: no mode letter in a pane's top left corner
 os nix                    # win, mac: the system you type on, for a client

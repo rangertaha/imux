@@ -77,7 +77,8 @@ fn on_a_top_line(m: &mut Manager, colour: ratatui::style::Color) -> usize {
             (0..80).any(|x| {
                 buf.cell((x, *y)).is_some_and(|cell| {
                     // A solid bar: the line's cell filled in its colour.
-                    cell.fg == colour && cell.bg == colour && cell.symbol() == "─"
+                    // (the focus's heavy, `focus_lines`).
+                    cell.fg == colour && cell.bg == colour && matches!(cell.symbol(), "─" | "━")
                 })
             })
         })
@@ -167,7 +168,11 @@ fn panes_too_small_to_use_are_compact_and_the_focused_one_opens() {
     // The five not focused a row each: name chip, then the strip (no
     // description: the program's title); the focused one open, lined.
     assert_eq!(compact.len(), 5, "{rows:#?}");
-    assert!(rows.iter().any(|row| row.contains('─')), "{rows:#?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains('─') || row.contains('━')),
+        "{rows:#?}"
+    );
     // A description is what the strip says.
     let _ = m.command("describe building the docs");
     press(&mut m, "$mod+k");

@@ -1287,8 +1287,10 @@ impl<A: App> Manager<A> {
         if let Some(focused) = tree.scoped_container() {
             colours.insert(focused, colour);
         }
+        let thick = self.config().focus_lines;
         for (x, y) in outline_path(area, tiling, self.boxed()) {
             recolour(buf, x, y, Theme::coloured(colour));
+            thicken(buf, x, y, thick);
         }
         self.draw_container_labels(&tiled, &colours, theme, buf);
     }
@@ -1845,6 +1847,60 @@ fn glyph(arms: u8, rounded: bool) -> &'static str {
         (a, _) if a == UP | LEFT | RIGHT => "┴",
         (a, _) if a == UP | DOWN | LEFT | RIGHT => "┼",
         _ => "│",
+    }
+}
+
+/// A thin line's cell drawn as `how` says the focus's lines are, its arms
+/// kept (a join with the lines beside it still joins); a title's letter,
+/// or any other line, as it is.
+fn thicken(buf: &mut Buffer, x: u16, y: u16, how: crate::config::FocusLines) {
+    use crate::config::FocusLines;
+    let Some(cell) = buf.cell_mut((x, y)) else {
+        return;
+    };
+    let all = arms(cell.symbol());
+    if all == 0 {
+        return;
+    }
+    let symbol = match how {
+        FocusLines::Thin => return,
+        FocusLines::Heavy => heavy(all),
+        FocusLines::Double => double(all),
+    };
+    cell.set_symbol(symbol);
+}
+
+/// The heavy box-drawn glyph with `arms`.
+fn heavy(arms: u8) -> &'static str {
+    match arms {
+        a if a == LEFT | RIGHT || a == LEFT || a == RIGHT => "━",
+        a if a == DOWN | RIGHT => "┏",
+        a if a == DOWN | LEFT => "┓",
+        a if a == UP | RIGHT => "┗",
+        a if a == UP | LEFT => "┛",
+        a if a == UP | DOWN | RIGHT => "┣",
+        a if a == UP | DOWN | LEFT => "┫",
+        a if a == DOWN | LEFT | RIGHT => "┳",
+        a if a == UP | LEFT | RIGHT => "┻",
+        a if a == UP | DOWN | LEFT | RIGHT => "╋",
+        _ => "┃",
+    }
+}
+
+/// The double box-drawn glyph with `arms`.
+fn double(arms: u8) -> &'static str {
+    match arms {
+        a if a == LEFT | RIGHT || a == LEFT || a == RIGHT => "═",
+        a if a == DOWN | RIGHT => "╔",
+        a if a == DOWN | LEFT => "╗",
+        a if a == UP | RIGHT => "╚",
+        a if a == UP | LEFT => "╝",
+        a if a == UP | DOWN | RIGHT => "╠",
+        a if a == UP | DOWN | LEFT => "╣",
+        a if a == DOWN | LEFT | RIGHT => "╦",
+        a if a == UP | LEFT | RIGHT => "╩",
+        a if a == UP | DOWN | LEFT | RIGHT => "╬",
+        _ => "║",
     }
 }
 

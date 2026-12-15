@@ -470,9 +470,11 @@ pub(crate) fn manager() -> Manager {
 ///
 /// The mode's letter in a pane's corner is off here (`mode_chip off`), so
 /// a test of the lines sees their corners; a test of the letter turns it
-/// on.
+/// on. The focus's lines are thin here (`focus_lines thin`), as every
+/// other line, so a test of what is on a line reads one kind of line; a
+/// test of the focus's lines sets them.
 pub(crate) fn manager_with(config: &str) -> Manager {
-    let Ok(config) = Config::parse(&format!("mode_chip off\n{config}")) else {
+    let Ok(config) = Config::parse(&format!("mode_chip off\nfocus_lines thin\n{config}")) else {
         panic!("the test's config reads");
     };
     Manager::new(config, Box::new(Registry))

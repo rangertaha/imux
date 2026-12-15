@@ -517,6 +517,10 @@ pub struct Config {
     /// pane is closed all round and the focus's box is whole; or only
     /// the lines that part panes (`focus_border lines`, the default).
     pub focus_box: bool,
+    /// How the focus's lines are drawn, thicker than the others'
+    /// (`focus_lines heavy`, the default), as thin (`thin`) or doubled
+    /// (`double`).
+    pub focus_lines: FocusLines,
     /// Whether a pane's name shows on its top line, the focused one's a
     /// chip (`name_chip on`, the default), or none does (`off`).
     pub name_chip: bool,
@@ -693,6 +697,30 @@ impl StatusLine {
             }
         }
         Ok(line)
+    }
+}
+
+/// How the focus's lines are drawn (`focus_lines`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusLines {
+    /// Heavy box drawing (`━ ┃`): a little thicker than the others.
+    #[default]
+    Heavy,
+    /// Thin, as every other line.
+    Thin,
+    /// Doubled (`═ ║`).
+    Double,
+}
+
+impl FocusLines {
+    /// The setting's name, as `focus_lines` writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Heavy => "heavy",
+            Self::Thin => "thin",
+            Self::Double => "double",
+        }
     }
 }
 
@@ -890,6 +918,11 @@ impl Config {
                 "focus_border",
                 if self.focus_box { "box" } else { "lines" }.to_owned(),
                 &["box", "lines"],
+            ),
+            setting(
+                "focus_lines",
+                self.focus_lines.name().to_owned(),
+                &["heavy", "thin", "double"],
             ),
             setting("name_chip", on(self.name_chip), ON_OFF),
             setting("mode_chip", on(self.mode_chip), ON_OFF),
@@ -1215,6 +1248,7 @@ impl Config {
             channels: Vec::new(),
             lines: Lines::Rounded,
             focus_box: false,
+            focus_lines: FocusLines::Heavy,
             name_chip: true,
             mode_chip: true,
             compact: true,
@@ -1760,6 +1794,17 @@ impl Config {
                     "box" => true,
                     "lines" => false,
                     other => return Err(format!("focus_border is box or lines, not {other}")),
+                };
+                Ok(Block::Top)
+            }
+            (Block::Top, ["focus_lines", which]) => {
+                self.focus_lines = match *which {
+                    "heavy" => FocusLines::Heavy,
+                    "thin" => FocusLines::Thin,
+                    "double" => FocusLines::Double,
+                    other => {
+                        return Err(format!("focus_lines is heavy, thin or double, not {other}"));
+                    }
                 };
                 Ok(Block::Top)
             }
