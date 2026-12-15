@@ -81,7 +81,7 @@ with what the kernel measured (messages, bytes, calls, latency).
 
 The mesh joins sessions on other machines: mesh_status, mesh_join (a network's addresses, \
 its private key, its CA's root and this node's chain: secrets are kept in files of their \
-own, never repeated), mesh_leave, mesh_call (a method on a node) and mesh_run (a command on \
+own, never repeated), mesh_leave, mesh_call (a method on a node), mesh_copy and mesh_transfers (files between nodes) and mesh_run (a command on \
 a node: its output and exit code).
 
 Sub-agents (the agents service): spawn_agent starts an agent CLI on a prompt in a pane and \
@@ -727,6 +727,25 @@ fn mesh_tools(session: &Value) -> Vec<Value> {
             }),
             &["node", "command"],
         ),
+        tool(
+            "mesh_copy",
+            "Copies files or a folder to or from another node of the mesh, as `imux cp` does: one side NODE:PATH (a folder there shared under [files]), the other a path here from /. Only the chunks the receiving side lacks are sent; a file there with other content is refused unless force",
+            &json!({
+                "session": session,
+                "from": { "type": "string", "description": "What to copy: a path here from /, or NODE:PATH" },
+                "to": { "type": "string", "description": "Where to: a folder takes it inside, else it is the new name" },
+                "force": { "type": "boolean", "description": "Replace a file there with other content" },
+                "also": { "type": "array", "items": { "type": "string" }, "description": "Other nodes to take chunks from too, when pulling" },
+                "timeout_ms": { "type": "integer", "description": "How long to wait at most (default 600000)" },
+            }),
+            &["from", "to"],
+        ),
+        tool(
+            "mesh_transfers",
+            "The transfers of files peers have going on this node: each one's peer, get or put, path, and bytes done of the total",
+            &json!({ "session": session }),
+            &[],
+        ),
     ]
 }
 
@@ -1095,6 +1114,8 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "mesh_leave" => mesh::leave(dir, args),
         "mesh_call" => mesh::call(dir, args),
         "mesh_run" => mesh::run(dir, args),
+        "mesh_copy" => mesh::copy(dir, args),
+        "mesh_transfers" => mesh::transfers(dir, args),
         "input_history" | "search_notes" | "read_note" | "save_note" | "chat_send"
         | "chat_read" | "chat_who" | "list_actions" | "trigger_action" | "list_channels"
         | "broadcast_context" | "raise_intent" | "intent_result" => {

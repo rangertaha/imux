@@ -564,6 +564,11 @@ know the whole. A node lists the transfers peers have going on it, each
 with its peer, `get` or `put`, the path, and bytes done of the total:
 `imux call mesh.transfers` (an operator's).
 
+On the command line, `:cp FROM TO` runs `imux cp` in a pane of its own,
+in the folder of the pane it was typed in; the pane stays when it ends,
+to read. An agent copies with `mesh_copy` and lists with
+`mesh_transfers` ([MCP](mcp.md)).
+
 What lands, lands safely:
 
 - A name in the tree is plain parts only (no `..`, nothing absolute),

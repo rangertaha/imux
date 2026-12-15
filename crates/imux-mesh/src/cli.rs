@@ -689,7 +689,7 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 17] = [
+const METHODS: [(&str, Role); 18] = [
     ("mesh.unlock", Role::Admin),
     ("mesh.invite", Role::Admin),
     ("mesh.enrollment", Role::Admin),
@@ -700,6 +700,7 @@ const METHODS: [(&str, Role); 17] = [
     ("mesh.leave", Role::Admin),
     ("mesh.revocations", Role::Admin),
     ("command.mesh", Role::Viewer),
+    ("command.cp", Role::Operator),
     ("mesh.peers", Role::Viewer),
     ("mesh.transfers", Role::Operator),
     ("mesh.call", Role::Viewer),
@@ -724,6 +725,39 @@ impl Extension {
     }
 
     /// `:mesh`: the tree, opened (or focused) and drawn.
+    /// `:cp ARGS`: `imux cp ARGS` in a pane of its own, in the folder of
+    /// the pane it was typed in: its progress that pane's bar, and the
+    /// progress list's; the pane kept when it ends, to read.
+    fn copy_in_a_pane(&mut self, params: &Value) -> Result<Value, String> {
+        // The words after the name, as the command line gives them (one
+        // text), or listed.
+        let words: Vec<String> = match &params["args"] {
+            Value::String(line) => line.split_whitespace().map(str::to_owned).collect(),
+            Value::Array(words) => words
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if words.len() < 2 {
+            return Err("cp FROM TO: one of them NODE:PATH".to_owned());
+        }
+        let mut command = vec![
+            self.imux.display().to_string(),
+            "cp".to_owned(),
+            "-t".to_owned(),
+            self.session.name.clone(),
+        ];
+        command.extend(words);
+        let mut asked = json!({ "command": command, "name": "cp", "hold": true });
+        if let Some(cwd) = params["cwd"].as_str() {
+            asked["cwd"] = cwd.into();
+        }
+        let opened = self.session.call("pane.open", asked)?;
+        Ok(json!({ "pane": opened["pane"] }))
+    }
+
     fn show_tree(&mut self) -> Result<(), String> {
         if let Some(tree) = &self.tree {
             let pane = tree.pane;
@@ -1603,6 +1637,7 @@ impl Extension {
             .and_then(|text| self.ask(|reply| Ask::Revocations { text, reply }))
             .and_then(|taken| taken),
             "command.mesh" => self.show_tree().map(|()| json!({})),
+            "command.cp" => self.copy_in_a_pane(params),
             "mesh.transfers" => match &self.node {
                 Some(_) => self.ask(|reply| Ask::Transfers { reply }),
                 None => Ok(json!({ "transfers": [] })),
@@ -1807,6 +1842,10 @@ impl Extension {
         self.session.call(
             "command.register",
             json!({ "name": "mesh", "help": "the mesh as a tree: its nodes, their panes" }),
+        )?;
+        self.session.call(
+            "command.register",
+            json!({ "name": "cp", "help": "FROM TO: files to or from a node (NODE:PATH), in a pane of its own" }),
         )?;
         loop {
             if self.asked_to_end.load(std::sync::atomic::Ordering::Relaxed) {
