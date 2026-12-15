@@ -595,8 +595,14 @@ pub fn key_of_kind(path: &Path, ecdsa: bool) -> Result<Keypair, String> {
             let bytes = key
                 .to_protobuf_encoding()
                 .map_err(|err| format!("{shown}: {err}"))?;
-            write_private(path, &bytes).map_err(|err| format!("{shown}: {err}"))?;
-            Ok(key)
+            // Whole or not at all, never over one there: two making the
+            // first key at once (the session's node, `imux mesh id`) both
+            // end with the one that got there first.
+            if put_new(path, &bytes).map_err(|err| format!("{shown}: {err}"))? {
+                Ok(key)
+            } else {
+                existing_key(path)
+            }
         }
         Err(err) => Err(format!("{shown}: {err}")),
     }
@@ -629,6 +635,33 @@ pub(crate) fn refuse_open(_: &Path) -> Result<(), String> {
 }
 
 /// Writes a new file only its owner may read.
+/// `bytes` put at `path` whole (written beside it, then linked in), mode
+/// 0600, only when nothing is there: false when something was, which is
+/// left as it is. A reader never sees half a file, and a crash leaves
+/// none.
+fn put_new(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Write as _;
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(
+        ".new-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let beside = std::path::PathBuf::from(beside);
+    let written = imux_kernel::dirs::private_file(&beside, imux_kernel::dirs::Private::New)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        });
+    let linked = written.and_then(|()| std::fs::hard_link(&beside, path));
+    let _ = std::fs::remove_file(&beside);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::New)?.write_all(bytes)

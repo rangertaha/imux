@@ -321,10 +321,6 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             let make = |file: &str| -> Result<Box<dyn Signer>, String> {
                 Ok(Box::new(config::key_of_kind(&dir.join(file), true)?))
             };
-            let ca = match token.pkcs11 {
-                Some(_) if !issuing => signer(token, None, &dir.join("ca.key"))?,
-                _ => make("ca.key")?,
-            };
             // The fleet's root: on the token, or a file there already. Made
             // only for the first CA, never for an issuing one, which a
             // root no node trusts would leave signing for no one.
@@ -341,6 +337,11 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
                     );
                 }
                 _ => make("root.key")?,
+            };
+            // The CA's key once its root is found: a refusal leaves none.
+            let ca = match token.pkcs11 {
+                Some(_) if !issuing => signer(token, None, &dir.join("ca.key"))?,
+                _ => make("ca.key")?,
             };
             let days = days.unwrap_or(if *issuing { 30 } else { 5 * 365 });
             let name = if *issuing {
@@ -378,13 +379,8 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             for line in open {
                 crate::guard::Allowance::parse(line).map_err(|err| format!("--open: {err}"))?;
             }
+            let ca_cert = by_hand(dir)?;
             let ca = signer(token, None, &dir.join("ca.key"))?;
-            let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
-                format!(
-                    "{}: {err} (imux mesh ca init)",
-                    dir.join("ca.cert").display()
-                )
-            })?;
             let (kind, days) = match kind {
                 Subject::Node => (Kind::Node, days.unwrap_or(90)),
                 Subject::User => (Kind::User, days.unwrap_or(365)),
@@ -415,17 +411,32 @@ fn serial_of(hex: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// `imux mesh ca revoke`: `items` added to the CA's list, the list signed
-/// again.
-fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, String> {
-    let ca = signer(token, None, &dir.join("ca.key"))?;
-    let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
+/// The certificate (as text) of the CA in `dir` that signs and revokes
+/// by hand: the fleet's, never an issuing CA's. An issuing CA's key is a
+/// file on a machine online; what it signs comes by enrollment alone, to
+/// a node's own key, and it revokes nothing (nodes take no list it signs:
+/// one taken from it could bar the whole fleet for good).
+fn by_hand(dir: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
         format!(
             "{}: {err} (imux mesh ca init)",
             dir.join("ca.cert").display()
         )
     })?;
-    let ca_cert = Cert::from_text(&ca_cert)?;
+    if Cert::from_text(&text)?.body()?.name == crate::enroll::ISSUING {
+        return Err(format!(
+            "{}: an issuing CA signs by enrollment only (ca enroll), and revokes nothing: the fleet's CA does",
+            dir.display()
+        ));
+    }
+    Ok(text)
+}
+
+/// `imux mesh ca revoke`: `items` added to the CA's list, the list signed
+/// again.
+fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, String> {
+    let ca_cert = Cert::from_text(&by_hand(dir)?)?;
+    let ca = signer(token, None, &dir.join("ca.key"))?;
     let listed = dir.join("revoked");
     let out = dir.join("revocations");
     // What was revoked before stays revoked: the CA's record read
@@ -682,8 +693,13 @@ pub(crate) fn login(
         .clone()
         .or_else(|| config::state_dir().map(|dir| dir.join("session.chain")))
         .ok_or("neither XDG_STATE_HOME nor HOME is set")?;
-    let _ = std::fs::remove_file(&out);
-    write(&out, &format!("{}\n{}\n", session.to_text(), text.trim()))?;
+    // Written whole over the last: never a moment with no chain, which
+    // would stop the node's config reading.
+    imux_kernel::dirs::write_whole(
+        &out,
+        format!("{}\n{}\n", session.to_text(), text.trim()).as_bytes(),
+    )
+    .map_err(|err| format!("{}: {err}", out.display()))?;
     Ok(format!(
         "{} for {} hours: {} (`[ca] chain`; imux call mesh.reload)",
         user.name,

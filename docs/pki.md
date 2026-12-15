@@ -174,27 +174,40 @@ imux mesh enroll imux-enroll-1:…
   server's own peer ID and public key, signed with its key over both
   IDs and the throwaway key's. The issuer signs a node certificate for
   it (90 days) and sends its chain back.
+  A node certificate never outlasts the CA that signed it: one issued
+  in the CA's last days ends with it.
 - The server joins with it (`mesh.join`): the root, its chain, the
   issuer (`[ca] issuer`, its peer ID) and the issuer as a bootstrap
   node. It shows the issuer its chain as they connect, so the issuer
   can call it at once, by its certificate's name.
-- **Renewal**: with a third of its time left (30 of 90 days), a node
-  asks its issuer (`mesh.renew`, at most once an hour). The issuer
-  signs the same certificate again, the same name, tags, role,
-  sessions and programs, with new dates only, when the chain is the
-  node's own, holds, is revoked nowhere and was signed by an issuing
-  CA.
+- **Renewal**: with a third of its chain's time left (counted to
+  when the chain ends: the CA's end, when that is sooner), a node asks
+  its issuer (`mesh.renew`, at most once an hour). The issuer signs the
+  same certificate again, the same name, tags, role, sessions and
+  programs and the same serial (so revoking it revokes every renewal),
+  for 90 days from then and no longer than its own CA lasts, when the
+  chain is the node's own, holds, is due, is revoked nowhere and was
+  signed by an issuing CA. An issuer whose CA ends no later than the
+  chain does refuses, and the node asks again an hour later: the next
+  CA is not made yet.
   The node keeps it in its chain's file and shows it from then on.
-- **The issuing CA lost or taken**: revoke its certificate (`imux mesh
-  ca revoke` with the root's list), make a new one, and the servers
-  enroll again. The fleet keeps trusting the root.
+- **The issuing CA lost or taken**: revoke its certificate with the
+  fleet's CA (`imux mesh ca revoke`), make a new one, and the servers
+  enroll again. The fleet keeps trusting the root. An issuing CA itself
+  revokes nothing, and signs nothing by hand (`ca sign`, `ca revoke`
+  refuse its folder): its key is a file on a machine online, and nodes
+  take no revocation list it signs.
 - **Its own certificate** lasts 30 days (`--days` to change): made
   again by `ca init --issuing` in a new folder with the root's YubiKey
-  before it ends, about once a month (the one touch left), and `issue`
-  pointed there. The servers renew from the new one: an issuer renews
-  a chain any issuing CA under the root signed (named `issuing` in its
-  certificate), not revoked, never one the fleet's own CA signed by
-  hand.
+  well before it ends (a third of its time left at the latest, so the
+  nodes it signed renew from the next one before it lapses), and
+  `issue` pointed there. The servers renew from the new one: an issuer
+  renews a chain any issuing CA under the root signed (named `issuing`
+  in its certificate), not revoked, never one the fleet's own CA signed
+  by hand.
+- **Revocation lists** stay in force: a list is checked against when it
+  was signed, so what it revoked stays revoked after the CA that signed
+  it ends.
 
 ## Commands
 

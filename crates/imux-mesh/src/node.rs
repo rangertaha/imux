@@ -214,8 +214,10 @@ struct Invite {
     name: String,
     /// Its role here.
     role: String,
-    /// Until when its throwaway key is let through.
-    until: Instant,
+    /// Until when (Unix ms, the wall's clock: a machine asleep does not
+    /// stretch it, as a monotonic clock would) its throwaway key is let
+    /// through.
+    until_ms: u64,
     /// Whether it was used (it works once).
     used: bool,
     /// An enrollment code's: what its certificate holds. None, an
@@ -2460,19 +2462,23 @@ impl Node {
     /// `minutes`: its throwaway key let through the allow list.
     fn invite(&mut self, name: String, role: String, minutes: u64) -> Value {
         self.forget_old_invites();
+        // Its name a new one: never another peer's, taken over on accept.
+        if self.config.peers.contains_key(&name) {
+            return json!({ "error": format!("{name} is a peer's name here already: invite under a new one") });
+        }
         let seed: [u8; 32] = rand::random();
         match crate::invite::throwaway(seed) {
             Ok(key) => {
                 let throwaway = key.public().to_peer_id();
                 let minutes = minutes.clamp(1, crate::invite::MOST_MINUTES);
-                let until = Instant::now() + Duration::from_secs(minutes * 60);
+                let until_ms = now_ms() + minutes * 60_000;
                 allow(&mut self.swarm, throwaway);
                 self.invites.insert(
                     throwaway,
                     Invite {
                         name,
                         role,
-                        until,
+                        until_ms,
                         used: false,
                         grant: None,
                     },
@@ -2490,12 +2496,48 @@ impl Node {
 
     /// Invitations past their time forgotten, their throwaway keys no
     /// longer let through.
+    /// The invitation or code throwaway key `peer` holds, used up: it
+    /// works once. Its key let through a moment more, as disallowing it
+    /// closes its connection before the answer goes out.
+    fn use_up(&mut self, peer: PeerId) {
+        if let Some(invite) = self.invites.get_mut(&peer) {
+            invite.used = true;
+            invite.until_ms = now_ms() + 5_000;
+        }
+    }
+
+    /// Whether node `id` may be added as peer `name`: refused when the
+    /// name is another node's (adding would put it in that one's place,
+    /// its tags and channels with it) or the node is a peer already under
+    /// another name. Checked before the invitation is used up and the
+    /// joining side told it is in.
+    fn free_to_add(&self, name: &str, id: &PeerId) -> Result<(), String> {
+        if let Some(known) = self.config.peers.get(name)
+            && known.id != *id
+        {
+            return Err(format!(
+                "mesh.invited: {name} is another peer's name here: invite again under a new one"
+            ));
+        }
+        if let Some((other, _)) = self
+            .config
+            .peers
+            .iter()
+            .find(|(other, known)| known.id == *id && other.as_str() != name)
+        {
+            return Err(format!(
+                "mesh.invited: this node is a peer here already, as {other}"
+            ));
+        }
+        Ok(())
+    }
+
     fn forget_old_invites(&mut self) {
-        let now = Instant::now();
+        let now = now_ms();
         let old: Vec<PeerId> = self
             .invites
             .iter()
-            .filter(|(_, invite)| invite.until <= now)
+            .filter(|(_, invite)| invite.until_ms <= now)
             .map(|(key, _)| *key)
             .collect();
         for key in old {
@@ -2515,7 +2557,7 @@ impl Node {
         let root = crate::cert::key_to_text(&ca.root);
         self.forget_old_invites();
         let hours = hours.clamp(1, crate::enroll::MOST_HOURS);
-        let until = Instant::now() + Duration::from_hours(hours);
+        let until_ms = now_ms() + hours * 3_600_000;
         let mut codes = Vec::new();
         for grant in grants {
             let seed: [u8; 32] = rand::random();
@@ -2531,7 +2573,7 @@ impl Node {
                 Invite {
                     name: grant.name.clone(),
                     role: grant.role.clone(),
-                    until,
+                    until_ms,
                     used: false,
                     grant: Some(grant),
                 },
@@ -2559,15 +2601,14 @@ impl Node {
         let Some(dir) = self.config.ca.as_ref().and_then(|ca| ca.issue.clone()) else {
             return refused("mesh.enroll: this node issues no certificates".to_owned());
         };
-        let Some(invite) = self.invites.get_mut(&peer).filter(|invite| !invite.used) else {
+        let Some(grant) = self
+            .invites
+            .get(&peer)
+            .filter(|invite| !invite.used)
+            .and_then(|invite| invite.grant.clone())
+        else {
             return refused("mesh.enroll: no enrollment code waits for this key".to_owned());
         };
-        let Some(grant) = invite.grant.clone() else {
-            return refused("mesh.enroll: no enrollment code waits for this key".to_owned());
-        };
-        // Used up now, as an invitation is.
-        invite.used = true;
-        invite.until = Instant::now() + Duration::from_secs(5);
         let me = *self.swarm.local_peer_id();
         let issued = crate::guard::fresh(request.at_ms, now_ms())
             .map_err(str::to_owned)
@@ -2582,6 +2623,11 @@ impl Node {
             });
         match issued {
             Ok((id, chain)) => {
+                // Used up once the chain is issued, not before: a request
+                // refused (a clock off, the CA's files) leaves the code to
+                // try again. The node's one loop answers one at a time, so
+                // no second gets through meanwhile.
+                self.use_up(peer);
                 self.tell(Local::Audited(json!({
                     "at_ms": now_ms(),
                     "peer": id.to_string(),
@@ -2717,29 +2763,28 @@ impl Node {
             ok: false,
             result: why,
         };
-        // Used up now; the key let through a moment more, as disallowing
-        // it closes its connection before the answer goes out.
-        let Some(invite) = self
+        let Some((name, role)) = self
             .invites
-            .get_mut(&peer)
+            .get(&peer)
             .filter(|invite| !invite.used && invite.grant.is_none())
+            .map(|invite| (invite.name.clone(), invite.role.clone()))
         else {
             return refused("mesh.invited: no invitation waits for this key".to_owned());
         };
-        invite.used = true;
-        invite.until = Instant::now() + Duration::from_secs(5);
-        let (name, role) = (invite.name.clone(), invite.role.clone());
         let me = *self.swarm.local_peer_id();
         let params = crate::guard::fresh(request.at_ms, now_ms())
             .map_err(str::to_owned)
             .and_then(|()| {
                 serde_json::from_str::<Value>(&request.params).map_err(|err| err.to_string())
             });
-        let joined = params.and_then(|params| {
-            crate::invite::check(&params, &me, &peer).map(|id| (id, params["addrs"].clone()))
-        });
+        let joined = params
+            .and_then(|params| {
+                crate::invite::check(&params, &me, &peer).map(|id| (id, params["addrs"].clone()))
+            })
+            .and_then(|(id, addrs)| self.free_to_add(&name, &id).map(|()| (id, addrs)));
         match joined {
             Ok((id, addrs)) => {
+                self.use_up(peer);
                 self.tell(Local::Invited(json!({
                     "name": name,
                     "id": id.to_string(),

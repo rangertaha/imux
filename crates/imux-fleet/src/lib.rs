@@ -1430,7 +1430,11 @@ mod tests {
         let missing = std::path::Path::new("/nonexistent/imux/fleet.toml");
         let err = load(Some(missing)).err().unwrap_or_default();
         assert!(err.starts_with("/nonexistent/imux/fleet.toml"), "{err}");
-        assert!(load(None).is_ok_and(|(fleet, _)| fleet == Fleet::default()));
+        // No inventory: no nodes, the imux running named to reach mesh
+        // nodes by.
+        assert!(load(None).is_ok_and(|(fleet, _)| {
+            fleet.nodes.is_empty() && fleet.sources == Sources::default() && fleet.imux.is_some()
+        }));
     }
 
     #[test]

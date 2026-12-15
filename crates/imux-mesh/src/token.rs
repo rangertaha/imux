@@ -116,6 +116,19 @@ impl Token {
     /// with `pin` when one is given (a slot with no PIN asked, a
     /// `YubiKey`'s made so, needs none).
     pub fn open(module: &Path, slot: &str, pin: Option<&str>) -> Result<Self, String> {
+        Self::open_to(module, slot, pin, None)
+    }
+
+    /// As [`Self::open`], on the token whose key in `slot` has point
+    /// `want` (SEC1) when one is wanted: with two `YubiKey`s in, the one
+    /// a key was sealed to, found before any PIN is tried (a wrong
+    /// token's PIN tries are its own, three and it locks).
+    pub fn open_to(
+        module: &Path,
+        slot: &str,
+        pin: Option<&str>,
+        want: Option<&[u8]>,
+    ) -> Result<Self, String> {
         let shown = module.display();
         let context = Pkcs11::new(module).map_err(|err| format!("{shown}: {err}"))?;
         match context.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
@@ -126,11 +139,24 @@ impl Token {
             )) => {}
             Err(err) => return Err(format!("{shown}: {err}")),
         }
-        let token = *context
+        let tokens = context
             .get_slots_with_token()
-            .map_err(|err| format!("{shown}: {err}"))?
-            .first()
-            .ok_or_else(|| format!("{shown}: no token (is the YubiKey in?)"))?;
+            .map_err(|err| format!("{shown}: {err}"))?;
+        let token = match want {
+            None => tokens.first().copied(),
+            // The public point is read with no PIN.
+            Some(want) => tokens.iter().copied().find(|token| {
+                context.open_ro_session(*token).is_ok_and(|session| {
+                    point_in(&session, slot).is_ok_and(|point| sec1_of(&point) == want)
+                })
+            }),
+        }
+        .ok_or_else(|| match want {
+            None => format!("{shown}: no token (is the YubiKey in?)"),
+            Some(_) => format!(
+                "{shown}: none of the tokens in holds the key in {slot} this was sealed to (the YubiKey it was sealed to in?)"
+            ),
+        })?;
         let session = context
             .open_ro_session(token)
             .map_err(|err| format!("{shown}: {err}"))?;
@@ -155,15 +181,7 @@ impl Token {
         if key.is_none() && pin.is_some() {
             find(ObjectClass::PRIVATE_KEY)?;
         }
-        let point = session
-            .get_attributes(find(ObjectClass::PUBLIC_KEY)?, &[AttributeType::EcPoint])
-            .map_err(|err| format!("{shown}: {err}"))?
-            .into_iter()
-            .find_map(|attribute| match attribute {
-                Attribute::EcPoint(point) => Some(point),
-                _ => None,
-            })
-            .ok_or_else(|| format!("{shown}: the key in {slot} is not an EC key"))?;
+        let point = point_in(&session, slot).map_err(|err| format!("{shown}: {err}"))?;
         let point = sec1_of(&point).to_vec();
         let public = public_of_point(&point)?;
         Ok(Self {
@@ -256,6 +274,27 @@ impl Signer for Token {
             .map_err(|err| format!("the token's signature: {err}"))?;
         Ok(signature.to_der().as_bytes().to_vec())
     }
+}
+
+/// The EC point of the public key in `slot` on `session`'s token, as the
+/// token gives it (read with no PIN).
+fn point_in(session: &cryptoki::session::Session, slot: &str) -> Result<Vec<u8>, String> {
+    let id = key_id(slot)?;
+    let public = session
+        .find_objects(&[Attribute::Class(ObjectClass::PUBLIC_KEY), Attribute::Id(id)])
+        .map_err(|err| err.to_string())?
+        .first()
+        .copied()
+        .ok_or_else(|| format!("no key in {slot}"))?;
+    session
+        .get_attributes(public, &[AttributeType::EcPoint])
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .find_map(|attribute| match attribute {
+            Attribute::EcPoint(point) => Some(point),
+            _ => None,
+        })
+        .ok_or_else(|| format!("the key in {slot} is not an EC key"))
 }
 
 #[cfg(test)]

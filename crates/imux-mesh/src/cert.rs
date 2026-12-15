@@ -146,6 +146,20 @@ impl Cert {
     }
 }
 
+/// When chain `chain` stops holding: the earliest end of any certificate
+/// in it (a node's 90 days end with the CA's 30 if those end first).
+/// None for an empty chain or one that does not read.
+#[must_use]
+pub fn chain_end(chain: &[Cert]) -> Option<u64> {
+    chain
+        .iter()
+        .map(|cert| cert.body().map(|body| body.not_after))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .into_iter()
+        .min()
+}
+
 /// A chain as text: a certificate a line, leaf first.
 pub fn chain_from_text(text: &str) -> Result<Vec<Cert>, String> {
     text.lines()
@@ -355,8 +369,12 @@ pub fn sign_revocations(
     ))
 }
 
-/// A revocation list as text, checked: signed by a CA whose certificate
-/// checks out up to `root` at `now`.
+/// A revocation list as text, checked: signed by a CA under `root` (the
+/// fleet's: never an issuing CA, whose key is online, so one taken from
+/// it bars no one), whose certificate held when the list was signed,
+/// and signed no later than `now`. Held when signed, not now: a list
+/// kept stays in force after the CA that signed it ends, what it
+/// revoked revoked for good.
 pub fn check_revocations(text: &str, root: &PublicKey, now: u64) -> Result<Revocations, String> {
     let lines = chain_from_text(text)?;
     let [signed, ca_cert] = lines.as_slice() else {
@@ -366,8 +384,8 @@ pub fn check_revocations(text: &str, root: &PublicKey, now: u64) -> Result<Revoc
     if ca.kind != Kind::Ca as i32 {
         return Err("a revocation list is signed by the CA".to_owned());
     }
-    if now < ca.not_before || now > ca.not_after {
-        return Err("the CA's certificate is not valid now".to_owned());
+    if ca.name == crate::enroll::ISSUING {
+        return Err("an issuing CA revokes nothing: the fleet's CA does".to_owned());
     }
     if ca.issuer != root.to_peer_id().to_bytes() || !root.verify(&ca_cert.body, &ca_cert.signature)
     {
@@ -378,6 +396,14 @@ pub fn check_revocations(text: &str, root: &PublicKey, now: u64) -> Result<Revoc
         return Err("the list is not signed by the CA".to_owned());
     }
     let list = RevocationList::decode(signed.body.as_slice()).map_err(|err| err.to_string())?;
+    // Signed while the CA held; never dated ahead of now (a minute's
+    // leeway, as certificates have).
+    if list.issued < ca.not_before || list.issued > ca.not_after {
+        return Err("the list was not signed while the CA's certificate held".to_owned());
+    }
+    if list.issued > now.saturating_add(60) {
+        return Err("the list is dated ahead".to_owned());
+    }
     Ok(Revocations {
         issued: list.issued,
         serials: list.serials.into_iter().collect(),
@@ -638,5 +664,50 @@ mod tests {
         let forged = sign_revocations(&list, &impostor, &fleet.ca_cert).unwrap();
         assert!(check_revocations(&forged, &fleet.root.public(), NOW).is_err());
         assert!(check_revocations(&text, &Keypair::generate_ecdsa().public(), NOW).is_err());
+        // Kept past the CA's end: what it revoked stays revoked.
+        assert!(check_revocations(&text, &fleet.root.public(), NOW + 400 * 86_400).is_ok());
+        // Dated ahead, or outside the CA's time: refused.
+        let ahead = RevocationList {
+            issued: NOW + 3600,
+            ..list.clone()
+        };
+        let ahead = sign_revocations(&ahead, &fleet.ca, &fleet.ca_cert).unwrap();
+        assert!(check_revocations(&ahead, &fleet.root.public(), NOW).is_err());
+        let after = RevocationList {
+            issued: NOW + 400 * 86_400,
+            ..list.clone()
+        };
+        let after = sign_revocations(&after, &fleet.ca, &fleet.ca_cert).unwrap();
+        assert!(check_revocations(&after, &fleet.root.public(), NOW + 400 * 86_400).is_err());
+        // An issuing CA, under the same root, revokes nothing.
+        let online = Keypair::generate_ecdsa();
+        let online_cert = Cert::sign(
+            &body(
+                Kind::Ca,
+                crate::enroll::ISSUING,
+                &online.public(),
+                "admin",
+                NOW,
+                30,
+            ),
+            &fleet.root,
+        )
+        .unwrap();
+        let from_online = sign_revocations(&list, &online, &online_cert).unwrap();
+        assert!(check_revocations(&from_online, &fleet.root.public(), NOW).is_err());
+    }
+
+    #[test]
+    fn a_chain_ends_with_its_first_certificate_to_end() {
+        let fleet = fleet();
+        let node = Keypair::generate_ed25519();
+        let node_cert = Cert::sign(
+            &body(Kind::Node, "web1", &node.public(), "viewer", NOW, 900),
+            &fleet.ca,
+        )
+        .unwrap();
+        let chain = [node_cert, fleet.ca_cert.clone()];
+        assert_eq!(chain_end(&chain), Some(NOW + 365 * 86_400), "the CA's year");
+        assert_eq!(chain_end(&[]), None);
     }
 }

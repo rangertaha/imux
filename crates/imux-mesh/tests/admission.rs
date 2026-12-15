@@ -333,7 +333,7 @@ async fn certificates_admit_their_peers_and_nothing_else() {
         "the list told to keep"
     );
     assert_eq!(
-        revoke(list(now() - 100, Vec::new())).await.unwrap()["taken"],
+        revoke(list(now() - 30, Vec::new())).await.unwrap()["taken"],
         false
     );
     let impostor = Keypair::generate_ecdsa();

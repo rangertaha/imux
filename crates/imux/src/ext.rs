@@ -446,10 +446,13 @@ pub(crate) fn logs_of(dir: &Path, session: &str) -> Vec<PathBuf> {
 /// as it (or, the token a viewer's, fails as one) for having been
 /// started from it; `IMUX_DIE_WITH`, the starter's, so a session a pane
 /// starts is not tied to the process the first one was.
-pub(crate) const OWN_ENV: [&str; 3] = [
+pub(crate) const OWN_ENV: [&str; 4] = [
     "IMUX_EXTENSION",
     "IMUX_EXTENSION_TOKEN",
     crate::DIE_WITH_ENV,
+    // A YubiKey's PIN given a command: never a program's in a pane, which
+    // anyone typing there could print.
+    "IMUX_PKCS11_PIN",
 ];
 
 /// A secret for extension `name` to join with: never guessed.

@@ -295,9 +295,11 @@ fn host_name() -> String {
         .unwrap_or_else(|| "inviter".to_owned())
 }
 
-/// `imux mesh accept CODE`: the inviting node added as a peer here (with
-/// `role`), then told this node's ID, key and addresses as the
-/// invitation's throwaway key, which it checks and adds as its peer.
+/// `imux mesh accept CODE`: this node's ID, key and addresses told to
+/// the inviting node as the invitation's throwaway key, which checks them
+/// and adds this node as its peer; then, the invitation taken, the
+/// inviting node added as a peer here (with `role`). Nothing is added
+/// before: a code expired, used, mistyped or forged leaves no peer.
 fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value, String> {
     let code = crate::invite::Code::decode(code)?;
     let key = node_key(cli)?;
@@ -307,11 +309,28 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
         .clone()
         .or_else(|| std::env::var("IMUX_SESSION").ok());
     let name = name.unwrap_or(&code.name).to_owned();
-    let added =
-        json!({ "name": name, "id": code.from.to_string(), "role": role, "addr": code.addrs });
-    stored::call(&imux, session.as_deref(), "mesh.peer", &added)?;
     // Where this node listens: the inviting node calls it there.
     let here = stored::call(&imux, session.as_deref(), "mesh.peers", &json!({}))?;
+    // The key signing is the session's node's own: else the inviting node
+    // would add a node that is not this one.
+    if here["id"].as_str() != Some(key.public().to_peer_id().to_string().as_str()) {
+        return Err(format!(
+            "this key ({}) is not the session's node's ({}): --key or --session another's?",
+            key.public().to_peer_id(),
+            here["id"].as_str().unwrap_or("none")
+        ));
+    }
+    // A name another peer has here is never taken over (its tags and
+    // channels would go to the new node): --name another.
+    let taken = here["peers"].as_array().into_iter().flatten().any(|peer| {
+        peer["peer"].as_str() == Some(name.as_str())
+            && peer["id"].as_str() != Some(code.from.to_string().as_str())
+    });
+    if taken {
+        return Err(format!(
+            "{name} is another peer's name here: --name another"
+        ));
+    }
     let addrs: Vec<String> = here["listening"]
         .as_array()
         .into_iter()
@@ -342,12 +361,15 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
         key: throwaway,
         path: path.clone(),
         door: false,
-        session,
-        imux,
+        session: session.clone(),
+        imux: imux.clone(),
     };
     let answer = remote::invited(reach, "inviter", params);
     let _ = std::fs::remove_file(&path);
     let answer = answer?;
+    let added =
+        json!({ "name": name, "id": code.from.to_string(), "role": role, "addr": code.addrs });
+    stored::call(&imux, session.as_deref(), "mesh.peer", &added)?;
     Ok(json!({
         "name": name,
         "id": code.from.to_string(),
@@ -486,17 +508,24 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
         }
         pki::Keys::Import { file } => {
             let key = config::existing_key(file)?;
-            let was = node_key(cli)
+            // The key it had, read as it is (never made, no PIN asked): the
+            // open file's; a sealed one's is not shown without the PIN.
+            let open = place.dir.join(vault::NODE_PLAIN);
+            let was = config::existing_key(&open)
                 .ok()
                 .map(|was| was.public().to_peer_id().to_string());
-            // The open file in the state folder is the node's old one:
-            // taken in is the new one, so it goes.
-            let open = place.dir.join(vault::NODE_PLAIN);
-            if open.exists() && file.canonicalize().ok() != open.canonicalize().ok() {
-                std::fs::remove_file(&open).map_err(|err| format!("{}: {err}", open.display()))?;
-            }
+            // The new key kept first; the old one goes only as it is
+            // replaced (take_in removes the open file once the sealed copy
+            // opens; keep_open writes over it whole), so a failure on the
+            // way (a PIN, a touch, a disk full) leaves the old key there.
             match place.unlock()? {
                 Some(unlock) => place.take_in(&unlock, &key)?,
+                None if place.dir.join(vault::NODE_SEALED).exists() => {
+                    return Err(format!(
+                        "{}: a key sealed to a YubiKey is here, and no YubiKey is set up for it: remove it, or set the YubiKey up again (key seal)",
+                        place.dir.join(vault::NODE_SEALED).display()
+                    ));
+                }
                 None => place.keep_open(&key)?,
             }
             Ok(json!({

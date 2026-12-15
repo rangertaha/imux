@@ -169,7 +169,7 @@ impl Unlock {
         }
         let (ours, rest) = bytes.split_at(65);
         let (nonce, sealed) = rest.split_at(24);
-        let token = crate::token::Token::open(&self.module, slot, pin)?;
+        let token = crate::token::Token::open_to(&self.module, slot, pin, Some(&self.point))?;
         eprintln!("imux mesh: touch the YubiKey to open the mesh's key {name}");
         let shared = token.agree(ours)?;
         let key = token_key(&shared, ours, token.point());
@@ -252,7 +252,7 @@ pub(crate) fn hex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Where the node's key is kept and asked for.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Place {
     /// The imux program, to ask the store through.
     pub imux: PathBuf,
@@ -266,6 +266,20 @@ pub struct Place {
     /// Whether the PIN may be asked on the terminal (a shell command's
     /// place; never the session's node's).
     pub ask: bool,
+}
+
+/// Shown with the PIN left out: a `Place` printed (a log, an error) never
+/// shows it.
+impl std::fmt::Debug for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Place")
+            .field("imux", &self.imux)
+            .field("session", &self.session)
+            .field("dir", &self.dir)
+            .field("pin", &self.pin.as_ref().map(|_| "…"))
+            .field("ask", &self.ask)
+            .finish()
+    }
 }
 
 /// What says a key could not be opened for want of the `YubiKey`'s PIN: the
@@ -303,12 +317,21 @@ impl Place {
             }
             return config::key(&open);
         };
-        if let Ok(sealed) = std::fs::read_to_string(self.dir.join(NODE_SEALED)) {
-            let key = opened(&unlock, sealed.trim(), self.pin().as_deref())?;
-            self.no_other_plain(&key)?;
-            return Ok(key);
+        // A failure is never taken for "none": a key made then would be a
+        // new identity in the old one's place. Only a copy not there, and
+        // a store that answered it holds none, are.
+        let sealed_at = self.dir.join(NODE_SEALED);
+        match std::fs::read_to_string(&sealed_at) {
+            Ok(sealed) => {
+                let key = opened(&unlock, sealed.trim(), self.pin().as_deref())?;
+                self.no_other_plain(&key)?;
+                return Ok(key);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", sealed_at.display())),
         }
-        if let Ok(answer) = self.ask("store.mesh.sealed", &json!({ "name": NODE }))
+        let held = self.ask("store.mesh.sealed", &json!({ "name": NODE }));
+        if let Ok(answer) = &held
             && let Some(sealed) = answer["sealed"].as_str()
         {
             let key = opened(&unlock, sealed, self.pin().as_deref())?;
@@ -317,8 +340,18 @@ impl Place {
             return Ok(key);
         }
         // Set up, never sealed (the token set, the key file put back):
-        // taken in now.
-        let key = config::key(&open)?;
+        // the file taken in now. Made only when neither the folder nor the
+        // store, which answered, holds one: the node's first.
+        let key = if open.exists() {
+            config::existing_key(&open)?
+        } else if let Err(why) = held {
+            return Err(format!(
+                "{}: no sealed copy here, and the store did not answer ({why}): start the session (its store keeps the node's key) and try again",
+                sealed_at.display()
+            ));
+        } else {
+            config::key(&open)?
+        };
         self.take_in(&unlock, &key)?;
         Ok(key)
     }
@@ -362,8 +395,12 @@ impl Place {
         let Ok(sealed) = std::fs::read_to_string(self.dir.join(NODE_SEALED)) else {
             return Ok(());
         };
+        // The store's the same as the folder's, or given it: the folder's
+        // is the one the node runs with (it is read first), so a store
+        // left behind (slow when the key was imported or sealed again)
+        // is brought up to it, never left to bring an old key back.
         let held = self.ask("store.mesh.sealed", &json!({ "name": NODE }))?;
-        if held["sealed"].is_string() {
+        if held["sealed"].as_str() == Some(sealed.trim()) {
             return Ok(());
         }
         let params = json!({

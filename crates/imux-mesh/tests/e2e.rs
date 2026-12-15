@@ -1063,7 +1063,7 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
         .unwrap()
         .to_owned();
     let signed = a.mesh(&[
-        "ca", "sign", "--dir", ca, "node", "hub", "--key", &a_id, "--role", "admin",
+        "ca", "sign", "--dir", fleet, "node", "hub", "--key", &a_id, "--role", "admin",
     ]);
     assert!(signed.status.success(), "{signed:?}");
     let chain = a.dir.join("hub.chain");
