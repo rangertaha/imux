@@ -4,6 +4,7 @@
 #
 #   examples/cluster/cluster.sh up [NODES]   # make keys and configs, start it
 #   examples/cluster/cluster.sh test         # channels and commands across it
+#   examples/cluster/cluster.sh measure      # memory, CPU, traffic, timings
 #   examples/cluster/cluster.sh down         # stop it, the host session too
 #
 # The host's session is `cluster` (imux attach -t cluster); the nodes are
@@ -116,7 +117,8 @@ YAML
         joined=$(mesh_peers | grep -o '"connected": *true' | wc -l)
         [ "$joined" -ge "$nodes" ] && break
         tries=$((tries + 1))
-        [ "$tries" -ge 60 ] && { echo; echo "only $joined of $nodes nodes joined"; exit 1; }
+        # A minute, and a second more for each node: a hundred start slower.
+        [ "$tries" -ge $((60 + nodes)) ] && { echo; echo "only $joined of $nodes nodes joined"; exit 1; }
         printf '.'; sleep 1
     done
     echo " $nodes joined"
@@ -174,6 +176,42 @@ test_cluster() {
     rm -f "$out"
 }
 
+# What the cluster costs, as markdown: each node's memory and CPU, the
+# traffic between them over a minute of doing nothing (the mesh's own:
+# gossipsub, pings, the channels), the host's session, and how long
+# mesh.peers and a command on every node take.
+measure() {
+    count=$(nodes | wc -l)
+    [ "$count" -gt 0 ] || { echo "no cluster: examples/cluster/cluster.sh up"; exit 1; }
+    net() {
+        $DOCKER stats --no-stream --format '{{.NetIO}}' $(compose ps -q) |
+            awk '{ for (i = 1; i <= 3; i += 2) { v = $i; u = v; gsub(/[0-9.]/, "", u); gsub(/[^0-9.]/, "", v)
+                   m = (u == "kB") ? 1e3 : (u == "MB") ? 1e6 : (u == "GB") ? 1e9 : 1; t += v * m } }
+                 END { printf "%.0f", t }'
+    }
+    before=$(net); sleep 60; after=$(net)
+    stats=$($DOCKER stats --no-stream --format '{{.MemUsage}} {{.CPUPerc}}' $(compose ps -q))
+    mem=$(echo "$stats" | awk '{ v = $1; u = v; gsub(/[0-9.]/, "", u); gsub(/[^0-9.]/, "", v)
+            m = (u == "KiB") ? 1/1024 : (u == "GiB") ? 1024 : 1; s += v * m; if (v * m > x) x = v * m }
+            END { printf "%.1f MiB a node on average, %.1f at most, %.0f MiB in all", s / NR, x, s }')
+    cpu=$(echo "$stats" | awk '{ gsub(/%/, "", $NF); s += $NF } END { printf "%.2f%% a node on average", s / NR }')
+    host=$(ps -o rss= -p "$(pgrep -f "exe server -s $SESSION --" | head -1)" 2>/dev/null | awk '{ printf "%.1f MiB", $1 / 1024 }')
+    start=$(date +%s%N); mesh_peers > /dev/null; peers_ms=$((($(date +%s%N) - start) / 1000000))
+    start=$(date +%s%N)
+    for node in $(nodes); do run "$node" true > /dev/null & done; wait
+    all_ms=$((($(date +%s%N) - start) / 1000000))
+    echo "### The cluster: $count nodes"
+    echo
+    echo "| | |"
+    echo "|---|---|"
+    echo "| memory | $mem |"
+    echo "| CPU, idle | $cpu |"
+    echo "| traffic, idle | $(( (after - before) / count )) bytes a node in a minute, both ways |"
+    echo "| the host's session | ${host:-?} |"
+    echo "| mesh.peers | $peers_ms ms |"
+    echo "| a command on every node at once | $all_ms ms |"
+}
+
 down() {
     "$BIN/imux" kill -t "$SESSION" >/dev/null 2>&1 || true
     [ -f "$CLUSTER/compose.yaml" ] && compose down -t 1 2>&1 | grep -v 'Container\|Network' || true
@@ -183,6 +221,7 @@ case "${1:-}" in
     up) shift; up "$@" ;;
     test) test_cluster ;;
     run) shift; run "$@" ;;
+    measure) measure ;;
     down) down ;;
     *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

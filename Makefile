@@ -18,7 +18,7 @@ FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
 .PHONY: help casts shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
-        check doc deny install uninstall examples clean dist cluster cluster-test cluster-down \
+        check doc deny install uninstall examples clean dist cluster cluster-test cluster-measure cluster-down \
         book diagrams ctm-shots help-check perf-gate
 
 ##@ General
@@ -139,6 +139,9 @@ cluster: ## NODES containers (default 3), mesh nodes of session `cluster`
 
 cluster-test: ## Channels both ways and commands across the running cluster
 	examples/cluster/cluster.sh test
+
+cluster-measure: ## Memory, CPU, traffic and timings of the running cluster
+	examples/cluster/cluster.sh measure
 
 cluster-down: ## Stop the cluster and its host session
 	examples/cluster/cluster.sh down
