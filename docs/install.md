@@ -62,8 +62,27 @@ without the mesh, the store and search's Model2Vec models (features
 need C and C++ a cross build may lack: buildable for the BSDs, and for
 Windows and macOS from Linux.
 
-imux is not on crates.io yet: it builds with patched `vt100` and
-`libp2p-swarm` and `libp2p-stream` (`vendor/`), which a crates.io package cannot carry.
+On crates.io, imux builds with its own forks of `vt100`, `rune` and
+`libp2p-stream` (`vendor/`), published as `imux-vt100`, `imux-rune` and
+`imux-libp2p-stream`; `libp2p-swarm`'s patch is for wasm only, so a
+published imux uses the released one.
+
+### In a container
+
+Each release is also an image, `ghcr.io/rangertaha/imux` (amd64 and
+arm64): a headless session `main` (`imux server -s main`), for a server
+or a mesh node.
+
+```sh
+docker run -d --name imux \
+  -v imux-config:/home/imux/.config/imux \
+  -v imux-state:/home/imux/.local/state/imux \
+  ghcr.io/rangertaha/imux
+docker exec -it imux imux attach -t main
+```
+
+The config (mesh.toml, extensions) goes in the first volume, the
+mesh's keys and the store in the second. `docker stop` ends the session.
 
 A release is a tag: with the workspace's version set in `Cargo.toml`,
 `git tag v0.0.2 && git push origin v0.0.2` runs
