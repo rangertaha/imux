@@ -12,6 +12,9 @@ version may break things).
 - Token budgets for agents: `token_budget` for each agent and
   `total_token_budget` for all of them, counted from Claude Code's own
   session files. `agent.list` shows each agent's tokens (#27).
+- Packages beyond the release: a Scoop bucket (`rangertaha/scoop-imux`),
+  a Nix flake, winget manifests and an AUR `imux-bin` PKGBUILD in
+  `contrib/packaging` (#30).
 - A Neovim plugin (`contrib/nvim`) moves between Neovim's windows and
   imux's panes with the same keys, as vim-tmux-navigator does (#28).
 - `imux fleet add`, `tag`, `untag`, `remove` and `reset` change the

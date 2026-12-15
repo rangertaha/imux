@@ -30,6 +30,21 @@ $ sudo dnf install ./imux-0.0.2.x86_64.rpm         # aarch64: imux-0.0.2.aarch64
 
 `SHA256SUMS` covers them as it covers the archives.
 
+On Windows, with [Scoop](https://scoop.sh) (the bucket follows the
+releases by itself):
+
+```console
+> scoop bucket add imux https://github.com/rangertaha/scoop-imux
+> scoop install imux/imux
+```
+
+With Nix, the repository is a flake, built from the source:
+
+```console
+$ nix run github:rangertaha/imux
+$ nix profile install github:rangertaha/imux
+```
+
 Or from the source, with Cargo and Rust 1.95 or later (a clone builds
 with the toolchain `rust-toolchain.toml` pins):
 

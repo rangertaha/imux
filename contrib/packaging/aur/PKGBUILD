@@ -1,0 +1,28 @@
+# Maintainer: Rangertaha <https://github.com/rangertaha>
+pkgname=imux-bin
+pkgver=0.0.2
+pkgrel=1
+pkgdesc="An i3-style tiling terminal multiplexer"
+arch=('x86_64' 'aarch64')
+url="https://github.com/rangertaha/imux"
+license=('MIT')
+depends=('gcc-libs' 'glibc')
+provides=('imux')
+conflicts=('imux')
+source_x86_64=("imux-${pkgver}-x86_64.tar.gz::https://github.com/rangertaha/imux/releases/download/v${pkgver}/imux-${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("imux-${pkgver}-aarch64.tar.gz::https://github.com/rangertaha/imux/releases/download/v${pkgver}/imux-${pkgver}-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('397bff189af39f0015f103177a1389ddd9f629f1f6adb42532a07a181565e3a7')
+sha256sums_aarch64=('ee069e2c4e67224b7b6221a1ee6c131a8d40a891131a283972f27323fccb7daa')
+
+package() {
+  cd "imux-${pkgver}-${CARCH}-unknown-linux-gnu"
+  install -Dm755 imux "${pkgdir}/usr/bin/imux"
+  install -Dm755 nu_plugin_imux "${pkgdir}/usr/bin/nu_plugin_imux"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  if [[ -f contrib/nvim/plugin/imux.lua ]]; then
+    install -Dm644 contrib/nvim/plugin/imux.lua "${pkgdir}/usr/share/imux/nvim/plugin/imux.lua"
+  fi
+  sed 's|^ExecStart=[^ ]*imux |ExecStart=/usr/bin/imux |' contrib/systemd/imux@.service \
+    | install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/user/imux@.service"
+}
