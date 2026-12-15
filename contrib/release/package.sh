@@ -50,7 +50,7 @@ if [ -n "$plugin" ]; then
 fi
 cp README.md LICENSE "$stage/"
 mkdir -p "$stage/contrib"
-cp -R contrib/systemd "$stage/contrib/"
+cp -R contrib/systemd contrib/nvim "$stage/contrib/"
 
 cd dist
 case "$target" in

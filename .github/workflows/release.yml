@@ -134,6 +134,7 @@ jobs:
           imux --version
           test -x /usr/bin/nu_plugin_imux
           grep -q '^ExecStart=/usr/bin/imux ' /usr/lib/systemd/user/imux@.service
+          grep -q 'ImuxNavigate' /usr/share/imux/nvim/plugin/imux.lua
           if [ "${{ matrix.kind }}" = deb ]; then
             apt-get remove -y imux
           else
@@ -143,6 +144,7 @@ jobs:
           test ! -e /usr/bin/imux
           test ! -e /usr/bin/nu_plugin_imux
           test ! -e /usr/lib/systemd/user/imux@.service
+          test ! -e /usr/share/imux/nvim/plugin/imux.lua
 
   release:
     name: Publish the release

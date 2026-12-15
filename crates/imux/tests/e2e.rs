@@ -5007,3 +5007,53 @@ fn new_session_starts_one_without_holding_the_session_up() {
     });
     let _ = session.imux(&["kill", "-t", "second"]);
 }
+
+#[test]
+fn neovims_focus_keys_move_through_its_windows_then_to_the_pane_beside() {
+    if Command::new("nvim").arg("--version").output().is_err() {
+        eprintln!("no nvim: skipped");
+        return;
+    }
+    let session = Session::start("navigator");
+    let plugin = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contrib/nvim/plugin/imux.lua"
+    );
+    // Neovim in pane 2, beside pane 1: two windows, the right one on.
+    let opened = session.call(
+        "pane.open",
+        &serde_json::json!({
+            "command": [
+                "nvim", "--clean",
+                "-c", format!("let $IMUX_BIN = '{}'", env!("CARGO_BIN_EXE_imux")),
+                "-c", format!("source {plugin}"),
+                "-c", "vsplit", "-c", "wincmd l",
+            ],
+        })
+        .to_string(),
+    );
+    let nvim = opened["pane"].as_u64().unwrap();
+    let focused = || {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["focused"] == true)
+            .map(|pane| pane["pane"].clone())
+            .unwrap_or_default()
+    };
+    wait_for("nvim to draw its windows", || {
+        session.call("pane.read", &format!(r#"{{"pane":{nvim}}}"#))["text"]
+            .as_str()
+            .is_some_and(|text| text.matches("[No Name]").count() >= 2)
+    });
+    let left = format!(r#"{{"pane":{nvim},"keys":["Alt+h"]}}"#);
+    // The first: Neovim's left window, the pane still Neovim's.
+    session.call("pane.keys", &left);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(focused(), nvim, "a window to the left: Neovim's own move");
+    // At Neovim's edge: imux's pane to the left.
+    session.call("pane.keys", &left);
+    wait_for("the pane to the left focused", || focused() == 1);
+}

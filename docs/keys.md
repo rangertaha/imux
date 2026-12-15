@@ -246,6 +246,32 @@ the way out of INPUT stays imux's. The default config passes nano its
 own. For one key, `$mod+Shift+Esc` (or
 `$mod+o v`) sends the next key as typed.
 
+### Neovim's windows and imux's panes, the same keys
+
+With the plugin in `contrib/nvim`, `$mod+h`, `$mod+j`, `$mod+k` and
+`$mod+l` move between Neovim's windows, and at Neovim's edge, where
+there is no window that way, on to the pane beside it, as
+vim-tmux-navigator does for tmux. Give Neovim the keys and load the
+plugin:
+
+```
+passthrough nvim $mod+h $mod+j $mod+k $mod+l
+```
+
+```lua
+-- ~/.config/nvim/init.lua; the packages install it in /usr/share/imux/nvim,
+-- the archives in contrib/nvim
+vim.opt.runtimepath:append("/usr/share/imux/nvim")
+```
+
+At the edge it runs `imux run focus left` (or down, up, right), not
+waited for. The keys are Alt+h, j, k, l in Neovim, imux's default
+`$mod`; with another `$mod`, set Neovim's to match before the plugin
+loads (`vim.g.imux_navigator_keys = { h = "<C-h>", j = "<C-j>", k =
+"<C-k>", l = "<C-l>" }`), or `false` and map `:ImuxNavigate h` (j, k, l)
+yourself. Outside imux (no `$IMUX`) the keys only move between Neovim's
+windows.
+
 ### The map (`$mod+g`): nodes copied, moved and put
 
 The map lists every workspace's tree in a panel that slides up from the

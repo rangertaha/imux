@@ -34,6 +34,7 @@ assets = [
     ["target/release/imux@.service", "usr/lib/systemd/user/", "644"],
     ["../../README.md", "usr/share/doc/imux/README.md", "644"],
     ["../../LICENSE", "usr/share/doc/imux/LICENSE", "644"],
+    ["../../contrib/nvim/plugin/imux.lua", "usr/share/imux/nvim/plugin/imux.lua", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -46,6 +47,7 @@ assets = [
     { source = "target/release/imux@.service", dest = "/usr/lib/systemd/user/imux@.service", mode = "644" },
     { source = "../../README.md", dest = "/usr/share/doc/imux/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/imux/LICENSE", mode = "644", doc = true },
+    { source = "../../contrib/nvim/plugin/imux.lua", dest = "/usr/share/imux/nvim/plugin/imux.lua", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]

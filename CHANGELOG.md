@@ -12,6 +12,8 @@ version may break things).
 - Token budgets for agents: `token_budget` for each agent and
   `total_token_budget` for all of them, counted from Claude Code's own
   session files. `agent.list` shows each agent's tokens (#27).
+- A Neovim plugin (`contrib/nvim`) moves between Neovim's windows and
+  imux's panes with the same keys, as vim-tmux-navigator does (#28).
 - `imux fleet add`, `tag`, `untag`, `remove` and `reset` change the
   fleet's inventory. The store keeps it from the first change and every
   session uses it; only an admin can change it (#26).
