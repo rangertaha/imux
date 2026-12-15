@@ -49,7 +49,8 @@ Or from the source, with Cargo and Rust 1.95 or later (a clone builds
 with the toolchain `rust-toolchain.toml` pins):
 
 ```console
-$ cargo install --locked --git https://github.com/rangertaha/imux imux
+$ cargo install --locked imux                    # from crates.io
+$ cargo install --locked --git https://github.com/rangertaha/imux imux   # the latest
 $ make install                                   # in a clone: to ~/.local/bin
 ```
 

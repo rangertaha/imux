@@ -1,3 +1,8 @@
+> This is [rune](https://crates.io/crates/rune) 0.14.2 with the patches
+> [imux](https://github.com/rangertaha/imux) needs, published as `imux-rune`
+> for imux. Use rune itself unless you need them; the changes are listed
+> in imux's [vendor/README.md](https://github.com/rangertaha/imux/blob/main/vendor/README.md).
+
 <img alt="rune logo" src="https://raw.githubusercontent.com/rune-rs/rune/main/assets/icon.png" />
 <br>
 <a href="https://rune-rs.github.io"><b>Visit the site 🌐</b></a>

@@ -6,9 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Not on crates.io: it builds against the patched vt100 and rune in vendor/,
-# which a published crate can't carry.
-publish = false
 authors.workspace = true
 readme = "../../README.md"
 keywords = ["terminal", "multiplexer", "tmux", "i3", "tui"]
@@ -102,9 +99,11 @@ portable-pty = "0.9.0"
 # The screen a pane's program draws, read from its output. Without
 # `std`, vte caps an OSC string at 1024 bytes: with it, a title never
 # ended (`printf '\e]2;'; yes A`) grows the server without end.
-vt100 = { version = "0.18.1", default-features = false }
+# vt100 and rune with imux's patches (vendor/README.md), on crates.io as
+# imux-vt100 and imux-rune.
+vt100 = { package = "imux-vt100", version = "0.18.1", path = "../../vendor/vt100", default-features = false }
 # Scripting: init.rn and plugins (commands, keys, hooks, panes).
-rune = "0.14.2"
+rune = { package = "imux-rune", version = "0.14.2", path = "../../vendor/rune" }
 # Copy mode's searches, as nvim's `/`.
 regex = "1.13"
 

@@ -1,3 +1,8 @@
+> This is [libp2p-stream](https://crates.io/crates/libp2p-stream) 0.5.0-alpha with the patches
+> [imux](https://github.com/rangertaha/imux) needs, published as `imux-libp2p-stream`
+> for imux. Use libp2p-stream itself unless you need them; the changes are listed
+> in imux's [vendor/README.md](https://github.com/rangertaha/imux/blob/main/vendor/README.md).
+
 # Generic (stream) protocols
 
 This module provides a generic [`NetworkBehaviour`](libp2p_swarm::NetworkBehaviour) for stream-oriented protocols.

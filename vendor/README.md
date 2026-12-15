@@ -1,9 +1,20 @@
 # Vendored crates
 
+vt100, rune and libp2p-stream are path dependencies of `imux` and
+`imux-mesh`, renamed `imux-vt100`, `imux-rune` and `imux-libp2p-stream`
+(each `Cargo.toml`'s `name`, `description` and `repository`, and a note
+at the top of its `README.md`) and published to crates.io under those
+names before the crates that use them, so `cargo install imux` builds
+against the patches. Their code keeps the original names (`use vt100::…`).
+The `.patch` files hold the code changes only, not the rename; after an
+update, rename again. libp2p-swarm's patch touches wasm targets only and
+stays a `[patch.crates-io]`: a published `imux-mesh` uses libp2p-swarm
+as released.
+
 ## vt100 0.18.1
 
-[vt100](https://crates.io/crates/vt100) (MIT, `vt100/LICENSE`), patched in
-through `[patch.crates-io]` in the workspace's `Cargo.toml`. Each change is
+[vt100](https://crates.io/crates/vt100) (MIT, `vt100/LICENSE`), a path
+dependency of `imux` (published as `imux-vt100`). Each change is
 marked "imux's patch" in the code, and all are in `vt100.patch`:
 
 - **A scrolled row is reused, not allocated** (`Grid::scroll_up`): a row
@@ -118,7 +129,8 @@ To update: copy the new release over `vt100/`, then apply `vt100.patch`
 ## libp2p-swarm 0.48.0
 
 [libp2p-swarm](https://crates.io/crates/libp2p-swarm) (MIT), patched in
-the same way, for `imux-mesh`. The one change is in its `Cargo.toml`
+through `[patch.crates-io]` in the workspace's `Cargo.toml`, for
+`imux-mesh`. The one change is in its `Cargo.toml`
 (`libp2p-swarm.patch`): its dependency on `wasm-bindgen-futures`, used on
 wasm targets only, is pinned exactly (`=0.4.58`, so `js-sys =0.3.85`): one workspace has
 one lock file, so every other crate's `js-sys` (chrono's, at 0.3.107)
@@ -128,8 +140,8 @@ libp2p release no longer pins it.
 
 ## libp2p-stream 0.5.0-alpha
 
-[libp2p-stream](https://crates.io/crates/libp2p-stream) (MIT), patched in
-the same way, for `imux-mesh`'s pane streams, channels and runs. The one
+[libp2p-stream](https://crates.io/crates/libp2p-stream) (MIT), a path
+dependency (published as `imux-libp2p-stream`) of `imux-mesh`'s pane streams, channels and runs. The one
 change (`libp2p-stream.patch`, marked "imux's patch"): **inbound streams
 wait in a backlog** (`INBOUND_BACKLOG`, 64 a protocol) for the node to
 take them. 0.5.0-alpha handed them over through `mpsc::channel(0)`, one
@@ -147,8 +159,8 @@ To update: copy the new release over `libp2p-stream/`, then apply
 ## rune 0.14.2
 
 [rune](https://crates.io/crates/rune) (MIT OR Apache-2.0, `rune/LICENSE-MIT`),
-the scripting language of `init.rn` and the plugins, patched in the same
-way. Each change is marked "imux's patch", all in `rune.patch`:
+the scripting language of `init.rn` and the plugins, a path dependency
+of `imux` (published as `imux-rune`). Each change is marked "imux's patch", all in `rune.patch`:
 
 - **One budget, however a script is called back** (`runtime::budget`):
   `budget::acquire` moved the thread's budget into the running virtual

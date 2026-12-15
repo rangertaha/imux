@@ -176,15 +176,16 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --verify-tag --title "imux $GITHUB_REF_NAME" --generate-notes "${flags[@]}"
 
-  # The library crates go to crates.io in dependency order (cargo publish
-  # --workspace skips imux and imux-mesh, which are publish = false). Tags
-  # only, after the builds pass, and only while the repo is public.
+  # The patched crates in vendor/ (imux-vt100, imux-rune,
+  # imux-libp2p-stream) go to crates.io first, then the workspace's crates
+  # in dependency order, imux and imux-mesh among them. Tags only, after
+  # the builds pass, and only while the repo is public.
   crates:
     name: Publish to crates.io
     needs: [build, freebsd]
     if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.repository.private && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
-    # 12 crates, each new to crates.io the first time: its rate limit on new
+    # 17 crates, each new to crates.io the first time: its rate limit on new
     # crates makes the first publish take a while.
     timeout-minutes: 180
     environment:
@@ -195,6 +196,20 @@ jobs:
       # rustup reads rust-toolchain.toml: the pinned channel.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - name: Publish the patched crates
+        # Outside the workspace (vendor/README.md), each on its own. Skips a
+        # version already on crates.io, so a rerun goes on where it stopped.
+        run: |
+          for dir in vendor/vt100 vendor/rune vendor/libp2p-stream; do
+            read -r name version < <(cargo metadata --no-deps --format-version 1 \
+              --manifest-path "$dir/Cargo.toml" | jq -r '.packages[0] | "\(.name) \(.version)"')
+            code=$(curl -s -o /dev/null -w '%{http_code}' -A "$GITHUB_REPOSITORY release" \
+              "https://crates.io/api/v1/crates/$name/$version")
+            if [ "$code" = 200 ]; then echo "$name $version already published"; continue; fi
+            cargo publish --manifest-path "$dir/Cargo.toml"
+          done
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       - name: Publish
         # Resumable: skips versions already on crates.io, and waits out the
         # new-crate rate limit (429) before trying the rest again.

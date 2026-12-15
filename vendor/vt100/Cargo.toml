@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 rust-version = "1.85"
-name = "vt100"
+name = "imux-vt100"
 version = "0.18.1"
 authors = ["Jesse Luehrs <doy@tozt.net>"]
 build = false
@@ -27,7 +27,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Library for parsing terminal data"
+description = "vt100 0.18.1 with the patches imux needs. Use vt100 itself unless you need them."
 homepage = "https://github.com/doy/vt100-rust"
 readme = "README.md"
 keywords = [
@@ -39,7 +39,7 @@ categories = [
     "encoding",
 ]
 license = "MIT"
-repository = "https://github.com/doy/vt100-rust"
+repository = "https://github.com/rangertaha/imux"
 
 [features]
 default = ["std"]

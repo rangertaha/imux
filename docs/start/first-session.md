@@ -9,7 +9,7 @@ from nothing to a running session and back.
 With Rust installed:
 
 ```console
-$ cargo install --locked --git https://github.com/rangertaha/imux imux
+$ cargo install --locked imux
 ```
 
 Releases with ready-built programs for Linux, macOS and Windows are on

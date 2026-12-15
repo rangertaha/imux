@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 rust-version = "1.88.0"
-name = "libp2p-stream"
+name = "imux-libp2p-stream"
 version = "0.5.0-alpha"
 build = false
 autolib = false
@@ -20,7 +20,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Generic stream protocols for libp2p"
+description = "libp2p-stream 0.5.0-alpha with the patches imux needs. Use libp2p-stream itself unless you need them."
 readme = "README.md"
 keywords = [
     "peer-to-peer",
@@ -32,7 +32,7 @@ categories = [
     "asynchronous",
 ]
 license = "MIT"
-repository = "https://github.com/libp2p/rust-libp2p"
+repository = "https://github.com/rangertaha/imux"
 resolver = "2"
 
 [lib]

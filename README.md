@@ -74,7 +74,8 @@ Download an archive for Linux, macOS or Windows from the
 [releases](https://github.com/rangertaha/imux/releases), or build it:
 
 ```console
-$ cargo install --locked --git https://github.com/rangertaha/imux imux
+$ cargo install --locked imux
+$ cargo install --locked --git https://github.com/rangertaha/imux imux   # the latest
 ```
 
 ## Start
