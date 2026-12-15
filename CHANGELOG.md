@@ -7,7 +7,7 @@ version may break things).
 
 ## [Unreleased]
 
-The workspace is at 0.0.2, not yet tagged.
+## [0.0.2] - 2026-12-15
 
 ### Added
 
@@ -34,7 +34,7 @@ The workspace is at 0.0.2, not yet tagged.
 - `pane.layout` for extensions, and `pane.open`'s `"room": "tabs"`:
   both act on the panes named, never moving the focus.
 - imux-nu, a Nushell plugin (`nu_plugin_imux`) that drives sessions from
-  nu. It is not on crates.io yet.
+  nu, published to crates.io and carried in each release archive.
 - `imux list --json`.
 - On macOS, `ps` and `pgrep` tell what Linux reads from `/proc`: whether
   a shell was replaced by `exec`, the CPU time a program used, and
@@ -45,6 +45,22 @@ The workspace is at 0.0.2, not yet tagged.
   and Read the Docs.
 - The library crates publish to crates.io on a version tag; `ctm` is
   published as `imux-ctm`.
+- Releases carry `.deb` and `.rpm` packages for x86_64 and aarch64,
+  each installed and removed in a fresh Debian, Ubuntu and Fedora
+  container before the release goes out.
+- Mesh: `imux mesh invite` and `accept` to pair two machines; servers
+  enroll with an issuing CA by one-time codes and renew on their own;
+  the node key is kept in the store, sealed to a YubiKey; a person's key
+  and chain can live on a YubiKey (`key new --yubikey`).
+- Mouse: every pane line, floating panes too, drags to resize; the mode
+  letter in a pane's corner moves it, lifting a tiled pane out floating,
+  and a double-click puts it back.
+- The focused pane's lines are heavy (`focus_lines heavy|thin|double`).
+- FDC3: an `intent` block in the config starts a handler when no pane
+  or app takes a raise, and the raise waits for it.
+- FDC3 in the MCP server; a remote pane follows its terminal's size;
+  test warmup after builds; a docs section for each crate.
+- macOS is supported again.
 
 ### Changed
 
@@ -75,5 +91,6 @@ a server, Rune scripting, the MCP server, per-client views, copy mode,
 the fuzzy finder, extensions (dag, agents, fleet, store, search) and the
 mesh between sessions.
 
-[Unreleased]: https://github.com/rangertaha/imux/commits/develop
+[Unreleased]: https://github.com/rangertaha/imux/compare/v0.0.2...develop
+[0.0.2]: https://github.com/rangertaha/imux/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/rangertaha/imux/releases/tag/v0.0.1
