@@ -378,4 +378,16 @@ def overview():
 if __name__ == "__main__":
     for draw in (sessions, modes, splits, focus, tree, layouts, workspaces, key_layers, plugin, streams, overview):
         draw()
+    # The crates' own, a file a crate (docs/diagrams/crates/NAME.py),
+    # each listing its drawings in DIAGRAMS and drawing with Svg here.
+    import importlib.util
+    import sys
+
+    sys.modules.setdefault("make", sys.modules[__name__])
+    for path in sorted((OUT / "crates").glob("*.py")):
+        spec = importlib.util.spec_from_file_location(f"crates_{path.stem}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for draw in module.DIAGRAMS:
+            draw()
     print(f"drew {len(list(OUT.glob('*.svg')))} diagrams in {OUT}")

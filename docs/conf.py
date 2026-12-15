@@ -16,6 +16,9 @@ exclude_patterns = [
     "_build",
     "shots",
     "casts/record.py",
+    # Each widget's keys, written by make ctm-shots and included in its
+    # section; not pages of their own.
+    "crates/keys",
 ]
 # Rune is written as Rust here; its `template ${strings}` are not
 # Rust's, highlighted as far as they go without a warning.

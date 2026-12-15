@@ -106,6 +106,13 @@ A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
 turn and zoom.
 
 ```{toctree}
+:caption: The crates
+:maxdepth: 2
+
+crates/index
+```
+
+```{toctree}
 :caption: Use cases
 :maxdepth: 2
 

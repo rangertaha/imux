@@ -19,7 +19,7 @@ FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 .DEFAULT_GOAL := help
 .PHONY: help casts shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean dist cluster cluster-test cluster-down \
-        book diagrams help-check perf-gate
+        book diagrams ctm-shots help-check perf-gate
 
 ##@ General
 
@@ -53,6 +53,9 @@ examples-list: ## List the ctm examples
 
 doc: ## Build the API docs and open them
 	$(CARGO) doc --workspace --no-deps --open
+
+ctm-shots: ## Draw the book's ctm pictures and widget keys again
+	$(CARGO) run -q -p ctm-app --example docshots
 
 book: ## Build the book into target/book (needs docs/requirements.txt)
 	python3 -m sphinx -W --keep-going -b html docs target/book
