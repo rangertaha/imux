@@ -142,6 +142,17 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Value>,
     },
+    /// Enrollment codes, one for each of `grants`, for `hours`: its
+    /// throwaway keys' seeds, this node's ID, where it listens and the
+    /// root's key ([`crate::enroll`]). Refused unless `[ca] issue`.
+    Enroll {
+        /// What each code's certificate holds.
+        grants: Vec<crate::enroll::Grant>,
+        /// How long the codes work.
+        hours: u64,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Value>,
+    },
     /// The peers to keep channels open to, as the configuration now has
     /// them (reloaded, revoked, narrowed by certificates).
     Channels {
@@ -196,7 +207,8 @@ pub fn bridged(config: &Config) -> Bridged {
         .collect()
 }
 
-/// An invitation a node holds ([`crate::invite`]).
+/// An invitation a node holds ([`crate::invite`]), or an enrollment
+/// code ([`crate::enroll`]).
 struct Invite {
     /// The peer's name, once it joins.
     name: String,
@@ -206,7 +218,13 @@ struct Invite {
     until: Instant,
     /// Whether it was used (it works once).
     used: bool,
+    /// An enrollment code's: what its certificate holds. None, an
+    /// invitation's.
+    grant: Option<crate::enroll::Grant>,
 }
+
+/// How often a node whose chain is due asks its issuer to renew it.
+const RENEW_EVERY: Duration = Duration::from_hours(1);
 
 /// What the node asks of the session it runs in.
 #[derive(Debug)]
@@ -895,6 +913,9 @@ pub struct Node {
     /// until when the key is let through (an invitation used: a few
     /// seconds, for its answer to go out, refused again meanwhile).
     invites: HashMap<PeerId, Invite>,
+    /// This node's chain's renewal asked of its issuer: the answer to
+    /// come, and when it was asked (asked again an hour on, not before).
+    renewing: (Option<oneshot::Receiver<Answer>>, Option<Instant>),
     /// Who is let in ([`admitted`]): every protocol that talks to a peer
     /// by itself holds a stranger's connection shut ([`Gated`]). It holds
     /// the peers barred too ([`Gate::bars`]: revoked here, or by the CA's
@@ -1002,6 +1023,7 @@ impl Node {
             presenting: HashMap::new(),
             unproven: HashMap::new(),
             invites: HashMap::new(),
+            renewing: (None, None),
             gate,
             listeners,
             channels: Channels::default(),
@@ -1055,6 +1077,7 @@ impl Node {
                     self.told_kept();
                     self.drop_unproven();
                     self.forget_old_invites();
+                    self.renew_own();
                     self.expire();
                     self.left();
                 }
@@ -1360,6 +1383,13 @@ impl Node {
                 reply,
             } => {
                 let _ = reply.send(self.invite(name, role, minutes));
+            }
+            Ask::Enroll {
+                grants,
+                hours,
+                reply,
+            } => {
+                let _ = reply.send(self.enroll(grants, hours));
             }
             Ask::Peers { reply } => {
                 let _ = reply.send(self.peers_said());
@@ -1828,6 +1858,12 @@ impl Node {
                     .insert(connection_id, endpoint.get_remote_address().clone());
                 self.connected(peer_id, true);
                 self.told_peer(peer_id, Some(endpoint.get_remote_address()));
+                // Its issuer knows it by its chain: shown as they connect,
+                // not only before a call, so the issuer can call it first.
+                let issuer = self.config.ca.as_ref().and_then(|ca| ca.issuer);
+                if issuer == Some(peer_id) && !self.presented.contains_key(&peer_id) {
+                    self.present(peer_id, Box::new(|_: &mut Self| {}));
+                }
                 return;
             }
             SwarmEvent::NewListenAddr {
@@ -2438,6 +2474,7 @@ impl Node {
                         role,
                         until,
                         used: false,
+                        grant: None,
                     },
                 );
                 json!({
@@ -2469,6 +2506,207 @@ impl Node {
         }
     }
 
+    /// Enrollment codes for `grants`, working `hours`: each a throwaway
+    /// key let through for one `mesh.enroll`.
+    fn enroll(&mut self, grants: Vec<crate::enroll::Grant>, hours: u64) -> Value {
+        let Some(ca) = self.config.ca.as_ref().filter(|ca| ca.issue.is_some()) else {
+            return json!({ "error": "this node issues no certificates: [ca] issue names the issuing CA's folder" });
+        };
+        let root = crate::cert::key_to_text(&ca.root);
+        self.forget_old_invites();
+        let hours = hours.clamp(1, crate::enroll::MOST_HOURS);
+        let until = Instant::now() + Duration::from_hours(hours);
+        let mut codes = Vec::new();
+        for grant in grants {
+            let seed: [u8; 32] = rand::random();
+            let key = match crate::invite::throwaway(seed) {
+                Ok(key) => key,
+                Err(err) => return json!({ "error": err }),
+            };
+            let throwaway = key.public().to_peer_id();
+            allow(&mut self.swarm, throwaway);
+            codes.push(json!({ "name": grant.name, "seed": seed.to_vec() }));
+            self.invites.insert(
+                throwaway,
+                Invite {
+                    name: grant.name.clone(),
+                    role: grant.role.clone(),
+                    until,
+                    used: false,
+                    grant: Some(grant),
+                },
+            );
+        }
+        json!({
+            "from": self.swarm.local_peer_id().to_string(),
+            "addrs": self.swarm.listeners().map(ToString::to_string).collect::<Vec<_>>(),
+            "root": root,
+            "codes": codes,
+            "hours": hours,
+        })
+    }
+
+    /// A server enrolled, as an enrollment code's throwaway key `peer`:
+    /// its signature checked, the code used up, and a node certificate
+    /// for its own key signed by the issuing CA, as the code was made
+    /// for: the chain the answer. Any other peer's is refused.
+    fn enrolled(&mut self, peer: PeerId, request: &Request) -> Response {
+        self.forget_old_invites();
+        let refused = |why: String| Response {
+            ok: false,
+            result: why,
+        };
+        let Some(dir) = self.config.ca.as_ref().and_then(|ca| ca.issue.clone()) else {
+            return refused("mesh.enroll: this node issues no certificates".to_owned());
+        };
+        let Some(invite) = self.invites.get_mut(&peer).filter(|invite| !invite.used) else {
+            return refused("mesh.enroll: no enrollment code waits for this key".to_owned());
+        };
+        let Some(grant) = invite.grant.clone() else {
+            return refused("mesh.enroll: no enrollment code waits for this key".to_owned());
+        };
+        // Used up now, as an invitation is.
+        invite.used = true;
+        invite.until = Instant::now() + Duration::from_secs(5);
+        let me = *self.swarm.local_peer_id();
+        let issued = crate::guard::fresh(request.at_ms, now_ms())
+            .map_err(str::to_owned)
+            .and_then(|()| {
+                serde_json::from_str::<Value>(&request.params).map_err(|err| err.to_string())
+            })
+            .and_then(|params| {
+                crate::invite::check_under(crate::invite::ENROLLED, &params, &me, &peer)
+            })
+            .and_then(|(id, key)| {
+                crate::enroll::issue(&dir, &grant, &key, now_ms() / 1000).map(|chain| (id, chain))
+            });
+        match issued {
+            Ok((id, chain)) => {
+                self.tell(Local::Audited(json!({
+                    "at_ms": now_ms(),
+                    "peer": id.to_string(),
+                    "method": "mesh.enroll",
+                    "ok": true,
+                    "name": grant.name,
+                })));
+                Response {
+                    ok: true,
+                    result: json!({ "chain": chain, "issuer": me.to_string() }).to_string(),
+                }
+            }
+            Err(why) => refused(why),
+        }
+    }
+
+    /// A node asked for its chain to be signed again: when this node
+    /// issues and the chain is `peer`'s, holds, and was issued here, the
+    /// same certificate with new dates is the answer.
+    fn renewed(&mut self, peer: PeerId, request: &Request) -> Response {
+        let renewed = self
+            .config
+            .ca
+            .as_ref()
+            .and_then(|ca| ca.issue.clone().map(|dir| (dir, ca.root.clone())))
+            .ok_or_else(|| "mesh.renew: this node issues no certificates".to_owned())
+            .and_then(|issuing| {
+                crate::guard::fresh(request.at_ms, now_ms())
+                    .map_err(str::to_owned)
+                    .map(|()| issuing)
+            })
+            .and_then(|issuing| {
+                serde_json::from_str::<String>(&request.params)
+                    .map_err(|err| err.to_string())
+                    .map(|text| (issuing, text))
+            })
+            .and_then(|((dir, root), text)| {
+                let (gate, crl) = (&self.gate, &self.crl);
+                crate::enroll::renew(
+                    &dir,
+                    &root,
+                    &peer,
+                    &text,
+                    now_ms() / 1000,
+                    &|serial, key| gate.bars(key) || crl.revokes(serial, key),
+                )
+            });
+        match renewed {
+            Ok(chain) => Response {
+                ok: true,
+                result: json!(chain).to_string(),
+            },
+            Err(why) => Response {
+                ok: false,
+                result: why,
+            },
+        }
+    }
+
+    /// This node's chain, when `[ca] issuer` names who issued it and a
+    /// third or less of its time is left: renewal asked of the issuer
+    /// (once an hour at most), and its answer, when one came, kept in
+    /// the chain's file and presented to the peers from now on.
+    fn renew_own(&mut self) {
+        if let Some(waiting) = self.renewing.0.as_mut() {
+            match waiting.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => return,
+                Err(oneshot::error::TryRecvError::Closed) => self.renewing.0 = None,
+                Ok(answer) => {
+                    self.renewing.0 = None;
+                    match answer.and_then(|chain| self.take_renewed(&chain)) {
+                        Ok(()) => eprintln!("imux mesh: this node's certificate renewed"),
+                        Err(err) => eprintln!("imux mesh: renewing the certificate: {err}"),
+                    }
+                }
+            }
+        }
+        let Some(ca) = self.config.ca.as_ref() else {
+            return;
+        };
+        let (Some(issuer), Some(_)) = (ca.issuer, ca.chain_path.as_ref()) else {
+            return;
+        };
+        let asked_lately = self
+            .renewing
+            .1
+            .is_some_and(|asked| asked.elapsed() < RENEW_EVERY);
+        if asked_lately || !crate::enroll::due(&ca.chain, now_ms() / 1000) {
+            return;
+        }
+        let text: String = ca.chain.iter().map(|cert| cert.to_text() + "\n").collect();
+        let (reply, answer) = oneshot::channel();
+        self.renewing = (Some(answer), Some(Instant::now()));
+        self.reach(
+            issuer,
+            Box::new(move |node: &mut Self| {
+                let id = node
+                    .swarm
+                    .behaviour_mut()
+                    .calls
+                    .send_request(&issuer, request("mesh.renew", &Value::String(text), None));
+                node.waiting.insert(id, reply);
+            }),
+        );
+    }
+
+    /// A renewed chain `answer` (its text, as JSON): checked to hold for
+    /// this node, kept in the chain's file, and presented from now on.
+    fn take_renewed(&mut self, answer: &Value) -> Result<(), String> {
+        let text = answer.as_str().ok_or("the answer is no chain")?;
+        let me = *self.swarm.local_peer_id();
+        let ca = self.config.ca.as_mut().ok_or("no [ca]")?;
+        let path = ca.chain_path.clone().ok_or("no chain file")?;
+        let chain = crate::cert::chain_from_text(text)?;
+        crate::cert::check(&chain, &ca.root, &me, now_ms() / 1000, &|_, _| false)?;
+        let mut kept = text.trim().to_owned();
+        kept.push('\n');
+        imux_kernel::dirs::write_whole(&path, kept.as_bytes())
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        ca.chain = chain;
+        // Each peer is shown the new chain at its next call.
+        self.presented.clear();
+        Ok(())
+    }
+
     /// A node accepted an invitation, as its throwaway key `peer`: checked
     /// (its key, its signature), the invitation used up, and the node
     /// told to the session to add as the peer it names. Any other peer's
@@ -2481,7 +2719,11 @@ impl Node {
         };
         // Used up now; the key let through a moment more, as disallowing
         // it closes its connection before the answer goes out.
-        let Some(invite) = self.invites.get_mut(&peer).filter(|invite| !invite.used) else {
+        let Some(invite) = self
+            .invites
+            .get_mut(&peer)
+            .filter(|invite| !invite.used && invite.grant.is_none())
+        else {
             return refused("mesh.invited: no invitation waits for this key".to_owned());
         };
         invite.used = true;
@@ -2853,11 +3095,17 @@ impl Node {
 
     /// A peer's request: checked, then made of the session.
     fn request(&mut self, peer: PeerId, request: &Request, channel: ResponseChannel<Response>) {
-        if request.method == "mesh.cert" || request.method == "mesh.invited" {
-            let response = if request.method == "mesh.cert" {
-                self.cert_asked(peer, request)
-            } else {
-                self.invited(peer, request)
+        // Asked of a node before it knows the peer: each checks who asks
+        // itself (a chain, a code's throwaway key), never by the guard.
+        if matches!(
+            request.method.as_str(),
+            "mesh.cert" | "mesh.invited" | "mesh.enroll" | "mesh.renew"
+        ) {
+            let response = match request.method.as_str() {
+                "mesh.cert" => self.cert_asked(peer, request),
+                "mesh.invited" => self.invited(peer, request),
+                "mesh.enroll" => self.enrolled(peer, request),
+                _ => self.renewed(peer, request),
             };
             let _ = self
                 .swarm

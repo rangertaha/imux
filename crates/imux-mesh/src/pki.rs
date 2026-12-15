@@ -25,6 +25,15 @@ pub(crate) enum Ca {
         /// is a software key in the CA's folder, to keep offline)
         #[arg(long)]
         root_slot: Option<String>,
+        /// An issuing CA, for a node to enroll servers with (`[ca]
+        /// issue`): its key a file in the folder, whatever the token
+        /// holds, the root's slot alone on it
+        #[arg(long)]
+        issuing: bool,
+        /// How long the CA's certificate lasts, 1 to 36500 days [default:
+        /// 1825, five years; 30 with --issuing]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=MOST_DAYS))]
+        days: Option<u64>,
     },
     /// Sign a certificate for a node or a person; print its chain (it,
     /// then the CA's), to give them
@@ -58,6 +67,26 @@ pub(crate) enum Ca {
         /// 365 for a person]
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=MOST_DAYS))]
         days: Option<u64>,
+    },
+    /// Enrollment codes from this session's node, whose `[ca] issue` names
+    /// the issuing CA: each enrolls one server (`imux mesh enroll CODE`
+    /// there) as node NAME, or NAME-1…NAME-N with --count, once, within
+    /// --hours (docs/pki.md, enrollment)
+    Enroll {
+        /// The node's name
+        name: String,
+        /// The role its certificate gives: none, viewer, operator, admin
+        #[arg(long, default_value = "viewer")]
+        role: String,
+        /// Its tags
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        /// How many codes: NAME-1 to NAME-N
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=1000))]
+        count: Option<u64>,
+        /// How long the codes work, 1 to 24
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=24))]
+        hours: u64,
     },
     /// Revoke certificates (by serial) or keys (by peer ID): the CA's
     /// signed list written again (`revocations` in the CA's folder), to
@@ -251,7 +280,11 @@ pub(crate) fn ca_dir(dir: Option<&Path>) -> Result<PathBuf, String> {
 /// `imux mesh ca …`
 pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, String> {
     match what {
-        Ca::Init { root_slot } => {
+        Ca::Init {
+            root_slot,
+            issuing,
+            days,
+        } => {
             if dir.join("ca.cert").exists() {
                 return Err(format!("{}: a CA is there already", dir.display()));
             }
@@ -260,14 +293,20 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
                 Ok(Box::new(config::key_of_kind(&dir.join(file), true)?))
             };
             let ca = match token.pkcs11 {
-                Some(_) => signer(token, None, &dir.join("ca.key"))?,
-                None => make("ca.key")?,
+                Some(_) if !issuing => signer(token, None, &dir.join("ca.key"))?,
+                _ => make("ca.key")?,
             };
             let root = match (&token.pkcs11, root_slot) {
                 (Some(_), Some(slot)) => signer(token, Some(slot), &dir.join("root.key"))?,
                 _ => make("root.key")?,
             };
-            let body = cert::body(Kind::Ca, "fleet", &ca.public(), "admin", now(), 5 * 365);
+            let days = days.unwrap_or(if *issuing { 30 } else { 5 * 365 });
+            let name = if *issuing {
+                crate::enroll::ISSUING
+            } else {
+                "fleet"
+            };
+            let body = cert::body(Kind::Ca, name, &ca.public(), "admin", now(), days);
             let ca_cert = Cert::sign(&body, root.as_ref())?;
             write(&dir.join("ca.cert"), &(ca_cert.to_text() + "\n"))?;
             Ok(format!(
@@ -320,6 +359,7 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             ))
         }
         Ca::Revoke { items } => revoke(dir, items, token),
+        Ca::Enroll { .. } => Err("imux mesh ca enroll asks the session's node".to_owned()),
     }
 }
 

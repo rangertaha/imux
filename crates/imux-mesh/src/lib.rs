@@ -16,6 +16,7 @@ pub mod config;
 #[cfg(unix)]
 mod door;
 mod edit;
+pub mod enroll;
 mod gate;
 pub mod guard;
 pub mod invite;

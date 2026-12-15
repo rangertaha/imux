@@ -1023,3 +1023,161 @@ fn an_invitation_makes_two_nodes_peers_each_with_the_role_its_side_gave() {
         "{again:?}"
     );
 }
+
+#[test]
+fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet() {
+    let (a, b) = (Node::new("issuer"), Node::new("enrolled"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/udp/{port}/quic-v1");
+    // a: the fleet's CA made, and a node certificate of its own from it;
+    // it takes the certificates of nodes tagged web.
+    let ca = a.dir.join("ca");
+    let ca = ca.to_str().unwrap();
+    let made = a.mesh(&["ca", "init", "--dir", ca, "--issuing"]);
+    assert!(made.status.success(), "{made:?}");
+    let made = String::from_utf8(made.stdout).unwrap();
+    let root = made
+        .lines()
+        .find_map(|line| line.strip_prefix("root = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap()
+        .to_owned();
+    let signed = a.mesh(&[
+        "ca", "sign", "--dir", ca, "node", "hub", "--key", &a_id, "--role", "admin",
+    ]);
+    assert!(signed.status.success(), "{signed:?}");
+    let chain = a.dir.join("hub.chain");
+    std::fs::write(&chain, &signed.stdout).unwrap();
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[ca]\nroot = \"{root}\"\nmost = \"operator\"\ntags = [\"web\"]\nchain = {}\nissue = {}\n",
+            addr(port()),
+            Value::from(chain.to_str().unwrap()),
+            Value::from(ca),
+        ),
+    )
+    .unwrap();
+    // b: no network, no CA; only listens.
+    std::fs::write(
+        b.dir.join("config/imux/mesh.toml"),
+        format!("listen = [\"{}\"]\n", addr(port())),
+    )
+    .unwrap();
+    for node in [&a, &b] {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        let _ = node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        });
+    }
+
+    // a makes two codes; b enrolls with the first.
+    let codes = a.mesh(&[
+        "ca", "enroll", "web", "--count", "2", "--tags", "web", "--role", "operator",
+    ]);
+    assert!(codes.status.success(), "{codes:?}");
+    let codes = String::from_utf8(codes.stdout).unwrap();
+    let codes: Vec<(&str, &str)> = codes
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    assert_eq!(
+        codes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        ["web-1", "web-2"]
+    );
+    let code = codes[0].1;
+    assert!(code.starts_with("imux-enroll-1:"), "{code}");
+    let enrolled = b.mesh(&["enroll", code]);
+    assert!(enrolled.status.success(), "{enrolled:?}");
+    let enrolled: Value = serde_json::from_slice(&enrolled.stdout).unwrap();
+    assert_eq!(enrolled["name"], "web-1", "{enrolled}");
+    assert_eq!(enrolled["tags"], serde_json::json!(["web"]), "{enrolled}");
+    assert_eq!(enrolled["issuer"], a_id.as_str(), "{enrolled}");
+
+    // b's network: the root, its chain for its own key, the issuer.
+    let config = b.call("mesh.config", "{}").unwrap();
+    let ca_said = &config["config"]["ca"];
+    assert_eq!(ca_said["root"], root.as_str(), "{config}");
+    assert_eq!(ca_said["issuer"], a_id.as_str(), "{config}");
+    let chain = std::fs::read_to_string(ca_said["chain"].as_str().unwrap()).unwrap();
+    let chain = imux_mesh::cert::chain_from_text(&chain).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let grant = imux_mesh::cert::check(
+        &chain,
+        &imux_mesh::cert::key_from_text(&root).unwrap(),
+        &b_id.parse().unwrap(),
+        now,
+        &|_, _| false,
+    )
+    .unwrap();
+    assert_eq!(grant.name, "web-1");
+
+    // a takes b by its certificate: it calls b as web-1.
+    let panes = a.until(
+        "mesh.call",
+        r#"{"node":"web-1","method":"pane.list"}"#,
+        Result::is_ok,
+    );
+    assert!(
+        !panes.unwrap().as_array().unwrap().is_empty(),
+        "a calls web-1"
+    );
+
+    // The code worked once.
+    let again = b.mesh(&["enroll", code]);
+    assert!(!again.status.success(), "{again:?}");
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("no enrollment code waits"),
+        "{again:?}"
+    );
+
+    // b's chain due (two of its three days gone): b asks its issuer, which
+    // signs it again, the same name and tags, three days from now.
+    let path = PathBuf::from(ca_said["chain"].as_str().unwrap());
+    let issuing = imux_mesh::config::key(&a.dir.join("ca/ca.key")).unwrap();
+    let ca_cert = std::fs::read_to_string(a.dir.join("ca/ca.cert")).unwrap();
+    let b_key = imux_mesh::cert::key_from_text(&b_id).unwrap();
+    let mut body = imux_mesh::cert::body(
+        imux_mesh::cert::Kind::Node,
+        "web-1",
+        &b_key,
+        "operator",
+        now,
+        1,
+    );
+    body.tags = vec!["web".to_owned()];
+    body.not_before = now - 2 * 86_400;
+    let due = imux_mesh::cert::Cert::sign(&body, &issuing).unwrap();
+    std::fs::write(&path, format!("{}\n{}", due.to_text(), ca_cert.trim())).unwrap();
+    b.call("mesh.reload", "{}").unwrap();
+    let since = std::time::Instant::now();
+    let renewed = loop {
+        let chain =
+            imux_mesh::cert::chain_from_text(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let body = chain[0].body().unwrap();
+        if body.not_before >= now - 60 {
+            break body;
+        }
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(30),
+            "never renewed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    assert_eq!(renewed.name, "web-1");
+    assert_eq!(renewed.tags, ["web"]);
+    assert_eq!(renewed.role, "operator");
+    assert!(
+        renewed.not_after - renewed.not_before >= 3 * 86_400,
+        "{renewed:?}"
+    );
+}

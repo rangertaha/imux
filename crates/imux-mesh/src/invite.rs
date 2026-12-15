@@ -98,9 +98,17 @@ pub fn throwaway(mut seed: [u8; 32]) -> Result<Keypair, String> {
     Keypair::ed25519_from_bytes(&mut seed).map_err(|err| err.to_string())
 }
 
-/// What is signed: both nodes' IDs and the throwaway key's.
-fn signed(inviter: &PeerId, throwaway: &PeerId, joining: &PeerId) -> Vec<u8> {
-    let mut message = b"imux-invite-1".to_vec();
+/// What an invitation's acceptance signs under: never taken for an
+/// enrollment's, nor the other way.
+pub const INVITED: &str = "imux-invite-1";
+
+/// What an enrollment signs under ([`crate::enroll`]).
+pub const ENROLLED: &str = "imux-enroll-1";
+
+/// What is signed, under `domain`: both nodes' IDs and the throwaway
+/// key's.
+fn signed(domain: &str, inviter: &PeerId, throwaway: &PeerId, joining: &PeerId) -> Vec<u8> {
+    let mut message = domain.as_bytes().to_vec();
     message.extend_from_slice(&inviter.to_bytes());
     message.extend_from_slice(&throwaway.to_bytes());
     message.extend_from_slice(&joining.to_bytes());
@@ -115,9 +123,20 @@ pub fn accepted(
     throwaway: &PeerId,
     addrs: &[String],
 ) -> Result<Value, String> {
+    accepted_under(INVITED, key, inviter, throwaway, addrs)
+}
+
+/// [`accepted`], signed under `domain`.
+pub fn accepted_under(
+    domain: &str,
+    key: &Keypair,
+    inviter: &PeerId,
+    throwaway: &PeerId,
+    addrs: &[String],
+) -> Result<Value, String> {
     let id = key.public().to_peer_id();
     let signature = key
-        .sign(&signed(inviter, throwaway, &id))
+        .sign(&signed(domain, inviter, throwaway, &id))
         .map_err(|err| err.to_string())?;
     let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(json!({
@@ -131,6 +150,16 @@ pub fn accepted(
 /// The joining node `params` (`mesh.invited`'s) says, checked: its key is
 /// its ID's, and it signed both nodes' IDs and the throwaway key's.
 pub fn check(params: &Value, inviter: &PeerId, throwaway: &PeerId) -> Result<PeerId, String> {
+    check_under(INVITED, params, inviter, throwaway).map(|(id, _)| id)
+}
+
+/// [`check`], signed under `domain`; the joining node's key too.
+pub fn check_under(
+    domain: &str,
+    params: &Value,
+    inviter: &PeerId,
+    throwaway: &PeerId,
+) -> Result<(PeerId, PublicKey), String> {
     let bad = |what: &str| format!("mesh.invited: {what}");
     let decode = |field: &str| {
         params[field]
@@ -146,10 +175,10 @@ pub fn check(params: &Value, inviter: &PeerId, throwaway: &PeerId) -> Result<Pee
     if key.to_peer_id() != id {
         return Err(bad("the key is not the ID's"));
     }
-    if !key.verify(&signed(inviter, throwaway, &id), &decode("sig")?) {
+    if !key.verify(&signed(domain, inviter, throwaway, &id), &decode("sig")?) {
         return Err(bad("the signature does not hold"));
     }
-    Ok(id)
+    Ok((id, key))
 }
 
 #[cfg(test)]
@@ -194,6 +223,10 @@ mod tests {
         let other = Keypair::generate_ed25519().public().to_peer_id();
         assert!(check(&params, &other, &throwaway).is_err());
         assert!(check(&params, &inviter, &other).is_err());
+        // Signed for an enrollment: no invitation's.
+        let enrolled = accepted_under(ENROLLED, &joining, &inviter, &throwaway, &[])?;
+        assert!(check(&enrolled, &inviter, &throwaway).is_err());
+        assert!(check_under(ENROLLED, &enrolled, &inviter, &throwaway).is_ok());
         // An ID that is not the key's: refused.
         let mut forged = params.clone();
         forged["id"] = other.to_string().into();

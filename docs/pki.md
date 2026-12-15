@@ -114,9 +114,77 @@ lookup again. A node that listens where strangers can reach it should also use
 - **Expiry**: node certificates last 90 days, user certificates a year,
   session certificates 8 hours.
   - A node certificate is renewed by signing it again (`imux mesh ca
-    sign node`, a touch on the CA's YubiKey) and `mesh.reload`.
+    sign node`, a touch on the CA's YubiKey) and `mesh.reload`, or on
+    its own when it was enrolled (below).
   - `imux mesh login` makes a new session certificate (a touch on the
     person's).
+
+## Enrollment
+
+Signing each server's certificate by hand does not scale: every one is
+a touch on the CA's YubiKey, again every 90 days. A fleet instead runs
+an issuing CA on one locked-down machine, which enrolls servers by
+one-time codes and renews their certificates as they come due.
+
+The issuing CA is signed by the root on its YubiKey, plugged in for
+that one touch, then put away; the issuing CA's key stays a file in its
+folder:
+
+```sh
+imux mesh ca init --dir /srv/issuing --issuing \
+    --pkcs11 /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --root-slot 9c   # 30 days
+```
+
+The node of a session on that machine issues with it, `issue` naming
+its folder:
+
+```toml
+[ca]
+root = "ecdsa:BASE64…"
+most = "operator"
+tags = ["web", "db"]          # the nodes' tags it takes
+chain = "/srv/hub.chain"      # its own node certificate
+issue = "/srv/issuing"        # ca.key and ca.cert, from ca init
+```
+
+```sh
+# on the issuing machine: a code for web-1 … web-20, each working once,
+# within the hour (--hours, up to 24)
+imux mesh ca enroll web --count 20 --tags web --role operator
+
+# on each server (cloud-init, Ansible): no USB, no CA key
+imux mesh enroll imux-enroll-1:…
+```
+
+- A code holds the issuer's peer ID and addresses, the root's public
+  key and a throwaway key's seed. The issuer keeps what the
+  certificate holds (name, tags, role): a code says none of it, and
+  works for one enrollment within its hours.
+- `imux mesh enroll` connects as the throwaway key and sends the
+  server's own peer ID and public key, signed with its key over both
+  IDs and the throwaway key's. The issuer signs a node certificate for
+  it (90 days) and sends its chain back.
+- The server joins with it (`mesh.join`): the root, its chain, the
+  issuer (`[ca] issuer`, its peer ID) and the issuer as a bootstrap
+  node. It shows the issuer its chain as they connect, so the issuer
+  can call it at once, by its certificate's name.
+- **Renewal**: with a third of its time left (30 of 90 days), a node
+  asks its issuer (`mesh.renew`, at most once an hour). The issuer
+  signs the same certificate again, the same name, tags, role,
+  sessions and programs, with new dates only, when the chain is the
+  node's own, holds, is revoked nowhere and was signed by an issuing
+  CA.
+  The node keeps it in its chain's file and shows it from then on.
+- **The issuing CA lost or taken**: revoke its certificate (`imux mesh
+  ca revoke` with the root's list), make a new one, and the servers
+  enroll again. The fleet keeps trusting the root.
+- **Its own certificate** lasts 30 days (`--days` to change): made
+  again by `ca init --issuing` in a new folder with the root's YubiKey
+  before it ends, about once a month (the one touch left), and `issue`
+  pointed there. The servers renew from the new one: an issuer renews
+  a chain any issuing CA under the root signed (named `issuing` in its
+  certificate), not revoked, never one the fleet's own CA signed by
+  hand.
 
 ## Commands
 
@@ -128,6 +196,8 @@ imux mesh login --user-key alice.key --user-chain alice.chain   # 8 h
                                           # (on a YubiKey: --pkcs11 … --slot 9a)
 imux mesh cert show web1.cert
 imux mesh ca revoke SERIAL                # into the signed list, gossiped
+imux mesh ca enroll web --count 20 --tags web   # one-time codes, from the issuing node
+imux mesh enroll imux-enroll-1:…          # on the server
 ```
 
 Without `--pkcs11`, keys are software keys in files (mode 0600), for

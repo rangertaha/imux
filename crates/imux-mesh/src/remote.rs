@@ -178,6 +178,14 @@ pub(crate) fn invited(reach: Reach, node: &str, params: Value) -> Result<Value, 
     })
 }
 
+/// Calls `mesh.enroll` on `node` (the issuer), as `reach`'s key (an
+/// enrollment code's throwaway one).
+pub(crate) fn enrolled(reach: Reach, node: &str, params: Value) -> Result<Value, String> {
+    linked(reach, |link| async move {
+        link.call(node, "mesh.enroll", params).await
+    })
+}
+
 /// A node of its own, with `key`, for the peers in `config`, listening on
 /// nothing, holding the machine's revocations `trust`: none of those
 /// peers reached.

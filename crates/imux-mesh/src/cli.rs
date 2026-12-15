@@ -83,6 +83,13 @@ enum Command {
         #[arg(long, default_value = "viewer")]
         role: String,
     },
+    /// Enroll this node with a fleet CA's issuing node (imux mesh ca
+    /// enroll's code): it signs a certificate for this node's key, which
+    /// joins the network with it and renews it from there
+    Enroll {
+        /// The code
+        code: String,
+    },
     /// The fleet's CA: made, and signing certificates (docs/pki.md)
     Ca {
         #[command(subcommand)]
@@ -233,6 +240,38 @@ fn invitations(cli: &Cli) -> Result<(), String> {
             println!("{}", accept(cli, code, name.as_deref(), role)?);
             Ok(())
         }
+        Some(Command::Ca {
+            what:
+                pki::Ca::Enroll {
+                    name,
+                    role,
+                    tags,
+                    count,
+                    hours,
+                },
+            ..
+        }) => {
+            let imux = imux_program(cli.imux.clone());
+            let params =
+                json!({ "name": name, "role": role, "tags": tags, "count": count, "hours": hours });
+            let made = stored::call(&imux, cli.session.as_deref(), "mesh.enrollment", &params)?;
+            eprintln!(
+                "imux mesh: on each server, within {} hours: imux mesh enroll CODE",
+                made["hours"]
+            );
+            for code in made["codes"].as_array().into_iter().flatten() {
+                println!(
+                    "{}\t{}",
+                    code["name"].as_str().unwrap_or_default(),
+                    code["code"].as_str().unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        Some(Command::Enroll { code }) => {
+            println!("{}", enroll(cli, code)?);
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -306,6 +345,102 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
         "id": code.from.to_string(),
         "role": role,
         "you": answer["name"],
+    }))
+}
+
+/// `imux mesh leave`: the network left.
+fn leave(cli: &Cli, forget_peers: bool) -> Result<(), String> {
+    let imux = imux_program(cli.imux.clone());
+    let params = json!({ "forget_peers": forget_peers });
+    println!(
+        "{}",
+        stored::call_waiting(
+            &imux,
+            cli.session.as_deref(),
+            "mesh.leave",
+            &params,
+            edit::CHANGE_WAIT
+        )?
+    );
+    Ok(())
+}
+
+/// `imux mesh enroll CODE`: this node's ID and key, signed, sent to the
+/// issuing node as the code's throwaway key; the chain it answers with
+/// joined (the root, the chain, the issuer to renew from, the issuer as a
+/// bootstrap node).
+fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
+    let code = crate::enroll::Code::decode(code)?;
+    let key = node_key(cli)?;
+    let imux = imux_program(cli.imux.clone());
+    let session = cli
+        .session
+        .clone()
+        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    let throwaway = crate::invite::throwaway(code.seed)?;
+    let params = crate::invite::accepted_under(
+        crate::invite::ENROLLED,
+        &key,
+        &code.from,
+        &throwaway.public().to_peer_id(),
+        &[],
+    )?;
+    // A node of the throwaway key's own, knowing the issuer alone.
+    let dir = config::state_dir().ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+    let path = dir.join(format!("enroll-{}.toml", std::process::id()));
+    let mut peer = toml::Table::new();
+    peer.insert("id".to_owned(), code.from.to_string().into());
+    peer.insert("role".to_owned(), "none".into());
+    peer.insert(
+        "addr".to_owned(),
+        toml::Value::Array(code.addrs.iter().map(|addr| addr.clone().into()).collect()),
+    );
+    let mut peers = toml::Table::new();
+    peers.insert("issuer".to_owned(), toml::Value::Table(peer));
+    let mut file = toml::Table::new();
+    file.insert("peer".to_owned(), toml::Value::Table(peers));
+    config::write_private(&path, file.to_string().as_bytes())
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    let reach = remote::Reach {
+        key: throwaway,
+        path: path.clone(),
+        door: false,
+        session: session.clone(),
+        imux: imux.clone(),
+    };
+    let answer = remote::enrolled(reach, "issuer", params);
+    let _ = std::fs::remove_file(&path);
+    let answer = answer?;
+    let chain = answer["chain"].as_str().ok_or("the issuer sent no chain")?;
+    let issuer = code.from.to_string();
+    let bootstrap: Vec<String> = code
+        .addrs
+        .iter()
+        .map(|addr| format!("{addr}/p2p/{issuer}"))
+        .collect();
+    let joined = json!({
+        "ca_root": code.root,
+        "chain": chain,
+        "issuer": issuer,
+        "bootstrap": bootstrap,
+    });
+    let said = stored::call_waiting(
+        &imux,
+        session.as_deref(),
+        "mesh.join",
+        &joined,
+        edit::CHANGE_WAIT,
+    )?;
+    let body = crate::cert::chain_from_text(chain)?
+        .first()
+        .ok_or("an empty chain")?
+        .body()?;
+    Ok(json!({
+        "name": body.name,
+        "tags": body.tags,
+        "role": body.role,
+        "issuer": issuer,
+        "joined": said,
     }))
 }
 
@@ -510,9 +645,10 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 15] = [
+const METHODS: [(&str, Role); 16] = [
     ("mesh.unlock", Role::Admin),
     ("mesh.invite", Role::Admin),
+    ("mesh.enrollment", Role::Admin),
     ("mesh.config", Role::Operator),
     ("mesh.configure", Role::Admin),
     ("mesh.peer", Role::Admin),
@@ -1208,6 +1344,74 @@ impl Extension {
         }))
     }
 
+    /// `mesh.enrollment {name, role?, tags?, count?, hours?}`: enrollment
+    /// codes from this node, as `[ca] issue` lets it: one for node
+    /// `name`, or `name-1`…`name-N` for `count`.
+    fn enrollment(&mut self, params: &Value) -> Result<Value, String> {
+        let usage = "mesh.enrollment takes {name, role?, tags?, count?, hours?}";
+        let name = imux_kernel::params::text(params, "name")?.ok_or(usage)?;
+        let role =
+            imux_kernel::params::text(params, "role")?.unwrap_or_else(|| "viewer".to_owned());
+        if role != "none" {
+            role.parse::<Role>()?;
+        }
+        let tags = imux_kernel::params::words(params, "tags")?;
+        let count = params["count"].as_u64();
+        let hours = params["hours"].as_u64().unwrap_or(crate::enroll::HOURS);
+        let names: Vec<String> = match count {
+            None => vec![name],
+            Some(count) => (1..=count.clamp(1, 1000))
+                .map(|at| format!("{name}-{at}"))
+                .collect(),
+        };
+        let grants = names
+            .into_iter()
+            .map(|name| crate::enroll::Grant {
+                name,
+                tags: tags.clone(),
+                role: role.clone(),
+            })
+            .collect();
+        let made = self.ask(|reply| Ask::Enroll {
+            grants,
+            hours,
+            reply,
+        })?;
+        if let Some(err) = made["error"].as_str() {
+            return Err(err.to_owned());
+        }
+        let from: libp2p::PeerId = made["from"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .ok_or("the node's ID")?;
+        let addrs: Vec<String> = made["addrs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let root = made["root"].as_str().ok_or("the root's key")?.to_owned();
+        let mut codes = Vec::new();
+        for made in made["codes"].as_array().into_iter().flatten() {
+            let seed: Vec<u8> = made["seed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(|byte| u8::try_from(byte).ok())
+                .collect();
+            let code = crate::enroll::Code {
+                from,
+                addrs: addrs.clone(),
+                root: root.clone(),
+                seed: <[u8; 32]>::try_from(seed.as_slice()).map_err(|_| "a code's seed")?,
+            };
+            codes.push(json!({ "name": made["name"], "code": code.encode() }));
+        }
+        Ok(json!({ "codes": codes, "hours": made["hours"], "role": role, "tags": tags }))
+    }
+
     /// `mesh.unlock {pin}`: the node's key opened with the `YubiKey`'s PIN
     /// (and a touch), and the node started with it.
     fn unlock(&mut self, params: &Value) -> Result<Value, String> {
@@ -1340,6 +1544,7 @@ impl Extension {
                 .and_then(|revoked| revoked),
             "mesh.unlock" => self.unlock(params),
             "mesh.invite" => self.invite(params),
+            "mesh.enrollment" => self.enrollment(params),
             "mesh.reload" => self.reload(),
             "mesh.config" => self.config(),
             "mesh.configure" => self.configure(params),
@@ -1663,24 +1868,19 @@ fn run(cli: &Cli) -> Result<(), String> {
             println!("{}", edit::join(&imux, cli.session.as_deref(), args)?);
             return Ok(());
         }
-        Some(Command::Unlock | Command::Invite { .. } | Command::Accept { .. }) => {
+        Some(
+            Command::Unlock
+            | Command::Invite { .. }
+            | Command::Accept { .. }
+            | Command::Enroll { .. }
+            | Command::Ca {
+                what: pki::Ca::Enroll { .. },
+                ..
+            },
+        ) => {
             return invitations(cli);
         }
-        Some(Command::Leave { forget_peers }) => {
-            let imux = imux_program(cli.imux.clone());
-            let params = json!({ "forget_peers": forget_peers });
-            println!(
-                "{}",
-                stored::call_waiting(
-                    &imux,
-                    cli.session.as_deref(),
-                    "mesh.leave",
-                    &params,
-                    edit::CHANGE_WAIT
-                )?
-            );
-            return Ok(());
-        }
+        Some(Command::Leave { forget_peers }) => return leave(cli, *forget_peers),
         Some(Command::Ca { what, dir, token }) => {
             println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?, token)?);
             return Ok(());

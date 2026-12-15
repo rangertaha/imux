@@ -43,6 +43,8 @@ pub struct Join {
     pub ca_most: Option<String>,
     /// This node's certificate chain from that CA, as text.
     pub chain: Option<String>,
+    /// The node that issued the chain, to renew it from (its peer ID).
+    pub issuer: Option<String>,
     /// Peers named outright: mesh.toml's `[peer.NAME]`, as JSON.
     pub peers: Map<String, Value>,
 }
@@ -70,6 +72,7 @@ impl Join {
             ca_root: text(params, "ca_root")?,
             ca_most: text(params, "ca_most")?,
             chain: text(params, "chain")?,
+            issuer: text(params, "issuer")?,
             peers,
         };
         if join.chain.is_some() && join.ca_root.is_none() {
@@ -177,6 +180,12 @@ fn joining(
             let path = secret(dir, CHAIN, chain)?;
             ca["chain"] = json!(path.display().to_string());
             written.push(path);
+        }
+        if let Some(issuer) = &join.issuer {
+            issuer
+                .parse::<libp2p::PeerId>()
+                .map_err(|_| format!("issuer: {issuer}: not a peer ID"))?;
+            ca["issuer"] = json!(issuer);
         }
     }
     if !join.peers.is_empty() {
