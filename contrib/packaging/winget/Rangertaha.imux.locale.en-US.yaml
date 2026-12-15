@@ -19,7 +19,7 @@ Tags:
 - tiling
 - tmux
 ReleaseNotesUrl: https://github.com/rangertaha/imux/releases/tag/v0.0.2
-Documentation:
+Documentations:
 - DocumentLabel: Docs
   DocumentUrl: https://imux.readthedocs.io
 ManifestType: defaultLocale
