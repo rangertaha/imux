@@ -3,7 +3,7 @@
 rustc-ice-*.txt
 **/mutants.out*/
 
-# Claude Code's local state
+# Local editor and tooling config
 .claude/
 
 # Plan files: never committed
