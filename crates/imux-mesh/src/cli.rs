@@ -604,6 +604,8 @@ struct Extension {
     imux: PathBuf,
     /// The tree (`:mesh`), when it is open.
     tree: Option<tree::Tree>,
+    /// The fleet-wide events each node sent, for the tree.
+    events: tree::Events,
     /// Nodes' panes, as they answer, for the tree.
     fetched: (std_mpsc::Sender<Fetched>, std_mpsc::Receiver<Fetched>),
     /// Peers' calls sent to the session and not yet answered, by id: the
@@ -806,8 +808,19 @@ impl Extension {
         let size =
             |key: &str, or: u64| usize::try_from(status[key].as_u64().unwrap_or(or)).unwrap_or(80);
         let (rows, cols) = (size("rows", 24), size("cols", 80));
+        if !self.events.seeded() {
+            // The store's, if one runs: what came before the tree opened.
+            let kept = self
+                .session
+                .call(
+                    "store.events",
+                    json!({ "topic": "mesh.event.", "limit": 500 }),
+                )
+                .unwrap_or(Value::Null);
+            self.events.seed(&kept);
+        }
         match &mut self.tree {
-            Some(tree) => tree.draw(&peers, rows, cols),
+            Some(tree) => tree.draw(&peers, &self.events, rows, cols),
             None => Ok(()),
         }
     }
@@ -1776,7 +1789,11 @@ impl Extension {
                         .call("bar.set", json!({"segment": "mesh-message", "text": text}));
                     self.said = Some(Instant::now());
                 }
+                self.events.add(&topic, &data, crate::node::now_ms());
                 self.session.publish(&format!("mesh.event.{topic}"), data)?;
+                if self.tree.is_some() {
+                    self.draw_tree()?;
+                }
             }
         }
         Ok(())
@@ -2115,6 +2132,7 @@ fn extension(
         share: Vec::new(),
         imux,
         tree: None,
+        events: tree::Events::default(),
         fetched: std_mpsc::channel(),
         asked: HashMap::new(),
         kept: HashMap::new(),
