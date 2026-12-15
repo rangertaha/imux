@@ -3130,18 +3130,18 @@ dependencies = [
  "imux-fleet",
  "imux-kernel",
  "imux-mesh",
+ "imux-rune",
  "imux-search",
  "imux-store",
+ "imux-vt100",
  "portable-pty",
  "ratatui",
  "regex",
- "rune",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "signal-hook 0.4.6",
  "toml",
- "vt100",
 ]
 
 [[package]]
@@ -3206,6 +3206,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "imux-libp2p-stream"
+version = "0.5.0-alpha"
+dependencies = [
+ "futures",
+ "libp2p-core",
+ "libp2p-identity",
+ "libp2p-swarm",
+ "rand 0.10.4",
+ "tracing",
+]
+
+[[package]]
 name = "imux-mesh"
 version = "0.0.2"
 dependencies = [
@@ -3217,8 +3229,8 @@ dependencies = [
  "der",
  "futures",
  "imux-kernel",
+ "imux-libp2p-stream",
  "libp2p",
- "libp2p-stream",
  "p256",
  "prost",
  "rand 0.10.4",
@@ -3240,6 +3252,30 @@ dependencies = [
  "nu-plugin",
  "nu-protocol",
  "serde_json",
+]
+
+[[package]]
+name = "imux-rune"
+version = "0.14.2"
+dependencies = [
+ "anyhow",
+ "codespan-reporting",
+ "futures-core",
+ "futures-util",
+ "itoa",
+ "memchr",
+ "musli",
+ "num",
+ "once_cell",
+ "pin-project",
+ "rune-alloc",
+ "rune-core",
+ "rune-macros",
+ "rune-tracing",
+ "ryu",
+ "serde",
+ "syntree",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -3265,6 +3301,15 @@ dependencies = [
  "signal-hook 0.4.6",
  "sqlx",
  "tokio",
+]
+
+[[package]]
+name = "imux-vt100"
+version = "0.18.1"
+dependencies = [
+ "itoa",
+ "unicode-width 0.2.3",
+ "vte 0.15.0",
 ]
 
 [[package]]
@@ -4026,18 +4071,6 @@ dependencies = [
  "libp2p-swarm",
  "rand 0.10.4",
  "smallvec",
- "tracing",
-]
-
-[[package]]
-name = "libp2p-stream"
-version = "0.5.0-alpha"
-dependencies = [
- "futures",
- "libp2p-core",
- "libp2p-identity",
- "libp2p-swarm",
- "rand 0.10.4",
  "tracing",
 ]
 
@@ -6463,30 +6496,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune"
-version = "0.14.2"
-dependencies = [
- "anyhow",
- "codespan-reporting",
- "futures-core",
- "futures-util",
- "itoa",
- "memchr",
- "musli",
- "num",
- "once_cell",
- "pin-project",
- "rune-alloc",
- "rune-core",
- "rune-macros",
- "rune-tracing",
- "ryu",
- "serde",
- "syntree",
- "unicode-ident",
-]
-
-[[package]]
 name = "rune-alloc"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8461,15 +8470,6 @@ name = "vsimd"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
-
-[[package]]
-name = "vt100"
-version = "0.18.1"
-dependencies = [
- "itoa",
- "unicode-width 0.2.3",
- "vte 0.15.0",
-]
 
 [[package]]
 name = "vte"

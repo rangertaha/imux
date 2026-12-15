@@ -1,3 +1,8 @@
+> This is [vt100](https://crates.io/crates/vt100) 0.18.1 with the patches
+> [imux](https://github.com/rangertaha/imux) needs, published as `imux-vt100`
+> for imux. Use vt100 itself unless you need them; the changes are listed
+> in imux's [vendor/README.md](https://github.com/rangertaha/imux/blob/main/vendor/README.md).
+
 # vt100
 
 This crate parses a terminal byte stream and provides an in-memory

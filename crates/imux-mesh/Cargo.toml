@@ -6,9 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Not on crates.io: it builds against the patched libp2p-swarm and libp2p-stream in vendor/,
-# which a published crate can't carry.
-publish = false
 authors.workspace = true
 
 [[bin]]
@@ -34,7 +31,8 @@ futures = "0.3"
 # The terminal made raw for imux-mesh run --tty.
 crossterm.workspace = true
 # Pane streams between nodes: bytes as they are, on streams of their own.
-libp2p-stream = "0.5.0-alpha"
+# With imux's patch (vendor/README.md), on crates.io as imux-libp2p-stream.
+libp2p-stream = { package = "imux-libp2p-stream", version = "0.5.0-alpha", path = "../../vendor/libp2p-stream" }
 # The wire: messages as Protobuf (docs/mesh.md), declared in Rust.
 prost = "0.14"
 rand = "0.10"
