@@ -28,6 +28,8 @@ impl Session {
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            // Claude Code's files: the test's own, never the person's.
+            .env("CLAUDE_CONFIG_DIR", self.dir.join("claude"))
             .env_remove("IMUX")
             .env_remove("IMUX_SESSION")
             .output()
@@ -264,6 +266,100 @@ fn an_agent_past_its_budget_that_ignores_ctrl_c_has_its_pane_closed() {
         })
     });
     assert!(gone, "its pane closed");
+}
+
+/// A CLI that keeps its session as Claude Code does: two replies of 600
+/// tokens each, written to the session file `--session-id` names, then
+/// it stays, deaf to Ctrl+c.
+fn token_spender(dir: &Path) -> String {
+    script(
+        dir,
+        "spender.sh",
+        "#!/bin/sh\n[ \"$1\" = --session-id ] || exit 3\nf=\"$CLAUDE_CONFIG_DIR/projects/p/$2.jsonl\"\nmkdir -p \"${f%/*}\"\nfor id in m1 m2; do\n  printf '{\"type\":\"assistant\",\"message\":{\"id\":\"%s\",\"usage\":{\"input_tokens\":100,\"output_tokens\":500}}}\\n' $id >> \"$f\"\n  sleep 2\ndone\ntrap '' INT\nsleep 60\n",
+    )
+}
+
+/// The settings for a CLI `spender` read as Claude Code is, `budgets`
+/// added.
+fn spender_settings(spender: &str, budgets: &str) -> String {
+    format!(
+        "{budgets}[profile.spender]\ncommand = [{}, \"{{prompt}}\"]\nusage = \"claude\"\n",
+        serde_json::Value::from(spender)
+    )
+}
+
+/// Agent `name`'s entry in `agent.list`.
+fn listed(session: &Session, name: &str) -> serde_json::Value {
+    session
+        .call("agent.list", "{}")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent"] == name)
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn an_agent_past_its_token_budget_is_stopped_its_tokens_read_from_its_cli() {
+    let dir = std::env::temp_dir().join(format!("imux-tokens-spender-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let spender = token_spender(&dir);
+    let (session, repo, _, _) = setup_as(
+        "tokens",
+        &spender_settings(&spender, "token_budget = 1000\n"),
+    );
+    spawn(
+        &session,
+        &serde_json::json!({
+            "cli": "spender", "prompt": "go", "name": "spends",
+            "cwd": repo.display().to_string(), "worktree": false,
+        }),
+    )
+    .unwrap();
+    session.wait_for("spends", "failed");
+    let agent = listed(&session, "spends");
+    assert_eq!(agent["because"], "over its token budget", "{agent}");
+    assert_eq!(agent["tokens"]["total"], 1200, "{agent}");
+    assert_eq!(agent["tokens"]["output"], 1000, "{agent}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn past_the_agents_token_budget_every_agent_stops_and_no_more_start() {
+    let dir = std::env::temp_dir().join(format!("imux-total-spender-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let spender = token_spender(&dir);
+    let (session, repo, _, _) = setup_as(
+        "total",
+        &spender_settings(&spender, "total_token_budget = 1000\n"),
+    );
+    let params = |name: &str| {
+        serde_json::json!({
+            "cli": "spender", "prompt": "go", "name": name,
+            "cwd": repo.display().to_string(), "worktree": false,
+        })
+    };
+    spawn(&session, &params("first")).unwrap();
+    // One that uses none: stopped too, the budget being all of theirs.
+    spawn(
+        &session,
+        &serde_json::json!({
+            "command": ["sh", "-c", "trap '' INT; sleep 60"], "prompt": "p",
+            "name": "idle", "cwd": repo.display().to_string(), "worktree": false,
+        }),
+    )
+    .unwrap();
+    session.wait_for("first", "failed");
+    session.wait_for("idle", "failed");
+    assert_eq!(
+        listed(&session, "idle")["because"],
+        "over the agents' token budget"
+    );
+    let refused = spawn(&session, &params("second")).unwrap_err();
+    assert!(refused.contains("total_token_budget = 1000"), "{refused}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Spawns an agent with `params`, tried until the extension serves.

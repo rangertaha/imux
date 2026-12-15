@@ -17,6 +17,7 @@ use std::process::{Command, ExitCode};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::usage::{self, Usage};
 use crate::{Exit, Profile, Settings, State, command, look};
 use clap::Parser;
 use imux_kernel::FromKernel;
@@ -78,6 +79,10 @@ struct Agent {
     /// [`TRANSCRIPT_MOST`]): its result, whatever its pane's size or
     /// scrollback made of its screen.
     transcript: Arc<Mutex<Plain>>,
+    /// Its CLI's session (`--session-id`), when its CLI keeps what it
+    /// used ([`Profile::usage`]) here: its tokens read from there.
+    session: Option<String>,
+    tokens: usage::Reader,
 }
 
 /// The extension.
@@ -97,6 +102,9 @@ struct Agents {
     /// name, which it may change and a session before it may have had
     /// (its pane numbers given again since).
     record: Option<PathBuf>,
+    /// The tokens of the agents removed: still counted against
+    /// `total_token_budget`.
+    removed_tokens: u64,
 }
 
 /// The session renamed: `{"name"}`, its new name. Heard, the extension
@@ -115,6 +123,72 @@ const REFRESH: Duration = Duration::from_hours(1);
 
 /// Why an agent stopped by its time budget failed.
 const OVER_BUDGET: &str = "over its time budget";
+/// Why an agent stopped by its token budget failed.
+const OVER_TOKENS: &str = "over its token budget";
+/// Why the agents still running when all of them together went past
+/// `total_token_budget` failed.
+const OVER_TOTAL: &str = "over the agents' token budget";
+
+/// Whether an agent failed `because` a budget: it is being stopped.
+fn stopped_by_budget(because: Option<&str>) -> bool {
+    matches!(because, Some(OVER_BUDGET | OVER_TOKENS | OVER_TOTAL))
+}
+
+/// Stops agent `agent`, past a budget: Ctrl+c, its pane closed once
+/// that had [`GRACE`] to end its program.
+fn stop(session: &mut Session, agent: &mut Agent) {
+    let pane = agent.pane;
+    let over_at = *agent.over_at.get_or_insert_with(Instant::now);
+    if over_at.elapsed() >= GRACE {
+        let _ = session.call("pane.close", json!({ "pane": pane }));
+    } else {
+        let _ = session.call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }));
+    }
+}
+
+/// The budget agent `agent` went past, if any: its time (`budget`), its
+/// tokens (`token_budget`), or all the agents' tokens together
+/// (`over_total`).
+fn past_budget(
+    agent: &Agent,
+    budget: Option<Duration>,
+    token_budget: Option<u64>,
+    over_total: bool,
+) -> Option<&'static str> {
+    if budget.is_some_and(|budget| agent.started.elapsed() >= budget) {
+        Some(OVER_BUDGET)
+    } else if agent.session.is_some()
+        && token_budget.is_some_and(|most| agent.tokens.tokens().total() >= most)
+    {
+        Some(OVER_TOKENS)
+    } else if over_total {
+        Some(OVER_TOTAL)
+    } else {
+        None
+    }
+}
+
+/// The session `--session-id` gives in `args`, if they name one: a CLI
+/// told to go on with one it had (`--resume`, `--continue`) has none
+/// known, `Err`.
+fn session_in(args: &[String]) -> Result<Option<String>, ()> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--session-id" => return Ok(words.next().cloned()),
+            "--resume" | "-r" | "--continue" | "-c" => return Err(()),
+            _ => {
+                if let Some(id) = word.strip_prefix("--session-id=") {
+                    return Ok(Some(id.to_owned()));
+                }
+                if word.starts_with("--resume=") {
+                    return Err(());
+                }
+            }
+        }
+    }
+    Ok(None)
+}
 
 /// Whether `name` does for an agent: a folder's name and a branch's.
 fn check_name(name: &str) -> Result<(), String> {
@@ -207,6 +281,7 @@ impl Agents {
             Profile {
                 command,
                 waiting: params::words(params, "waiting")?,
+                usage: None,
             }
         } else {
             self.settings.profile(&cli).ok_or_else(|| {
@@ -230,9 +305,33 @@ impl Agents {
                 self.settings.max_agents
             ));
         }
+        if let Some(most) = self.settings.total_token_budget {
+            let used = self.total_tokens();
+            if used >= most {
+                return Err(format!(
+                    "the agents used {used} tokens (total_token_budget = {most})"
+                ));
+            }
+        }
         let prompt = params::text(params, "prompt")?.unwrap_or_default();
         let (cli, profile) = self.profile_of(params)?;
-        let mut run = command(&profile, &prompt, &params::words(params, "args")?);
+        let mut args = params::words(params, "args")?;
+        // Its CLI's session named, so what it used is read from its own
+        // file: the caller's, else one made here (on another server:
+        // none, its files are there).
+        let session = match (profile.usage, params::text(params, "node")?.is_some()) {
+            (Some(Usage::Claude), false) => match session_in(&args) {
+                Ok(Some(id)) => Some(id),
+                Ok(None) => {
+                    let id = usage::new_session();
+                    args.splice(0..0, ["--session-id".to_owned(), id.clone()]);
+                    Some(id)
+                }
+                Err(()) => None,
+            },
+            _ => None,
+        };
+        let mut run = command(&profile, &prompt, &args);
         if run.is_empty() {
             return Err("nothing to run".to_owned());
         }
@@ -325,6 +424,8 @@ impl Agents {
             exit: None,
             answered: None,
             transcript,
+            session,
+            tokens: usage::Reader::default(),
         });
         self.write_record();
         let _ = self
@@ -527,19 +628,59 @@ impl Agents {
             "worktree": agent.worktree.as_ref().map(|(path, _, _)| path.display().to_string()),
             "running_s": agent.started.elapsed().as_secs(),
             "exit_code": agent.exit.and_then(|Exit(code)| code),
+            "tokens": agent.session.as_ref().map(|_| agent.tokens.tokens().to_value()),
         })
+    }
+
+    /// Reads on what each agent's CLI says it used: every agent's, or
+    /// only those still running (`running`).
+    fn read_tokens(&mut self, running: bool) {
+        let Some(dir) = usage::claude_dir() else {
+            return;
+        };
+        for agent in self.known.values_mut() {
+            if running && agent.exit.is_some() && agent.tokens.tokens().total() > 0 {
+                continue;
+            }
+            if let Some(session) = &agent.session {
+                agent.tokens.update(&dir, session);
+            }
+        }
+    }
+
+    /// Whether all the agents together went past `total_token_budget`,
+    /// their CLIs' files read on first: read only when a token budget
+    /// holds them.
+    fn over_total(&mut self) -> bool {
+        if self.settings.token_budget.is_none() && self.settings.total_token_budget.is_none() {
+            return false;
+        }
+        self.read_tokens(true);
+        self.settings
+            .total_token_budget
+            .is_some_and(|most| self.total_tokens() >= most)
+    }
+
+    /// The tokens all the agents used, as last read: those removed too.
+    fn total_tokens(&self) -> u64 {
+        self.known
+            .values()
+            .map(|agent| agent.tokens.tokens().total())
+            .fold(self.removed_tokens, u64::saturating_add)
     }
 
     /// Answers call `method` with `params` from a caller of `role`.
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "agent.spawn" => self.spawn(params).map(|spawned| spawned.to_value()),
-            "agent.list" => Ok(Value::Array(
+            "agent.list" => Ok(Value::Array({
+                self.read_tokens(false);
+
                 self.known
                     .iter()
                     .map(|(name, agent)| Self::about(name, agent))
-                    .collect(),
-            )),
+                    .collect::<Vec<_>>()
+            })),
             "agent.read" => {
                 let (_, agent) = self.agent(params)?;
                 let pane = agent.pane;
@@ -558,6 +699,7 @@ impl Agents {
                 Ok(json!({ "agent": name }))
             }
             "agent.result" => {
+                self.read_tokens(false);
                 let (name, agent) = self.agent(params)?;
                 let about = Self::about(&name, agent);
                 let changes = agent.worktree.as_ref().map(|(path, _, base)| {
@@ -582,6 +724,8 @@ impl Agents {
                 let (name, agent) = self.agent(params)?;
                 let pane = agent.pane;
                 let worktree = agent.worktree.clone();
+                let used = agent.tokens.tokens().total();
+                self.removed_tokens = self.removed_tokens.saturating_add(used);
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
                 // Forgotten whatever the clean-up finds: a worktree gone
                 // already (deleted by hand) is told, never an agent left
@@ -632,7 +776,11 @@ impl Agents {
         let Ok(panes) = self.session.call("pane.list", json!({})) else {
             return;
         };
-        let budget = self.settings.budget().ok().flatten();
+        let (budget, token_budget) = (
+            self.settings.budget().ok().flatten(),
+            self.settings.token_budget,
+        );
+        let over_total = self.over_total();
         let names: Vec<String> = self.known.keys().cloned().collect();
         let mut changed = false;
         for name in names {
@@ -680,28 +828,21 @@ impl Agents {
             // each look until its program ends (some CLIs want two), its
             // pane closed a grace after if none ends it (a shell takes
             // Ctrl+c as a new line), still counted as running until then.
-            let over = agent.because.as_deref() == Some(OVER_BUDGET);
-            if over
-                || (exit.is_none()
-                    && budget.is_some_and(|budget| agent.started.elapsed() >= budget))
-            {
+            let over = stopped_by_budget(agent.because.as_deref());
+            let past = (exit.is_none() && !over)
+                .then(|| past_budget(agent, budget, token_budget, over_total))
+                .flatten();
+            if over || past.is_some() {
                 if exit.is_none() {
-                    let over_at = *agent.over_at.get_or_insert_with(Instant::now);
-                    if over_at.elapsed() >= GRACE {
-                        let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                    } else {
-                        let _ = self
-                            .session
-                            .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }));
-                    }
+                    stop(&mut self.session, agent);
                 }
-                if !over {
+                if let Some(because) = past {
                     agent.state = State::Failed;
-                    agent.because = Some(OVER_BUDGET.to_owned());
+                    agent.because = Some(because.to_owned());
                     changed = true;
                     let _ = self.session.publish(
                         "agent.failed",
-                        json!({ "agent": name, "pane": pane, "because": OVER_BUDGET }),
+                        json!({ "agent": name, "pane": pane, "because": because }),
                     );
                 }
                 continue;
@@ -788,6 +929,8 @@ impl Agents {
                     "cli": agent.cli,
                     "command": agent.profile.command,
                     "waiting": agent.profile.waiting,
+                    "usage": agent.profile.usage.map(|_| "claude"),
+                    "session": agent.session,
                     "prompt": agent.prompt,
                     "worktree": agent.worktree.as_ref().map(|(path, repo, base)| {
                         json!([path.display().to_string(), repo.display().to_string(), base])
@@ -871,6 +1014,8 @@ impl Agents {
                     answered: None,
                     over_at: None,
                     transcript,
+                    session: left.session,
+                    tokens: usage::Reader::default(),
                 },
             );
         }
@@ -1135,6 +1280,8 @@ struct Recorded {
     because: Option<String>,
     /// Its pane is there still (one that ended may have had it closed).
     here: bool,
+    /// Its CLI's session, its tokens read from there.
+    session: Option<String>,
 }
 
 /// The agents `record` names whose panes `listed` (`pane.list`) still
@@ -1203,6 +1350,7 @@ fn recorded(record: &Value, listed: &[Value]) -> Vec<Recorded> {
             profile: Profile {
                 command: words(&agent["command"]),
                 waiting: words(&agent["waiting"]),
+                usage: (agent["usage"] == "claude").then_some(Usage::Claude),
             },
             prompt: agent["prompt"].as_str().unwrap_or_default().to_owned(),
             worktree,
@@ -1211,6 +1359,7 @@ fn recorded(record: &Value, listed: &[Value]) -> Vec<Recorded> {
             state,
             because: agent["because"].as_str().map(str::to_owned),
             here: listed.is_some(),
+            session: agent["session"].as_str().map(str::to_owned),
         });
     }
     found
@@ -1252,6 +1401,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             known: BTreeMap::new(),
             next: 0,
             record,
+            removed_tokens: 0,
         };
         agents.serve()
     };

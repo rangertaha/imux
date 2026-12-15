@@ -7,6 +7,8 @@
 //! ```toml
 //! max_agents = 4          # at once; a spawn past it is refused
 //! time_budget = "30m"     # an agent still running then is stopped
+//! token_budget = 2000000  # an agent past that many tokens is stopped
+//! total_token_budget = 10000000  # all agents together: every one stopped
 //! worktrees = true        # each agent in a git worktree of its own
 //!
 //! [profile.claude]        # how to start a CLI and see it waiting
@@ -26,6 +28,7 @@
 )]
 
 pub mod cli;
+pub mod usage;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -41,6 +44,10 @@ pub struct Profile {
     /// Text on its screen's last lines when it waits for an answer.
     #[serde(default)]
     pub waiting: Vec<String>,
+    /// Where it keeps what it used (`"claude"`): its tokens counted, and
+    /// held to the token budgets. None: no token budget holds it.
+    #[serde(default)]
+    pub usage: Option<usage::Usage>,
 }
 
 /// An answer given without asking anyone.
@@ -69,6 +76,13 @@ pub struct Settings {
     pub max_agents: usize,
     /// How long an agent may run (`90s`, `30m`, `2h`); none, for ever.
     pub time_budget: Option<String>,
+    /// How many tokens an agent may use, of every kind (cache reads
+    /// too), as its CLI's own files say; none, any number.
+    pub token_budget: Option<u64>,
+    /// How many all the session's agents may use together, those ended
+    /// and removed too: past it, every one still running is stopped and
+    /// no more are started.
+    pub total_token_budget: Option<u64>,
     /// Whether each agent works in a git worktree of its own.
     pub worktrees: bool,
     /// The CLIs, by name, over the built-in ones.
@@ -91,6 +105,8 @@ impl Default for Settings {
         Self {
             max_agents: 4,
             time_budget: None,
+            token_budget: None,
+            total_token_budget: None,
             worktrees: true,
             profiles: BTreeMap::new(),
             auto: Vec::new(),
@@ -104,6 +120,9 @@ impl Settings {
     pub fn read(text: &str) -> Result<Self, String> {
         let settings: Self = toml::from_str(text).map_err(|err| err.to_string())?;
         settings.budget()?;
+        if settings.token_budget == Some(0) || settings.total_token_budget == Some(0) {
+            return Err("a token budget: a number of tokens, never 0".to_owned());
+        }
         // A blank phrase is in every line: an auto answer typed at every
         // quiet screen, an agent always waiting. Refused, never taken.
         if settings.auto.iter().any(|auto| auto.when.trim().is_empty()) {
@@ -135,20 +154,24 @@ pub fn built_in(name: &str) -> Option<Profile> {
     let profile = |command: &[&str], waiting: &[&str]| Profile {
         command: command.iter().map(|&word| word.to_owned()).collect(),
         waiting: waiting.iter().map(|&word| word.to_owned()).collect(),
+        usage: None,
     };
     Some(match name {
-        "claude" => profile(
-            // `--` (or `=`): a prompt starting with `-` is the prompt, never
-            // a flag the CLI reads (`--dangerously-skip-permissions`).
-            &["claude", "--", "{prompt}"],
-            &[
-                "Do you want",
-                "❯ 1.",
-                "(y/n)",
-                "Esc to cancel",
-                "Press Enter",
-            ],
-        ),
+        "claude" => Profile {
+            usage: Some(usage::Usage::Claude),
+            ..profile(
+                // `--` (or `=`): a prompt starting with `-` is the prompt, never
+                // a flag the CLI reads (`--dangerously-skip-permissions`).
+                &["claude", "--", "{prompt}"],
+                &[
+                    "Do you want",
+                    "❯ 1.",
+                    "(y/n)",
+                    "Esc to cancel",
+                    "Press Enter",
+                ],
+            )
+        },
         "codex" => profile(
             &["codex", "--", "{prompt}"],
             &["Allow", "(y/n)", "approve", "▌"],
@@ -511,6 +534,7 @@ mod tests {
         built_in("claude").unwrap_or(Profile {
             command: Vec::new(),
             waiting: Vec::new(),
+            usage: None,
         })
     }
 
@@ -547,6 +571,19 @@ mod tests {
         assert!(settings.profile("claude").is_some(), "built in");
         assert!(settings.profile("nope").is_none());
         assert!(Settings::read("time_budget = \"soon\"").is_err());
+        assert!(Settings::read("token_budget = 0").is_err());
+        let Ok(tokens) = Settings::read("token_budget = 500\ntotal_token_budget = 2000\n") else {
+            panic!("the token budgets read");
+        };
+        assert_eq!(
+            (tokens.token_budget, tokens.total_token_budget),
+            (Some(500), Some(2000))
+        );
+        assert_eq!(
+            settings.profile("claude").and_then(|claude| claude.usage),
+            Some(usage::Usage::Claude),
+            "claude's tokens are read"
+        );
         assert!(Settings::read("max = 2").is_err(), "unknown fields");
     }
 
@@ -731,6 +768,7 @@ mod tests {
         let own = |command: &[&str]| Profile {
             command: command.iter().map(|&word| word.to_owned()).collect(),
             waiting: Vec::new(),
+            usage: None,
         };
         let args = ["--max-turns".to_owned(), "20".to_owned()];
         // Never between a flag and its value, nor among a wrapper's words.

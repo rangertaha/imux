@@ -7,6 +7,15 @@ version may break things).
 
 ## [Unreleased]
 
+### Added
+
+- Token budgets for agents: `token_budget` for each agent and
+  `total_token_budget` for all of them, counted from Claude Code's own
+  session files. `agent.list` shows each agent's tokens (#27).
+- The performance gate types with 24 panes printing and checks key to
+  frame at p99, and checks memory per pane of each kind and that it
+  doesn't grow (#19).
+
 ## [0.0.2] - 2026-12-15
 
 ### Added

@@ -621,10 +621,13 @@ began).
 # ~/.config/imux/agents.toml (all optional)
 max_agents = 4          # at once
 time_budget = "30m"     # Ctrl+C past it, its pane closed 5 s later: a failure
+token_budget = 2000000  # stopped the same way past that many tokens
+total_token_budget = 10000000  # all agents together: every one stopped, no more start
 worktrees = true        # $XDG_STATE_HOME/imux/worktrees/REPO/AGENT, branch imux/agent/AGENT
 
 [profile.claude]        # built in: claude, codex, aider, gemini
 command = ["claude", "--", "{prompt}"]   # after --: never a flag
+usage = "claude"        # its tokens read from Claude Code's session files
 # a flag's value as --task={prompt}: with no prompt the word goes, as the --
 waiting = ["Do you want", "❯ 1."]
 
@@ -667,8 +670,22 @@ and those set aside, not written for seven days,
 are removed as an agents extension starts. A pane only titled `agent
 NAME` is never taken for an agent.
 
-Token budgets are the agent CLI's own (`spawn_agent`'s `args`:
-`["--max-turns", "20"]`); imux enforces time.
+Tokens are counted from the files the agent's CLI keeps of its own
+session, never from its screen: exact, as the CLI itself counted them.
+Claude Code's (`usage = "claude"`, the built-in claude profile's) are
+read: imux starts it with `--session-id` (one of its own, or the one in
+`args`) and reads `~/.claude/projects/*/ID.jsonl` and its sub-agents'
+files (`$CLAUDE_CONFIG_DIR` in place of `~/.claude`), each reply counted
+once. `agent.list` gives each agent's `tokens` (`input`, `output`,
+`cache_write`, `cache_read`, `total`); a budget counts `total`, cache
+reads included. They are read only while a token budget is set, or when
+`agent.list` or `agent.result` asks. Not counted, so not held to a token
+budget: an agent on another server (`node`), one told to go on with a
+session it had (`--resume`, `--continue`), and a CLI whose files imux
+does not read (codex, aider, gemini, a command of your own); for those,
+the CLI's own limits (`spawn_agent`'s `args`: `["--max-turns", "20"]`).
+`total_token_budget` counts every agent's, ended and removed ones too,
+for as long as the extension runs.
 
 ## History: imux store
 
