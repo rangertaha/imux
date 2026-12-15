@@ -1274,6 +1274,20 @@ impl<A: App> Manager<A> {
                 }
             }
         }
+        // An outline runs on lines alone: where a pane has none (at the
+        // screen's edge), its path crosses what the program drew, which
+        // keeps its own colour and shape (a chart's axis is not a line).
+        let insides: Vec<Rect> = placement
+            .panes
+            .iter()
+            .filter(|placed| !placed.floating)
+            .filter_map(|placed| self.hits.inside_of(placed.pane))
+            .collect();
+        let on_line = |x: u16, y: u16| {
+            !insides
+                .iter()
+                .any(|inside| inside.contains(ratatui::layout::Position::new(x, y)))
+        };
         let levels = around.len();
         let mut colours = std::collections::HashMap::new();
         for (level, (id, outer)) in around.iter().enumerate().rev() {
@@ -1281,7 +1295,9 @@ impl<A: App> Manager<A> {
             let shade = shade(theme.scope, theme.unfocused, level + 1, levels + 1);
             colours.insert(*id, shade);
             for (x, y) in outline_path(*outer, tiling, self.boxed()) {
-                recolour(buf, x, y, Theme::coloured(shade));
+                if on_line(x, y) {
+                    recolour(buf, x, y, Theme::coloured(shade));
+                }
             }
         }
         if let Some(focused) = tree.scoped_container() {
@@ -1289,8 +1305,10 @@ impl<A: App> Manager<A> {
         }
         let thick = self.config().focus_lines;
         for (x, y) in outline_path(area, tiling, self.boxed()) {
-            recolour(buf, x, y, Theme::coloured(colour));
-            thicken(buf, x, y, thick);
+            if on_line(x, y) {
+                recolour(buf, x, y, Theme::coloured(colour));
+                thicken(buf, x, y, thick);
+            }
         }
         self.draw_container_labels(&tiled, &colours, theme, buf);
     }
