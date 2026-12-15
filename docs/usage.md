@@ -82,7 +82,10 @@ one's size (a terminal past 1000 columns or 500 rows is drawn at that
 much). Programs inside see `IMUX` (the socket), `IMUX_SESSION` (its
 name) and `IMUX_SESSION_ID`, which never changes: a program started
 before `imux rename` still reaches its session by it, its `imux`
-commands going to the session under its new name.
+commands (and `imux dag`, `store`, `mesh`, …) going to the session under
+its new name, never to another session started since under the old one.
+The session writes where its socket is under its id
+(`$XDG_STATE_HOME/imux/ids/ID.socket`) as it starts and as it is renamed.
 A socket's path has a most it may be (107 bytes on Linux, 103 on
 macOS): `imux new` and `imux rename` refuse a name whose socket would
 be longer, and say so. A connection has 10 seconds, all told, to send

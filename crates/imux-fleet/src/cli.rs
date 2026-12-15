@@ -657,10 +657,7 @@ impl Extension {
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let cli = Cli::parse_from(args);
     let run = || -> Result<(), String> {
-        let target = cli
-            .session
-            .clone()
-            .or_else(|| std::env::var("IMUX_SESSION").ok());
+        let target = cli.session.clone();
         if let Some(asked) = &cli.change {
             return change(&imux_program(cli.imux.clone()), target.as_deref(), asked);
         }

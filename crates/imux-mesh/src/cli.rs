@@ -194,10 +194,7 @@ enum Command {
 fn key_place(cli: &Cli) -> Result<vault::Place, String> {
     Ok(vault::Place {
         imux: imux_program(cli.imux.clone()),
-        session: cli
-            .session
-            .clone()
-            .or_else(|| std::env::var("IMUX_SESSION").ok()),
+        session: cli.session.clone(),
         dir: config::state_dir()
             .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())?,
         pin: None,
@@ -304,10 +301,7 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
     let code = crate::invite::Code::decode(code)?;
     let key = node_key(cli)?;
     let imux = imux_program(cli.imux.clone());
-    let session = cli
-        .session
-        .clone()
-        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    let session = cli.session.clone();
     let name = name.unwrap_or(&code.name).to_owned();
     // Where this node listens: the inviting node calls it there.
     let here = stored::call(&imux, session.as_deref(), "mesh.peers", &json!({}))?;
@@ -403,10 +397,7 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
     let code = crate::enroll::Code::decode(code)?;
     let key = node_key(cli)?;
     let imux = imux_program(cli.imux.clone());
-    let session = cli
-        .session
-        .clone()
-        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    let session = cli.session.clone();
     let throwaway = crate::invite::throwaway(code.seed)?;
     let params = crate::invite::accepted_under(
         crate::invite::ENROLLED,
@@ -1990,10 +1981,7 @@ fn reach(cli: &Cli, key: libp2p::identity::Keypair, path: PathBuf) -> remote::Re
         path,
         imux: imux_program(cli.imux.clone()),
         door: cli.key.is_none() && cli.config.is_none(),
-        session: cli
-            .session
-            .clone()
-            .or_else(|| std::env::var("IMUX_SESSION").ok()),
+        session: cli.session.clone(),
     }
 }
 
@@ -2026,10 +2014,7 @@ fn extension(
         .build()
         .map_err(|err| err.to_string())?;
     let imux = imux_program(cli.imux.clone());
-    let target = cli
-        .session
-        .clone()
-        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    let target = cli.session.clone();
     // The topics it shares come with its configuration.
     let session = Session::join(
         &imux,

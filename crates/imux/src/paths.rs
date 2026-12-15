@@ -53,6 +53,26 @@ pub(crate) fn socket(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.sock"))
 }
 
+/// Where session id `id` says its socket is now
+/// (`$XDG_STATE_HOME/imux/ids/ID.socket`): written as it starts and as it
+/// is renamed, which never changes its id, so a program finds its own
+/// session by the id it was given (`IMUX_SESSION_ID`), never another
+/// that took the name since. None for a word that is not plainly an id.
+pub(crate) fn id_socket(id: &str) -> Option<PathBuf> {
+    let plain = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !plain {
+        return None;
+    }
+    imux_kernel::dirs::state_home().map(|home| home.join("imux/ids").join(format!("{id}.socket")))
+}
+
+/// The socket session id `id` said it is at ([`id_socket`]), if it said.
+pub(crate) fn socket_of_id(id: &str) -> Option<PathBuf> {
+    let text = imux_kernel::dirs::read_kept(&id_socket(id)?).ok()?;
+    let text = text.trim_end_matches('\n');
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
 /// The most bytes a Unix socket's path may hold: it is kept in a field
 /// of a fixed size (108 bytes on Linux, 104 on macOS and the BSDs), its
 /// last byte the NUL that ends it.

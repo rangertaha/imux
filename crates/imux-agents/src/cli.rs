@@ -1007,9 +1007,7 @@ impl Agents {
             }
             let recorded = agent["tokens"].as_u64().unwrap_or(0);
             let read = match (&dir, agent["session"].as_str()) {
-                (Some(dir), Some(session)) => {
-                    usage::Reader::default().close(dir, session).total()
-                }
+                (Some(dir), Some(session)) => usage::Reader::default().close(dir, session).total(),
                 _ => 0,
             };
             self.removed_tokens = self.removed_tokens.saturating_add(recorded.max(read));
@@ -1424,10 +1422,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let cli = Cli::parse_from(args);
     let run = || -> Result<(), String> {
         let settings = settings(cli.settings.as_ref())?;
-        let target = cli
-            .session
-            .clone()
-            .or_else(|| std::env::var("IMUX_SESSION").ok());
+        let target = cli.session.clone();
         let imux = imux_program(cli.imux.clone());
         let mut session = Session::join(&imux, target.as_deref(), "agents", &[RENAMED])?;
         let record = session_id(&mut session).and_then(|id| record_path(&id));

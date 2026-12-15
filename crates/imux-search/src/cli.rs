@@ -647,10 +647,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             eprintln!("imux search: {err}; searching by hashed words instead");
             Embedder::Hash
         });
-        let target = cli
-            .session
-            .clone()
-            .or_else(|| std::env::var("IMUX_SESSION").ok());
+        let target = cli.session.clone();
         let imux = imux_program(cli.imux.clone());
         let session = Session::join(&imux, target.as_deref(), "search", &["pane.closed"])?;
         Search {

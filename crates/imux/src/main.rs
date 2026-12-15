@@ -1215,7 +1215,7 @@ fn duration(text: &str) -> Result<Option<std::time::Duration>, String> {
 
 /// The name of the session this runs in, now: the one it started under
 /// unless the session was renamed since ([`client::here`]).
-fn here_name() -> Option<String> {
+pub(crate) fn here_name() -> Option<String> {
     match client::here() {
         Some((_, name)) if !name.is_empty() => Some(name),
         _ => std::env::var("IMUX_SESSION").ok(),

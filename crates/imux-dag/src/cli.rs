@@ -1677,7 +1677,7 @@ fn plan_folder(path: &Path) -> Result<PathBuf, String> {
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let cli = Cli::parse_from(args);
     let imux = imux_program(cli.imux.clone());
-    let target = cli.session.or_else(|| std::env::var("IMUX_SESSION").ok());
+    let target = cli.session;
     if cli.serve {
         return match serve(&imux, target.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
