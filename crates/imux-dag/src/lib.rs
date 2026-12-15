@@ -337,10 +337,28 @@ impl Plan {
             task.time_limit()
                 .map_err(|err| format!("task {name}: {err}"))?;
         }
+        // On a node a task runs in a terminal there (ssh -t): its stdout
+        // and stderr are one, so neither is a stream of its own here.
+        for name in self.tasks.keys() {
+            if self.tasks[name].node.is_some() && self.splits(name) {
+                return Err(format!(
+                    "task {name}: on a node its stdout and stderr are one stream (its \
+                     terminal there): pipe {name}.output, never split"
+                ));
+            }
+        }
         for pipe in &self.pipes {
             let End::Task { task, stream } = &pipe.from else {
                 return Err(format!("pipe from {}: it reads a task's stream", pipe.from));
             };
+            // Into its own input: what it writes comes back to it, without
+            // end.
+            if matches!(&pipe.to, End::Task { task: to, .. } if to == task) {
+                return Err(format!(
+                    "pipe from {} to {}: a task fed itself",
+                    pipe.from, pipe.to
+                ));
+            }
             if !self.tasks.contains_key(task) {
                 return Err(format!("pipe from {}: no task {task}", pipe.from));
             }
@@ -894,6 +912,8 @@ pub struct Scheduler {
     /// Why each task that failed for good failed, as its run said it
     /// (`exit 2`, `killed (Killed)`, `refused`): for the run's summary.
     why: BTreeMap<String, String>,
+    /// The tasks whose pane someone closed: stopped, never tried again.
+    stopped_by_hand: BTreeSet<String>,
 }
 
 impl Scheduler {
@@ -911,6 +931,7 @@ impl Scheduler {
             plan,
             states,
             stopped: false,
+            stopped_by_hand: BTreeSet::new(),
             left: Vec::new(),
             approved: BTreeSet::new(),
             groups,
@@ -1091,10 +1112,19 @@ impl Scheduler {
         self.fail(name, None)
     }
 
+    /// The task in pane `pane` was stopped by someone (its pane closed by
+    /// hand): its end, heard next, fails it, however many tries it has
+    /// left. Closing its pane is how a person stops one task.
+    pub fn stopped_by_hand(&mut self, pane: u32) {
+        if let Some(name) = self.task_in(pane) {
+            self.stopped_by_hand.insert(name);
+        }
+    }
+
     /// Task `name` started in pane `pane`.
     pub fn started(&mut self, name: &str, pane: u32) {
         let attempt = match self.states.get(name) {
-            Some(State::Retrying { attempt }) => attempt + 1,
+            Some(State::Retrying { attempt }) => attempt.saturating_add(1),
             _ => 1,
         };
         self.states
@@ -1127,11 +1157,14 @@ impl Scheduler {
             self.states.insert(name.clone(), State::Done);
             return Some((name, Ended::Done));
         }
-        if attempt <= self.plan.tasks[&name].retry && !self.stopped {
+        if attempt <= self.plan.tasks[&name].retry
+            && !self.stopped
+            && !self.stopped_by_hand.contains(&name)
+        {
             // Ready again, its attempts counted by the next start.
             self.states
                 .insert(name.clone(), State::Retrying { attempt });
-            return Some((name, Ended::Retry(attempt + 1)));
+            return Some((name, Ended::Retry(attempt.saturating_add(1))));
         }
         // Interrupted at its timeout, its code is Ctrl+c's, not its own.
         let skipped = self.fail(&name, if timed_out { None } else { code });
@@ -1152,6 +1185,17 @@ impl Scheduler {
         }
         if self.plan.settings.on_failure == OnFailure::Stop {
             self.stopped = true;
+            // Nothing starts again once stopped: a task waiting to be
+            // tried again is skipped now (told with the plan's end, as
+            // `over` tells what it skips), its run over, so what its
+            // pipes feed is ended, never left waiting on a run that will
+            // not come.
+            for (name, state) in &mut self.states {
+                if matches!(state, State::Retrying { .. }) {
+                    self.left.push((name.clone(), None));
+                    *state = State::Skipped;
+                }
+            }
         }
         skipped
     }
@@ -1540,6 +1584,53 @@ mod tests {
         run.started("a", 1);
         run.ended(1, Some(0), false);
         assert_eq!(run.ready().concat(), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_node_task_split_and_a_task_fed_itself_are_refused() {
+        let node = Plan::load("[task.a]\nrun = \"make\"\nnode = \"web1\"\nsplit = true\n");
+        assert!(node.is_err_and(|err| err.contains("one stream")));
+        let itself = Plan::load(
+            "[task.a]\nrun = \"cat\"\n[[pipe]]\nfrom = \"a.stdout\"\nto = \"a.input\"\n",
+        );
+        assert!(itself.is_err_and(|err| err.contains("fed itself")));
+    }
+
+    #[test]
+    fn a_pane_closed_by_hand_fails_its_task_with_tries_left() {
+        let mut run = Scheduler::new(plan());
+        run.started("fetch", 1);
+        let _ = run.ended(1, Some(0), false);
+        run.started("build", 2);
+        // build has a try left; its pane closed by someone: stopped.
+        run.stopped_by_hand(2);
+        assert!(matches!(
+            run.ended(2, None, false),
+            Some((name, Ended::Failed(_))) if name == "build"
+        ));
+    }
+
+    #[test]
+    fn a_plan_stopped_fails_a_task_waiting_to_be_tried_again() {
+        let plan = Plan::load(&PLAN.replace("parallel = 2", "parallel = 2\non_failure = \"stop\""));
+        let Ok(plan) = plan else {
+            panic!("the plan reads: {plan:?}");
+        };
+        let mut run = Scheduler::new(plan);
+        run.started("fetch", 1);
+        let _ = run.ended(1, Some(0), false);
+        run.started("build", 2);
+        run.started("lint", 3);
+        assert!(matches!(
+            run.ended(2, Some(1), false),
+            Some((_, Ended::Retry(2)))
+        ));
+        // lint fails for good: the plan stops, and build, waiting for
+        // its next try, will never get it: skipped at once, its run over.
+        let _ = run.ended(3, Some(1), false);
+        assert_eq!(run.states()["build"], State::Skipped);
+        assert!(run.over());
+        assert!(run.take_left().iter().any(|(name, _)| name == "build"));
     }
 
     #[test]

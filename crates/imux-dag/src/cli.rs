@@ -184,6 +184,9 @@ struct Run {
     /// extension to ([`finish_left`] closes it: its output is not kept,
     /// and its task never runs again).
     kept_panes: BTreeMap<String, u32>,
+    /// The fleet, loaded once for the run's node tasks (its sources run
+    /// once, not again for each task started).
+    fleet: Option<imux_fleet::Fleet>,
     /// The run is over: its record, kept for its kept panes alone, says
     /// so ([`Self::write_record`]).
     over: bool,
@@ -282,13 +285,29 @@ impl Run {
             .iter()
             .any(|pipe| pipe.to.is(name, "input"));
         let run = task.run.clone();
-        // On a fleet node: over ssh, in its folder there.
+        // On a fleet node: over ssh, in its folder there, its variables
+        // set there (`env K=V … sh -c`), not on the ssh run here.
         let command = match &task.node {
-            Some(node) => imux_fleet::load_default()?.remote(
-                node,
-                &["sh".to_owned(), "-c".to_owned(), run],
-                task.cwd.as_deref(),
-            )?,
+            Some(node) => {
+                let mut words = vec!["env".to_owned()];
+                for (key, value) in &env {
+                    if key.is_empty()
+                        || key.starts_with(|c: char| c.is_ascii_digit())
+                        || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        return Err(format!("task {name}: {key:?} is no variable's name"));
+                    }
+                    words.push(format!("{key}={}", value.as_str().unwrap_or_default()));
+                }
+                words.extend(["sh".to_owned(), "-c".to_owned(), run]);
+                if self.fleet.is_none() {
+                    self.fleet = Some(imux_fleet::load_default()?);
+                }
+                self.fleet
+                    .as_ref()
+                    .ok_or("no fleet")?
+                    .remote(node, &words, task.cwd.as_deref())?
+            }
             None => shell(&run),
         };
         // Here, the folder found before the call: a missing home fails
@@ -791,6 +810,25 @@ impl Run {
     fn run(&mut self) -> Result<bool, String> {
         let result = self.run_tasks();
         let succeeded = matches!(result, Ok(true));
+        // Every task yet to start, on any way out (a layout refused, the
+        // session gone): skipped, said, never left waiting in the
+        // history.
+        let left: Vec<String> = self
+            .scheduler
+            .states()
+            .iter()
+            .filter(|(_, state)| state.pending())
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in left {
+            publish(
+                &mut self.session,
+                &self.id,
+                &name,
+                TaskState::Skipped,
+                &json!({ "why": "the run ended" }),
+            );
+        }
         let _ = self.session.publish(
             "dag.run",
             json!({
@@ -903,6 +941,10 @@ impl Run {
                         .and_then(|pane| u32::try_from(pane).ok())
                     {
                         if self.scheduler.task_in(pane).is_some() {
+                            // Closed by someone (a timeout's own close was
+                            // heard before, by [`Self::clocks`]): stopped,
+                            // never tried again.
+                            self.scheduler.stopped_by_hand(pane);
                             self.closed(pane);
                         } else {
                             self.decided(pane, false);
@@ -1032,6 +1074,7 @@ fn run_plan_recorded(
         refused: None,
         finished: std::collections::VecDeque::new(),
         kept_panes: BTreeMap::new(),
+        fleet: None,
         over: false,
         record,
         opening: BTreeMap::new(),

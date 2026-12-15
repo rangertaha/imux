@@ -3,7 +3,7 @@
 //! nu runs in (`IMUX_SESSION`), else 0, as imux's own commands take it.
 
 use std::io::BufRead as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
 use nu_protocol::{
@@ -55,11 +55,14 @@ impl SimplePluginCommand for Simple {
     fn run(
         &self,
         _: &Imux,
-        _: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         input: &Value,
     ) -> Result<Value, LabeledError> {
-        (self.run)(call, input)
+        // In nu's folder (`cd` since the plugin started): `imux open`'s
+        // pane starts there, a relative --cwd is read from there.
+        let folder = engine.get_current_dir().ok().map(std::path::PathBuf::from);
+        program::in_folder(folder, || (self.run)(call, input))
     }
 }
 
@@ -644,11 +647,14 @@ impl PluginCommand for Sub {
         }
         words.extend(topics);
         let program = program::imux();
-        let mut child = Command::new(&program)
+        let folder = engine.get_current_dir().ok().map(std::path::PathBuf::from);
+        // Its stderr kept: a session not there (or any failure) is said
+        // once the messages end, never an empty list.
+        let mut child = program::in_folder(folder, program::command)
             .args(&words)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|err| failed(call, format!("{}: {err}", program.display())))?;
         let Some(out) = child.stdout.take() else {
@@ -658,6 +664,7 @@ impl PluginCommand for Sub {
             lines: std::io::BufReader::new(out).lines(),
             child,
             span: call.head,
+            ended: false,
         };
         Ok(PipelineData::list_stream(
             ListStream::new(messages, call.head, engine.signals().clone()),
@@ -673,6 +680,8 @@ struct Messages {
     lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
     child: std::process::Child,
     span: Span,
+    /// Whether its end was said.
+    ended: bool,
 }
 
 impl Iterator for Messages {
@@ -680,7 +689,9 @@ impl Iterator for Messages {
 
     fn next(&mut self) -> Option<Value> {
         loop {
-            let line = self.lines.next()?.ok()?;
+            let Some(Ok(line)) = self.lines.next() else {
+                return self.end();
+            };
             if line.trim().is_empty() {
                 continue;
             }
@@ -689,6 +700,36 @@ impl Iterator for Messages {
                 Err(_) => Value::string(line, self.span),
             });
         }
+    }
+}
+
+impl Messages {
+    /// Its program's end, once: why it failed as an error value (what it
+    /// said on stderr), nothing when it ended well.
+    fn end(&mut self) -> Option<Value> {
+        if std::mem::replace(&mut self.ended, true) {
+            return None;
+        }
+        let status = self.child.wait().ok()?;
+        if status.success() {
+            return None;
+        }
+        let mut said = String::new();
+        if let Some(mut err) = self.child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut err, &mut said);
+        }
+        let said = said.trim();
+        let why = if said.is_empty() {
+            format!("imux subscribe {status}")
+        } else {
+            said.strip_prefix("imux: ").unwrap_or(said).to_owned()
+        };
+        Some(Value::error(
+            LabeledError::new(why)
+                .with_label("imux subscribe", self.span)
+                .into(),
+            self.span,
+        ))
     }
 }
 

@@ -30,6 +30,10 @@ struct Target {
     /// `eof`.
     input: bool,
     eof: std::sync::atomic::AtomicBool,
+    /// Whether what was written to it last ended a line: a terminal's
+    /// Ctrl+D ends its input only at a line's start (after a part of a
+    /// line it gives that part, no end).
+    at_line_start: std::sync::atomic::AtomicBool,
     /// The runs feeding it: each source task and the pane of its run
     /// (a source tried again adds its next run, joining it).
     sources: Mutex<Vec<(String, u32)>>,
@@ -46,20 +50,30 @@ impl Target {
 
     fn write(&self, bytes: &[u8]) -> bool {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        match writer.as_mut() {
+        let wrote = match writer.as_mut() {
             Some(writer) => writer
                 .write_all(bytes)
                 .and_then(|()| writer.flush())
                 .is_ok(),
             None => false,
+        };
+        if wrote && let Some(last) = bytes.last() {
+            self.at_line_start.store(*last == b'\n', Ordering::Release);
         }
+        wrote
     }
 
     /// Closes it: ended first (Ctrl+D, a task's input given `eof`)
     /// when `end`.
     fn close(&self, end: bool) {
         if end && self.input && self.eof.load(Ordering::Acquire) {
-            self.write(b"\x04");
+            // After a part of a line, the first Ctrl+D gives that part and
+            // the second ends the input; at a line's start one does.
+            if self.at_line_start.load(Ordering::Acquire) {
+                self.write(b"\x04");
+            } else {
+                self.write(b"\x04\x04");
+            }
         }
         self.writer
             .lock()
@@ -234,6 +248,7 @@ impl Plumbing {
             feeding: AtomicUsize::new(0),
             input,
             eof: std::sync::atomic::AtomicBool::new(false),
+            at_line_start: std::sync::atomic::AtomicBool::new(true),
             sources: Mutex::new(Vec::new()),
         })
     }
@@ -441,17 +456,24 @@ impl<'a> Matcher<'a> {
 /// Copies `from` to `to`, only lines holding `filter` when set, each
 /// piece written told to `carried`.
 fn copy(from: impl Read, to: &Target, filter: Option<&str>, mut carried: impl FnMut(&[u8])) {
-    if let Some(filter) = filter {
+    // Whole lines when filtered, or when another pipe feeds the same
+    // target too: chunks cut where a read stopped would splice one
+    // pipe's line into the middle of another's.
+    let shared = to.feeding.load(Ordering::Acquire) > 1;
+    if filter.is_some() || shared {
         let mut lines = BufReader::new(from);
         let mut line = Vec::new();
-        let mut matcher = Matcher::new(filter);
+        let mut matcher = filter.map(Matcher::new);
         loop {
             // A line past its most is decided by its first piece: never all of
             // a line with no end held.
             match imux_kernel::read::line(&mut lines, &mut line, imux_kernel::read::MOST_LINE) {
                 Ok(None) | Err(_) => break,
                 Ok(Some(ended)) => {
-                    if matcher.pass(&line, ended) {
+                    if matcher
+                        .as_mut()
+                        .is_none_or(|matcher| matcher.pass(&line, ended))
+                    {
                         if !to.write(&line) {
                             break;
                         }

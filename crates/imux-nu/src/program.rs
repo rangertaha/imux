@@ -22,11 +22,37 @@ pub(crate) fn imux() -> PathBuf {
     beside.unwrap_or_else(|| PathBuf::from(name))
 }
 
+std::thread_local! {
+    /// The folder nu is in for the command running on this thread (its
+    /// `$env.PWD`): a plugin's own process stays where it was started,
+    /// whatever `cd` did since.
+    static FOLDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `run` with imux started in `folder` (nu's current one), for every
+/// program it starts on this thread.
+pub(crate) fn in_folder<T>(folder: Option<PathBuf>, run: impl FnOnce() -> T) -> T {
+    let was = FOLDER.with(|kept| kept.replace(folder));
+    let done = run();
+    FOLDER.with(|kept| kept.replace(was));
+    done
+}
+
+/// imux, started in nu's current folder: the one way the plugin starts
+/// it.
+pub(crate) fn command() -> Command {
+    let mut command = Command::new(imux());
+    if let Some(folder) = FOLDER.with(|kept| kept.borrow().clone()) {
+        command.current_dir(folder);
+    }
+    command
+}
+
 /// `args` given to imux, `input` on its stdin when some: what it printed,
 /// or why it failed (what it said on stderr, else how it ended).
 pub(crate) fn run(args: &[String], input: Option<&str>) -> Result<String, String> {
     let program = imux();
-    let mut child = Command::new(&program)
+    let mut child = command()
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
