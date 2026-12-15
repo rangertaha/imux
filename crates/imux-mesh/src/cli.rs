@@ -198,6 +198,11 @@ enum Command {
         /// Replace a file there with other content
         #[arg(short, long)]
         force: bool,
+        /// Another node to take chunks from too, when pulling: each node
+        /// a share of each large file, at once (it answers from files it
+        /// has sent or taken, in folders it shares)
+        #[arg(long = "from", value_name = "NODE")]
+        also: Vec<String>,
     },
 }
 
@@ -2172,7 +2177,13 @@ fn run_there(cli: &Cli) -> Result<i32, String> {
 /// `imux mesh cp`: what it copied, said; an error when anything was
 /// refused.
 fn copy_there(cli: &Cli) -> Result<(), String> {
-    let Some(Command::Cp { from, to, force }) = &cli.command else {
+    let Some(Command::Cp {
+        from,
+        to,
+        force,
+        also,
+    }) = &cli.command
+    else {
         return Ok(());
     };
     let key = node_key(cli)?;
@@ -2182,7 +2193,7 @@ fn copy_there(cli: &Cli) -> Result<(), String> {
         .or_else(config::default_path)
         .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
     let began = std::time::Instant::now();
-    let done = remote::copy(reach(cli, key, path), from, to, *force)?;
+    let done = remote::copy(reach(cli, key, path), from, to, *force, also)?;
     let secs = began.elapsed().as_secs_f64().max(0.001);
     #[expect(
         clippy::cast_possible_truncation,

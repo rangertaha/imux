@@ -506,6 +506,7 @@ this machine and a node, as `scp` does, one side `NODE:PATH`:
 imux cp db1:~/logs/app.log .          # pulled here
 imux cp ./build db1:/srv/app/         # pushed into a folder there
 imux cp --force ./build db1:/srv/app/ # a file there with other content replaced
+imux cp --from db2 --from db3 db1:/srv/app/build ./build   # chunks from all three
 ```
 
 A node takes part only for the folders it shares, and only for the role
@@ -543,6 +544,17 @@ size, modified time and inode the same), and each chunk's hash is
 checked again as it is read. The index keeps at most 4 million places,
 the oldest let go; with no store, a copy reuses only the file it
 replaces.
+
+A pull can take chunks from other nodes too (`--from NODE`, as many as
+wanted). For each file of 1 MB or more, the chunks not here already are
+shared out, the node that sends one share and each other node one, all
+at once; what the others lack, the node that sends gives after. Another
+node answers (`file.chunks`, checked as `get` is) only from its index:
+files it has sent or taken, inside a folder it shares, as they were
+kept. Each chunk is checked by its hash as it lands, whoever gave it,
+and a node that fails is asked no more. The file's wants go in rounds,
+so a chunk can be asked again of the node that sends; chunks are
+written where they go in the file, so they can come in any order.
 
 What lands, lands safely:
 

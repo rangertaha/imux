@@ -37,7 +37,9 @@ pub const MAX: u32 = 256 * 1024;
 pub const ENTRY: u8 = 1;
 /// A file's chunks, each its hash and length (36 bytes); empty: the last.
 pub const CHUNKS: u8 = 2;
-/// The chunks wanted, each its hash (32 bytes); empty: the last.
+/// The chunks wanted, each its hash (32 bytes); empty: the round's
+/// last. A file's wants come in rounds, each answered before the next;
+/// a round with none wanted ends the file.
 pub const WANT: u8 = 3;
 /// A wanted chunk: its hash, then its bytes.
 pub const DATA: u8 = 4;
@@ -47,6 +49,20 @@ pub const END: u8 = 5;
 pub const DONE: u8 = 6;
 /// Either side's failure: `{"error"}`.
 pub const FAIL: u8 = 7;
+/// A chunk asked of another node ([`serve_chunks`]) that it does not
+/// have: its hash.
+pub const NONE: u8 = 8;
+
+/// The most hashes one round asks for.
+const MOST_ROUND: usize = 1 << 20;
+
+/// A stream both ways: the main one, or another node's.
+pub trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
+
+/// Other nodes a file's chunks are asked of too ([`serve_chunks`]): one
+/// that fails is asked no more.
+pub type Others = Vec<Option<Box<dyn Duplex>>>;
 
 /// Most chunks a [`CHUNKS`] frame lists, most hashes a [`WANT`] does.
 const PER_FRAME: usize = 16 * 1024;
@@ -477,6 +493,9 @@ pub struct Done {
     pub files: u64,
     /// Bytes that came over the stream.
     pub sent: u64,
+    /// Bytes that came from other nodes ([`serve_chunks`]).
+    #[serde(default)]
+    pub others: u64,
     /// Bytes found here already (the file replaced, a copy cut short).
     pub reused: u64,
     /// Files already as sent: left as they were.
@@ -498,6 +517,9 @@ impl Done {
             bytes(self.sent),
             bytes(self.reused),
         );
+        if self.others > 0 {
+            let _ = write!(said, ", {} from other nodes", bytes(self.others));
+        }
         if self.same > 0 {
             let _ = write!(said, ", {} unchanged", self.same);
         }
@@ -620,42 +642,16 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
             send(io, CHUNKS, &listed).await?;
         }
         send(io, CHUNKS, &[]).await?;
-        let mut wanted = Vec::new();
-        loop {
-            match next(io).await? {
-                (WANT, hashes) if hashes.is_empty() => break,
-                (WANT, hashes) if hashes.len() % 32 == 0 => {
-                    wanted.extend(hashes.as_chunks::<32>().0.iter().copied());
-                }
-                (tag, _) => return Err(format!("a frame {tag} where wants were")),
-            }
-        }
         let by_hash: HashMap<Hash, Chunk> =
             chunks.iter().map(|chunk| (chunk.hash, *chunk)).collect();
         let mut file =
             std::fs::File::open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        for hash in wanted {
-            let chunk = by_hash
-                .get(&hash)
-                .copied()
-                .ok_or("a chunk wanted that this file does not have")?;
-            let (back, read) = blocking(move || {
-                let mut bytes = vec![0; chunk.len as usize];
-                file.seek(SeekFrom::Start(chunk.offset))
-                    .and_then(|_| file.read_exact(&mut bytes))
-                    .map_err(|err| err.to_string())?;
-                Ok((file, bytes))
-            })
-            .await?;
-            file = back;
-            if *blake3::hash(&read).as_bytes() != hash {
-                return Err(format!("{}: changed while it was sent", path.display()));
+        loop {
+            let wanted = round_of_wants(io).await?;
+            if wanted.is_empty() {
+                break;
             }
-            let mut framed = Vec::with_capacity(32 + read.len());
-            framed.extend_from_slice(&hash);
-            framed.extend_from_slice(&read);
-            send(io, DATA, &framed).await?;
-            total += u64::from(chunk.len);
+            (file, total) = answer(io, file, &path, &by_hash, wanted, total).await?;
         }
     }
     send(
@@ -670,6 +666,59 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
         (DONE, said) => serde_json::from_slice(&said).map_err(|err| err.to_string()),
         (tag, _) => Err(format!("a frame {tag} where the end was")),
     }
+}
+
+/// One round of wants: the hashes asked, none when the round is empty.
+async fn round_of_wants<R: AsyncRead + Unpin>(io: &mut R) -> Result<Vec<Hash>, String> {
+    let mut wanted = Vec::new();
+    loop {
+        match next(io).await? {
+            (WANT, hashes) if hashes.is_empty() => return Ok(wanted),
+            (WANT, hashes) if hashes.len() % 32 == 0 => {
+                wanted.extend(hashes.as_chunks::<32>().0.iter().copied());
+                if wanted.len() > MOST_ROUND {
+                    return Err(format!("more than {MOST_ROUND} chunks asked at once"));
+                }
+            }
+            (tag, _) => return Err(format!("a frame {tag} where wants were")),
+        }
+    }
+}
+
+/// Sends the chunks `wanted` of file `file` (at `path`, its chunks
+/// `by_hash`): the file back, and `total` with their bytes added.
+async fn answer<W: AsyncWrite + Unpin>(
+    io: &mut W,
+    mut file: std::fs::File,
+    path: &Path,
+    by_hash: &HashMap<Hash, Chunk>,
+    wanted: Vec<Hash>,
+    mut total: u64,
+) -> Result<(std::fs::File, u64), String> {
+    for hash in wanted {
+        let chunk = by_hash
+            .get(&hash)
+            .copied()
+            .ok_or("a chunk wanted that this file does not have")?;
+        let (back, read) = blocking(move || {
+            let mut bytes = vec![0; chunk.len as usize];
+            file.seek(SeekFrom::Start(chunk.offset))
+                .and_then(|_| file.read_exact(&mut bytes))
+                .map_err(|err| err.to_string())?;
+            Ok((file, bytes))
+        })
+        .await?;
+        file = back;
+        if *blake3::hash(&read).as_bytes() != hash {
+            return Err(format!("{}: changed while it was sent", path.display()));
+        }
+        let mut framed = Vec::with_capacity(32 + read.len());
+        framed.extend_from_slice(&hash);
+        framed.extend_from_slice(&read);
+        send(io, DATA, &framed).await?;
+        total += u64::from(chunk.len);
+    }
+    Ok((file, total))
 }
 
 /// How a tree that comes lands.
@@ -693,7 +742,23 @@ pub async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     landing: Landing,
 ) -> Result<Done, String> {
-    let taken = receiving(io, &landing).await;
+    receive_with(io, landing, Vec::new()).await
+}
+
+/// [`receive`], asking `others` too for the chunks of each file of
+/// [`INDEXED`] bytes or more: each its share, at once; what they lack,
+/// the side that sends.
+pub async fn receive_with<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut S,
+    landing: Landing,
+    mut others: Others,
+) -> Result<Done, String> {
+    let taken = receiving(io, &landing, &mut others).await;
+    for other in others.iter_mut().flatten() {
+        // The empty round: asked no more.
+        let _ = send(other, WANT, &[]).await;
+        let _ = futures::AsyncWriteExt::close(other).await;
+    }
     match &taken {
         Ok(done) => {
             let said = serde_json::to_vec(done).map_err(|err| err.to_string())?;
@@ -738,6 +803,7 @@ fn through_no_link(root: &Path, path: &Path) -> Result<(), String> {
 async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     landing: &Landing,
+    others: &mut Others,
 ) -> Result<Done, String> {
     let into_folder = std::fs::metadata(&landing.dest).is_ok_and(|meta| meta.is_dir());
     let root = if into_folder {
@@ -815,7 +881,12 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
                     done.refused.push(format!("{}: {why}", name.as_str()));
                     continue;
                 }
-                file(io, &path, &chunks, entry.exec, landing, &mut done)
+                let to = Landed {
+                    path: &path,
+                    chunks: &chunks,
+                    exec: entry.exec,
+                };
+                file(io, others, to, landing, &mut done)
                     .await
                     .map_err(|why| format!("{}: {why}", name.as_str()))?;
             }
@@ -948,16 +1019,241 @@ fn laid_out(chunks: &[Chunk]) -> Vec<Chunk> {
         .collect()
 }
 
-/// Takes one file, `chunks` its content, landing at `path`.
+/// Answers another node's rounds of wants (`file.chunks`) from `index`:
+/// each chunk it knows of in a file inside one of `shares`' folders, that
+/// file as it was kept and the chunk's hash its own, else [`NONE`]. Ends
+/// at an empty round.
+pub async fn serve_chunks<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut S,
+    index: Indexed,
+    shares: Shares,
+) -> Result<u64, String> {
+    let shares = std::sync::Arc::new(shares);
+    let mut given = 0;
+    loop {
+        let wanted = round_of_wants(io).await?;
+        if wanted.is_empty() {
+            return Ok(given);
+        }
+        let (asked, index, shares) = (wanted.clone(), index.clone(), shares.clone());
+        let mut have = blocking(move || Ok(have(index.as_deref(), &shares, &asked))).await?;
+        for hash in wanted {
+            match have.remove(&hash) {
+                Some(bytes) => {
+                    given += bytes.len() as u64;
+                    let mut framed = Vec::with_capacity(32 + bytes.len());
+                    framed.extend_from_slice(&hash);
+                    framed.extend_from_slice(&bytes);
+                    send(io, DATA, &framed).await?;
+                }
+                None => send(io, NONE, &hash).await?,
+            }
+        }
+    }
+}
+
+/// Of `wanted`, the chunks `index` knows of inside `shares`' folders,
+/// each read and checked: by hash.
+fn have(index: Option<&dyn Index>, shares: &Shares, wanted: &[Hash]) -> HashMap<Hash, Vec<u8>> {
+    let Some(index) = index else {
+        return HashMap::new();
+    };
+    let mut have = HashMap::new();
+    for (hash, place) in index.find(wanted) {
+        let Some(asked) = place.path.to_str() else {
+            continue;
+        };
+        let Ok(real) = shares.resolve(asked, false) else {
+            continue;
+        };
+        if Stamp::of(&real) != Some(place.stamp) {
+            continue;
+        }
+        if let Ok(bytes) = read_chunk(&real, place.chunk) {
+            have.insert(hash, bytes);
+        }
+    }
+    have
+}
+
+/// A file that lands: where, its content, whether it runs.
+#[derive(Clone, Copy)]
+struct Landed<'a> {
+    path: &'a Path,
+    chunks: &'a [Chunk],
+    exec: bool,
+}
+
+/// Where each chunk of `chunks` goes in its file (every place it is),
+/// and its length.
+type Spots = HashMap<Hash, (u32, Vec<u64>)>;
+
+fn spots(chunks: &[Chunk]) -> Spots {
+    let mut spots: Spots = HashMap::new();
+    for chunk in laid_out(chunks) {
+        spots
+            .entry(chunk.hash)
+            .or_insert_with(|| (chunk.len, Vec::new()))
+            .1
+            .push(chunk.offset);
+    }
+    spots
+}
+
+/// Writes `bytes` at `offset` in `file`, as many times as asked.
+fn write_at(file: &std::fs::File, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::write_all_at(file, bytes, offset)
+    }
+    #[cfg(windows)]
+    {
+        let mut done = 0;
+        while done < bytes.len() {
+            let wrote = std::os::windows::fs::FileExt::seek_write(
+                file,
+                &bytes[done..],
+                offset + done as u64,
+            )?;
+            if wrote == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            done += wrote;
+        }
+        Ok(())
+    }
+}
+
+/// Chunk `hash`'s `bytes`, checked, written everywhere it goes in `out`.
+async fn put(
+    out: &std::sync::Arc<std::fs::File>,
+    spots: &std::sync::Arc<Spots>,
+    hash: Hash,
+    bytes: Vec<u8>,
+) -> Result<u64, String> {
+    let Some((len, _)) = spots.get(&hash) else {
+        return Err("a chunk not of this file".to_owned());
+    };
+    if bytes.len() != *len as usize || *blake3::hash(&bytes).as_bytes() != hash {
+        return Err("a chunk whose hash is not its own".to_owned());
+    }
+    let (out, spots) = (out.clone(), spots.clone());
+    blocking(move || {
+        for offset in &spots[&hash].1 {
+            write_at(&out, *offset, &bytes).map_err(|err| err.to_string())?;
+        }
+        Ok(bytes.len() as u64)
+    })
+    .await
+}
+
+/// Sends `hashes` as one round of wants.
+async fn ask<W: AsyncWrite + Unpin>(io: &mut W, hashes: &[Hash]) -> Result<(), String> {
+    for part in hashes.chunks(PER_FRAME) {
+        send(io, WANT, &part.concat()).await?;
+    }
+    send(io, WANT, &[]).await
+}
+
+/// One round of `hashes` asked of the side that sends, each written as
+/// it comes: their bytes.
+async fn round<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut S,
+    out: &std::sync::Arc<std::fs::File>,
+    spots: &std::sync::Arc<Spots>,
+    hashes: Vec<Hash>,
+) -> Result<u64, String> {
+    ask(io, &hashes).await?;
+    let mut sent = 0;
+    for hash in hashes {
+        let (tag, framed) = next(io).await?;
+        if tag != DATA || framed.len() < 32 || framed[..32] != hash {
+            return Err("a chunk not the one wanted".to_owned());
+        }
+        sent += put(out, spots, hash, framed[32..].to_vec()).await?;
+    }
+    Ok(sent)
+}
+
+/// `hashes` asked of another node: the bytes it gave, and the hashes it
+/// lacked (all it had not given when it failed: then it is let go).
+async fn from_other(
+    other: &mut Option<Box<dyn Duplex>>,
+    out: &std::sync::Arc<std::fs::File>,
+    spots: &std::sync::Arc<Spots>,
+    hashes: Vec<Hash>,
+) -> (u64, Vec<Hash>) {
+    let Some(io) = other.as_mut() else {
+        return (0, hashes);
+    };
+    let mut given = 0;
+    let mut lacked = Vec::new();
+    let asked = ask(io, &hashes).await;
+    let mut at = 0;
+    if asked.is_ok() {
+        while at < hashes.len() {
+            let hash = hashes[at];
+            let got = match next(io).await {
+                Ok((NONE, framed)) if framed[..] == hash => {
+                    lacked.push(hash);
+                    at += 1;
+                    continue;
+                }
+                Ok((DATA, framed)) if framed.len() >= 32 && framed[..32] == hash => {
+                    put(out, spots, hash, framed[32..].to_vec()).await
+                }
+                Ok((tag, _)) => Err(format!("a frame {tag} where a chunk was")),
+                Err(why) => Err(why),
+            };
+            match got {
+                Ok(bytes) => given += bytes,
+                Err(_) => break,
+            }
+            at += 1;
+        }
+    }
+    if at < hashes.len() {
+        lacked.extend_from_slice(&hashes[at..]);
+        *other = None;
+    }
+    (given, lacked)
+}
+
+/// Writes in `out` the chunks `found` here (each where `spots` puts it):
+/// their bytes, and the hashes of those whose file changed since.
+fn fill_found(
+    out: &std::fs::File,
+    found: &HashMap<Hash, (PathBuf, Chunk)>,
+    spots: &Spots,
+) -> Result<(u64, Vec<Hash>), String> {
+    let (mut reused, mut changed) = (0, Vec::new());
+    for (hash, (from, there)) in found {
+        let Some((_, offsets)) = spots.get(hash) else {
+            continue;
+        };
+        let Ok(bytes) = read_chunk(from, *there) else {
+            changed.push(*hash);
+            continue;
+        };
+        for offset in offsets {
+            write_at(out, *offset, &bytes).map_err(|err| err.to_string())?;
+            reused += u64::from(there.len);
+        }
+    }
+    Ok((reused, changed))
+}
+
+/// Takes one file, landing as `to` says: what is here already written
+/// where it goes, the rest asked of the side that sends and of `others`
+/// (each a share, at once), what they lacked of the side that sends.
 async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
-    path: &Path,
-    chunks: &[Chunk],
-    exec: bool,
+    others: &mut Others,
+    to: Landed<'_>,
     landing: &Landing,
     done: &mut Done,
 ) -> Result<(), String> {
-    let force = landing.force;
+    let Landed { path, chunks, exec } = to;
     let part = part_name(path);
     let old_part = part.with_extension("imux-part-old");
     // A copy cut short before: read from, never written over as it is.
@@ -966,7 +1262,7 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let (at, old) = (path.to_path_buf(), old_part.clone());
     let mut found = blocking(move || Ok(found_here(&at, &old))).await?;
-    match in_the_way(path, chunks, &found, force) {
+    match in_the_way(path, chunks, &found, landing.force) {
         There::Clear => {}
         There::Same => {
             send(io, WANT, &[]).await?;
@@ -981,58 +1277,59 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
         }
     }
     found_elsewhere(&landing.index, chunks, &mut found).await?;
-    let mut wanted = Vec::new();
-    let mut asked = HashSet::new();
-    for chunk in chunks {
-        if !found.contains_key(&chunk.hash) && asked.insert(chunk.hash) {
-            wanted.push(chunk.hash);
+    let size: u64 = chunks.iter().map(|chunk| u64::from(chunk.len)).sum();
+    let out = imux_kernel::dirs::new_theirs(&part)
+        .and_then(|out| out.set_len(size).map(|()| out))
+        .map_err(|err| format!("{}: {err}", part.display()))?;
+    let out = std::sync::Arc::new(out);
+    let spots = std::sync::Arc::new(spots(chunks));
+    let mut filled: HashSet<Hash> = found.keys().copied().collect();
+    let (here, laid) = (out.clone(), spots.clone());
+    let (reused, changed) = blocking(move || fill_found(&here, &found, &laid)).await?;
+    done.reused += reused;
+    for hash in &changed {
+        filled.remove(hash);
+    }
+    let mut wanted: Vec<Hash> = spots
+        .keys()
+        .filter(|hash| !filled.contains(*hash))
+        .copied()
+        .collect();
+    wanted.sort_unstable_by_key(|hash| spots[hash].1[0]);
+    let alive = others.iter().filter(|other| other.is_some()).count();
+    let lacked = if alive > 0 && size >= INDEXED && wanted.len() > 1 {
+        // Each its share, the side that sends one of them.
+        let mut shares = vec![Vec::new(); alive + 1];
+        for (at, hash) in wanted.into_iter().enumerate() {
+            shares[at % (alive + 1)].push(hash);
         }
+        let mine = shares.remove(0);
+        let asked = others
+            .iter_mut()
+            .filter(|other| other.is_some())
+            .zip(shares)
+            .map(|(other, share)| from_other(other, &out, &spots, share));
+        let (main, theirs) = futures::future::join(
+            round(io, &out, &spots, mine),
+            futures::future::join_all(asked),
+        )
+        .await;
+        done.sent += main?;
+        let mut lacked = Vec::new();
+        for (given, missing) in theirs {
+            done.others += given;
+            lacked.extend(missing);
+        }
+        lacked
+    } else {
+        wanted
+    };
+    if !lacked.is_empty() {
+        done.sent += round(io, &out, &spots, lacked).await?;
     }
-    for part in wanted.chunks(PER_FRAME) {
-        send(io, WANT, &part.concat()).await?;
-    }
+    // The empty round: the file's end.
     send(io, WANT, &[]).await?;
-    let mut out =
-        imux_kernel::dirs::new_theirs(&part).map_err(|err| format!("{}: {err}", part.display()))?;
-    // Each chunk written once, where: one seen again is read back.
-    let mut written: HashMap<Hash, Chunk> = HashMap::new();
-    let mut at = 0u64;
-    for chunk in chunks {
-        let bytes = if let Some(earlier) = written.get(&chunk.hash).copied() {
-            let from = part.clone();
-            blocking(move || read_chunk(&from, earlier)).await?
-        } else if let Some((from, there)) = found.get(&chunk.hash).cloned() {
-            let bytes = blocking(move || read_chunk(&from, there)).await?;
-            done.reused += u64::from(chunk.len);
-            bytes
-        } else {
-            let (tag, framed) = next(io).await?;
-            if tag != DATA || framed.len() < 32 || framed[..32] != chunk.hash {
-                return Err("a chunk not the one wanted".to_owned());
-            }
-            let bytes = framed[32..].to_vec();
-            if bytes.len() != chunk.len as usize || *blake3::hash(&bytes).as_bytes() != chunk.hash {
-                return Err("a chunk whose hash is not its own".to_owned());
-            }
-            done.sent += u64::from(chunk.len);
-            bytes
-        };
-        out = blocking(move || {
-            use std::io::Write as _;
-            out.write_all(&bytes).map_err(|err| err.to_string())?;
-            Ok(out)
-        })
-        .await?;
-        written.insert(
-            chunk.hash,
-            Chunk {
-                hash: chunk.hash,
-                offset: at,
-                len: chunk.len,
-            },
-        );
-        at += u64::from(chunk.len);
-    }
+    let out = std::sync::Arc::try_unwrap(out).map_err(|_| "the file still in use".to_owned())?;
     out.sync_all().map_err(|err| err.to_string())?;
     drop(out);
     set_exec(&part, exec)?;
@@ -1313,6 +1610,86 @@ mod tests {
         };
         assert_eq!(third.sent, big.len() as u64, "{third:?}");
         assert_eq!(std::fs::read(dir.join("c.bin")).ok(), Some(big));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What another node gave, when its side ends.
+    type Served = tokio::task::JoinHandle<Result<u64, String>>;
+
+    /// Another node's side of `file.chunks`, serving from `index` inside
+    /// `folder`.
+    fn other_node(
+        index: std::sync::Arc<Memory>,
+        folder: PathBuf,
+    ) -> (Option<Box<dyn Duplex>>, Served) {
+        use tokio_util::compat::TokioAsyncReadCompatExt as _;
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let shares = Shares {
+            folders: vec![folder],
+            ..Shares::default()
+        };
+        let index: Indexed = Some(index);
+        let served =
+            tokio::spawn(async move { serve_chunks(&mut far.compat(), index, shares).await });
+        (Some(Box::new(near.compat())), served)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn other_nodes_give_their_share_and_the_sender_what_they_lack() {
+        use tokio_util::compat::TokioAsyncReadCompatExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-files-others-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let big = content(13, 4 << 20);
+        write(&dir.join("src/one.bin"), &big);
+        // One node has the same file in a folder it shares; one has it
+        // only outside; one has nothing.
+        let (shared, hidden) = (dir.join("b/shared"), dir.join("c/private"));
+        write(&shared.join("one.bin"), &big);
+        write(&hidden.join("one.bin"), &big);
+        let index_of = |path: &Path| {
+            let index: std::sync::Arc<Memory> = std::sync::Arc::default();
+            let Ok(chunks) = chunks_of(path) else {
+                panic!("chunks");
+            };
+            let Some(stamp) = Stamp::of(path) else {
+                panic!("stamp");
+            };
+            index.keep(path, stamp, &chunks);
+            index
+        };
+        let (b, b_served) = other_node(index_of(&shared.join("one.bin")), dir.join("b/shared"));
+        let (c, c_served) = other_node(index_of(&hidden.join("one.bin")), dir.join("c/shared"));
+        let (d, d_served) = other_node(std::sync::Arc::default(), dir.join("d"));
+        let landing = Landing {
+            dest: dir.join("a.bin"),
+            force: false,
+            most: None,
+            index: None,
+        };
+        let (main, far) = tokio::io::duplex(1 << 16);
+        let from = dir.join("src/one.bin");
+        let sender = async move { send_tree(&mut far.compat(), from, None).await };
+        let receiver =
+            async move { receive_with(&mut main.compat(), landing, vec![b, c, d]).await };
+        let (sent, taken) = tokio::join!(sender, receiver);
+        assert!(sent.is_ok(), "{sent:?}");
+        let Ok(done) = taken else { panic!("{taken:?}") };
+        assert_eq!(std::fs::read(dir.join("a.bin")).ok(), Some(big.clone()));
+        assert!(done.others > 0, "{done:?}");
+        assert_eq!(done.sent + done.others, big.len() as u64, "{done:?}");
+        let given = |served: Served| async move {
+            match served.await {
+                Ok(Ok(given)) => given,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(given(b_served).await, done.others, "b gave them all");
+        assert_eq!(
+            given(c_served).await,
+            0,
+            "c's file is outside what it shares"
+        );
+        assert_eq!(given(d_served).await, 0, "d has none");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -563,6 +563,50 @@ fn relay_config() -> relay::Config {
 /// What waits for a peer to be found.
 type Pending = Box<dyn FnOnce(&mut Node) + Send>;
 
+/// A transfer a peer asked for, checked: run on its stream.
+struct Transfer {
+    /// `get`, `put` or `chunks`.
+    op: String,
+    /// Where, here (none for `chunks`).
+    path: PathBuf,
+    /// Whether a file with other content is replaced.
+    force: bool,
+    shares: crate::files::Shares,
+    index: crate::files::Indexed,
+}
+
+impl Transfer {
+    /// Answers the peer, then sends, takes or serves chunks.
+    async fn run(self, mut stream: libp2p::Stream, method: &str) {
+        let answer = Response {
+            ok: true,
+            result: "{}".to_owned(),
+        };
+        if wire::send(&mut stream, &answer).await.is_err() {
+            return;
+        }
+        let done = match self.op.as_str() {
+            "chunks" => crate::files::serve_chunks(&mut stream, self.index, self.shares)
+                .await
+                .map(|_| crate::files::Done::default()),
+            "get" => crate::files::send_tree(&mut stream, self.path, self.index).await,
+            _ => {
+                let landing = crate::files::Landing {
+                    dest: self.path,
+                    force: self.force,
+                    most: self.shares.most,
+                    index: self.index,
+                };
+                crate::files::receive(&mut stream, landing).await
+            }
+        };
+        if let Err(err) = done {
+            eprintln!("imux mesh: a peer's {method}: {err}");
+        }
+        let _ = futures::AsyncWriteExt::close(&mut stream).await;
+    }
+}
+
 /// The mesh's own Kademlia: not the public one.
 const KAD: StreamProtocol = StreamProtocol::new("/imux/mesh/kad/1.0.0");
 
@@ -3082,8 +3126,8 @@ impl Node {
         let shares = self.config.files.clone();
         let checked = if request.method != "file" {
             Err(format!("{}: not a transfer", request.method))
-        } else if op != "get" && op != "put" {
-            Err(format!("{op:?}: get or put"))
+        } else if !["get", "put", "chunks"].contains(&op.as_str()) {
+            Err(format!("{op:?}: get, put or chunks"))
         } else {
             self.guard
                 .check(
@@ -3105,7 +3149,14 @@ impl Node {
                         Ok(lets)
                     }
                 })
-                .and_then(|lets| shares.resolve(&asked, op == "put").map(|path| (lets, path)))
+                .and_then(|lets| {
+                    // Chunks by hash: each checked against the shares as
+                    // it is read ([`crate::files::serve_chunks`]).
+                    if op == "chunks" {
+                        return Ok((lets, PathBuf::new()));
+                    }
+                    shares.resolve(&asked, op == "put").map(|path| (lets, path))
+                })
                 .and_then(|(lets, path)| {
                     self.files
                         .take(peer, MOST_FILES)
@@ -3124,31 +3175,16 @@ impl Node {
                 entry["real"] = path.display().to_string().into();
                 self.audited(entry);
                 let index = self.chunk_index();
+                let job = Transfer {
+                    op,
+                    path,
+                    force,
+                    shares,
+                    index,
+                };
                 tokio::spawn(async move {
                     let _going = going;
-                    let mut stream = stream;
-                    let answer = Response {
-                        ok: true,
-                        result: "{}".to_owned(),
-                    };
-                    if wire::send(&mut stream, &answer).await.is_err() {
-                        return;
-                    }
-                    let done = if op == "get" {
-                        crate::files::send_tree(&mut stream, path, index).await
-                    } else {
-                        let landing = crate::files::Landing {
-                            dest: path,
-                            force,
-                            most: shares.most,
-                            index,
-                        };
-                        crate::files::receive(&mut stream, landing).await
-                    };
-                    if let Err(err) = done {
-                        eprintln!("imux mesh: a peer's {method}: {err}");
-                    }
-                    let _ = futures::AsyncWriteExt::close(&mut stream).await;
+                    job.run(stream, &method).await;
                 });
             }
         }
