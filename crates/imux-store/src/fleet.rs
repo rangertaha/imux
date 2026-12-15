@@ -32,9 +32,28 @@ pub(crate) fn call(db: &Database, method: &str, params: &Value) -> Option<Result
             None => json!({ "text": null, "at": null }),
         }),
         "store.fleet.edit" => edit(db, params),
-        "store.fleet.reset" => db.forget_fleet().map(|()| json!({})),
+        "store.fleet.reset" => db.forget_fleet().map(|()| {
+            copy(None);
+            json!({})
+        }),
         _ => return None,
     })
+}
+
+/// The inventory kept (none: `None`) copied where a session whose store
+/// does not answer reads it ([`imux_fleet::store_copy`]): as the store
+/// opens, and with every change.
+pub(crate) fn sync_copy(db: &Database) {
+    match db.fleet() {
+        Ok(kept) => copy(kept.as_ref().map(|(text, _)| text.as_str())),
+        Err(err) => eprintln!("imux store: the fleet's inventory: {err}"),
+    }
+}
+
+fn copy(text: Option<&str>) {
+    if let Err(err) = imux_fleet::keep_store_copy(text) {
+        eprintln!("imux store: the fleet's inventory's copy: {err}");
+    }
 }
 
 /// `store.fleet.edit`: the kept inventory, else the file's, edited.
@@ -52,6 +71,7 @@ fn edit(db: &Database, params: &Value) -> Result<Value, String> {
     };
     let edited = imux_fleet::edit(&text, params)?;
     db.keep_fleet(&edited)?;
+    copy(Some(&edited));
     let nodes = imux_fleet::Fleet::read(&edited).map_or(0, |fleet| fleet.nodes.len());
     Ok(json!({ "nodes": nodes }))
 }

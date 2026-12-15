@@ -989,16 +989,82 @@ fn from_text(text: &str, from: &str) -> Result<(Fleet, Vec<String>), String> {
 
 /// The inventory as session `session` has it: the store's, once a node
 /// was added, tagged or removed from imux (`imux fleet add`), else the
-/// file at its usual place, as [`load`] reads it (no store running: the
-/// file too).
+/// file at its usual place, as [`load`] reads it. No store answering
+/// (another session's holds the database, or none runs): the store's
+/// copy ([`store_copy`]), never older than the store, else the file. A
+/// store that fails otherwise (no answer in time, its database) is said,
+/// never taken for none.
 pub fn load_in(session: &mut imux_kernel::client::Session) -> Result<(Fleet, Vec<String>), String> {
     match session.call("store.fleet", serde_json::json!({})) {
         Ok(kept) if kept["text"].is_string() => from_text(
             kept["text"].as_str().unwrap_or_default(),
             "the store's inventory",
         ),
-        _ => load(default_path().as_deref()),
+        Ok(_) => load(default_path().as_deref()),
+        Err(err) if imux_kernel::client::store_absent(&err) => match read_store_copy()? {
+            Some(text) => from_text(&text, "the store's inventory (its copy: no store answers)"),
+            None => load(default_path().as_deref()),
+        },
+        Err(err) => Err(format!("the store's inventory: {err}")),
     }
+}
+
+/// Where the store keeps a copy of its inventory, as plain TOML:
+/// `$XDG_STATE_HOME/imux/fleet.toml`. The store writes it as it opens
+/// and with every change, and removes it with `imux fleet reset`: a
+/// session whose store does not answer (another session's holds the
+/// database) reads the store's last word there, never a `fleet.toml`
+/// the store took over from.
+#[must_use]
+pub fn store_copy() -> Option<std::path::PathBuf> {
+    imux_kernel::dirs::state_home().map(|state| state.join("imux/fleet.toml"))
+}
+
+/// The store's inventory `text` kept as its copy ([`store_copy`]); none
+/// kept (`None`): the copy removed. Written only when it changed.
+pub fn keep_store_copy(text: Option<&str>) -> Result<(), String> {
+    let Some(path) = store_copy() else {
+        return Ok(());
+    };
+    let shown = |err: std::io::Error| format!("{}: {err}", path.display());
+    match text {
+        Some(text) => {
+            if read_store_copy()?.as_deref() == Some(text) {
+                return Ok(());
+            }
+            if let Some(dir) = path.parent() {
+                imux_kernel::dirs::private_dir(dir).map_err(shown)?;
+            }
+            imux_kernel::dirs::write_whole(&path, text.as_bytes()).map_err(shown)
+        }
+        None => match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(shown(err)),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The store's copy of its inventory ([`store_copy`]), if there is one.
+pub fn read_store_copy() -> Result<Option<String>, String> {
+    let Some(path) = store_copy() else {
+        return Ok(None);
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// When the store's copy ([`store_copy`]) was last written: a fleet in
+/// a session whose store does not answer reads its inventory again when
+/// this changes (no `fleet.changed` reaches it from the store that
+/// changed it).
+#[must_use]
+pub fn store_copy_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(store_copy()?)
+        .and_then(|meta| meta.modified())
+        .ok()
 }
 
 /// The inventory written `text` with `edit` made to it, written again:

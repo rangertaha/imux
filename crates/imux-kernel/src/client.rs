@@ -27,6 +27,15 @@ use crate::{FromKernel, ToKernel};
 /// How long a call may take before it is given up.
 pub const CALL: Duration = Duration::from_secs(15);
 
+/// Whether a call's failure (`store.*`) says no store runs, or none
+/// answers for that: what is kept in the store is read from its files
+/// then. Any other failure (one that timed out, the database's) is not
+/// that, and is said as it is.
+#[must_use]
+pub fn store_absent(err: &str) -> bool {
+    err.contains("no store extension is running") || err.contains("no method store.")
+}
+
 /// The imux program: the one named, else `$IMUX_BIN`, else beside this
 /// program, else `imux` on the path.
 #[must_use]

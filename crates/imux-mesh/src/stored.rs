@@ -17,7 +17,7 @@ use crate::trust::Trust;
 /// the files are used.
 #[must_use]
 pub fn absent(err: &str) -> bool {
-    err.contains("no store extension is running") || err.contains("no method store.")
+    imux_kernel::client::store_absent(err)
 }
 
 /// How long a shell command waits for a session to answer for its store.
