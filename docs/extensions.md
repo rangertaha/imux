@@ -550,6 +550,20 @@ imux mesh peer rm laptop                            # disconnected at once
 imux call store.mesh.peers                          # each peer as last seen
 ```
 
+Two machines become peers without either's ID copied by hand with an
+invitation: `imux mesh invite NAME` prints a code that works once, for
+15 minutes unless `--minutes` says otherwise (60 at most), and `imux
+mesh accept CODE` on the other machine adds each node to the other. Each
+side gives the other the role it chooses (`--role`, a viewer unless
+said). The code holds no node's key, only a throwaway one good for that
+one exchange, and the inviting node checks that the joining node signed
+it with its own key. Keep it like a password until it is used.
+
+```sh
+imux mesh invite web1 --role operator               # here: prints imux-invite-1:…
+imux mesh accept imux-invite-1:… --name laptop      # on web1: laptop a viewer there
+```
+
 For many nodes and people, certificates replace the lists: a fleet CA
 signs nodes' and people's keys with their roles and limits, and a node
 with `[ca] root = "…"` lets in whoever presents a chain up to that root

@@ -63,7 +63,7 @@ fn session(mut local: mpsc::Receiver<Local>) -> (Kept<Value>, Kept<String>) {
                 Local::Typed { peer, pane } => {
                     typed.lock().unwrap().push(format!("{peer} {pane}"));
                 }
-                Local::Event { .. } | Local::Trust(_) | Local::Peer(_) => {}
+                Local::Event { .. } | Local::Trust(_) | Local::Peer(_) | Local::Invited(_) => {}
             }
         }
     });

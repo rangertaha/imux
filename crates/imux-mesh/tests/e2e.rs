@@ -85,6 +85,14 @@ impl Node {
         command.spawn().unwrap()
     }
 
+    /// `imux-mesh -t SESSION ARGS`, run to its end.
+    fn mesh(&self, args: &[&str]) -> std::process::Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command.args(["-t", self.name]).args(args);
+        self.env(&mut command);
+        command.output().unwrap()
+    }
+
     fn imux(&self, args: &[&str]) -> std::process::Output {
         let mut command = Command::new(imux_bin());
         command.args(args);
@@ -929,4 +937,89 @@ fn an_operator_has_no_more_than_its_most_of_runs_going_on_a_node() {
         "{refused:?}"
     );
     assert_eq!(panes, 1 + 16);
+}
+
+#[test]
+fn an_invitation_makes_two_nodes_peers_each_with_the_role_its_side_gave() {
+    let (a, b) = (Node::new("invitea"), Node::new("inviteb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/udp/{port}/quic-v1");
+    // Neither knows the other: each only listens.
+    for node in [&a, &b] {
+        std::fs::write(
+            node.dir.join("config/imux/mesh.toml"),
+            format!("listen = [\"{}\"]\n", addr(port())),
+        )
+        .unwrap();
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        let _ = node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        });
+    }
+
+    // a invites b as an operator; b accepts, giving a the viewer's role.
+    let invited = a.mesh(&["invite", "b", "--role", "operator"]);
+    assert!(invited.status.success(), "{invited:?}");
+    let code = String::from_utf8(invited.stdout).unwrap().trim().to_owned();
+    assert!(code.starts_with("imux-invite-1:"), "{code}");
+    let accepted = b.mesh(&["accept", &code, "--name", "a"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    let accepted: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(accepted["id"], a_id.as_str(), "{accepted}");
+    assert_eq!(accepted["you"], "b", "{accepted}");
+
+    // Each has the other, with the role its own side gave.
+    let peer = |node: &Node, name: &str| {
+        node.until("mesh.peers", "{}", |answer| {
+            answer.as_ref().is_ok_and(|peers| {
+                peers["peers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|peer| peer["peer"] == name)
+            })
+        })
+        .unwrap()["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|peer| peer["peer"] == name)
+            .unwrap()
+            .clone()
+    };
+    let b_at_a = peer(&a, "b");
+    assert_eq!(b_at_a["id"], b_id.as_str(), "{b_at_a}");
+    assert_eq!(b_at_a["role"], "operator", "{b_at_a}");
+    let a_at_b = peer(&b, "a");
+    assert_eq!(a_at_b["id"], a_id.as_str(), "{a_at_b}");
+    assert_eq!(a_at_b["role"], "viewer", "{a_at_b}");
+
+    // And they call each other: a reads b's panes; b types into a's.
+    let panes = a.until(
+        "mesh.call",
+        r#"{"node":"b","method":"pane.list"}"#,
+        Result::is_ok,
+    );
+    let panes = panes.unwrap();
+    assert!(!panes.as_array().unwrap().is_empty(), "{panes}");
+    b.until(
+        "mesh.call",
+        r#"{"node":"a","method":"pane.type","params":{"text":"echo invited\n"}}"#,
+        Result::is_ok,
+    )
+    .unwrap();
+
+    // The code worked once.
+    let again = b.mesh(&["accept", &code, "--name", "a"]);
+    assert!(!again.status.success(), "{again:?}");
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("no invitation waits"),
+        "{again:?}"
+    );
 }

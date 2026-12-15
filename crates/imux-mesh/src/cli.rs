@@ -59,6 +59,30 @@ enum Command {
     /// Open this node's key, sealed to a `YubiKey`: its PIN asked here (not
     /// shown), then a touch; the session's node, locked, starts
     Unlock,
+    /// An invitation for another machine's node to be peer NAME here:
+    /// prints a code for `imux mesh accept` there (once, for --minutes)
+    Invite {
+        /// Its name here
+        name: String,
+        /// What it may do here: viewer, operator, admin, or none
+        #[arg(long, default_value = "viewer")]
+        role: String,
+        /// How long the code works, 1 to 60
+        #[arg(long, default_value_t = 15)]
+        minutes: u64,
+    },
+    /// Accept an invitation (imux mesh invite's code): the inviting node
+    /// added as a peer here, and this one there
+    Accept {
+        /// The code
+        code: String,
+        /// Its name here [default: the one it offers, its host's]
+        #[arg(long)]
+        name: Option<String>,
+        /// What it may do here: viewer, operator, admin, or none
+        #[arg(long, default_value = "viewer")]
+        role: String,
+    },
     /// The fleet's CA: made, and signing certificates (docs/pki.md)
     Ca {
         #[command(subcommand)]
@@ -181,6 +205,108 @@ fn node_key(cli: &Cli) -> Result<libp2p::identity::Keypair, String> {
         Some(file) => config::key(file),
         None => key_place(cli)?.node_key(),
     }
+}
+
+/// `imux mesh unlock`, `imux mesh invite` and `imux mesh accept`.
+fn invitations(cli: &Cli) -> Result<(), String> {
+    match &cli.command {
+        Some(Command::Unlock) => {
+            println!("{}", unlock_node(cli)?);
+            Ok(())
+        }
+        Some(Command::Invite {
+            name,
+            role,
+            minutes,
+        }) => {
+            let imux = imux_program(cli.imux.clone());
+            let params = json!({ "name": name, "role": role, "minutes": minutes });
+            let made = stored::call(&imux, cli.session.as_deref(), "mesh.invite", &params)?;
+            eprintln!(
+                "imux mesh: on the other machine, within {} minutes: imux mesh accept CODE",
+                made["minutes"]
+            );
+            println!("{}", made["code"].as_str().unwrap_or_default());
+            Ok(())
+        }
+        Some(Command::Accept { code, name, role }) => {
+            println!("{}", accept(cli, code, name.as_deref(), role)?);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// This machine's name, as an invitation offers it to the other end.
+fn host_name() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "inviter".to_owned())
+}
+
+/// `imux mesh accept CODE`: the inviting node added as a peer here (with
+/// `role`), then told this node's ID, key and addresses as the
+/// invitation's throwaway key, which it checks and adds as its peer.
+fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value, String> {
+    let code = crate::invite::Code::decode(code)?;
+    let key = node_key(cli)?;
+    let imux = imux_program(cli.imux.clone());
+    let session = cli
+        .session
+        .clone()
+        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    let name = name.unwrap_or(&code.name).to_owned();
+    let added =
+        json!({ "name": name, "id": code.from.to_string(), "role": role, "addr": code.addrs });
+    stored::call(&imux, session.as_deref(), "mesh.peer", &added)?;
+    // Where this node listens: the inviting node calls it there.
+    let here = stored::call(&imux, session.as_deref(), "mesh.peers", &json!({}))?;
+    let addrs: Vec<String> = here["listening"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let throwaway = code.key()?;
+    let params =
+        crate::invite::accepted(&key, &code.from, &throwaway.public().to_peer_id(), &addrs)?;
+    // A node of the throwaway key's own, knowing the inviting node alone.
+    let dir = config::state_dir().ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+    let path = dir.join(format!("invite-{}.toml", std::process::id()));
+    let mut peer = toml::Table::new();
+    peer.insert("id".to_owned(), code.from.to_string().into());
+    peer.insert("role".to_owned(), "none".into());
+    peer.insert(
+        "addr".to_owned(),
+        toml::Value::Array(code.addrs.iter().map(|addr| addr.clone().into()).collect()),
+    );
+    let mut peers = toml::Table::new();
+    peers.insert("inviter".to_owned(), toml::Value::Table(peer));
+    let mut file = toml::Table::new();
+    file.insert("peer".to_owned(), toml::Value::Table(peers));
+    config::write_private(&path, file.to_string().as_bytes())
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    let reach = remote::Reach {
+        key: throwaway,
+        path: path.clone(),
+        door: false,
+        session,
+        imux,
+    };
+    let answer = remote::invited(reach, "inviter", params);
+    let _ = std::fs::remove_file(&path);
+    let answer = answer?;
+    Ok(json!({
+        "name": name,
+        "id": code.from.to_string(),
+        "role": role,
+        "you": answer["name"],
+    }))
 }
 
 /// `imux mesh unlock`: the PIN asked here, given to the session's node,
@@ -384,8 +510,9 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 14] = [
+const METHODS: [(&str, Role); 15] = [
     ("mesh.unlock", Role::Admin),
+    ("mesh.invite", Role::Admin),
     ("mesh.config", Role::Operator),
     ("mesh.configure", Role::Admin),
     ("mesh.peer", Role::Admin),
@@ -1030,6 +1157,57 @@ impl Extension {
     /// `mesh.reload`: the configuration read again (the store's, else
     /// mesh.toml's); the topics shared follow it. The node started, when
     /// it was off.
+    /// `mesh.invite {name, role?, minutes?}`: an invitation for a node to
+    /// be peer `name` here with `role` (a viewer unless said), for
+    /// `minutes` (15 unless said): its code, for `imux mesh accept` there.
+    fn invite(&mut self, params: &Value) -> Result<Value, String> {
+        let usage = "mesh.invite takes {name, role?, minutes?}";
+        let name = imux_kernel::params::text(params, "name")?.ok_or(usage)?;
+        let role =
+            imux_kernel::params::text(params, "role")?.unwrap_or_else(|| "viewer".to_owned());
+        if role != "none" {
+            role.parse::<Role>()?;
+        }
+        let minutes = params["minutes"].as_u64().unwrap_or(15);
+        let made = self.ask(|reply| Ask::Invite {
+            name: name.clone(),
+            role: role.clone(),
+            minutes,
+            reply,
+        })?;
+        if let Some(err) = made["error"].as_str() {
+            return Err(err.to_owned());
+        }
+        let seed: Vec<u8> = made["seed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .filter_map(|byte| u8::try_from(byte).ok())
+            .collect();
+        let code = crate::invite::Code {
+            from: made["from"]
+                .as_str()
+                .and_then(|id| id.parse().ok())
+                .ok_or("the node's ID")?,
+            addrs: made["addrs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            seed: <[u8; 32]>::try_from(seed.as_slice()).map_err(|_| "the invitation's seed")?,
+            name: host_name(),
+        };
+        Ok(json!({
+            "code": code.encode(),
+            "name": name,
+            "role": role,
+            "minutes": made["minutes"],
+        }))
+    }
+
     /// `mesh.unlock {pin}`: the node's key opened with the `YubiKey`'s PIN
     /// (and a touch), and the node started with it.
     fn unlock(&mut self, params: &Value) -> Result<Value, String> {
@@ -1161,6 +1339,7 @@ impl Extension {
                 })
                 .and_then(|revoked| revoked),
             "mesh.unlock" => self.unlock(params),
+            "mesh.invite" => self.invite(params),
             "mesh.reload" => self.reload(),
             "mesh.config" => self.config(),
             "mesh.configure" => self.configure(params),
@@ -1261,6 +1440,16 @@ impl Extension {
             Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
             Local::Trust(trust) => self.keep_trust(&trust),
             Local::Peer(state) => self.session.publish("mesh.peer", state)?,
+            Local::Invited(peer) => {
+                let name = peer["name"].as_str().unwrap_or("?").to_owned();
+                match self.peer(&peer) {
+                    Ok(_) => {
+                        let text = format!("mesh: {name} joined by invitation");
+                        let _ = self.session.call("notice", json!({ "text": text }));
+                    }
+                    Err(err) => eprintln!("imux mesh: {name}, invited, not added: {err}"),
+                }
+            }
             Local::Typed { peer, pane } => {
                 // A person watching sees who types, and where.
                 let text = format!("⌨ {peer} → pane {pane}");
@@ -1474,9 +1663,8 @@ fn run(cli: &Cli) -> Result<(), String> {
             println!("{}", edit::join(&imux, cli.session.as_deref(), args)?);
             return Ok(());
         }
-        Some(Command::Unlock) => {
-            println!("{}", unlock_node(cli)?);
-            return Ok(());
+        Some(Command::Unlock | Command::Invite { .. } | Command::Accept { .. }) => {
+            return invitations(cli);
         }
         Some(Command::Leave { forget_peers }) => {
             let imux = imux_program(cli.imux.clone());

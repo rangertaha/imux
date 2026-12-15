@@ -34,7 +34,7 @@ async fn node(config: &str, key: Keypair) -> (Started, Heard) {
                     .lock()
                     .unwrap()
                     .push(("trust".into(), trust.to_value())),
-                Local::Typed { .. } | Local::Peer(_) => {}
+                Local::Typed { .. } | Local::Peer(_) | Local::Invited(_) => {}
             }
         }
     });

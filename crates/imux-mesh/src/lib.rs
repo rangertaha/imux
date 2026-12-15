@@ -18,6 +18,7 @@ mod door;
 mod edit;
 mod gate;
 pub mod guard;
+pub mod invite;
 pub mod join;
 pub mod node;
 mod pki;

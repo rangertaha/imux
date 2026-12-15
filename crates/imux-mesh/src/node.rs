@@ -129,6 +129,19 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Value>,
     },
+    /// An invitation for a node to be peer `name` with `role`, for
+    /// `minutes`: its throwaway key's seed, this node's ID and where it
+    /// listens ([`crate::invite`]).
+    Invite {
+        /// The peer's name, once it joins.
+        name: String,
+        /// Its role here.
+        role: String,
+        /// How long the invitation waits.
+        minutes: u64,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Value>,
+    },
     /// The peers to keep channels open to, as the configuration now has
     /// them (reloaded, revoked, narrowed by certificates).
     Channels {
@@ -183,6 +196,18 @@ pub fn bridged(config: &Config) -> Bridged {
         .collect()
 }
 
+/// An invitation a node holds ([`crate::invite`]).
+struct Invite {
+    /// The peer's name, once it joins.
+    name: String,
+    /// Its role here.
+    role: String,
+    /// Until when its throwaway key is let through.
+    until: Instant,
+    /// Whether it was used (it works once).
+    used: bool,
+}
+
 /// What the node asks of the session it runs in.
 #[derive(Debug)]
 pub enum Local {
@@ -205,6 +230,9 @@ pub enum Local {
     /// A peer's state (`mesh.peer`): `{name, id, connected, addr, until,
     /// at_ms}`.
     Peer(Value),
+    /// A node joined by an invitation: to add as peer `name`, `{name,
+    /// id, role, addr}` (`mesh.peer`'s parameters).
+    Invited(Value),
     /// A peer typed into a pane: shown, so a person watching sees who.
     Typed {
         /// The peer's name.
@@ -863,6 +891,10 @@ pub struct Node {
     presenting: HashMap<OutboundRequestId, PeerId>,
     /// Peers connected that are not let in yet: when they connected.
     unproven: HashMap<PeerId, Instant>,
+    /// Invitations, by their throwaway key: the peer's name and role, and
+    /// until when the key is let through (an invitation used: a few
+    /// seconds, for its answer to go out, refused again meanwhile).
+    invites: HashMap<PeerId, Invite>,
     /// Who is let in ([`admitted`]): every protocol that talks to a peer
     /// by itself holds a stranger's connection shut ([`Gated`]). It holds
     /// the peers barred too ([`Gate::bars`]: revoked here, or by the CA's
@@ -969,6 +1001,7 @@ impl Node {
             told_connected: HashMap::new(),
             presenting: HashMap::new(),
             unproven: HashMap::new(),
+            invites: HashMap::new(),
             gate,
             listeners,
             channels: Channels::default(),
@@ -1021,6 +1054,7 @@ impl Node {
                 _ = tick.tick() => {
                     self.told_kept();
                     self.drop_unproven();
+                    self.forget_old_invites();
                     self.expire();
                     self.left();
                 }
@@ -1319,27 +1353,16 @@ impl Node {
             Ask::Channels { reply } => {
                 let _ = reply.send(bridged(&self.config));
             }
+            Ask::Invite {
+                name,
+                role,
+                minutes,
+                reply,
+            } => {
+                let _ = reply.send(self.invite(name, role, minutes));
+            }
             Ask::Peers { reply } => {
-                let peers: Vec<Value> = self
-                    .config
-                    .peers
-                    .iter()
-                    .map(|(name, peer)| {
-                        json!({
-                            "peer": name,
-                            "id": peer.id.to_string(),
-                            "role": peer.role.map_or("none", Role::name),
-                            "tags": peer.tags,
-                            "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                            "connected": self.swarm.is_connected(&peer.id),
-                        })
-                    })
-                    .collect();
-                let _ = reply.send(json!({
-                    "id": self.swarm.local_peer_id().to_string(),
-                    "listening": self.swarm.listeners().map(ToString::to_string).collect::<Vec<_>>(),
-                    "peers": peers,
-                }));
+                let _ = reply.send(self.peers_said());
             }
         }
     }
@@ -2372,6 +2395,124 @@ impl Node {
         })
     }
 
+    /// The peers, which are connected, and where this node listens
+    /// ([`Ask::Peers`]).
+    fn peers_said(&self) -> Value {
+        let peers: Vec<Value> = self
+            .config
+            .peers
+            .iter()
+            .map(|(name, peer)| {
+                json!({
+                    "peer": name,
+                    "id": peer.id.to_string(),
+                    "role": peer.role.map_or("none", Role::name),
+                    "tags": peer.tags,
+                    "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    "connected": self.swarm.is_connected(&peer.id),
+                })
+            })
+            .collect();
+        json!({
+            "id": self.swarm.local_peer_id().to_string(),
+            "listening": self.swarm.listeners().map(ToString::to_string).collect::<Vec<_>>(),
+            "peers": peers,
+        })
+    }
+
+    /// An invitation for a node to be peer `name` with `role`, waiting
+    /// `minutes`: its throwaway key let through the allow list.
+    fn invite(&mut self, name: String, role: String, minutes: u64) -> Value {
+        self.forget_old_invites();
+        let seed: [u8; 32] = rand::random();
+        match crate::invite::throwaway(seed) {
+            Ok(key) => {
+                let throwaway = key.public().to_peer_id();
+                let minutes = minutes.clamp(1, crate::invite::MOST_MINUTES);
+                let until = Instant::now() + Duration::from_secs(minutes * 60);
+                allow(&mut self.swarm, throwaway);
+                self.invites.insert(
+                    throwaway,
+                    Invite {
+                        name,
+                        role,
+                        until,
+                        used: false,
+                    },
+                );
+                json!({
+                    "from": self.swarm.local_peer_id().to_string(),
+                    "addrs": self.swarm.listeners().map(ToString::to_string).collect::<Vec<_>>(),
+                    "seed": seed.to_vec(),
+                    "minutes": minutes,
+                })
+            }
+            Err(err) => json!({ "error": err }),
+        }
+    }
+
+    /// Invitations past their time forgotten, their throwaway keys no
+    /// longer let through.
+    fn forget_old_invites(&mut self) {
+        let now = Instant::now();
+        let old: Vec<PeerId> = self
+            .invites
+            .iter()
+            .filter(|(_, invite)| invite.until <= now)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in old {
+            self.invites.remove(&key);
+            if !self.config.peers.values().any(|known| known.id == key) {
+                disallow(&mut self.swarm, key);
+            }
+        }
+    }
+
+    /// A node accepted an invitation, as its throwaway key `peer`: checked
+    /// (its key, its signature), the invitation used up, and the node
+    /// told to the session to add as the peer it names. Any other peer's
+    /// `mesh.invited` is refused: it is an invitation's alone.
+    fn invited(&mut self, peer: PeerId, request: &Request) -> Response {
+        self.forget_old_invites();
+        let refused = |why: String| Response {
+            ok: false,
+            result: why,
+        };
+        // Used up now; the key let through a moment more, as disallowing
+        // it closes its connection before the answer goes out.
+        let Some(invite) = self.invites.get_mut(&peer).filter(|invite| !invite.used) else {
+            return refused("mesh.invited: no invitation waits for this key".to_owned());
+        };
+        invite.used = true;
+        invite.until = Instant::now() + Duration::from_secs(5);
+        let (name, role) = (invite.name.clone(), invite.role.clone());
+        let me = *self.swarm.local_peer_id();
+        let params = crate::guard::fresh(request.at_ms, now_ms())
+            .map_err(str::to_owned)
+            .and_then(|()| {
+                serde_json::from_str::<Value>(&request.params).map_err(|err| err.to_string())
+            });
+        let joined = params.and_then(|params| {
+            crate::invite::check(&params, &me, &peer).map(|id| (id, params["addrs"].clone()))
+        });
+        match joined {
+            Ok((id, addrs)) => {
+                self.tell(Local::Invited(json!({
+                    "name": name,
+                    "id": id.to_string(),
+                    "role": role,
+                    "addr": addrs,
+                })));
+                Response {
+                    ok: true,
+                    result: json!({ "id": me.to_string(), "name": name }).to_string(),
+                }
+            }
+            Err(why) => refused(why),
+        }
+    }
+
     /// A peer presented its chain: admitted when it checks out, this
     /// node's own chain the answer.
     fn cert_asked(&mut self, peer: PeerId, request: &Request) -> Response {
@@ -2712,8 +2853,12 @@ impl Node {
 
     /// A peer's request: checked, then made of the session.
     fn request(&mut self, peer: PeerId, request: &Request, channel: ResponseChannel<Response>) {
-        if request.method == "mesh.cert" {
-            let response = self.cert_asked(peer, request);
+        if request.method == "mesh.cert" || request.method == "mesh.invited" {
+            let response = if request.method == "mesh.cert" {
+                self.cert_asked(peer, request)
+            } else {
+                self.invited(peer, request)
+            };
             let _ = self
                 .swarm
                 .behaviour_mut()

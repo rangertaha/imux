@@ -169,6 +169,15 @@ where
     done
 }
 
+/// `mesh.invited` with `params` on `node`, as the invitation's throwaway
+/// key `reach` holds ([`crate::invite`]): a node of its own, never a
+/// session's.
+pub(crate) fn invited(reach: Reach, node: &str, params: Value) -> Result<Value, String> {
+    linked(reach, |link| async move {
+        link.call(node, "mesh.invited", params).await
+    })
+}
+
 /// A node of its own, with `key`, for the peers in `config`, listening on
 /// nothing, holding the machine's revocations `trust`: none of those
 /// peers reached.
