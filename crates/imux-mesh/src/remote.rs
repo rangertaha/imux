@@ -385,6 +385,7 @@ pub(crate) fn copy(
     from: &str,
     to: &str,
     force: bool,
+    also: &[String],
 ) -> Result<crate::files::Done, String> {
     let index: crate::files::Indexed = Some(std::sync::Arc::new(crate::files::StoreIndex::new(
         reach.imux.clone(),
@@ -405,8 +406,18 @@ pub(crate) fn copy(
             };
             linked(reach, |link| async move {
                 let mut pipe = link.open(node, "file", params).await?;
-                crate::files::receive(&mut pipe, landing).await
+                let mut others: crate::files::Others = Vec::new();
+                for other in also {
+                    match link.open(other, "file", json!({ "op": "chunks" })).await {
+                        Ok(pipe) => others.push(Some(Box::new(pipe))),
+                        Err(why) => eprintln!("imux cp: {other}: {why} (not asked)"),
+                    }
+                }
+                crate::files::receive_with(&mut pipe, landing, others).await
             })
+        }
+        (None, Some(_)) if !also.is_empty() => {
+            Err("--from only when pulling: NODE:PATH first".to_owned())
         }
         (None, Some((node, path))) => {
             let root = std::fs::canonicalize(from).map_err(|err| format!("{from}: {err}"))?;

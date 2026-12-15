@@ -1290,6 +1290,23 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
     ]);
     assert!(pull.status.success(), "{pull:?}");
     assert_eq!(std::fs::read(back.join("big.bin")).unwrap(), big);
+    // Another node asked too (b again, with no store: it has none of
+    // them), the rest from the node that sends.
+    let both = a.dir.join("both");
+    let pull = a.mesh(&[
+        "cp",
+        "--from",
+        "b",
+        &format!("b:{}", shared.join("build").display()),
+        &both.display().to_string(),
+    ]);
+    assert!(pull.status.success(), "{pull:?}");
+    assert_eq!(std::fs::read(both.join("big.bin")).unwrap(), big);
+    let push = a.mesh(&["cp", "--from", "b", &src.display().to_string(), "b:/tmp"]);
+    assert!(
+        String::from_utf8_lossy(&push.stderr).contains("--from only when pulling"),
+        "{push:?}"
+    );
     // Outside the shared folder: refused, nothing read.
     let out = a.mesh(&[
         "cp",
