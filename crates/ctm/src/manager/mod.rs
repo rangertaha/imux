@@ -2257,6 +2257,11 @@ impl<A: App> Manager<A> {
                 let was = self.hits.program_of(id).unwrap_or_default();
                 self.mouse_held = Some(Gesture::Pane(id, was));
             }
+            // A program that reads the mouse has the click; the pane is
+            // typed in from then on all the same.
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                self.clicked_into(id, false);
+            }
             return;
         }
         if let MouseEventKind::Down(_) = mouse.kind {
@@ -2358,6 +2363,20 @@ impl<A: App> Manager<A> {
         };
     }
 
+    /// A pane clicked, `other` than the one focused before: focused and in
+    /// INPUT, to type in at once (INPUT's pane the one clicked, so the
+    /// focus moving does not end it). VISUAL stays when the click is in
+    /// its own pane: there a click moves the selection.
+    fn clicked_into(&mut self, pane: PaneId, other: bool) {
+        if self.mode == INPUT_MODE {
+            if other {
+                self.mode_pane = Some(pane);
+            }
+        } else if other || self.mode != VISUAL_MODE {
+            self.run(&Command::Mode(INPUT_MODE.to_owned()));
+        }
+    }
+
     /// A left click on `target` (none: nothing there), outside any pane's
     /// own handling.
     fn left_click(&mut self, target: Option<Target>, at: Position) {
@@ -2384,14 +2403,7 @@ impl<A: App> Manager<A> {
                 self.act("click");
                 let other = self.tree.focused() != Some(pane);
                 self.tree.set_focus(pane);
-                // Another pane clicked: focused and in INPUT, to type in
-                // at once (INPUT's pane the one clicked, so the focus
-                // moving does not end it).
-                if other && self.mode != INPUT_MODE {
-                    self.run(&Command::Mode(INPUT_MODE.to_owned()));
-                } else if other {
-                    self.mode_pane = Some(pane);
-                }
+                self.clicked_into(pane, other);
                 self.click_in(pane, at);
             }
             Some(Target::Menu) => {

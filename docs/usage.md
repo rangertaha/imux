@@ -1211,8 +1211,11 @@ begin with, with `hints on` in the config (off by default), and `:tour` (HELP â€
 Learn) walks through five steps a key at a time: open a terminal, split,
 move the focus, go to a workspace, INPUT.
 
-The mouse goes to a program that asked for it (vim, htop, less with
-`--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
+A click in a pane focuses it and puts it in INPUT, to type in at once
+(in VISUAL, a click in its own pane moves the selection instead). The
+mouse goes to a program that asked for it (vim, htop, less with
+`--mouse`), the pane in INPUT all the same; hold Shift for imux's own
+(focus, tabs). Otherwise the wheel
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
 reaches the clipboard of every terminal attached to the copier's view,
 never a read-only watcher's. A pane closes when its program exits; the session ends with the last.

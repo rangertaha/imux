@@ -97,11 +97,17 @@ fn a_click_focuses_the_pane_under_it() {
         (now(m.tree()).as_str(), m.mode()),
         ("h[1* v[2 3]]", "input")
     );
-    // The pane already focused, clicked: its mode as it was.
+    // The pane already focused, clicked: INPUT too, to type in it.
     press(&mut m, "$mod+Escape");
     assert_eq!(m.mode(), "default");
     click(&mut m, 10, 10);
-    assert_eq!(m.mode(), "default");
+    assert_eq!(m.mode(), "input");
+    // VISUAL stays, a click in its pane moving the selection.
+    press(&mut m, "$mod+Escape");
+    press(&mut m, "v");
+    assert_eq!(m.mode(), "visual");
+    click(&mut m, 10, 10);
+    assert_eq!(m.mode(), "visual");
 }
 
 #[test]
