@@ -1,0 +1,56 @@
+# The mesh across real nodes: examples/cluster's containers joined over
+# QUIC to a session on the runner, channels both ways and commands run in
+# each node (make cluster-test). When the mesh, imux or the cluster
+# change, and by hand.
+name: cluster
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - crates/imux-mesh/**
+      - crates/imux-kernel/**
+      - crates/imux/**
+      - examples/cluster/**
+      - Cargo.lock
+      - Makefile
+      - .github/workflows/cluster.yml
+  pull_request:
+    paths:
+      - crates/imux-mesh/**
+      - crates/imux-kernel/**
+      - crates/imux/**
+      - examples/cluster/**
+      - Cargo.lock
+      - Makefile
+      - .github/workflows/cluster.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cluster-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cluster:
+    name: Cluster test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: make cluster
+      - run: make cluster-test
+      # The nodes' and the host's logs, when it failed.
+      - if: failure()
+        run: |
+          docker compose -p imux-cluster -f target/cluster/compose.yaml logs --no-color || true
+          ls -la target/cluster || true
+      - if: always()
+        run: make cluster-down
