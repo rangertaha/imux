@@ -391,6 +391,100 @@ pub(crate) fn copy(
         reach.imux.clone(),
         reach.session.clone(),
     )));
+    let shown = Shown::new();
+    let tally = shown.as_ref().map(Shown::tally);
+    let copied = copying(reach, from, to, force, also, index, tally);
+    if let Some(shown) = shown {
+        shown.end(copied.is_ok());
+    }
+    copied
+}
+
+/// How far a copy is, shown on the terminal: a line on stderr, and in an
+/// imux pane its progress (OSC 9;4: the pane's bar, the progress list).
+struct Shown {
+    pane: bool,
+}
+
+impl Shown {
+    /// None when stderr is no terminal: nothing shown.
+    fn new() -> Option<Self> {
+        use std::io::IsTerminal as _;
+        std::io::stderr().is_terminal().then(|| Self {
+            pane: std::env::var_os("IMUX").is_some(),
+        })
+    }
+
+    /// The tally that shows it, at most five times a second.
+    fn tally(&self) -> std::sync::Arc<crate::files::Tally> {
+        let pane = self.pane;
+        let began = std::time::Instant::now();
+        let last = std::sync::Mutex::new(None::<std::time::Instant>);
+        std::sync::Arc::new(crate::files::Tally::new(move |done, total| {
+            use std::io::Write as _;
+            let now = std::time::Instant::now();
+            let mut last = last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.is_some_and(|at| now.duration_since(at).as_millis() < 200) && done < total {
+                return;
+            }
+            *last = Some(now);
+            let percent = (done.saturating_mul(100))
+                .checked_div(total)
+                .unwrap_or(0)
+                .min(100);
+            let secs = began.elapsed().as_secs_f64().max(0.001);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss,
+                reason = "a rate, shown"
+            )]
+            let rate = (done as f64 / secs) as u64;
+            let mut line = format!(
+                "\r\x1b[K{percent:>3}% {} of {} ({}/s)",
+                crate::files::bytes(done),
+                crate::files::bytes(total),
+                crate::files::bytes(rate)
+            );
+            if pane {
+                let _ =
+                    std::fmt::Write::write_fmt(&mut line, format_args!("\x1b]9;4;1;{percent}\x07"));
+            }
+            let mut err = std::io::stderr().lock();
+            let _ = err.write_all(line.as_bytes());
+            let _ = err.flush();
+        }))
+    }
+
+    /// The line taken away, and the pane's progress ended (or failed).
+    fn end(&self, ok: bool) {
+        use std::io::Write as _;
+        let mut line = "\r\x1b[K".to_owned();
+        if self.pane {
+            line.push_str(if ok {
+                "\x1b]9;4;0;0\x07"
+            } else {
+                "\x1b]9;4;2;0\x07"
+            });
+        }
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(line.as_bytes());
+        let _ = err.flush();
+    }
+}
+
+/// [`copy`]'s work, its index and tally made.
+fn copying(
+    reach: Reach,
+    from: &str,
+    to: &str,
+    force: bool,
+    also: &[String],
+    index: crate::files::Indexed,
+    tally: crate::files::Tallied,
+) -> Result<crate::files::Done, String> {
     match (node_path(from), node_path(to)) {
         (Some(_), Some(_)) => {
             Err("one side here: from one node to another, copy through this machine".to_owned())
@@ -403,6 +497,7 @@ pub(crate) fn copy(
                 force,
                 most: None,
                 index,
+                tally,
             };
             linked(reach, |link| async move {
                 let mut pipe = link.open(node, "file", params).await?;
@@ -424,7 +519,7 @@ pub(crate) fn copy(
             let params = json!({ "op": "put", "path": path, "force": force });
             linked(reach, |link| async move {
                 let mut pipe = link.open(node, "file", params).await?;
-                crate::files::send_tree(&mut pipe, root, index).await
+                crate::files::send_tree(&mut pipe, root, index, tally).await
             })
         }
     }

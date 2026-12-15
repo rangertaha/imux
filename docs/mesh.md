@@ -556,6 +556,14 @@ and a node that fails is asked no more. The file's wants go in rounds,
 so a chunk can be asked again of the node that sends; chunks are
 written where they go in the file, so they can come in any order.
 
+A copy shows how far it is on stderr (a percent, bytes done of the
+tree's, the rate); run in an imux pane, it also sets the pane's
+progress (OSC 9;4), so the pane's bar and the progress list follow it,
+red if it fails. The sender says the tree's size first, so both ends
+know the whole. A node lists the transfers peers have going on it, each
+with its peer, `get` or `put`, the path, and bytes done of the total:
+`imux call mesh.transfers` (an operator's).
+
 What lands, lands safely:
 
 - A name in the tree is plain parts only (no `..`, nothing absolute),

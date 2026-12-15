@@ -53,6 +53,73 @@ pub const FAIL: u8 = 7;
 /// have: its hash.
 pub const NONE: u8 = 8;
 
+/// The tree's size, the sender's first frame: `{"files", "bytes"}`.
+pub const SIZE: u8 = 9;
+
+/// How far a transfer is: the bytes done of the tree's, told each time
+/// they change (the one told keeps its own pace).
+pub struct Tally {
+    done: std::sync::atomic::AtomicU64,
+    total: std::sync::atomic::AtomicU64,
+    tell: Box<dyn Fn(u64, u64) + Send + Sync>,
+}
+
+impl Tally {
+    /// A tally telling `tell` (done, total).
+    pub fn new(tell: impl Fn(u64, u64) + Send + Sync + 'static) -> Self {
+        Self {
+            done: std::sync::atomic::AtomicU64::new(0),
+            total: std::sync::atomic::AtomicU64::new(0),
+            tell: Box::new(tell),
+        }
+    }
+
+    /// The bytes done so far.
+    #[must_use]
+    pub fn done(&self) -> u64 {
+        self.done.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What it tells, as a test calls it.
+    #[cfg(test)]
+    pub(crate) fn tell_for_tests(&self) -> &(dyn Fn(u64, u64) + Send + Sync) {
+        &*self.tell
+    }
+
+    fn told(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.tell)(self.done.load(Relaxed), self.total.load(Relaxed));
+    }
+}
+
+/// A transfer's tally, if anyone watches it.
+pub type Tallied = Option<std::sync::Arc<Tally>>;
+
+fn tally_total(tally: &Tallied, total: u64) {
+    if let Some(tally) = tally {
+        tally
+            .total
+            .store(total, std::sync::atomic::Ordering::Relaxed);
+        tally.told();
+    }
+}
+
+fn tally_add(tally: &Tallied, bytes: u64) {
+    if let Some(tally) = tally {
+        tally
+            .done
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        tally.told();
+    }
+}
+
+fn tally_set(tally: &Tallied, done: u64) {
+    if let Some(tally) = tally {
+        tally.done.store(done, std::sync::atomic::Ordering::Relaxed);
+        tally.told();
+    }
+}
+
 /// The most hashes one round asks for.
 const MOST_ROUND: usize = 1 << 20;
 
@@ -608,8 +675,9 @@ pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     root: PathBuf,
     index: Indexed,
+    tally: Tallied,
 ) -> Result<Done, String> {
-    let sent = sending(io, root, &index).await;
+    let sent = sending(io, root, &index, &tally).await;
     if let Err(why) = &sent {
         let _ = send(io, FAIL, &fail_frame(why)).await;
     }
@@ -620,9 +688,28 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     root: PathBuf,
     index: &Indexed,
+    tally: &Tallied,
 ) -> Result<Done, String> {
     let entries = blocking(move || walk(&root)).await?;
-    let (mut files, mut total) = (0u64, 0u64);
+    let size: u64 = entries
+        .iter()
+        .filter(|(entry, _)| entry.kind == Kind::File)
+        .map(|(entry, _)| entry.size)
+        .sum();
+    let count = entries
+        .iter()
+        .filter(|(entry, _)| entry.kind == Kind::File)
+        .count();
+    send(
+        io,
+        SIZE,
+        json!({ "files": count, "bytes": size })
+            .to_string()
+            .as_bytes(),
+    )
+    .await?;
+    tally_total(tally, size);
+    let (mut files, mut total, mut covered) = (0u64, 0u64, 0u64);
     for (entry, path) in entries {
         let text = serde_json::to_vec(&entry).map_err(|err| err.to_string())?;
         send(io, ENTRY, &text).await?;
@@ -651,8 +738,12 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
             if wanted.is_empty() {
                 break;
             }
+            let before = total;
             (file, total) = answer(io, file, &path, &by_hash, wanted, total).await?;
+            tally_add(tally, total - before);
         }
+        covered += entry.size;
+        tally_set(tally, covered);
     }
     send(
         io,
@@ -734,6 +825,8 @@ pub struct Landing {
     /// Where chunks are on this machine besides: looked in for each file
     /// of [`INDEXED`] bytes or more, and what lands kept there.
     pub index: Indexed,
+    /// Told how far it is.
+    pub tally: Tallied,
 }
 
 /// Receives a tree over `io` from a side that sends it ([`send_tree`]),
@@ -815,12 +908,17 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     };
     let mut done = Done::default();
-    let mut taken = 0u64;
+    let (mut taken, mut covered) = (0u64, 0u64);
     loop {
         let (tag, frame) = next(io).await?;
         match tag {
             END => return Ok(done),
             ENTRY => {}
+            SIZE => {
+                let size: Value = serde_json::from_slice(&frame).unwrap_or_default();
+                tally_total(&landing.tally, size["bytes"].as_u64().unwrap_or(0));
+                continue;
+            }
             tag => return Err(format!("a frame {tag} where an entry was")),
         }
         let entry: Entry =
@@ -876,9 +974,11 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
                         .filter(|most| taken > *most)
                         .map(|most| format!("past the {} this node takes", bytes(most)))
                 });
+                covered += offset;
                 if let Some(why) = refusal {
                     send(io, WANT, &[]).await?;
                     done.refused.push(format!("{}: {why}", name.as_str()));
+                    tally_set(&landing.tally, covered);
                     continue;
                 }
                 let to = Landed {
@@ -889,6 +989,7 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
                 file(io, others, to, landing, &mut done)
                     .await
                     .map_err(|why| format!("{}: {why}", name.as_str()))?;
+                tally_set(&landing.tally, covered);
             }
         }
     }
@@ -1128,6 +1229,7 @@ fn write_at(file: &std::fs::File, offset: u64, bytes: &[u8]) -> std::io::Result<
 async fn put(
     out: &std::sync::Arc<std::fs::File>,
     spots: &std::sync::Arc<Spots>,
+    tally: &Tallied,
     hash: Hash,
     bytes: Vec<u8>,
 ) -> Result<u64, String> {
@@ -1138,13 +1240,15 @@ async fn put(
         return Err("a chunk whose hash is not its own".to_owned());
     }
     let (out, spots) = (out.clone(), spots.clone());
-    blocking(move || {
+    let wrote = blocking(move || {
         for offset in &spots[&hash].1 {
             write_at(&out, *offset, &bytes).map_err(|err| err.to_string())?;
         }
         Ok(bytes.len() as u64)
     })
-    .await
+    .await?;
+    tally_add(tally, wrote);
+    Ok(wrote)
 }
 
 /// Sends `hashes` as one round of wants.
@@ -1161,6 +1265,7 @@ async fn round<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     out: &std::sync::Arc<std::fs::File>,
     spots: &std::sync::Arc<Spots>,
+    tally: &Tallied,
     hashes: Vec<Hash>,
 ) -> Result<u64, String> {
     ask(io, &hashes).await?;
@@ -1170,7 +1275,7 @@ async fn round<S: AsyncRead + AsyncWrite + Unpin>(
         if tag != DATA || framed.len() < 32 || framed[..32] != hash {
             return Err("a chunk not the one wanted".to_owned());
         }
-        sent += put(out, spots, hash, framed[32..].to_vec()).await?;
+        sent += put(out, spots, tally, hash, framed[32..].to_vec()).await?;
     }
     Ok(sent)
 }
@@ -1181,6 +1286,7 @@ async fn from_other(
     other: &mut Option<Box<dyn Duplex>>,
     out: &std::sync::Arc<std::fs::File>,
     spots: &std::sync::Arc<Spots>,
+    tally: &Tallied,
     hashes: Vec<Hash>,
 ) -> (u64, Vec<Hash>) {
     let Some(io) = other.as_mut() else {
@@ -1200,7 +1306,7 @@ async fn from_other(
                     continue;
                 }
                 Ok((DATA, framed)) if framed.len() >= 32 && framed[..32] == hash => {
-                    put(out, spots, hash, framed[32..].to_vec()).await
+                    put(out, spots, tally, hash, framed[32..].to_vec()).await
                 }
                 Ok((tag, _)) => Err(format!("a frame {tag} where a chunk was")),
                 Err(why) => Err(why),
@@ -1287,6 +1393,7 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     let (here, laid) = (out.clone(), spots.clone());
     let (reused, changed) = blocking(move || fill_found(&here, &found, &laid)).await?;
     done.reused += reused;
+    tally_add(&landing.tally, reused);
     for hash in &changed {
         filled.remove(hash);
     }
@@ -1308,9 +1415,9 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
             .iter_mut()
             .filter(|other| other.is_some())
             .zip(shares)
-            .map(|(other, share)| from_other(other, &out, &spots, share));
+            .map(|(other, share)| from_other(other, &out, &spots, &landing.tally, share));
         let (main, theirs) = futures::future::join(
-            round(io, &out, &spots, mine),
+            round(io, &out, &spots, &landing.tally, mine),
             futures::future::join_all(asked),
         )
         .await;
@@ -1325,7 +1432,7 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
         wanted
     };
     if !lacked.is_empty() {
-        done.sent += round(io, &out, &spots, lacked).await?;
+        done.sent += round(io, &out, &spots, &landing.tally, lacked).await?;
     }
     // The empty round: the file's end.
     send(io, WANT, &[]).await?;
@@ -1527,7 +1634,7 @@ mod tests {
     async fn copy(from: PathBuf, landing: Landing) -> (Result<Done, String>, Result<Done, String>) {
         use tokio_util::compat::TokioAsyncReadCompatExt as _;
         let (a, b) = tokio::io::duplex(1 << 16);
-        let sender = async move { send_tree(&mut a.compat(), from, None).await };
+        let sender = async move { send_tree(&mut a.compat(), from, None, None).await };
         let receiver = async move { receive(&mut b.compat(), landing).await };
         tokio::join!(sender, receiver)
     }
@@ -1577,6 +1684,7 @@ mod tests {
             force: false,
             most: None,
             index: Some(index.clone()),
+            tally: None,
         };
         // The first copy: all of it sent, and kept in the index.
         let (sent, taken) = copy(dir.join("src/one.bin"), landing(dir.join("a.bin"))).await;
@@ -1665,10 +1773,11 @@ mod tests {
             force: false,
             most: None,
             index: None,
+            tally: None,
         };
         let (main, far) = tokio::io::duplex(1 << 16);
         let from = dir.join("src/one.bin");
-        let sender = async move { send_tree(&mut far.compat(), from, None).await };
+        let sender = async move { send_tree(&mut far.compat(), from, None, None).await };
         let receiver =
             async move { receive_with(&mut main.compat(), landing, vec![b, c, d]).await };
         let (sent, taken) = tokio::join!(sender, receiver);
@@ -1690,6 +1799,52 @@ mod tests {
             "c's file is outside what it shares"
         );
         assert_eq!(given(d_served).await, 0, "d has none");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn both_sides_tally_up_to_the_trees_size() {
+        use std::sync::{Arc, Mutex};
+        use tokio_util::compat::TokioAsyncReadCompatExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-files-tally-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir.join("src/t/big.bin"), &content(5, 900_000));
+        write(&dir.join("src/t/small"), b"hello");
+        let watched = || {
+            let seen: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+            let into = seen.clone();
+            let tally = Arc::new(Tally::new(move |done, total| {
+                into.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((done, total));
+            }));
+            (seen, tally)
+        };
+        let (sent_seen, sent_tally) = watched();
+        let (taken_seen, taken_tally) = watched();
+        let landing = Landing {
+            dest: dir.join("dest"),
+            force: false,
+            most: None,
+            index: None,
+            tally: Some(taken_tally),
+        };
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let from = dir.join("src/t");
+        let sender = async move { send_tree(&mut a.compat(), from, None, Some(sent_tally)).await };
+        let receiver = async move { receive(&mut b.compat(), landing).await };
+        let (sent, taken) = tokio::join!(sender, receiver);
+        assert!(sent.is_ok() && taken.is_ok(), "{sent:?} {taken:?}");
+        for seen in [sent_seen, taken_seen] {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(seen.last(), Some(&(900_005, 900_005)), "{seen:?}");
+            assert!(
+                seen.windows(2).all(|two| two[0].0 <= two[1].0),
+                "never back: {seen:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1724,6 +1879,7 @@ mod tests {
             force: false,
             most: None,
             index: None,
+            tally: None,
         };
         let (sent, took) = copy(src.clone(), landing.clone()).await;
         let (Ok(sent), Ok(took)) = (sent, took) else {
@@ -1800,6 +1956,7 @@ mod tests {
                 force: false,
                 most: None,
                 index: None,
+                tally: None,
             },
         )
         .await;
@@ -1816,6 +1973,7 @@ mod tests {
                 force: false,
                 most: Some(2),
                 index: None,
+                tally: None,
             },
         )
         .await;
@@ -1843,6 +2001,7 @@ mod tests {
                     force: true,
                     most: None,
                     index: None,
+                    tally: None,
                 },
             )
             .await;

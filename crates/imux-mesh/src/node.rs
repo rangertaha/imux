@@ -129,6 +129,11 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Value>,
     },
+    /// The transfers of files peers have going here, and how far each is.
+    Transfers {
+        /// Where the answer goes.
+        reply: oneshot::Sender<Value>,
+    },
     /// An invitation for a node to be peer `name` with `role`, for
     /// `minutes`: its throwaway key's seed, this node's ID and where it
     /// listens ([`crate::invite`]).
@@ -563,8 +568,82 @@ fn relay_config() -> relay::Config {
 /// What waits for a peer to be found.
 type Pending = Box<dyn FnOnce(&mut Node) + Send>;
 
+/// The transfers going on a node, each a row and how far it is: shared
+/// with their tasks, which tally into their own row and take it away as
+/// they end.
+#[derive(Default, Clone)]
+struct Going(std::sync::Arc<std::sync::Mutex<Rows>>);
+
+#[derive(Default)]
+struct Rows {
+    next: u64,
+    rows: std::collections::BTreeMap<u64, (Value, u64, u64)>,
+}
+
+impl Going {
+    fn rows(&self) -> std::sync::MutexGuard<'_, Rows> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A transfer begun: its row, until it is dropped.
+    fn start(&self, said: Value) -> Row {
+        let mut rows = self.rows();
+        rows.next += 1;
+        let id = rows.next;
+        rows.rows.insert(id, (said, 0, 0));
+        Row {
+            going: self.clone(),
+            id,
+        }
+    }
+
+    /// Each transfer going, with its bytes done and the tree's.
+    fn said(&self) -> Value {
+        let rows = self.rows();
+        let transfers: Vec<Value> = rows
+            .rows
+            .values()
+            .map(|(said, done, total)| {
+                let mut row = said.clone();
+                row["done"] = (*done).into();
+                row["total"] = (*total).into();
+                row
+            })
+            .collect();
+        json!({ "transfers": transfers })
+    }
+}
+
+/// One transfer's row in [`Going`]: taken away when dropped.
+struct Row {
+    going: Going,
+    id: u64,
+}
+
+impl Row {
+    /// A tally that keeps the row up to date.
+    fn tally(&self) -> std::sync::Arc<crate::files::Tally> {
+        let (going, id) = (self.going.clone(), self.id);
+        std::sync::Arc::new(crate::files::Tally::new(move |done, total| {
+            if let Some(row) = going.rows().rows.get_mut(&id) {
+                (row.1, row.2) = (done, total);
+            }
+        }))
+    }
+}
+
+impl Drop for Row {
+    fn drop(&mut self) {
+        self.going.rows().rows.remove(&self.id);
+    }
+}
+
 /// A transfer a peer asked for, checked: run on its stream.
 struct Transfer {
+    /// Its row in `mesh.transfers`, while it goes.
+    row: Row,
     /// `get`, `put` or `chunks`.
     op: String,
     /// Where, here (none for `chunks`).
@@ -589,13 +668,17 @@ impl Transfer {
             "chunks" => crate::files::serve_chunks(&mut stream, self.index, self.shares)
                 .await
                 .map(|_| crate::files::Done::default()),
-            "get" => crate::files::send_tree(&mut stream, self.path, self.index).await,
+            "get" => {
+                crate::files::send_tree(&mut stream, self.path, self.index, Some(self.row.tally()))
+                    .await
+            }
             _ => {
                 let landing = crate::files::Landing {
                     dest: self.path,
                     force: self.force,
                     most: self.shares.most,
                     index: self.index,
+                    tally: Some(self.row.tally()),
                 };
                 crate::files::receive(&mut stream, landing).await
             }
@@ -979,6 +1062,8 @@ pub struct Node {
     runs: Counts,
     /// The transfers of files each peer has going (`imux cp`).
     files: Counts,
+    /// Those transfers, and how far each is (`mesh.transfers`).
+    going: Going,
     /// Records for the session its full queue had no room for, in order:
     /// sent as room comes, never dropped ([`Node::keep`]).
     unsent: std::collections::VecDeque<Local>,
@@ -1079,6 +1164,7 @@ impl Node {
             streams: Counts::new("streams"),
             runs: Counts::new("runs"),
             files: Counts::new("transfers"),
+            going: Going::default(),
             unsent: std::collections::VecDeque::new(),
             dropped: 0,
             dropped_said: None,
@@ -1446,6 +1532,9 @@ impl Node {
             }
             Ask::Peers { reply } => {
                 let _ = reply.send(self.peers_said());
+            }
+            Ask::Transfers { reply } => {
+                let _ = reply.send(self.going.said());
             }
         }
     }
@@ -3175,7 +3264,15 @@ impl Node {
                 entry["real"] = path.display().to_string().into();
                 self.audited(entry);
                 let index = self.chunk_index();
+                let row = self.going.start(json!({
+                    "peer": self.guard.name(&peer).unwrap_or("?"),
+                    "id": peer.to_string(),
+                    "op": op,
+                    "path": path.display().to_string(),
+                    "at_ms": now_ms(),
+                }));
                 let job = Transfer {
+                    row,
                     op,
                     path,
                     force,
@@ -4231,6 +4328,26 @@ pub fn audit_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transfer_is_listed_with_how_far_it_is_until_it_ends() {
+        let going = Going::default();
+        let row = going.start(json!({ "peer": "laptop", "op": "get" }));
+        let tally = row.tally();
+        assert_eq!(going.said()["transfers"][0]["done"], 0);
+        (tally.tell_for_tests())(40, 100);
+        let said = going.said();
+        assert_eq!(said["transfers"][0]["peer"], "laptop", "{said}");
+        assert_eq!(
+            (
+                said["transfers"][0]["done"].as_u64(),
+                said["transfers"][0]["total"].as_u64()
+            ),
+            (Some(40), Some(100))
+        );
+        drop(row);
+        assert_eq!(going.said()["transfers"], json!([]));
+    }
 
     #[test]
     fn a_peers_streams_are_counted_and_given_back_when_they_end() {
