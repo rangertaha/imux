@@ -113,11 +113,20 @@ def main():
         gate("memory after the flood", flooded["rss_kb"] / 1024, LIMITS["rss_mb"], "MB")
 
     # Typing: keys through the client, each to the frame that shows it.
+    # INPUT first: in COMMAND, Return opens a pane and the rest are
+    # commands, never typed.
+    subprocess.run([*TMUX, "send-keys", "-t", "0", "i"], check=True)
+    time.sleep(0.2)
+    panes = len(call("pane.list", {}))
     for i in range(30):
         subprocess.run([*TMUX, "send-keys", "-t", "0", f"# {i}", "Enter"], check=True)
         time.sleep(0.05)
     time.sleep(0.5)
     typed = metrics()["input_to_frame_us"]
+    if len(call("pane.list", {})) != panes:
+        sys.exit("gate: the typing opened panes: the keys went to COMMAND, not the shell")
+    if "# 29" not in imux("capture", "-t", SESSION):
+        sys.exit("gate: the typing never reached the shell")
     gate("key to frame p95", typed.get("p95", 0) / 1000, LIMITS["input_p95_ms"], "ms")
 
     fdc3()
