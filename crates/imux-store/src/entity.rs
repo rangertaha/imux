@@ -366,6 +366,35 @@ pub(crate) mod fleet_inventory {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// Where a chunk of a file sent or taken by `imux cp` is (`chunks.rs`):
+/// by its hash and the file, where in it, and the file as it was then
+/// (its size, modified time and inode), so a file changed since is never
+/// taken for it.
+pub(crate) mod file_chunk {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "file_chunk")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) hash: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) path: String,
+        pub(crate) offset: i64,
+        pub(crate) len: i64,
+        pub(crate) size: i64,
+        pub(crate) mtime_ns: i64,
+        pub(crate) inode: i64,
+        #[sea_orm(indexed)]
+        pub(crate) at_ms: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub(crate) mod mesh_config {
     use super::*;
 

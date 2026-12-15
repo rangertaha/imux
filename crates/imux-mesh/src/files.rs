@@ -51,6 +51,243 @@ pub const FAIL: u8 = 7;
 /// Most chunks a [`CHUNKS`] frame lists, most hashes a [`WANT`] does.
 const PER_FRAME: usize = 16 * 1024;
 
+/// The smallest file whose chunks are looked for in the index, and kept
+/// there: a smaller one costs more to look up than to send.
+const INDEXED: u64 = 1 << 20;
+
+/// Where a chunk was, as an index says: the file, where in it, and the
+/// file as it was then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The file.
+    pub path: PathBuf,
+    /// The chunk in it.
+    pub chunk: Chunk,
+    /// The file as it was when its chunks were kept.
+    pub stamp: Stamp,
+}
+
+/// A file as it is: its size, when it was changed, its inode. One whose
+/// stamp changed is not the file an index kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    /// Its size in bytes.
+    pub size: u64,
+    /// When it was last changed, in nanoseconds since 1970.
+    pub mtime_ns: i64,
+    /// Its inode (0 where there is none).
+    pub inode: u64,
+}
+
+impl Stamp {
+    /// The file at `path` as it is now.
+    #[must_use]
+    pub fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        let mtime_ns = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| i64::try_from(since.as_nanos()).ok())?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Self {
+            size: meta.len(),
+            mtime_ns,
+            inode,
+        })
+    }
+}
+
+/// Where chunks are on this machine, in any file: what a copy reuses
+/// beyond the file it replaces. Only a help: one that answers nothing
+/// costs a copy nothing but the chunks it then asks for.
+pub trait Index: Send + Sync {
+    /// Where each of `hashes` was kept, those it knows.
+    fn find(&self, hashes: &[Hash]) -> Vec<(Hash, Place)>;
+    /// File `path` (as `stamp`) is made of `chunks`.
+    fn keep(&self, path: &Path, stamp: Stamp, chunks: &[Chunk]);
+}
+
+/// The index the store keeps (`store.chunks.*`), asked through the imux
+/// program for session `session`. No store answering: asked no more.
+pub struct StoreIndex {
+    imux: PathBuf,
+    session: Option<String>,
+    off: std::sync::atomic::AtomicBool,
+}
+
+impl StoreIndex {
+    /// The store's, through `imux` for `session`.
+    #[must_use]
+    pub const fn new(imux: PathBuf, session: Option<String>) -> Self {
+        Self {
+            imux,
+            session,
+            off: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn call(&self, method: &str, params: &Value) -> Option<Value> {
+        use std::sync::atomic::Ordering;
+        if self.off.load(Ordering::Relaxed) {
+            return None;
+        }
+        match crate::stored::call(&self.imux, self.session.as_deref(), method, params) {
+            Ok(answer) => Some(answer),
+            Err(err) => {
+                if crate::stored::absent(&err) || err.contains("no session") {
+                    self.off.store(true, Ordering::Relaxed);
+                }
+                None
+            }
+        }
+    }
+}
+
+fn hex(hash: &Hash) -> String {
+    use std::fmt::Write as _;
+    hash.iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+fn unhex(text: &str) -> Option<Hash> {
+    let mut hash = [0; 32];
+    if text.len() != 64 {
+        return None;
+    }
+    for (at, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
+    }
+    Some(hash)
+}
+
+impl Index for StoreIndex {
+    fn find(&self, hashes: &[Hash]) -> Vec<(Hash, Place)> {
+        let asked: Vec<String> = hashes.iter().map(hex).collect();
+        let Some(answer) = self.call("store.chunks.find", &json!({ "hashes": asked })) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for (hash, place) in answer["found"].as_object().into_iter().flatten() {
+            let number = |key: &str| place[key].as_i64();
+            let (
+                Some(hash),
+                Some(path),
+                Some(offset),
+                Some(len),
+                Some(size),
+                Some(mtime_ns),
+                Some(inode),
+            ) = (
+                unhex(hash),
+                place["path"].as_str(),
+                number("offset").and_then(|n| u64::try_from(n).ok()),
+                number("len").and_then(|n| u32::try_from(n).ok()),
+                number("size").and_then(|n| u64::try_from(n).ok()),
+                number("mtime_ns"),
+                number("inode").and_then(|n| u64::try_from(n).ok()),
+            )
+            else {
+                continue;
+            };
+            found.push((
+                hash,
+                Place {
+                    path: PathBuf::from(path),
+                    chunk: Chunk { hash, offset, len },
+                    stamp: Stamp {
+                        size,
+                        mtime_ns,
+                        inode,
+                    },
+                },
+            ));
+        }
+        found
+    }
+
+    fn keep(&self, path: &Path, stamp: Stamp, chunks: &[Chunk]) {
+        let Some(path) = path.to_str() else {
+            return;
+        };
+        let listed: Vec<Value> = chunks
+            .iter()
+            .map(|chunk| json!([hex(&chunk.hash), chunk.offset, chunk.len]))
+            .collect();
+        let _ = self.call(
+            "store.chunks.keep",
+            &json!({
+                "path": path,
+                "size": stamp.size,
+                "mtime_ns": stamp.mtime_ns,
+                "inode": stamp.inode,
+                "chunks": listed,
+            }),
+        );
+    }
+}
+
+/// The index, if any, a side keeps and looks in.
+pub type Indexed = Option<std::sync::Arc<dyn Index>>;
+
+/// To `found`, the places `index` knows of the chunks of `chunks` it
+/// lacks, in other files: each taken only while its file is as it was
+/// kept (its hash checked again as it is read). A file smaller than
+/// [`INDEXED`] is not looked for.
+async fn found_elsewhere(
+    index: &Indexed,
+    chunks: &[Chunk],
+    found: &mut HashMap<Hash, (PathBuf, Chunk)>,
+) -> Result<(), String> {
+    let size: u64 = chunks.iter().map(|chunk| u64::from(chunk.len)).sum();
+    let missing: Vec<Hash> = chunks
+        .iter()
+        .map(|chunk| chunk.hash)
+        .filter(|hash| !found.contains_key(hash))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let Some(index) = index.clone() else {
+        return Ok(());
+    };
+    if missing.is_empty() || size < INDEXED {
+        return Ok(());
+    }
+    let places = blocking(move || Ok(index.find(&missing))).await?;
+    for (hash, place) in places {
+        if Stamp::of(&place.path) == Some(place.stamp) {
+            found.entry(hash).or_insert((place.path, place.chunk));
+        }
+    }
+    Ok(())
+}
+
+/// Keeps file `path`'s `chunks` in `index` when it is large enough to.
+async fn keep_in(index: &Indexed, path: &Path, chunks: &[Chunk]) {
+    let Some(index) = index.clone() else {
+        return;
+    };
+    let size: u64 = chunks.iter().map(|chunk| u64::from(chunk.len)).sum();
+    if size < INDEXED {
+        return;
+    }
+    let (path, chunks) = (path.to_path_buf(), chunks.to_vec());
+    let _ = blocking(move || {
+        if let Some(stamp) = Stamp::of(&path) {
+            index.keep(&path, stamp, &chunks);
+        }
+        Ok(())
+    })
+    .await;
+}
+
 /// A chunk's hash.
 pub type Hash = [u8; 32];
 
@@ -348,8 +585,9 @@ async fn blocking<T: Send + 'static>(
 pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     root: PathBuf,
+    index: Indexed,
 ) -> Result<Done, String> {
-    let sent = sending(io, root).await;
+    let sent = sending(io, root, &index).await;
     if let Err(why) = &sent {
         let _ = send(io, FAIL, &fail_frame(why)).await;
     }
@@ -359,6 +597,7 @@ pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
 async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     root: PathBuf,
+    index: &Indexed,
 ) -> Result<Done, String> {
     let entries = blocking(move || walk(&root)).await?;
     let (mut files, mut total) = (0u64, 0u64);
@@ -371,6 +610,7 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
         files += 1;
         let at = path.clone();
         let chunks = blocking(move || chunks_of(&at)).await?;
+        keep_in(index, &path, &chunks).await;
         for part in chunks.chunks(PER_FRAME) {
             let mut listed = Vec::with_capacity(part.len() * 36);
             for chunk in part {
@@ -433,7 +673,7 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// How a tree that comes lands.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Landing {
     /// Where: a folder there already takes the tree inside it, under its
     /// own name; anything else is the tree's root itself.
@@ -442,6 +682,9 @@ pub struct Landing {
     pub force: bool,
     /// The most bytes taken: past it, refused.
     pub most: Option<u64>,
+    /// Where chunks are on this machine besides: looked in for each file
+    /// of [`INDEXED`] bytes or more, and what lands kept there.
+    pub index: Indexed,
 }
 
 /// Receives a tree over `io` from a side that sends it ([`send_tree`]),
@@ -572,7 +815,7 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
                     done.refused.push(format!("{}: {why}", name.as_str()));
                     continue;
                 }
-                file(io, &path, &chunks, entry.exec, landing.force, &mut done)
+                file(io, &path, &chunks, entry.exec, landing, &mut done)
                     .await
                     .map_err(|why| format!("{}: {why}", name.as_str()))?;
             }
@@ -648,15 +891,73 @@ fn read_chunk(path: &Path, chunk: Chunk) -> Result<Vec<u8>, String> {
     }
 }
 
+/// What is at a file's place before it lands.
+enum There {
+    /// Nothing, or a file it may replace.
+    Clear,
+    /// The same content already.
+    Same,
+    /// Something it may not replace: why.
+    Refused(String),
+}
+
+/// What is at `path` for a file of `chunks` (`found` what of it is
+/// there): a file with other content replaced only when `force`, a
+/// folder or a link never.
+fn in_the_way(
+    path: &Path,
+    chunks: &[Chunk],
+    found: &HashMap<Hash, (PathBuf, Chunk)>,
+    force: bool,
+) -> There {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return There::Clear;
+    };
+    let same = meta.is_file()
+        && meta.len() == chunks.iter().map(|chunk| u64::from(chunk.len)).sum::<u64>()
+        && chunks
+            .iter()
+            .all(|chunk| found.get(&chunk.hash).is_some_and(|(from, _)| from == path));
+    if same {
+        There::Same
+    } else if meta.is_dir() || meta.file_type().is_symlink() {
+        There::Refused(format!("{}: there already", path.display()))
+    } else if force {
+        There::Clear
+    } else {
+        There::Refused(format!(
+            "{}: there already (--force to replace it)",
+            path.display()
+        ))
+    }
+}
+
+/// `chunks` as they lie in their file, one after another: each at its
+/// offset.
+fn laid_out(chunks: &[Chunk]) -> Vec<Chunk> {
+    chunks
+        .iter()
+        .scan(0u64, |at, chunk| {
+            let here = Chunk {
+                offset: *at,
+                ..*chunk
+            };
+            *at += u64::from(chunk.len);
+            Some(here)
+        })
+        .collect()
+}
+
 /// Takes one file, `chunks` its content, landing at `path`.
 async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     path: &Path,
     chunks: &[Chunk],
     exec: bool,
-    force: bool,
+    landing: &Landing,
     done: &mut Done,
 ) -> Result<(), String> {
+    let force = landing.force;
     let part = part_name(path);
     let old_part = part.with_extension("imux-part-old");
     // A copy cut short before: read from, never written over as it is.
@@ -664,34 +965,22 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
         let _ = std::fs::rename(&part, &old_part);
     }
     let (at, old) = (path.to_path_buf(), old_part.clone());
-    let found = blocking(move || Ok(found_here(&at, &old))).await?;
-    let there = std::fs::symlink_metadata(path).ok();
-    if let Some(meta) = &there {
-        let same = meta.is_file()
-            && meta.len() == chunks.iter().map(|chunk| u64::from(chunk.len)).sum::<u64>()
-            && chunks
-                .iter()
-                .all(|chunk| found.get(&chunk.hash).is_some_and(|(from, _)| from == path));
-        if same {
+    let mut found = blocking(move || Ok(found_here(&at, &old))).await?;
+    match in_the_way(path, chunks, &found, force) {
+        There::Clear => {}
+        There::Same => {
             send(io, WANT, &[]).await?;
             done.same += 1;
             let _ = std::fs::remove_file(&old_part);
             return Ok(());
         }
-        if meta.is_dir() || meta.file_type().is_symlink() || !force {
+        There::Refused(why) => {
             send(io, WANT, &[]).await?;
-            done.refused.push(format!(
-                "{}: there already{}",
-                path.display(),
-                if meta.is_dir() || meta.file_type().is_symlink() {
-                    ""
-                } else {
-                    " (--force to replace it)"
-                }
-            ));
+            done.refused.push(why);
             return Ok(());
         }
     }
+    found_elsewhere(&landing.index, chunks, &mut found).await?;
     let mut wanted = Vec::new();
     let mut asked = HashSet::new();
     for chunk in chunks {
@@ -750,6 +1039,7 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     std::fs::rename(&part, path).map_err(|err| format!("{}: {err}", path.display()))?;
     let _ = std::fs::remove_file(&old_part);
     done.files += 1;
+    keep_in(&landing.index, path, &laid_out(chunks)).await;
     Ok(())
 }
 
@@ -940,9 +1230,90 @@ mod tests {
     async fn copy(from: PathBuf, landing: Landing) -> (Result<Done, String>, Result<Done, String>) {
         use tokio_util::compat::TokioAsyncReadCompatExt as _;
         let (a, b) = tokio::io::duplex(1 << 16);
-        let sender = async move { send_tree(&mut a.compat(), from).await };
+        let sender = async move { send_tree(&mut a.compat(), from, None).await };
         let receiver = async move { receive(&mut b.compat(), landing).await };
         tokio::join!(sender, receiver)
+    }
+
+    /// An index in memory: what the store's keeps, without a store.
+    #[derive(Default)]
+    struct Memory(std::sync::Mutex<Vec<(PathBuf, Stamp, Vec<Chunk>)>>);
+
+    impl Index for Memory {
+        fn find(&self, hashes: &[Hash]) -> Vec<(Hash, Place)> {
+            let kept = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut found = Vec::new();
+            for hash in hashes {
+                let place = kept.iter().rev().find_map(|(path, stamp, chunks)| {
+                    let chunk = chunks.iter().find(|chunk| chunk.hash == *hash)?;
+                    Some(Place {
+                        path: path.clone(),
+                        chunk: *chunk,
+                        stamp: *stamp,
+                    })
+                });
+                found.extend(place.map(|place| (*hash, place)));
+            }
+            found
+        }
+
+        fn keep(&self, path: &Path, stamp: Stamp, chunks: &[Chunk]) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((path.to_path_buf(), stamp, chunks.to_vec()));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunks_in_another_file_here_are_taken_from_it_while_it_is_unchanged() {
+        let dir = std::env::temp_dir().join(format!("imux-files-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let big = content(11, 3 << 20);
+        write(&dir.join("src/one.bin"), &big);
+        let index: std::sync::Arc<Memory> = std::sync::Arc::default();
+        let landing = |dest: PathBuf| Landing {
+            dest,
+            force: false,
+            most: None,
+            index: Some(index.clone()),
+        };
+        // The first copy: all of it sent, and kept in the index.
+        let (sent, taken) = copy(dir.join("src/one.bin"), landing(dir.join("a.bin"))).await;
+        assert!(sent.is_ok(), "{sent:?}");
+        let Ok(first) = taken else {
+            panic!("{taken:?}")
+        };
+        assert_eq!(first.sent, big.len() as u64, "{first:?}");
+        // The same content to another place: none of it sent.
+        let (sent, taken) = copy(dir.join("src/one.bin"), landing(dir.join("b.bin"))).await;
+        assert!(sent.is_ok(), "{sent:?}");
+        let Ok(second) = taken else {
+            panic!("{taken:?}")
+        };
+        assert_eq!(
+            (second.sent, second.reused),
+            (0, big.len() as u64),
+            "{second:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("b.bin")).ok(), Some(big.clone()));
+        // The files it knew changed since: not taken, sent again.
+        for name in ["a.bin", "b.bin"] {
+            let Ok(()) = std::fs::write(dir.join(name), b"other") else {
+                panic!("write");
+            };
+        }
+        let (sent, taken) = copy(dir.join("src/one.bin"), landing(dir.join("c.bin"))).await;
+        assert!(sent.is_ok(), "{sent:?}");
+        let Ok(third) = taken else {
+            panic!("{taken:?}")
+        };
+        assert_eq!(third.sent, big.len() as u64, "{third:?}");
+        assert_eq!(std::fs::read(dir.join("c.bin")).ok(), Some(big));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -975,6 +1346,7 @@ mod tests {
             dest: out.clone(),
             force: false,
             most: None,
+            index: None,
         };
         let (sent, took) = copy(src.clone(), landing.clone()).await;
         let (Ok(sent), Ok(took)) = (sent, took) else {
@@ -1050,6 +1422,7 @@ mod tests {
                 dest: dir.join("renamed.md"),
                 force: false,
                 most: None,
+                index: None,
             },
         )
         .await;
@@ -1065,6 +1438,7 @@ mod tests {
                 dest: dir.join("capped.md"),
                 force: false,
                 most: Some(2),
+                index: None,
             },
         )
         .await;
@@ -1091,6 +1465,7 @@ mod tests {
                     dest: land,
                     force: true,
                     most: None,
+                    index: None,
                 },
             )
             .await;

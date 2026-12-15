@@ -534,6 +534,16 @@ a file changed in the middle sends only the chunks near the change, and
 a copy cut short goes on where it stopped. Whichever side opened the
 stream, the one that receives drives it.
 
+With a store, each side keeps where the chunks of the files it sent or
+took are (files of 1 MB or more; `store.chunks.find`, `store.chunks.keep`,
+an admin's): a copy then takes a chunk from any of them, not only the
+file it replaces, so the same build copied to a second folder sends
+nothing. A place is taken only while its file is as it was kept (its
+size, modified time and inode the same), and each chunk's hash is
+checked again as it is read. The index keeps at most 4 million places,
+the oldest let go; with no store, a copy reuses only the file it
+replaces.
+
 What lands, lands safely:
 
 - A name in the tree is plain parts only (no `..`, nothing absolute),

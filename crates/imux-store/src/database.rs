@@ -26,9 +26,9 @@ use sea_orm::{
 use serde_json::{Value, json};
 
 use crate::entity::{
-    archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, fdc3_channel, fleet_inventory,
-    mesh_config, mesh_door, mesh_key, mesh_peer, mesh_trust, metric, note, perf_call, perf_node,
-    span, typed,
+    archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, fdc3_channel, file_chunk,
+    fleet_inventory, mesh_config, mesh_door, mesh_key, mesh_peer, mesh_trust, metric, note,
+    perf_call, perf_node, span, typed,
 };
 
 /// The database's file, in the folder it is given.
@@ -1396,6 +1396,86 @@ impl Database {
         })
     }
 
+    /// Where each of `hashes` (hex) was last kept ([`Self::keep_chunks`]):
+    /// one place a hash, the newest.
+    pub(crate) fn find_chunks(
+        &self,
+        hashes: Vec<String>,
+    ) -> Result<Vec<file_chunk::Model>, String> {
+        self.run(None, |conn| async move {
+            let rows = file_chunk::Entity::find()
+                .filter(file_chunk::Column::Hash.is_in(hashes))
+                .order_by_desc(file_chunk::Column::AtMs)
+                .all(&conn.db)
+                .await?;
+            let mut seen = std::collections::HashSet::new();
+            Ok(rows
+                .into_iter()
+                .filter(|row| seen.insert(row.hash.clone()))
+                .collect())
+        })
+    }
+
+    /// File `path`'s chunks `rows` kept, in place of what it had; past
+    /// `most` rows in all, the oldest let go.
+    pub(crate) fn keep_chunks(
+        &self,
+        path: String,
+        rows: Vec<file_chunk::Model>,
+        most: u64,
+    ) -> Result<(), String> {
+        use sea_orm::PaginatorTrait as _;
+        self.run(None, move |conn| async move {
+            let txn = conn.db.begin().await?;
+            file_chunk::Entity::delete_many()
+                .filter(file_chunk::Column::Path.eq(path))
+                .exec(&txn)
+                .await?;
+            // SQLite's most variables a statement: a batch at a time.
+            for batch in rows.chunks(1000) {
+                let models: Vec<file_chunk::ActiveModel> = batch
+                    .iter()
+                    .cloned()
+                    .map(sea_orm::IntoActiveModel::into_active_model)
+                    .collect();
+                file_chunk::Entity::insert_many(models)
+                    .on_conflict(
+                        OnConflict::columns([file_chunk::Column::Hash, file_chunk::Column::Path])
+                            .update_columns([
+                                file_chunk::Column::Offset,
+                                file_chunk::Column::Len,
+                                file_chunk::Column::Size,
+                                file_chunk::Column::MtimeNs,
+                                file_chunk::Column::Inode,
+                                file_chunk::Column::AtMs,
+                            ])
+                            .to_owned(),
+                    )
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            let count = file_chunk::Entity::find().count(&txn).await?;
+            if count > most {
+                let over = count - most;
+                let oldest: Vec<(String, String)> = file_chunk::Entity::find()
+                    .select_only()
+                    .column(file_chunk::Column::Hash)
+                    .column(file_chunk::Column::Path)
+                    .order_by_asc(file_chunk::Column::AtMs)
+                    .limit(over)
+                    .into_tuple()
+                    .all(&txn)
+                    .await?;
+                for (hash, path) in oldest {
+                    file_chunk::Entity::delete_by_id((hash, path))
+                        .exec(&txn)
+                        .await?;
+                }
+            }
+            txn.commit().await
+        })
+    }
+
     /// The fleet's inventory forgotten: `fleet.toml` again.
     pub(crate) fn forget_fleet(&self) -> Result<(), String> {
         self.run(None, |conn| async move {
@@ -1752,6 +1832,7 @@ async fn define(db: &DatabaseConnection) -> Result<(), DbErr> {
         perf_call::Entity,
         mesh_config::Entity,
         fleet_inventory::Entity,
+        file_chunk::Entity,
         mesh_trust::Entity,
         mesh_peer::Entity,
         mesh_door::Entity,
@@ -1861,6 +1942,57 @@ mod tests {
         );
         let found = database.notes("plans", 10).unwrap_or_default();
         assert_eq!(found[0]["title"], "Plans", "{found}");
+    }
+
+    #[test]
+    fn chunks_are_found_newest_first_and_the_oldest_let_go_past_the_most() {
+        with_database("chunks", |dir| {
+            let database = open(dir);
+            let row = |hash: char, path: &str, at_ms: i64| file_chunk::Model {
+                hash: hash.to_string().repeat(64),
+                path: path.to_owned(),
+                offset: 0,
+                len: 10,
+                size: 10,
+                mtime_ns: 1,
+                inode: 2,
+                at_ms,
+            };
+            let kept = database.keep_chunks(
+                "/a".to_owned(),
+                vec![row('a', "/a", 1), row('b', "/a", 1)],
+                10,
+            );
+            assert!(kept.is_ok(), "{kept:?}");
+            let kept = database.keep_chunks("/b".to_owned(), vec![row('a', "/b", 2)], 10);
+            assert!(kept.is_ok(), "{kept:?}");
+            let found = database
+                .find_chunks(vec!["a".repeat(64), "b".repeat(64), "c".repeat(64)])
+                .unwrap_or_default();
+            assert_eq!(found.len(), 2, "{found:?}");
+            let a = found.iter().find(|row| row.hash.starts_with('a'));
+            assert_eq!(
+                a.map(|row| row.path.as_str()),
+                Some("/b"),
+                "the newest place"
+            );
+            // A file kept again: its old places gone.
+            let kept = database.keep_chunks("/a".to_owned(), vec![row('c', "/a", 3)], 10);
+            assert!(kept.is_ok(), "{kept:?}");
+            let gone = database
+                .find_chunks(vec!["b".repeat(64)])
+                .unwrap_or_default();
+            assert_eq!(gone, Vec::new());
+            // Past the most: the oldest let go.
+            let kept = database.keep_chunks("/d".to_owned(), vec![row('d', "/d", 4)], 2);
+            assert!(kept.is_ok(), "{kept:?}");
+            let left = database
+                .find_chunks(["a", "c", "d"].map(|h| h.repeat(64)).to_vec())
+                .unwrap_or_default();
+            let paths: Vec<&str> = left.iter().map(|row| row.path.as_str()).collect();
+            assert_eq!(left.len(), 2, "{paths:?}");
+            assert!(!paths.contains(&"/b"), "the oldest let go: {paths:?}");
+        });
     }
 
     #[test]

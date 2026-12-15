@@ -5,6 +5,7 @@
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+mod chunks;
 pub mod cli;
 mod database;
 mod entity;
