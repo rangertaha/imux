@@ -26,8 +26,9 @@ use sea_orm::{
 use serde_json::{Value, json};
 
 use crate::entity::{
-    archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, fdc3_channel, mesh_config,
-    mesh_door, mesh_key, mesh_peer, mesh_trust, metric, note, perf_call, perf_node, span, typed,
+    archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, fdc3_channel, fleet_inventory,
+    mesh_config, mesh_door, mesh_key, mesh_peer, mesh_trust, metric, note, perf_call, perf_node,
+    span, typed,
 };
 
 /// The database's file, in the folder it is given.
@@ -1361,6 +1362,50 @@ impl Database {
         }
     }
 
+    /// The fleet's inventory kept, and when: none while it was never
+    /// changed from imux (or was reset).
+    pub(crate) fn fleet(&self) -> Result<Option<(String, DateTime<Utc>)>, String> {
+        let row = self.run(None, |conn| async move {
+            fleet_inventory::Entity::find_by_id("machine".to_owned())
+                .one(&conn.db)
+                .await
+        })?;
+        Ok(row.map(|row| (row.text, row.at)))
+    }
+
+    /// The fleet's inventory `text` kept, over what was.
+    pub(crate) fn keep_fleet(&self, text: &str) -> Result<(), String> {
+        let row = fleet_inventory::ActiveModel {
+            id: Set("machine".to_owned()),
+            text: Set(text.to_owned()),
+            at: Set(Utc::now()),
+        };
+        self.run(None, |conn| async move {
+            fleet_inventory::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(fleet_inventory::Column::Id)
+                        .update_columns([
+                            fleet_inventory::Column::Text,
+                            fleet_inventory::Column::At,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        })
+    }
+
+    /// The fleet's inventory forgotten: `fleet.toml` again.
+    pub(crate) fn forget_fleet(&self) -> Result<(), String> {
+        self.run(None, |conn| async move {
+            fleet_inventory::Entity::delete_by_id("machine".to_owned())
+                .exec(&conn.db)
+                .await
+                .map(drop)
+        })
+    }
+
     /// The mesh's machine-wide configuration, and when it was kept.
     pub(crate) fn mesh_config(&self) -> Result<Option<mesh_config::Model>, String> {
         self.run(None, |conn| async move {
@@ -1706,6 +1751,7 @@ async fn define(db: &DatabaseConnection) -> Result<(), DbErr> {
         perf_node::Entity,
         perf_call::Entity,
         mesh_config::Entity,
+        fleet_inventory::Entity,
         mesh_trust::Entity,
         mesh_peer::Entity,
         mesh_door::Entity,

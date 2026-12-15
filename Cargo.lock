@@ -3258,6 +3258,7 @@ version = "0.0.2"
 dependencies = [
  "chrono",
  "clap",
+ "imux-fleet",
  "imux-kernel",
  "sea-orm",
  "serde_json",

@@ -318,3 +318,80 @@ fn the_channels_a_session_changed_are_the_next_sessions() {
         rows.as_array().is_some_and(Vec::is_empty)
     });
 }
+
+#[test]
+fn a_fleet_changed_from_imux_is_the_stores_until_it_is_reset() {
+    let session = session("fleet");
+    std::fs::write(
+        session.dir.join("config/imux/fleet.toml"),
+        "[node.file1]\nssh = \"deploy@file1\"\n",
+    )
+    .unwrap();
+    assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
+    session.until("store.events", "{}", serde_json::Value::is_array);
+    assert!(
+        session
+            .imux(&["fleet", "start", "-t", "store"])
+            .status
+            .success()
+    );
+    let names = |nodes: &serde_json::Value| -> Vec<String> {
+        nodes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|node| node["node"].as_str().map(str::to_owned))
+            .collect()
+    };
+    session.until("fleet.nodes", "{}", |nodes| names(nodes) == ["file1"]);
+    // Added from imux: the file's nodes and the new one, kept by the
+    // store, and the fleet reads them at once.
+    let added = session.imux(&[
+        "fleet",
+        "add",
+        "web1",
+        "--ssh",
+        "deploy@web1",
+        "--tag",
+        "web",
+        "-t",
+        "store",
+    ]);
+    assert!(added.status.success(), "{added:?}");
+    let kept = session.call("store.fleet", "{}").unwrap();
+    assert!(
+        kept["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("file1") && text.contains("web1")),
+        "{kept}"
+    );
+    session.until("fleet.nodes", "{}", |nodes| {
+        names(nodes) == ["file1", "web1"]
+    });
+    // The file changed now changes nothing: the store's is the inventory.
+    std::fs::write(session.dir.join("config/imux/fleet.toml"), "").unwrap();
+    assert!(
+        session
+            .imux(&["fleet", "tag", "web1", "prod", "-t", "store"])
+            .status
+            .success()
+    );
+    let nodes = session.until("fleet.nodes", "{}", |nodes| {
+        nodes.as_array().into_iter().flatten().any(|node| {
+            node["node"] == "web1" && node["tags"] == serde_json::json!(["web", "prod"])
+        })
+    });
+    assert_eq!(names(&nodes), ["file1", "web1"]);
+    // A change that would not read is refused, nothing kept.
+    let bad = session.imux(&["fleet", "add", "bad", "-t", "store"]);
+    assert!(!bad.status.success());
+    // Reset: the file's again.
+    assert!(
+        session
+            .imux(&["fleet", "reset", "-t", "store"])
+            .status
+            .success()
+    );
+    assert!(session.call("store.fleet", "{}").unwrap()["text"].is_null());
+    session.until("fleet.nodes", "{}", |nodes| names(nodes).is_empty());
+}

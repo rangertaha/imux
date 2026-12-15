@@ -8,6 +8,7 @@
 pub mod cli;
 mod database;
 mod entity;
+mod fleet;
 mod mesh;
 mod pane;
 mod perf;

@@ -346,6 +346,26 @@ pub(crate) mod perf_call {
 }
 
 /// What `mesh.toml` says, as JSON: one row, `machine`.
+/// The fleet's inventory as last changed from imux: one row, `machine`,
+/// the inventory written as `fleet.toml` is.
+pub(crate) mod fleet_inventory {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "fleet_inventory")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) id: String,
+        pub(crate) text: String,
+        pub(crate) at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub(crate) mod mesh_config {
     use super::*;
 

@@ -960,33 +960,123 @@ fn ssh_config(fleet: &Fleet) -> Result<Option<String>, String> {
 /// not do; an empty fleet when there is no inventory, or only the default
 /// one is missing (one named that is not there is an error).
 pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), String> {
-    let running = || {
-        Some(
-            imux_kernel::client::imux_program(None)
-                .display()
-                .to_string(),
-        )
-    };
-    let none = || Fleet {
-        imux: running(),
-        ..Fleet::default()
-    };
     let Some(path) = path else {
-        return Ok((none(), Vec::new()));
+        return from_text("", "no inventory");
     };
     if !path.exists() && default_path().as_deref() == Some(path) {
-        return Ok((none(), Vec::new()));
+        return from_text("", "no inventory");
     }
-    let mut fleet = std::fs::read_to_string(path)
-        .map_err(|err| format!("{}: {err}", path.display()))
-        .and_then(|text| Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display())))?;
-    fleet.imux = running();
+    let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    from_text(&text, &path.display().to_string())
+}
+
+/// The inventory written `text` (from `from`, as its errors say), its
+/// sources' nodes found, and what they could not do.
+fn from_text(text: &str, from: &str) -> Result<(Fleet, Vec<String>), String> {
+    let mut fleet = Fleet::read(text).map_err(|err| format!("{from}: {err}"))?;
+    fleet.imux = Some(
+        imux_kernel::client::imux_program(None)
+            .display()
+            .to_string(),
+    );
     let (config, mut said) = match ssh_config(&fleet) {
         Ok(config) => (config, Vec::new()),
         Err(err) => (None, vec![err]),
     };
     said.extend(fleet.find(config.as_deref(), &run_program));
     Ok((fleet, said))
+}
+
+/// The inventory as session `session` has it: the store's, once a node
+/// was added, tagged or removed from imux (`imux fleet add`), else the
+/// file at its usual place, as [`load`] reads it (no store running: the
+/// file too).
+pub fn load_in(session: &mut imux_kernel::client::Session) -> Result<(Fleet, Vec<String>), String> {
+    match session.call("store.fleet", serde_json::json!({})) {
+        Ok(kept) if kept["text"].is_string() => from_text(
+            kept["text"].as_str().unwrap_or_default(),
+            "the store's inventory",
+        ),
+        _ => load(default_path().as_deref()),
+    }
+}
+
+/// The inventory written `text` with `edit` made to it, written again:
+/// `{"op": "add", "node", "ssh"|"kube"|"docker"|"mesh", "tags",
+/// "options"}`, `{"op": "tag"|"untag", "node", "tags"}`, `{"op":
+/// "remove", "node"}`. Only nodes written are changed (one a source
+/// finds is added first); the result is read back as an inventory, so
+/// an edit never keeps one that would not read.
+pub fn edit(text: &str, edit: &serde_json::Value) -> Result<String, String> {
+    use imux_kernel::params;
+    let mut table: toml::Table = toml::from_str(text).map_err(|err| err.to_string())?;
+    let name = params::text(edit, "node")?.ok_or("which node? (\"node\")")?;
+    Node::check(&name)?;
+    let words = |key: &str| params::words(edit, key);
+    let nodes = table
+        .entry("node")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or("node: not a table")?;
+    let op = params::text(edit, "op")?.unwrap_or_default();
+    match op.as_str() {
+        "add" => {
+            if nodes.contains_key(&name) {
+                return Err(format!("there is a node {name} already: remove it first"));
+            }
+            let mut node = toml::Table::new();
+            for way in ["ssh", "docker", "mesh"] {
+                if let Some(at) = params::text(edit, way)? {
+                    node.insert(way.to_owned(), toml::Value::String(at));
+                }
+            }
+            if let Some(kube) = edit.get("kube").filter(|kube| !kube.is_null()) {
+                let kube: toml::Table = serde_json::from_value(kube.clone())
+                    .map_err(|err| format!("\"kube\": {err}"))?;
+                node.insert("kube".to_owned(), toml::Value::Table(kube));
+            }
+            for list in ["tags", "options"] {
+                let given = words(list)?;
+                if !given.is_empty() {
+                    node.insert(
+                        list.to_owned(),
+                        toml::Value::Array(given.into_iter().map(toml::Value::String).collect()),
+                    );
+                }
+            }
+            nodes.insert(name, toml::Value::Table(node));
+        }
+        "tag" | "untag" => {
+            let node = nodes
+                .get_mut(&name)
+                .and_then(toml::Value::as_table_mut)
+                .ok_or_else(|| format!("no node {name} written (one found by a source: add it)"))?;
+            let tags = node
+                .entry("tags")
+                .or_insert_with(|| toml::Value::Array(Vec::new()))
+                .as_array_mut()
+                .ok_or("tags: not a list")?;
+            for tag in words("tags")? {
+                let has = tags.iter().position(|kept| kept.as_str() == Some(&tag));
+                match (op.as_str(), has) {
+                    ("tag", None) => tags.push(toml::Value::String(tag)),
+                    ("untag", Some(at)) => {
+                        tags.remove(at);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "remove" => {
+            if nodes.remove(&name).is_none() {
+                return Err(format!("no node {name} written"));
+            }
+        }
+        _ => return Err("\"op\": add, tag, untag or remove".to_owned()),
+    }
+    let written = toml::to_string(&table).map_err(|err| err.to_string())?;
+    Fleet::read(&written)?;
+    Ok(written)
 }
 
 /// The inventory's usual place: `$XDG_CONFIG_HOME/imux/fleet.toml`.
@@ -1483,5 +1573,89 @@ mod tests {
         assert_eq!(run_program(&words), Ok("hi\n".to_owned()));
         let words = ["sh", "-c", "echo no >&2; exit 3"].map(str::to_owned);
         assert_eq!(run_program(&words), Err("sh: no".to_owned()));
+    }
+
+    #[test]
+    fn an_edit_changes_only_the_nodes_written_and_keeps_what_reads() {
+        let text = "[node.web1]\nssh = \"deploy@web1\"\ntags = [\"web\"]\n[source.ssh]\ntags = [\"ssh\"]\n";
+        let edited = edit(
+            text,
+            &serde_json::json!({
+                "op": "add", "node": "db1", "ssh": "admin@db1",
+                "tags": ["db"], "options": ["-p", "2222"],
+            }),
+        )
+        .unwrap_or_default();
+        let fleet = Fleet::read(&edited).unwrap_or_default();
+        assert_eq!(fleet.nodes.len(), 2, "{edited}");
+        assert_eq!(fleet.nodes["db1"].options, ["-p", "2222"]);
+        assert!(fleet.sources.ssh.is_some(), "the sources kept: {edited}");
+        let tagged = edit(
+            &edited,
+            &serde_json::json!({ "op": "tag", "node": "web1", "tags": ["prod", "web"] }),
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            Fleet::read(&tagged).unwrap_or_default().nodes["web1"].tags,
+            ["web", "prod"]
+        );
+        let untagged = edit(
+            &tagged,
+            &serde_json::json!({ "op": "untag", "node": "web1", "tags": ["web"] }),
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            Fleet::read(&untagged).unwrap_or_default().nodes["web1"].tags,
+            ["prod"]
+        );
+        let removed = edit(
+            &untagged,
+            &serde_json::json!({ "op": "remove", "node": "db1" }),
+        )
+        .unwrap_or_default();
+        assert_eq!(Fleet::read(&removed).unwrap_or_default().nodes.len(), 1);
+        // Refused: a name taken, a node not written, two ways, a way
+        // that would be read as an option, no way at all.
+        for (bad, why) in [
+            (
+                serde_json::json!({ "op": "add", "node": "web1", "ssh": "x" }),
+                "already",
+            ),
+            (
+                serde_json::json!({ "op": "tag", "node": "nope", "tags": ["a"] }),
+                "no node nope",
+            ),
+            (
+                serde_json::json!({ "op": "remove", "node": "nope" }),
+                "no node nope",
+            ),
+            (
+                serde_json::json!({ "op": "add", "node": "two", "ssh": "a", "docker": "b" }),
+                "one of",
+            ),
+            (
+                serde_json::json!({ "op": "add", "node": "opt", "ssh": "-oProxyCommand=x" }),
+                "",
+            ),
+            (serde_json::json!({ "op": "add", "node": "none" }), "no ssh"),
+            (
+                serde_json::json!({ "op": "rename", "node": "web1" }),
+                "\"op\"",
+            ),
+        ] {
+            let err = edit(text, &bad).err().unwrap_or_default();
+            assert!(!err.is_empty() && err.contains(why), "{bad}: {err}");
+        }
+        // From nothing: a first node.
+        let first = edit(
+            "",
+            &serde_json::json!({ "op": "add", "node": "c1", "docker": "dev-db" }),
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            Fleet::read(&first).unwrap_or_default().nodes.len(),
+            1,
+            "{first}"
+        );
     }
 }

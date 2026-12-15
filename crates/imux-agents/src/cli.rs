@@ -350,7 +350,7 @@ impl Agents {
         let given_cwd = params::text(params, "cwd")?;
         let remote = node.is_some();
         if let Some(node) = &node {
-            let fleet = imux_fleet::load_default()?;
+            let (fleet, _) = imux_fleet::load_in(&mut self.session)?;
             run = fleet.remote(node, &run, given_cwd.as_deref())?;
             crate::check_words(&run, &prompt)?;
         }

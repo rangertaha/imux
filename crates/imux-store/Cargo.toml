@@ -19,6 +19,8 @@ path = "src/main.rs"
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
+# The fleet's inventory, edited and checked as imux fleet reads it.
+imux-fleet.workspace = true
 # The store: SQLite (bundled, through sqlx), its tables SeaORM entities.
 sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "runtime-tokio", "macros", "with-json", "with-chrono"] }
 # The one connection's handle: a query asked of it is interrupted past its

@@ -388,6 +388,30 @@ local `ssh`, not the server: set what the server needs in its command.) The meth
 `fleet.attach`, `fleet.run`, `fleet.result`, `fleet.reload`; a finished
 run is published as `fleet.run.done`.
 
+### Changing the inventory from imux
+
+```sh
+imux fleet add web1 --ssh deploy@web1 --tag web --tag prod
+imux fleet add api --pod api-0 --context prod --namespace web
+imux fleet add db1 --ssh admin@db1 --option -p --option 2222
+imux fleet tag web1 canary
+imux fleet untag web1 canary
+imux fleet remove db1
+imux fleet reset                  # fleet.toml again
+```
+
+The first change copies `fleet.toml` into the store (`imux store`), and
+from then the store's inventory is the fleet of every session on the
+machine: the fleet extension, plans' and agents' nodes. Each change is
+told (`fleet.changed`) and the fleet reads it at once. `fleet.toml` is
+read again only after `imux fleet reset`, and whenever no store runs. A
+change is checked as the inventory is read, and refused whole if it
+would not read. Changing it is an admin's (`store.fleet.edit`,
+`store.fleet.reset`): a node's options are words of the program that
+reaches it. Reading it (`store.fleet`) needs an operator. Only nodes
+written are changed; one a source finds is added to be tagged. The
+fleet started with `--inventory FILE` reads that file only.
+
 ## Mesh: imux mesh
 
 Sessions on other machines, reached over libp2p instead of SSH: QUIC (or

@@ -301,7 +301,7 @@ impl Run {
                 }
                 words.extend(["sh".to_owned(), "-c".to_owned(), run]);
                 if self.fleet.is_none() {
-                    self.fleet = Some(imux_fleet::load_default()?);
+                    self.fleet = Some(imux_fleet::load_in(&mut self.session)?.0);
                 }
                 self.fleet
                     .as_ref()

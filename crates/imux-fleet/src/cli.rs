@@ -35,14 +35,143 @@ use serde_json::{Value, json};
 #[command(version, about)]
 struct Cli {
     /// The session [default: the one this runs in, else 0]
-    #[arg(short = 't', long = "target")]
+    #[arg(short = 't', long = "target", global = true)]
     session: Option<String>,
-    /// The inventory [default: `$XDG_CONFIG_HOME/imux/fleet.toml`]
+    /// The inventory [default: the store's, once changed there, else `$XDG_CONFIG_HOME/imux/fleet.toml`]
     #[arg(long)]
     inventory: Option<PathBuf>,
     /// The imux program [default: beside this one, else imux on PATH]
     #[arg(long, env = "IMUX_BIN")]
     imux: Option<PathBuf>,
+    /// A change to the inventory the store keeps, made as you (an
+    /// admin): from then the store's inventory is every session's
+    #[command(subcommand)]
+    change: Option<Change>,
+}
+
+/// A change to the store's inventory.
+#[derive(Debug, clap::Subcommand)]
+enum Change {
+    /// Adds a node: one of --ssh, --docker, --mesh, --pod
+    Add {
+        node: String,
+        /// What ssh takes: user@host, an alias
+        #[arg(long)]
+        ssh: Option<String>,
+        /// A container's name
+        #[arg(long)]
+        docker: Option<String>,
+        /// A mesh peer
+        #[arg(long)]
+        mesh: Option<String>,
+        /// A Kubernetes pod (with --context, --namespace, --container)
+        #[arg(long)]
+        pod: Option<String>,
+        #[arg(long, requires = "pod")]
+        context: Option<String>,
+        #[arg(long, requires = "pod")]
+        namespace: Option<String>,
+        #[arg(long, requires = "pod")]
+        container: Option<String>,
+        /// A tag (again for more)
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// An option of the program reaching it (again for more): `-p`, `2222`
+        #[arg(long = "option", allow_hyphen_values = true)]
+        options: Vec<String>,
+    },
+    /// Adds tags to a node
+    Tag {
+        node: String,
+        #[arg(required = true)]
+        tags: Vec<String>,
+    },
+    /// Takes tags from a node
+    Untag {
+        node: String,
+        #[arg(required = true)]
+        tags: Vec<String>,
+    },
+    /// Removes a node
+    Remove { node: String },
+    /// Forgets the store's inventory: fleet.toml again
+    Reset,
+}
+
+impl Change {
+    /// The store's method making it, and its params.
+    fn call(&self) -> (&'static str, Value) {
+        match self {
+            Self::Add {
+                node,
+                ssh,
+                docker,
+                mesh,
+                pod,
+                context,
+                namespace,
+                container,
+                tags,
+                options,
+            } => {
+                let kube = pod.as_ref().map(|pod| {
+                    let mut kube = json!({ "pod": pod });
+                    for (key, value) in [
+                        ("context", context),
+                        ("namespace", namespace),
+                        ("container", container),
+                    ] {
+                        if let Some(value) = value {
+                            kube[key] = Value::from(value.as_str());
+                        }
+                    }
+                    kube
+                });
+                (
+                    "store.fleet.edit",
+                    json!({
+                        "op": "add", "node": node, "ssh": ssh, "docker": docker,
+                        "mesh": mesh, "kube": kube, "tags": tags, "options": options,
+                    }),
+                )
+            }
+            Self::Tag { node, tags } => (
+                "store.fleet.edit",
+                json!({ "op": "tag", "node": node, "tags": tags }),
+            ),
+            Self::Untag { node, tags } => (
+                "store.fleet.edit",
+                json!({ "op": "untag", "node": node, "tags": tags }),
+            ),
+            Self::Remove { node } => ("store.fleet.edit", json!({ "op": "remove", "node": node })),
+            Self::Reset => ("store.fleet.reset", json!({})),
+        }
+    }
+}
+
+/// Makes `change` in session `target`'s store, as `imux call` does: the
+/// caller's role, never the extension's.
+fn change(imux: &std::path::Path, target: Option<&str>, change: &Change) -> Result<(), String> {
+    let (method, params) = change.call();
+    let mut call = std::process::Command::new(imux);
+    call.arg("call");
+    if let Some(target) = target {
+        call.args(["-t", target]);
+    }
+    let out = call
+        .args([method, &params.to_string()])
+        .output()
+        .map_err(|err| format!("{}: {err}", imux.display()))?;
+    if out.status.success() {
+        print!("{}", String::from_utf8_lossy(&out.stdout));
+        Ok(())
+    } else {
+        let said = String::from_utf8_lossy(&out.stderr);
+        if said.contains("no method store.fleet") {
+            return Err("no store runs (imux store start): edit fleet.toml".to_owned());
+        }
+        Err(said.trim().to_owned())
+    }
 }
 
 /// How a node's part of a run is going.
@@ -274,6 +403,23 @@ impl Extension {
         })
     }
 
+    /// Reads the inventory again: the one named (`--inventory`), else
+    /// the session's ([`crate::load_in`]: the store's, else the file).
+    fn reload(&mut self) -> Result<Vec<String>, String> {
+        let (mut fleet, said) = if let Some(path) = &self.inventory {
+            load(Some(path))?
+        } else {
+            let (fleet, said) = crate::load_in(&mut self.session)?;
+            for line in &said {
+                eprintln!("imux fleet: {line}");
+            }
+            (fleet, said)
+        };
+        fleet.imux = self.fleet.imux.take();
+        self.fleet = fleet;
+        Ok(said)
+    }
+
     /// Answers call `method` with `params`.
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         use imux_kernel::params::text as given;
@@ -318,9 +464,7 @@ impl Extension {
                 Ok(Self::result(&name, run))
             }
             "fleet.reload" => {
-                let (mut fleet, said) = load(self.inventory.as_ref())?;
-                fleet.imux = self.fleet.imux.take();
-                self.fleet = fleet;
+                let said = self.reload()?;
                 Ok(json!({ "nodes": self.fleet.nodes.len(), "said": said }))
             }
             "command.fleet" => self.command(&text("args")?),
@@ -471,6 +615,12 @@ impl Extension {
                 // A node's pane closed before its program ended (killed,
                 // closed by hand): that node ended, its code unknown, so
                 // the run still finishes.
+                // The store's inventory changed: read again.
+                Some(FromKernel::Event { topic, .. }) if topic == "fleet.changed" => {
+                    if let Err(err) = self.reload() {
+                        eprintln!("imux fleet: {err}");
+                    }
+                }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
                     if let Some(pane) = data["pane"]
                         .as_u64()
@@ -507,28 +657,32 @@ impl Extension {
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let cli = Cli::parse_from(args);
     let run = || -> Result<(), String> {
-        let inventory = cli.inventory.clone().or_else(crate::default_path);
-        let (mut fleet, _) = load(inventory.as_ref())?;
-        fleet.imux = Some(imux_program(cli.imux.clone()).display().to_string());
         let target = cli
             .session
             .clone()
             .or_else(|| std::env::var("IMUX_SESSION").ok());
+        if let Some(asked) = &cli.change {
+            return change(&imux_program(cli.imux.clone()), target.as_deref(), asked);
+        }
         let session = Session::join(
             &imux_program(cli.imux.clone()),
             target.as_deref(),
             "fleet",
-            &["pane.exited", "pane.closed"],
+            &["pane.exited", "pane.closed", "fleet.changed"],
         )?;
         let streams =
             imux_kernel::stream::Streams::new(&imux_program(cli.imux.clone()), target.as_deref());
         let mut extension = Extension {
             session,
-            fleet,
-            inventory,
+            fleet: Fleet {
+                imux: Some(imux_program(cli.imux.clone()).display().to_string()),
+                ..Fleet::default()
+            },
+            inventory: cli.inventory.clone(),
             runs: BTreeMap::new(),
             streams,
         };
+        extension.reload()?;
         extension.serve()
     };
     match run() {

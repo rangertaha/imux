@@ -12,6 +12,9 @@ version may break things).
 - Token budgets for agents: `token_budget` for each agent and
   `total_token_budget` for all of them, counted from Claude Code's own
   session files. `agent.list` shows each agent's tokens (#27).
+- `imux fleet add`, `tag`, `untag`, `remove` and `reset` change the
+  fleet's inventory. The store keeps it from the first change and every
+  session uses it; only an admin can change it (#26).
 - The performance gate types with 24 panes printing and checks key to
   frame at p99, and checks memory per pane of each kind and that it
   doesn't grow (#19).

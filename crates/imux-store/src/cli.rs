@@ -17,6 +17,7 @@
 //!   state and doors (`mesh.rs`), the mesh's files only a fallback.
 //! * **the context channels** as a session last changed them
 //!   (`fdc3.channels.saved`), given to each session as its store starts.
+//! * **the fleet's inventory** once changed from imux (`fleet.rs`).
 //!
 //! Methods: `store.mesh.*` (`mesh.rs`), `store.search`, `store.typed`, `store.notes`, `store.chat`,
 //! `store.events`, `store.runs`, `store.run`, `store.watch`,
@@ -28,7 +29,7 @@
 )]
 
 use crate::database::Kept;
-use crate::{database, mesh, pane, perf};
+use crate::{database, fleet, mesh, pane, perf};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
@@ -528,12 +529,18 @@ impl Store {
         Ok(Value::Array(hits))
     }
 
-    /// Answers call `method` from a caller of `role`.
-    fn call(&mut self, method: &str, params: &Value, role: Role) -> Result<Value, String> {
-        use imux_kernel::params::text as given;
-        let limit = imux_kernel::params::limit(params, "limit", 50, MOST_ROWS)?;
-        if let Some(answer) = perf::Perf::call(&self.db, method, params, limit) {
-            return answer;
+    /// Answers `method` if it is one of the fleet's or the mesh's records
+    /// (`fleet.rs`, `mesh.rs`), a change told to what reads them.
+    fn records(&mut self, method: &str, params: &Value) -> Option<Result<Value, String>> {
+        if let Some(answer) = fleet::call(&self.db, method, params) {
+            // Told, so the fleet reads it again at once.
+            if answer.is_ok()
+                && fleet::changes(method)
+                && let Err(err) = self.session.publish(fleet::CHANGED_TOPIC, json!({}))
+            {
+                eprintln!("imux store: {}: {err}", fleet::CHANGED_TOPIC);
+            }
+            return Some(answer);
         }
         if let Some(answer) = mesh::call(&self.db, &self.session.name, method, params) {
             // A change of the mesh's access told, whoever made it: the
@@ -546,6 +553,19 @@ impl Store {
             {
                 eprintln!("imux store: {}: {err}", mesh::CHANGED_TOPIC);
             }
+            return Some(answer);
+        }
+        None
+    }
+
+    /// Answers call `method` from a caller of `role`.
+    fn call(&mut self, method: &str, params: &Value, role: Role) -> Result<Value, String> {
+        use imux_kernel::params::text as given;
+        let limit = imux_kernel::params::limit(params, "limit", 50, MOST_ROWS)?;
+        if let Some(answer) = perf::Perf::call(&self.db, method, params, limit) {
+            return answer;
+        }
+        if let Some(answer) = self.records(method, params) {
             return answer;
         }
         // The archive, the events and the metrics are a session's: this
@@ -722,7 +742,8 @@ impl Store {
                 };
                 (method, role)
             })
-            .chain(mesh::METHODS);
+            .chain(mesh::METHODS)
+            .chain(fleet::METHODS);
         let roles: std::collections::BTreeMap<String, Role> = roles
             .map(|(method, role)| (method.to_owned(), role))
             .collect();
