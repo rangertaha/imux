@@ -1,7 +1,8 @@
 # The mesh across real nodes: examples/cluster's containers joined over
 # QUIC to a session on the runner, channels both ways and commands run in
-# each node (make cluster-test). When the mesh, imux or the cluster
-# change, and by hand.
+# each node (make cluster-test), then what it costs (cluster.sh measure,
+# in the run's summary). When the mesh, imux or the cluster change, and
+# by hand with as many nodes as asked (#20: a hundred).
 name: cluster
 
 on:
@@ -25,12 +26,16 @@ on:
       - Makefile
       - .github/workflows/cluster.yml
   workflow_dispatch:
+    inputs:
+      nodes:
+        description: How many nodes
+        default: "3"
 
 permissions:
   contents: read
 
 concurrency:
-  group: cluster-${{ github.ref }}
+  group: cluster-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -45,8 +50,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: make cluster
+      - run: make cluster NODES=${{ inputs.nodes || '3' }}
       - run: make cluster-test
+      - run: examples/cluster/cluster.sh measure >> "$GITHUB_STEP_SUMMARY"
       # The nodes' and the host's logs, when it failed.
       - if: failure()
         run: |
