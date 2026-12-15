@@ -119,9 +119,10 @@ def main():
     if flooded["rss_kb"] is not None:
         gate("memory after the flood", flooded["rss_kb"] / 1024, LIMITS["rss_mb"], "MB")
 
-    # Typing with 24 other panes printing: keys through the client, each
-    # to the frame that shows it. INPUT first: in COMMAND, Return opens a
-    # pane and the rest are commands, never typed.
+    # Typing with 24 other panes printing in tabs behind it (their output
+    # parsed, not drawn): keys through the client, each to the frame that
+    # shows it. INPUT first: in COMMAND, Return opens a pane and the rest
+    # are commands, never typed.
     typing = focused()
     busy = [call("pane.open", {"command": BUSY, "room": "tabs"})["pane"] for _ in range(24)]
     call("pane.focus", {"pane": typing})
@@ -129,6 +130,7 @@ def main():
     subprocess.run([*TMUX, "send-keys", "-t", "0", "i"], check=True)
     time.sleep(0.2)
     panes = len(call("pane.list", {}))
+    before = metrics()["input_to_frame_us"].get("count", 0)
     for i in range(100):
         subprocess.run([*TMUX, "send-keys", "-t", "0", f"# {i}", "Enter"], check=True)
         time.sleep(0.05)
@@ -138,8 +140,12 @@ def main():
         sys.exit("gate: the typing opened panes: the keys went to COMMAND, not the shell")
     if "# 99" not in imux("capture", "-t", SESSION):
         sys.exit("gate: the typing never reached the shell")
+    # Measured, not only typed: with no keys counted, p99 reads 0 and the
+    # gate would pass whatever typing costs. The series keeps its last 512.
+    if typed.get("count", 0) < min(before + 100, 512):
+        sys.exit(f"gate: {typed.get('count', 0)} keys measured to a frame, {before} before the typing")
     print(f"     key to frame p50, p95       {typed.get('p50', 0) / 1000:9.1f} {typed.get('p95', 0) / 1000:.1f} ms ({typed.get('count', 0)} keys)")
-    gate("key to frame p99, 24 printing", typed.get("p99", 0) / 1000, LIMITS["input_p99_ms"], "ms")
+    gate("key to frame p99, 24 printing behind", typed.get("p99", 0) / 1000, LIMITS["input_p99_ms"], "ms")
     for pane in busy:
         call("pane.close", {"pane": pane})
     subprocess.run([*TMUX, "send-keys", "-t", "0", "Escape"], check=True)

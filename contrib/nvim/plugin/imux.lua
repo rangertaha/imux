@@ -26,9 +26,13 @@ local function navigate(way)
   if vim.api.nvim_get_current_win() ~= from or vim.env.IMUX == nil then
     return
   end
-  -- Not waited for: Neovim never held up by imux.
+  -- Not waited for: Neovim never held up by imux. Not on the PATH (an
+  -- nvim started with another one): nothing, not an error on each key.
   local imux = vim.env.IMUX_BIN or "imux"
-  vim.fn.jobstart({ imux, "run", "focus", towards[way] }, { detach = true })
+  if vim.fn.executable(imux) ~= 1 then
+    return
+  end
+  pcall(vim.fn.jobstart, { imux, "run", "focus", towards[way] }, { detach = true })
 end
 
 vim.api.nvim_create_user_command("ImuxNavigate", function(command)
@@ -47,7 +51,9 @@ end
 keys = keys or { h = "<M-h>", j = "<M-j>", k = "<M-k>", l = "<M-l>" }
 for way, key in pairs(keys) do
   if towards[way] ~= nil then
-    vim.keymap.set("n", key, function()
+    -- Insert and visual mode too: imux gives Neovim the keys in every
+    -- mode, and an Alt key not mapped there leaves insert mode.
+    vim.keymap.set({ "n", "i", "x" }, key, function()
       navigate(way)
     end, { silent = true, desc = "imux: window or pane " .. towards[way] })
   end

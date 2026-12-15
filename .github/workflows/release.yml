@@ -182,7 +182,9 @@ jobs:
   # the builds pass, and only while the repo is public.
   crates:
     name: Publish to crates.io
-    needs: [build, freebsd]
+    # After the release, its packages' install tests included: a version
+    # on crates.io can never be published again.
+    needs: [build, freebsd, packages, release]
     if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.repository.private && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     # 17 crates, each new to crates.io the first time: its rate limit on new
@@ -197,15 +199,28 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Publish the patched crates
-        # Outside the workspace (vendor/README.md), each on its own. Skips a
-        # version already on crates.io, so a rerun goes on where it stopped.
+        # Outside the workspace (vendor/README.md), each on its own. A
+        # version already on crates.io is skipped only when its code is
+        # ours (src/): a patch changed without a new version fails here,
+        # never published imux built against the old one.
         run: |
           for dir in vendor/vt100 vendor/rune vendor/libp2p-stream; do
             read -r name version < <(cargo metadata --no-deps --format-version 1 \
               --manifest-path "$dir/Cargo.toml" | jq -r '.packages[0] | "\(.name) \(.version)"')
             code=$(curl -s -o /dev/null -w '%{http_code}' -A "$GITHUB_REPOSITORY release" \
               "https://crates.io/api/v1/crates/$name/$version")
-            if [ "$code" = 200 ]; then echo "$name $version already published"; continue; fi
+            if [ "$code" = 200 ]; then
+              mkdir -p "$RUNNER_TEMP/published"
+              curl -sfL -A "$GITHUB_REPOSITORY release" \
+                "https://crates.io/api/v1/crates/$name/$version/download" |
+                tar -xz -C "$RUNNER_TEMP/published"
+              if ! diff -r "$dir/src" "$RUNNER_TEMP/published/$name-$version/src" > /dev/null; then
+                echo "::error::$dir changed since $name $version was published: give it a new version"
+                exit 1
+              fi
+              echo "$name $version already published"
+              continue
+            fi
             cargo publish --manifest-path "$dir/Cargo.toml"
           done
         env:

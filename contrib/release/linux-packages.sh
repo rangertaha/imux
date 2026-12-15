@@ -30,8 +30,13 @@ grep -q '^ExecStart=/usr/bin/imux ' "$release/imux@.service"
 mkdir -p dist
 deb="dist/imux_${version}_${deb_arch}.deb"
 rpm="dist/imux-${version}.${rpm_arch}.rpm"
-cargo deb -p imux --no-build --no-strip --target "$target" --deb-version "$version" -o "$deb"
-cargo generate-rpm -p crates/imux --target "$target" -o "$rpm"
+# A pre-release (0.2.0-rc.1) as 0.2.0~rc.1: before 0.2.0, as dpkg and rpm
+# sort it (with a -, 0.2.0 would be the older and never installed over it).
+package_version=${version/-/\~}
+rpm_set=()
+[ "$package_version" = "$version" ] || rpm_set=(-s "version = \"$package_version\"")
+cargo deb -p imux --no-build --no-strip --target "$target" --deb-version "$package_version" -o "$deb"
+cargo generate-rpm -p crates/imux --target "$target" "${rpm_set[@]}" -o "$rpm"
 
 cd dist
 for package in "${deb#dist/}" "${rpm#dist/}"; do
