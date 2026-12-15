@@ -1324,6 +1324,36 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
         log.contains("\"file.put\"") && log.contains("\"file.get\""),
         "{log}"
     );
+    // From the command line: a pane of its own runs it.
+    let typed = a.dir.join("typed");
+    let ran = a.imux(&[
+        "run",
+        "-t",
+        a.name,
+        &format!(
+            "cp b:{} {}",
+            shared.join("build/big.bin").display(),
+            typed.display()
+        ),
+    ]);
+    assert!(ran.status.success(), "{ran:?}");
+    for _ in 0..200 {
+        if std::fs::read(&typed).is_ok_and(|landed| landed == big) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if std::fs::read(&typed).ok().as_ref() != Some(&big) {
+        let panes: Vec<String> = (1..6)
+            .map(|pane| {
+                format!(
+                    "{pane}: {:?}",
+                    a.call("pane.read", &format!("{{\"pane\": {pane}}}"))
+                )
+            })
+            .collect();
+        panic!(":cp did not land it: {ran:?}\n{}", panes.join("\n"));
+    }
     // Each transfer gone from b's list once it ended.
     b.until("mesh.transfers", "{}", |going| {
         going

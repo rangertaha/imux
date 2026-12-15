@@ -152,6 +152,72 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     Ok(answer.to_string())
 }
 
+/// `mesh_transfers`: the transfers peers have going on this node.
+pub(super) fn transfers(dir: &Path, args: &Value) -> Result<String, String> {
+    Ok(mesh(dir, args, "mesh.transfers", json!({}))?.to_string())
+}
+
+/// `mesh_copy {from, to, force?, also?, timeout_ms?}`: `imux mesh cp`
+/// through the session's node, a path here from `/`: what it copied, or
+/// why not.
+pub(super) fn copy(dir: &Path, args: &Value) -> Result<String, String> {
+    use imux_kernel::params;
+    let from = params::text(args, "from")?.ok_or("from: a path here, or NODE:PATH")?;
+    let to = params::text(args, "to")?.ok_or("to: a path here, or NODE:PATH")?;
+    let here = |spec: &str| !spec.contains(':') || spec.starts_with('/');
+    for spec in [&from, &to] {
+        if here(spec) && !Path::new(spec).is_absolute() {
+            return Err(format!("{spec}: a path here from /"));
+        }
+    }
+    let timeout = Duration::from_millis(params::count(args, "timeout_ms")?.unwrap_or(600_000))
+        .min(super::LONGEST);
+    let session = super::socket(dir, args)?
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .ok_or("no session")?;
+    let mut words = vec!["mesh".to_owned(), "-t".to_owned(), session, "cp".to_owned()];
+    if params::flag(args, "force")? {
+        words.push("--force".to_owned());
+    }
+    for node in args["also"].as_array().into_iter().flatten() {
+        let node = node.as_str().ok_or("also: nodes' names")?;
+        words.extend(["--from".to_owned(), node.to_owned()]);
+    }
+    words.extend([from, to]);
+    let imux = imux_kernel::process::program_path()?;
+    let mut child = Command::new(imux)
+        .args(&words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("imux mesh cp: {err}"))?;
+    let errors = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let (bytes, _) = tail_of(&mut pipe, TAIL);
+            super::shape::plain(&String::from_utf8_lossy(&bytes))
+        })
+    });
+    let status = wait(&mut child, timeout)?;
+    let said = errors
+        .and_then(|reading| reading.join().ok())
+        .unwrap_or_default();
+    let said: Vec<&str> = said
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let mut answer = json!({
+        "done": status.is_some_and(|status| status.success()),
+        "said": said,
+    });
+    if status.is_none() {
+        answer["note"] = json!(format!("stopped after {}ms", timeout.as_millis()));
+    }
+    Ok(answer.to_string())
+}
+
 /// Waits for `child` (an `imux mesh run`) to end: its status, none if it
 /// took longer than `timeout`. Cancelled or too long, it is ended as
 /// `imux mesh run` ends on a signal, its pane there closed, not left

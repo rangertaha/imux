@@ -479,7 +479,8 @@ closes or goes up, `g`/`G` go to the top and the end, `r` asks again,
 `q` closes it.
 
 The agents' MCP tools reach these through imux: `mesh_status`,
-`mesh_join`, `mesh_leave`, `mesh_call` and `mesh_run` ([MCP](../mcp.md)).
+`mesh_join`, `mesh_leave`, `mesh_call`, `mesh_run`, `mesh_copy` and
+`mesh_transfers` ([MCP](../mcp.md)).
 
 ## Events it publishes
 

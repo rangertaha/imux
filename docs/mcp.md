@@ -226,6 +226,8 @@ sessions on other machines, and can join and leave a network itself:
 | `mesh_leave`    | the network left: its addresses, key and CA taken out, its secrets' files deleted (`forget_peers` for its peers too) |
 | `mesh_call`     | a method called on a node (`node`, `method`, `params`), as the role that node gives this one |
 | `mesh_run`      | a command run on a node, in a pane there that closes as it ends: its output and exit code; cancelled or out of time (`timeout_ms`), its pane there is closed too |
+| `mesh_copy`     | files copied to or from a node, as `imux cp` (`from`, `to`, one of them `NODE:PATH`, the other a path here from /; `force`, `also` for other nodes to take chunks from): what it copied, or why not |
+| `mesh_transfers` | the transfers peers have going on this node: each one's peer, `get` or `put`, path, bytes done of the total |
 
 A secret given to `mesh_join` (the private key, the chain) is written to
 a file of its own in the mesh's state folder, mode 0600, and the
