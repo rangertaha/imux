@@ -439,21 +439,11 @@ pub(crate) fn logs_of(dir: &Path, session: &str) -> Vec<PathBuf> {
     logs
 }
 
-/// What is one process's alone, never inherited: taken out of every
-/// environment a session starts a process with (its server and its
-/// panes', extensions' and services' programs, all through
-/// `term::environment`). An extension's name and token, so none joins
-/// as it (or, the token a viewer's, fails as one) for having been
-/// started from it; `IMUX_DIE_WITH`, the starter's, so a session a pane
-/// starts is not tied to the process the first one was.
-pub(crate) const OWN_ENV: [&str; 4] = [
-    "IMUX_EXTENSION",
-    "IMUX_EXTENSION_TOKEN",
-    crate::DIE_WITH_ENV,
-    // A YubiKey's PIN given a command: never a program's in a pane, which
-    // anyone typing there could print.
-    "IMUX_PKCS11_PIN",
-];
+/// What is one process's alone, never inherited
+/// ([`imux_kernel::process::OWN_ENV`]): taken out of every environment a
+/// session starts a process with, panes' through `term::environment`,
+/// every other program's through [`imux_kernel::process::command`].
+pub(crate) const OWN_ENV: [&str; 4] = imux_kernel::process::OWN_ENV;
 
 /// A secret for extension `name` to join with: never guessed.
 pub(crate) fn token(name: &str) -> String {

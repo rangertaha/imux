@@ -181,10 +181,10 @@ pub(super) fn list_services(dir: &Path, args: &Value) -> Result<String, String> 
 /// `start_service` and `stop_service`: in this session, until it ends.
 pub(super) fn switch_service(dir: &Path, args: &Value, on: bool) -> Result<String, String> {
     let name = imux_kernel::params::text(args, "name")?.ok_or("name: the service's")?;
-    let asked = Control::Run { name, on: Some(on) };
+    let mut asked = Control::Run { name, on: Some(on) };
     // A service's panes opened or closed with it: not while another
     // agent's command runs in one.
-    super::shell::may_write(&super::socket(dir, args)?, &asked)?;
+    super::shell::may_write(&super::socket(dir, args)?, &mut asked)?;
     let answer = super::control(dir, args, asked)?;
     Ok(answer.to_string())
 }
@@ -229,10 +229,10 @@ pub(super) fn call_method(dir: &Path, args: &Value) -> Result<String, String> {
     let method =
         imux_kernel::params::text(args, "method")?.ok_or("method: its name (list_methods)")?;
     let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
-    let call = Control::Call { method, params };
+    let mut call = Control::Call { method, params };
     // Writing to a pane another agent's command runs in, by its method's
     // name as by the tool's: refused alike.
-    super::shell::may_write(&super::socket(dir, args)?, &call)?;
+    super::shell::may_write(&super::socket(dir, args)?, &mut call)?;
     let answer = super::control(dir, args, call)?;
     Ok(answer.to_string())
 }

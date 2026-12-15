@@ -445,7 +445,12 @@ fn none_claimed(claims: &Claims) -> Result<(), String> {
 /// makes of it; an action; a service's method) is refused while any
 /// pane is claimed ([`none_claimed`]). A session that cannot be asked
 /// what it is takes nothing written either.
-pub(super) fn may_write(socket: &Path, control: &Control) -> Result<(), String> {
+///
+/// A write to the focused pane (none named) is pinned to the pane checked:
+/// `control` names it after, so the focus moving between the check and
+/// the write (the person, another agent) never sends it into a pane
+/// another agent claimed.
+pub(super) fn may_write(socket: &Path, control: &mut Control) -> Result<(), String> {
     let mut writes = Writes::default();
     written(control, &mut writes);
     if !writes.any && writes.panes.is_empty() {
@@ -454,23 +459,52 @@ pub(super) fn may_write(socket: &Path, control: &Control) -> Result<(), String> 
     let Some(claims) = Claims::of(socket) else {
         return Ok(());
     };
-    // The focused pane, for none named.
-    let focused = || -> Result<Option<u32>, String> {
-        match row_of(socket, None)?.and_then(|row| row["pane"].as_u64()) {
-            Some(pane) => Ok(Some(
-                u32::try_from(pane).map_err(|_| "a pane without a number")?,
-            )),
-            None => Ok(None),
-        }
-    };
-    let mut panes = Vec::new();
-    for pane in &writes.panes {
-        match pane {
-            Some(pane) => panes.push(*pane),
-            None => panes.extend(focused()?),
-        }
+    // The focused pane, for none named: read once.
+    let mut focused = None;
+    if writes.panes.contains(&None) {
+        focused = match row_of(socket, None)?.and_then(|row| row["pane"].as_u64()) {
+            Some(pane) => Some(u32::try_from(pane).map_err(|_| "a pane without a number")?),
+            None => None,
+        };
     }
-    writes_allowed(&claims, writes.any, &panes)
+    let panes: Vec<u32> = writes
+        .panes
+        .iter()
+        .filter_map(|pane| pane.or(focused))
+        .collect();
+    writes_allowed(&claims, writes.any, &panes)?;
+    if let Some(focused) = focused {
+        pin(control, focused);
+    }
+    Ok(())
+}
+
+/// `control`'s write to the focused pane, none named, made one to pane
+/// `pane`.
+fn pin(control: &mut Control, to: u32) {
+    match control {
+        Control::Type { pane, .. }
+        | Control::Keys { pane, .. }
+        | Control::Replay { pane, .. }
+        | Control::Pane { pane, .. } => {
+            pane.get_or_insert(to);
+        }
+        Control::Call { method, params } => {
+            let reads_a_pane = crate::host::control_of(method, params).is_ok_and(|read| {
+                matches!(
+                    read,
+                    Control::Type { pane: None, .. }
+                        | Control::Keys { pane: None, .. }
+                        | Control::Replay { pane: None, .. }
+                        | Control::Pane { pane: None, .. }
+                )
+            });
+            if reads_a_pane && let Some(params) = params.as_object_mut() {
+                params.insert("pane".to_owned(), to.into());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Refused when `any` pane is written to while one is claimed by another
@@ -485,6 +519,18 @@ fn writes_allowed(claims: &Claims, any: bool, panes: &[u32]) -> Result<(), Strin
     Ok(())
 }
 
+/// The pane `run_shell_command` runs in: one opened for it (closed again
+/// on every way out before its command is typed, an error or a cancel:
+/// never one left for each try), or the one named.
+fn pane_for(socket: &Path, args: &Value) -> Result<(Option<Opened>, Option<u32>), String> {
+    if imux_kernel::params::flag(args, "new_pane")? {
+        let made = open(socket, args)?;
+        let pane = made.pane;
+        return Ok((Some(made), Some(pane)));
+    }
+    Ok((None, crate::host::pane_number(args.get("pane"))?))
+}
+
 /// `run_shell_command {command, session?, pane?, new_pane?, cwd?,
 /// timeout_ms?, max_lines?}`.
 pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
@@ -494,11 +540,7 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         .min(super::LONGEST);
     let most = params::count(args, "max_lines")?.map_or(200, super::saturate);
     let socket = super::socket(dir, args)?;
-    let pane = if params::flag(args, "new_pane")? {
-        Some(open(&socket, args)?)
-    } else {
-        crate::host::pane_number(args.get("pane"))?
-    };
+    let (opened, pane) = pane_for(&socket, args)?;
     let (pane, _) = pane_of(&socket, pane)?;
     let held = claim(&Claims::at(&socket)?, pane)?;
     // Looked at once claimed: no other agent's command starts after.
@@ -532,6 +574,10 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         &json!({ "pane": pane, "text": line_of(&command, status["bracketed_paste"] == true) }),
     )?;
     client::control(&socket, line)?;
+    // Typed: the pane is the command's now, its output to read.
+    if let Some(opened) = opened {
+        opened.keep();
+    }
     let since = Instant::now();
     let waited = match wait(&socket, pane, said_before, hooked, timeout, typed) {
         // The client cancelled: the command it asked for interrupted.
@@ -859,7 +905,7 @@ fn cut_output(output: &str) -> String {
 
 /// A terminal opened for the command (in `cwd`, when given), its shell
 /// given a moment to draw its first prompt: its number.
-fn open(socket: &Path, args: &Value) -> Result<u32, String> {
+fn open(socket: &Path, args: &Value) -> Result<Opened, String> {
     let mut asked = json!({});
     if let Some(cwd) = args.get("cwd") {
         asked["cwd"] = cwd.clone();
@@ -869,8 +915,35 @@ fn open(socket: &Path, args: &Value) -> Result<u32, String> {
         .as_u64()
         .and_then(|id| u32::try_from(id).ok())
         .ok_or("the pane opened has no number")?;
+    let opened = Opened {
+        socket: socket.to_owned(),
+        pane,
+        kept: false,
+    };
     settled(socket, pane, PROMPT_WAIT, PROMPT_QUIET)?;
-    Ok(pane)
+    Ok(opened)
+}
+
+/// A pane opened for a command: closed when dropped, unless kept.
+struct Opened {
+    socket: std::path::PathBuf,
+    pane: u32,
+    kept: bool,
+}
+
+impl Opened {
+    /// Kept open: its command typed.
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = client::control(&self.socket, Control::Close { pane: self.pane });
+        }
+    }
 }
 
 /// What pane `pane` shows (its scrollback too) once something shows and

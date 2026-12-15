@@ -1276,7 +1276,7 @@ fn start(
         why
     };
     let exe = imux_kernel::process::this_program().map_err(failed)?;
-    let mut server = std::process::Command::new(exe);
+    let mut server = imux_kernel::process::command(exe);
     if let Some(config) = config {
         server.arg("--config").arg(config);
     }
@@ -1291,13 +1291,8 @@ fn start(
     if let Some(cwd) = cwd {
         server.current_dir(cwd);
     }
-    // An extension's name and token are its own process's alone: a
-    // session it starts (`imux new` from its environment) is the
-    // owner's, its panes given neither (`term::environment` too).
-    // So is `IMUX_DIE_WITH`, the starter's: `--die-with` says it.
-    for key in ext::OWN_ENV {
-        server.env_remove(key);
-    }
+    // What is the starter's own (an extension's name and token,
+    // `IMUX_DIE_WITH`: `--die-with` says it) the command above left out.
     // A process group of its own: the terminal's signals are not its.
     imux_kernel::process::own_group(&mut server);
     // No console of its own, and not in the terminal's group (Ctrl+C).

@@ -8,7 +8,7 @@
 //! session's loop never waits on it, and the program is started again
 //! (restarted, renamed) only once the one before it is gone.
 
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -331,7 +331,7 @@ impl Supervisor {
                     None => (Stdio::null(), Stdio::null()),
                 };
                 // In a group of its own: stopping it stops all it started.
-                let mut command = Command::new(program);
+                let mut command = crate::process::command(program);
                 crate::process::own_group(&mut command);
                 let started = command
                     .args(args)

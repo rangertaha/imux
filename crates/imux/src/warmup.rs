@@ -170,10 +170,10 @@ pub(crate) fn start(warmup: &Warmup, cwd: &Path, shell: &std::sync::Arc<Shell>) 
 fn low(command: &[String]) -> Command {
     let mut built;
     if cfg!(unix) && Path::new("/usr/bin/nice").exists() {
-        built = Command::new("/usr/bin/nice");
+        built = imux_kernel::process::command("/usr/bin/nice");
         built.args(["-n", "10"]).args(command);
     } else {
-        built = Command::new(&command[0]);
+        built = imux_kernel::process::command(&command[0]);
         built.args(&command[1..]);
     }
     built

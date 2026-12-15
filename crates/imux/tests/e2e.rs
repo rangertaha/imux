@@ -4883,3 +4883,29 @@ fn a_build_mostly_tested_next_has_its_tests_built_early() {
         "{operator}"
     );
 }
+
+#[test]
+fn new_session_starts_one_without_holding_the_session_up() {
+    let session = Session::start("first");
+    let asked = std::time::Instant::now();
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "first",
+        "command.run",
+        r#"{"line":"new-session second"}"#,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    // Answered at once: the new server starts on a thread of its own.
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    // The session answers meanwhile, and the new one comes up.
+    session.call("pane.list", "{}");
+    wait_for("the second session", || {
+        String::from_utf8_lossy(&session.imux(&["ls"]).stdout).contains("second")
+    });
+    let _ = session.imux(&["kill", "-t", "second"]);
+}

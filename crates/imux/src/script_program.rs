@@ -28,7 +28,7 @@
 
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
@@ -119,7 +119,7 @@ impl Process {
         let (program, args) = command
             .split_first()
             .ok_or("a program to run: command is empty")?;
-        let mut run = Command::new(program);
+        let mut run = imux_kernel::process::command(program);
         run.args(args)
             .current_dir(cwd)
             .envs(env.iter().map(|(key, value)| (key, value)))

@@ -41,6 +41,9 @@ use serde_json::{Value, json};
 
 use pane::{CHUNK, Flush, Pane, pieces};
 
+/// How many chunks of the watched panes' output wait for the store's
+/// loop at most.
+const FEED: usize = 256;
 /// The topics kept.
 /// The most rows a `store.*` query answers with: each is read into
 /// memory whole (an archive row up to 8 KiB).
@@ -226,7 +229,7 @@ struct Store {
     db: database::Database,
     /// Text read from panes' output streams, by pane.
     text: mpsc::Receiver<(u32, Vec<u8>)>,
-    feed: mpsc::Sender<(u32, Vec<u8>)>,
+    feed: mpsc::SyncSender<(u32, Vec<u8>)>,
     watched: std::collections::BTreeMap<u32, Pane>,
     imux: PathBuf,
     target: Option<String>,
@@ -801,7 +804,10 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             .or_else(|| std::env::var("IMUX_SESSION").ok());
         let imux = imux_program(cli.imux.clone());
         let session = Session::join(&imux, target.as_deref(), "store", &TOPICS)?;
-        let (feed, text) = mpsc::channel();
+        // Bounded: a store held up (a long query, a database failing) has
+        // the panes' streams wait on it, never grows without end; 256
+        // chunks of 16 KiB at most.
+        let (feed, text) = mpsc::sync_channel(FEED);
         // Asked to end, it ends at its next turn (half a second at most),
         // what it holds written, rather than at once with it lost.
         let asked_to_end = std::sync::Arc::default();

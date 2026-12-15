@@ -1458,15 +1458,32 @@ struct Session {
     next_call: u64,
     /// The services' programs, kept running.
     supervisor: imux_kernel::Supervisor,
+    /// Sessions `new-session` is starting, off the session's thread (a
+    /// server's start takes seconds): the client to switch there, when
+    /// one asked, and the answer to come.
+    starting: Vec<(Option<u64>, Starting)>,
 }
+
+/// A session `new-session` is starting: its name once it answers, or why
+/// not.
+type Starting = mpsc::Receiver<Result<String, String>>;
 
 impl Session {
     /// The size view `view`'s clients agree on: the smallest of each side.
+    /// A client that only watches (`attach -r`, a viewer's extension)
+    /// sizes nothing while one that takes part is there: it sees the
+    /// view cropped, as a follower does, never shrinking the person's
+    /// panes.
     fn agreed(&self, view: &str) -> Option<Rect> {
+        let on = |client: &&Client| client.view == view && client.following.is_none();
+        let watching_only = !self
+            .clients
+            .values()
+            .any(|client| on(&client) && !client.read_only);
         let sizes = || {
             self.clients
                 .values()
-                .filter(|client| client.view == view && client.following.is_none())
+                .filter(|client| on(client) && (watching_only || !client.read_only))
                 .map(|client| client.size)
         };
         let cols = sizes().map(|size| size.0).min()?;
@@ -2066,9 +2083,7 @@ impl Session {
                     VIEW => self.view_command(by, rest),
                     SERVICES => self.services_command(rest),
                     TRIGGER => self.trigger_command(rest),
-                    NEW_SESSION => self
-                        .new_session(rest)
-                        .and_then(|name| self.switch(by, &name)),
+                    NEW_SESSION => self.new_session(by, rest),
                     EXEC => self.exec(rest),
                     EXPORT_LAYOUT | IMPORT_LAYOUT | APPEND_LAYOUT => self.layout_file(word, rest),
                     POPUP => {
@@ -2101,6 +2116,7 @@ impl Session {
     /// Whether anything changed.
     fn tick(&mut self) -> bool {
         self.refresh_services();
+        let started = self.started();
         // Every client's view keeps time, not only the last one used: a
         // `]` half typed elsewhere runs its own binding when it waits.
         let mut changed = false;
@@ -2127,7 +2143,7 @@ impl Session {
         if !effects.is_empty() {
             self.effects(None, effects);
         }
-        expired || ticked
+        expired || ticked || started
     }
 
     /// `exec LINE`: `LINE` (its quotes taken off) run by the shell in a
@@ -2912,11 +2928,13 @@ impl Session {
         Ok(String::new())
     }
 
-    /// Starts session `name` (the first free number when empty), detached:
-    /// its name.
-    fn new_session(&self, name: &str) -> Result<String, String> {
+    /// Starts session `name` (the first free number when empty), detached,
+    /// on a thread of its own: the session's thread never waits for a
+    /// server to come up. Client `by` is switched there once it answers
+    /// ([`Self::started`]).
+    fn new_session(&mut self, by: Option<u64>, name: &str) -> Result<String, String> {
         let exe = imux_kernel::process::this_program()?;
-        let mut command = std::process::Command::new(exe);
+        let mut command = imux_kernel::process::command(exe);
         // With the config this session read (named, or the usual one).
         if let Some((config, _)) = &self.watch
             && config.is_file()
@@ -2927,26 +2945,76 @@ impl Session {
         if !name.is_empty() {
             command.args(["-s", name]);
         }
-        let before = crate::paths::sessions(&self.dir());
-        let done = command
-            .env("IMUX_DIR", self.dir())
+        let dir = self.dir();
+        command
+            .env("IMUX_DIR", &dir)
             .env_remove("IMUX")
-            .stdin(std::process::Stdio::null())
-            .output()
+            .stdin(std::process::Stdio::null());
+        let (answer, answered) = mpsc::channel();
+        let waker = self.shell.waker.clone();
+        let name = name.to_owned();
+        std::thread::Builder::new()
+            .name("imux-new-session".to_owned())
+            .spawn(move || {
+                let before = crate::paths::sessions(&dir);
+                let started = command
+                    .output()
+                    .map_err(|err| format!("new-session: {err}"))
+                    .and_then(|done| {
+                        if done.status.success() {
+                            return Ok(());
+                        }
+                        // Said as the session's own words, not the CLI's
+                        // again.
+                        let said = String::from_utf8_lossy(&done.stderr);
+                        let said = said.trim();
+                        Err(said.strip_prefix("imux: ").unwrap_or(said).to_owned())
+                    })
+                    .and_then(|()| {
+                        if !name.is_empty() {
+                            return Ok(name);
+                        }
+                        crate::paths::sessions(&dir)
+                            .into_iter()
+                            .find(|made| !before.contains(made))
+                            .ok_or_else(|| "the new session is not to be found".to_owned())
+                    });
+                let _ = answer.send(started);
+                waker.wake();
+            })
             .map_err(|err| format!("new-session: {err}"))?;
-        if !done.status.success() {
-            // Said as the session's own words, not the CLI's again.
-            let said = String::from_utf8_lossy(&done.stderr);
-            let said = said.trim();
-            return Err(said.strip_prefix("imux: ").unwrap_or(said).to_owned());
+        self.starting.push((by, answered));
+        Ok(String::new())
+    }
+
+    /// The sessions `new-session` started that answered since: each asker
+    /// switched there, or told why not. Whether anything changed.
+    fn started(&mut self) -> bool {
+        if self.starting.is_empty() {
+            return false;
         }
-        if !name.is_empty() {
-            return Ok(name.to_owned());
+        let mut done = Vec::new();
+        self.starting
+            .retain(|(by, answered)| match answered.try_recv() {
+                Ok(started) => {
+                    done.push((*by, started));
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    done.push((*by, Err("new-session: its starter went".to_owned())));
+                    false
+                }
+            });
+        let changed = !done.is_empty();
+        for (by, started) in done {
+            match started.and_then(|name| self.switch(by, &name)) {
+                Ok(said) if said.is_empty() => {}
+                Ok(said) => self.manager.say(said),
+                Err(why) => self.manager.fail(why),
+            }
         }
-        crate::paths::sessions(&self.dir())
-            .into_iter()
-            .find(|name| !before.contains(name))
-            .ok_or_else(|| "the new session is not to be found".to_owned())
+        changed
     }
 
     /// Opens a terminal running `command` floating over the tiling: its
@@ -4564,8 +4632,11 @@ impl Session {
                 return;
             }
         };
+        // Held to the frames' bound: a client behind on what it was sent
+        // (one that stopped reading) is given no copy to queue, each up to
+        // a megabyte and more; it gets the next once it catches up.
         for client in self.clients.values() {
-            if client.takes_copy(&self.active) {
+            if client.takes_copy(&self.active) && client.ready() {
                 let _ = client.send(Reply::Output(osc.clone()));
             }
         }
@@ -7691,6 +7762,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         clock: String::new(),
         next_call: 0,
         supervisor: imux_kernel::Supervisor::default(),
+        starting: Vec::new(),
     };
     // Panels rise from the command line in steps (the which-key help).
     session.manager.set_smooth(true);

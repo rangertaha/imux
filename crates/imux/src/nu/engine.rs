@@ -10,7 +10,7 @@
 
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -183,7 +183,7 @@ struct Gone(String);
 
 /// `nu --mcp` started in `cwd` and greeted; its child kept in `child`.
 fn spawn(cwd: Option<&PathBuf>, child: &Mutex<Option<Child>>) -> Result<Nu, String> {
-    let mut command = Command::new("nu");
+    let mut command = imux_kernel::process::command("nu");
     command
         .arg("--mcp")
         .stdin(Stdio::piped())

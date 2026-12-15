@@ -1120,12 +1120,12 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
                     params.insert("name".to_owned(), json!("agent"));
                 }
             }
-            let asked = Control::Call {
+            let mut asked = Control::Call {
                 method: method.to_owned(),
                 params,
             };
             // An action's steps may type into any pane: as a command line.
-            shell::may_write(&socket(dir, args)?, &asked)?;
+            shell::may_write(&socket(dir, args)?, &mut asked)?;
             let answer = control(dir, args, asked)?;
             Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
         }
@@ -1149,13 +1149,13 @@ fn agent_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
     if let Some(params) = params.as_object_mut() {
         params.remove("session");
     }
-    let asked = Control::Call {
+    let mut asked = Control::Call {
         method: method.to_owned(),
         params,
     };
     // An agent answered, stopped or removed: its pane typed into or
     // closed, refused while another agent's command runs, as by name.
-    shell::may_write(&socket(dir, args)?, &asked)?;
+    shell::may_write(&socket(dir, args)?, &mut asked)?;
     let answer = control(dir, args, asked)?;
     Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
 }
@@ -1179,13 +1179,13 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
             {
                 text.push('\n');
             }
-            shell::may_write(&socket(dir, args)?, &asked)?;
+            shell::may_write(&socket(dir, args)?, &mut asked)?;
             let answer = control(dir, args, asked)?;
             Ok(format!("typed into pane {}", answer["pane"]))
         }
         "press_keys" => {
-            let asked = crate::host::control_of("pane.keys", args)?;
-            shell::may_write(&socket(dir, args)?, &asked)?;
+            let mut asked = crate::host::control_of("pane.keys", args)?;
+            shell::may_write(&socket(dir, args)?, &mut asked)?;
             let answer = control(dir, args, asked)?;
             Ok(format!("pressed in pane {}", answer["pane"]))
         }
@@ -1202,13 +1202,13 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
             } else {
                 ("pane.close", "closed")
             };
-            let asked = crate::host::control_of(method, args)?;
+            let mut asked = crate::host::control_of(method, args)?;
             let pane = match &asked {
                 Control::Focus { pane } | Control::Close { pane } => *pane,
                 _ => 0,
             };
             // Closing a pane another agent's command runs in: refused.
-            shell::may_write(&socket(dir, args)?, &asked)?;
+            shell::may_write(&socket(dir, args)?, &mut asked)?;
             control(dir, args, asked)?;
             Ok(format!("pane {pane} {done}"))
         }
@@ -1220,8 +1220,8 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
             {
                 asked["line"] = command;
             }
-            let asked = crate::host::control_of("command.run", &asked)?;
-            shell::may_write(&socket(dir, args)?, &asked)?;
+            let mut asked = crate::host::control_of("command.run", &asked)?;
+            shell::may_write(&socket(dir, args)?, &mut asked)?;
             let answer = control(dir, args, asked)?;
             Ok(answer["said"]
                 .as_str()

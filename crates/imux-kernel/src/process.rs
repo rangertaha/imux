@@ -56,6 +56,31 @@ pub fn this_program() -> Result<PathBuf, String> {
     program_path()
 }
 
+/// What is one process's alone, never inherited: taken out of every
+/// environment a session starts a program with (panes, extensions,
+/// services, scripts, warmups, sessions). An extension's name and token,
+/// so none joins as it (or, a viewer's token, fails as one) for having
+/// been started from it; `IMUX_DIE_WITH`, the starter's, so a session a
+/// pane starts is not tied to the process the first one was; a
+/// `YubiKey`'s PIN given a command, which a program in a pane could print.
+pub const OWN_ENV: [&str; 4] = [
+    "IMUX_EXTENSION",
+    "IMUX_EXTENSION_TOKEN",
+    "IMUX_DIE_WITH",
+    "IMUX_PKCS11_PIN",
+];
+
+/// A command for `program` with none of [`OWN_ENV`]: the one way a
+/// session starts a program, whatever started the session (`imux server`
+/// run straight from an environment that holds them).
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for key in OWN_ENV {
+        command.env_remove(key);
+    }
+    command
+}
+
 /// Makes `command` start its program in a process group of its own.
 pub fn own_group(command: &mut Command) {
     #[cfg(unix)]
