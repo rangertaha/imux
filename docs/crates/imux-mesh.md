@@ -476,7 +476,11 @@ imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'
 and its role. `j`/`k` (or the arrows) move, `Enter` or `l` opens (a node:
 its panes, asked then; a pane: watched in a pane of its own), `h`
 closes or goes up, `g`/`G` go to the top and the end, `r` asks again,
-`q` closes it.
+`q` closes it. A node's line ends with the newest fleet-wide event it
+sent (`mesh.event.TOPIC`, signed by it) and its time (UTC); opened, its
+last five are listed above its panes. The extension keeps each node's
+last 20 as they come, and takes what the store kept
+(`store.events`) when the tree first draws.
 
 The agents' MCP tools reach these through imux: `mesh_status`,
 `mesh_join`, `mesh_leave`, `mesh_call`, `mesh_run`, `mesh_copy` and

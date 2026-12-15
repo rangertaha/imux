@@ -518,7 +518,10 @@ A node silent for 15 seconds is taken for gone
 by their first tag (`tags = ["prod"]` in mesh.toml), each with whether it
 is connected and its role here; Enter on a node asks it for its panes,
 Enter on a pane watches it here in a pane of its own (`j`/`k` move, `h`
-closes, `r` asks again, `q` quits).
+closes, `r` asks again, `q` quits). Each node shows the newest
+fleet-wide event it sent (`mesh.event.*`) and when; opened, its last
+five above its panes. Those before the tree opened come from the store,
+when one runs.
 
 Finding peers, beyond fixed addresses: all named by the owner, never
 found by strangers.

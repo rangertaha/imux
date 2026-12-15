@@ -3,15 +3,98 @@
 //! and its role here; a node opened shows its panes (asked of it only
 //! then), and a pane opened is watched here, in a pane of its own.
 //!
+//! Each node shows the newest fleet-wide event it sent (`mesh.event.*`,
+//! signed by it), and opened, its last few above its panes.
+//!
 //! Keys: j/k (or the arrows) move, Enter or l opens, h closes (or goes up),
 //! g/G go to the top and the end, r asks again, q closes the tree.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::{Child, Command, Stdio};
 
 use serde_json::Value;
+
+/// The most events kept of each node.
+const KEPT: usize = 20;
+
+/// The most of a node's events shown when it is open.
+const SHOWN: usize = 5;
+
+/// A fleet-wide event a node sent: its topic (after `mesh.event.`), when
+/// (UTC, `HH:MM:SS`) and what it said, in short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    topic: String,
+    at: String,
+    said: String,
+}
+
+/// The fleet-wide events each node sent, its newest first: from the
+/// store when the tree opens, then as they come.
+#[derive(Debug, Default)]
+pub(crate) struct Events {
+    by_node: HashMap<String, VecDeque<Seen>>,
+    seeded: bool,
+}
+
+impl Events {
+    /// An event `data` (`{"from", "data"}`) of `topic` (after
+    /// `mesh.event.`) come at `at_ms`.
+    pub(crate) fn add(&mut self, topic: &str, data: &Value, at_ms: u64) {
+        let secs = at_ms / 1000 % 86_400;
+        let at = format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+        self.keep(topic, data, at, true);
+    }
+
+    /// Whether the store's were taken yet.
+    pub(crate) const fn seeded(&self) -> bool {
+        self.seeded
+    }
+
+    /// The store's events (`store.events`' answer, the newest first)
+    /// taken, under those come since.
+    pub(crate) fn seed(&mut self, rows: &Value) {
+        self.seeded = true;
+        for row in rows.as_array().into_iter().flatten() {
+            let topic = row["topic"].as_str().unwrap_or_default();
+            let Some(topic) = topic.strip_prefix("mesh.event.") else {
+                continue;
+            };
+            let at = row["at"]
+                .as_str()
+                .and_then(|at| at.get(11..19))
+                .unwrap_or("?");
+            self.keep(topic, &row["data"], at.to_owned(), false);
+        }
+    }
+
+    fn keep(&mut self, topic: &str, data: &Value, at: String, newest: bool) {
+        let node = data["from"].as_str().unwrap_or("?").to_owned();
+        let said = match &data["data"] {
+            Value::String(text) => text.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let seen = Seen {
+            topic: topic.to_owned(),
+            at,
+            said: said.chars().take(120).collect(),
+        };
+        let kept = self.by_node.entry(node).or_default();
+        if newest {
+            kept.push_front(seen);
+            kept.truncate(KEPT);
+        } else if kept.len() < KEPT {
+            kept.push_back(seen);
+        }
+    }
+
+    fn of(&self, node: &str) -> impl Iterator<Item = &Seen> {
+        self.by_node.get(node).into_iter().flatten()
+    }
+}
 
 /// A line of the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +176,14 @@ impl Tree {
     }
 
     /// Draws `peers` (`mesh.peers`' answer) in `rows` by `cols`.
-    pub(crate) fn draw(&mut self, peers: &Value, rows: usize, cols: usize) -> Result<(), String> {
-        let text = self.render(peers, rows, cols);
+    pub(crate) fn draw(
+        &mut self,
+        peers: &Value,
+        events: &Events,
+        rows: usize,
+        cols: usize,
+    ) -> Result<(), String> {
+        let text = self.render(peers, events, rows, cols);
         let stdin = self.feed.stdin.as_mut().ok_or("the tree's pane is gone")?;
         stdin
             .write_all(text.as_bytes())
@@ -104,7 +193,7 @@ impl Tree {
 
     /// The screen: a header, then the lines that fit around the one
     /// selected.
-    fn render(&mut self, peers: &Value, rows: usize, cols: usize) -> String {
+    fn render(&mut self, peers: &Value, events: &Events, rows: usize, cols: usize) -> String {
         let mut groups: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
         for peer in peers["peers"].as_array().into_iter().flatten() {
             let group = peer["tags"][0].as_str().unwrap_or("untagged").to_owned();
@@ -131,8 +220,11 @@ impl Tree {
             for peer in members {
                 let name = peer["peer"].as_str().unwrap_or("?").to_owned();
                 let open = self.open.contains(&name);
+                let newest = events.of(&name).next().map_or_else(String::new, |seen| {
+                    format!("  \x1b[2m{} {}\x1b[0m", plain(&seen.topic), seen.at)
+                });
                 shown.push(format!(
-                    "  {} {} {}  {}",
+                    "  {} {} {}  {}{newest}",
                     if open { "▾" } else { "▸" },
                     if peer["connected"] == true {
                         "\x1b[32m●\x1b[0m"
@@ -146,34 +238,16 @@ impl Tree {
                 if !open {
                     continue;
                 }
-                match self.panes.get(&name) {
-                    None => {
-                        shown.push("      …".to_owned());
-                        lines.push(Line::Node(name.clone()));
-                    }
-                    Some(Err(why)) => {
-                        shown.push(format!("      \x1b[31m{}\x1b[0m", plain(why)));
-                        lines.push(Line::Node(name.clone()));
-                    }
-                    Some(Ok(panes)) => {
-                        for pane in panes.as_array().into_iter().flatten() {
-                            let number = pane["pane"].as_u64().unwrap_or_default();
-                            let doing = pane["status"]["running"].as_str().unwrap_or(
-                                if pane["status"]["exited"] == true {
-                                    "exited"
-                                } else {
-                                    ""
-                                },
-                            );
-                            shown.push(format!(
-                                "      {number:>3}  {}  {}",
-                                plain(pane["title"].as_str().unwrap_or_default()),
-                                plain(doing)
-                            ));
-                            lines.push(Line::Pane(name.clone(), number));
-                        }
-                    }
+                for seen in events.of(&name).take(SHOWN) {
+                    shown.push(format!(
+                        "      \x1b[33m⚑\x1b[0m {}  {}  \x1b[2m{}\x1b[0m",
+                        seen.at,
+                        plain(&seen.topic),
+                        plain(&seen.said)
+                    ));
+                    lines.push(Line::Node(name.clone()));
                 }
+                self.panes_of(&name, &mut shown, &mut lines);
             }
         }
         self.lines = lines;
@@ -196,6 +270,38 @@ impl Tree {
             };
         }
         screen
+    }
+
+    /// Node `name`'s panes, as it answered, under it.
+    fn panes_of(&self, name: &str, shown: &mut Vec<String>, lines: &mut Vec<Line>) {
+        match self.panes.get(name) {
+            None => {
+                shown.push("      …".to_owned());
+                lines.push(Line::Node(name.to_owned()));
+            }
+            Some(Err(why)) => {
+                shown.push(format!("      \x1b[31m{}\x1b[0m", plain(why)));
+                lines.push(Line::Node(name.to_owned()));
+            }
+            Some(Ok(panes)) => {
+                for pane in panes.as_array().into_iter().flatten() {
+                    let number = pane["pane"].as_u64().unwrap_or_default();
+                    let doing = pane["status"]["running"].as_str().unwrap_or(
+                        if pane["status"]["exited"] == true {
+                            "exited"
+                        } else {
+                            ""
+                        },
+                    );
+                    shown.push(format!(
+                        "      {number:>3}  {}  {}",
+                        plain(pane["title"].as_str().unwrap_or_default()),
+                        plain(doing)
+                    ));
+                    lines.push(Line::Pane(name.to_owned(), number));
+                }
+            }
+        }
     }
 
     /// Takes key `key`.
@@ -307,7 +413,7 @@ mod tests {
             {"peer": "ci", "tags": [], "connected": true, "role": "operator"},
         ]});
         let mut tree = tree();
-        let screen = tree.render(&peers, 20, 80);
+        let screen = tree.render(&peers, &Events::default(), 20, 80);
         assert!(screen.contains("prod  (2 nodes, 1 connected)"), "{screen}");
         assert!(
             screen.contains("untagged  (1 nodes, 1 connected)"),
@@ -321,19 +427,69 @@ mod tests {
             "web1".into(),
             Ok(json!([{"pane": 4, "title": "htop", "status": {}}])),
         );
-        let screen = tree.render(&peers, 20, 80);
+        let screen = tree.render(&peers, &Events::default(), 20, 80);
         assert!(screen.contains("htop"), "{screen}");
         tree.key("j");
         assert_eq!(tree.key("Return"), Some(Action::Watch("web1".into(), 4)));
         // Up to the node, closed; then the group folded.
         tree.key("h");
         tree.key("h");
-        tree.render(&peers, 20, 80);
+        tree.render(&peers, &Events::default(), 20, 80);
         tree.key("h");
         tree.key("h");
-        let screen = tree.render(&peers, 20, 80);
+        let screen = tree.render(&peers, &Events::default(), 20, 80);
         assert!(screen.contains("▸ prod"), "{screen}");
         assert_eq!(tree.key("q"), Some(Action::Close));
+    }
+
+    #[test]
+    fn a_node_shows_its_newest_event_and_opened_its_last_few() {
+        let peers = json!({"id": "12D3KooWabcdefgh", "peers": [
+            {"peer": "web1", "tags": ["web"], "connected": true, "role": "operator"},
+            {"peer": "db1", "tags": ["db"], "connected": true, "role": "viewer"},
+        ]});
+        let mut events = Events::default();
+        // The store's first (the newest first), then one come since.
+        events.seed(&json!([
+            {"topic": "mesh.event.deploy.done", "at": "2026-12-15T10:00:05Z",
+             "data": {"from": "web1", "data": {"version": "1.2"}}},
+            {"topic": "mesh.event.deploy.start", "at": "2026-12-15T09:59:00Z",
+             "data": {"from": "web1", "data": "started"}},
+            {"topic": "chat.say", "at": "2026-12-15T09:58:00Z", "data": {"from": "web1"}},
+        ]));
+        events.add(
+            "alert",
+            &json!({"from": "db1", "data": "disk 91%"}),
+            3_600_000 * 11 + 61_000,
+        );
+        let mut tree = tree();
+        let screen = tree.render(&peers, &events, 20, 200);
+        assert!(
+            screen.contains("web1") && screen.contains("deploy.done 10:00:05"),
+            "{screen:?}"
+        );
+        assert!(screen.contains("alert 11:01:01"), "{screen:?}");
+        assert!(
+            !screen.contains("chat.say"),
+            "only mesh.event.*: {screen:?}"
+        );
+        // web1 opened: its events, the newest first, above its panes.
+        tree.open.insert("web1".to_owned());
+        tree.panes.insert("web1".to_owned(), Ok(json!([])));
+        let screen = tree.render(&peers, &events, 20, 200);
+        let done = screen.find("⚑\x1b[0m 10:00:05  deploy.done");
+        let start = screen.find("⚑\x1b[0m 09:59:00  deploy.start");
+        assert!(done.is_some() && start > done, "{screen:?}");
+        assert!(screen.contains("{\"version\":\"1.2\"}"), "{screen:?}");
+        // A peer's event made plain like the rest.
+        events.add(
+            "x\x1b]0;PWNED\x07",
+            &json!({"from": "web1", "data": "\x1b[2J"}),
+            0,
+        );
+        let screen = tree.render(&peers, &events, 20, 200);
+        assert!(!screen.contains("\x1b]"), "{screen:?}");
+        assert_eq!(screen.matches("\x1b[2J").count(), 1, "{screen:?}");
     }
 
     #[test]
@@ -348,7 +504,7 @@ mod tests {
             evil.to_owned(),
             Ok(json!([{"pane": 4, "title": evil, "status": {"running": evil}}])),
         );
-        let screen = tree.render(&peers, 20, 200);
+        let screen = tree.render(&peers, &Events::default(), 20, 200);
         assert!(screen.contains("x]0;PWNED[2J[31mFAKE2J"), "{screen:?}");
         // The one clear is the tree's own, at its start.
         assert_eq!(screen.matches("\x1b[2J").count(), 1, "{screen:?}");
@@ -360,7 +516,7 @@ mod tests {
         assert!(!screen.contains("\x1b[31mFAKE"), "{screen:?}");
         // An error told by the node: the same.
         tree.panes.insert(evil.to_owned(), Err(evil.to_owned()));
-        let screen = tree.render(&peers, 20, 200);
+        let screen = tree.render(&peers, &Events::default(), 20, 200);
         assert!(!screen.contains("\x1b]"), "{screen:?}");
         assert_eq!(screen.matches("\x1b[2J").count(), 1, "{screen:?}");
         // Opened and acted on by its own name still.
@@ -376,9 +532,9 @@ mod tests {
             .collect();
         let peers = json!({"id": "x", "peers": peers});
         let mut tree = tree();
-        tree.render(&peers, 10, 40);
+        tree.render(&peers, &Events::default(), 10, 40);
         tree.key("G");
-        let screen = tree.render(&peers, 10, 40);
+        let screen = tree.render(&peers, &Events::default(), 10, 40);
         assert!(screen.contains("n299"), "{screen}");
         assert!(!screen.contains("n000"), "{screen}");
         assert!(screen.lines().count() <= 10);
