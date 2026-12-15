@@ -33,6 +33,10 @@ const MOST_HANDLERS: usize = 1024;
 const MOST_RAISES: usize = 256;
 const RAISE_KEPT: Duration = Duration::from_secs(600);
 
+/// How long a raise waits for the handler started for it (the
+/// config's `intent` block) to declare the intent.
+pub(crate) const LAUNCH_WAIT: Duration = Duration::from_secs(30);
+
 /// The biggest context taken, as JSON text.
 const BIGGEST_CONTEXT: usize = 1 << 20;
 
@@ -96,6 +100,9 @@ struct Raised {
     /// While choosing: those to choose from, the context and the pane
     /// it was raised from, to tell the one chosen.
     choosing: Option<Choosing>,
+    /// While the handler started for it comes up: the pane it runs in,
+    /// the context and the pane it was raised from.
+    launching: Option<Launching>,
     at: Instant,
     result: Option<Value>,
     /// Why it came to nothing (no handler chosen).
@@ -109,6 +116,19 @@ struct Choosing {
     context: Value,
     from: Option<u32>,
 }
+
+/// A raise waiting for the handler started for it to declare its intent.
+#[derive(Debug, Clone)]
+struct Launching {
+    pane: u32,
+    kind: String,
+    context: Value,
+    from: Option<u32>,
+}
+
+/// A raise told to its handler: its id, intent, context and the pane it
+/// was raised from.
+pub(crate) type Delivery = (u64, String, Value, Option<u32>);
 
 /// Where a raise goes: to its handler, or to the person to choose one.
 #[derive(Debug, Clone, PartialEq)]
@@ -334,12 +354,88 @@ impl Agent {
                 intent: intent.to_owned(),
                 handler,
                 choosing,
+                launching: None,
                 at: Instant::now(),
                 result: None,
                 error: None,
             },
         );
         Ok((self.next, raise))
+    }
+
+    /// The pane a handler for `intent` with a context of type `kind` is
+    /// being started in, for a raise still waiting on it: a raise more
+    /// waits on the same, never a second started.
+    pub(crate) fn launching(&self, intent: &str, kind: &str) -> Option<u32> {
+        self.raised.values().find_map(|raised| {
+            let launching = raised.launching.as_ref()?;
+            (raised.intent == intent && launching.kind == kind && raised.at.elapsed() < LAUNCH_WAIT)
+                .then_some(launching.pane)
+        })
+    }
+
+    /// Raises `intent` with `context` (from pane `from`) for the handler
+    /// being started in pane `pane`: its id. Told to the handler once it
+    /// declares the intent ([`Agent::launched`]); after [`LAUNCH_WAIT`]
+    /// without, it comes to nothing.
+    pub(crate) fn launch(
+        &mut self,
+        intent: &str,
+        context: &Value,
+        from: Option<u32>,
+        pane: u32,
+    ) -> Result<u64, String> {
+        let kind = type_of(context)?.to_owned();
+        self.forget_old();
+        self.next += 1;
+        self.raised.insert(
+            self.next,
+            Raised {
+                intent: intent.to_owned(),
+                handler: None,
+                choosing: None,
+                launching: Some(Launching {
+                    pane,
+                    kind,
+                    context: context.clone(),
+                    from,
+                }),
+                at: Instant::now(),
+                result: None,
+                error: None,
+            },
+        );
+        Ok(self.next)
+    }
+
+    /// `handler` declared `intent` for `contexts` (none: any): the raises
+    /// waiting on a handler started for it that it takes, now its, to
+    /// tell it.
+    pub(crate) fn launched(
+        &mut self,
+        handler: &Handler,
+        intent: &str,
+        contexts: &[String],
+    ) -> Vec<Delivery> {
+        let mut told: Vec<Delivery> = self
+            .raised
+            .iter_mut()
+            .filter(|(_, raised)| raised.intent == intent && raised.at.elapsed() < LAUNCH_WAIT)
+            .filter_map(|(id, raised)| {
+                let launching = raised.launching.take_if(|launching| {
+                    contexts.is_empty() || contexts.contains(&launching.kind)
+                })?;
+                raised.handler = Some(handler.clone());
+                Some((
+                    *id,
+                    raised.intent.clone(),
+                    launching.context,
+                    launching.from,
+                ))
+            })
+            .collect();
+        told.sort_by_key(|(id, ..)| *id);
+        told
     }
 
     /// The person chose `handler` for raise `id`: its intent, context and
@@ -391,14 +487,29 @@ impl Agent {
     /// Raise `id` as it stands: its intent, handler, and result if come.
     pub(crate) fn raised(&self, id: u64) -> Option<Value> {
         let raised = self.raised.get(&id)?;
+        let error = raised.error.clone().or_else(|| {
+            raised
+                .launching
+                .as_ref()
+                .filter(|_| raised.at.elapsed() >= LAUNCH_WAIT)
+                .map(|launching| {
+                    format!(
+                        "the handler started in pane {} never took {} within {} s",
+                        launching.pane,
+                        raised.intent,
+                        LAUNCH_WAIT.as_secs()
+                    )
+                })
+        });
         Some(json!({
             "id": id,
             "intent": raised.intent,
             "handler": raised.handler.as_ref().map(Handler::json),
             "choosing": raised.choosing.is_some(),
+            "launching": raised.launching.as_ref().map(|launching| launching.pane),
             "result": raised.result,
-            "error": raised.error,
-            "done": raised.result.is_some() || raised.error.is_some(),
+            "done": raised.result.is_some() || error.is_some(),
+            "error": error,
         }))
     }
 
@@ -534,8 +645,8 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{Agent, ChannelChange, Handler, MOST_TYPES, Raise};
-    use serde_json::json;
+    use super::{Agent, ChannelChange, Delivery, Handler, Instant, LAUNCH_WAIT, MOST_TYPES, Raise};
+    use serde_json::{Value, json};
 
     fn channel(id: &str) -> ctm::ChannelDef {
         ctm::ChannelDef {
@@ -683,6 +794,84 @@ mod tests {
         assert_eq!(
             agent.raised(id).map(|r| r["result"]["ok"].clone()),
             Some(json!(true))
+        );
+    }
+
+    #[test]
+    fn a_raise_waits_for_the_handler_started_for_it() {
+        let mut agent = Agent::default();
+        let Ok(first) = agent.launch("ViewChart", &instrument("AAPL"), Some(3), 9) else {
+            panic!("launched");
+        };
+        // A raise more waits on the same pane; another type starts its own.
+        assert_eq!(agent.launching("ViewChart", "fdc3.instrument"), Some(9));
+        assert_eq!(agent.launching("ViewChart", "fdc3.contact"), None);
+        assert_eq!(agent.launching("ViewNews", "fdc3.instrument"), None);
+        let Ok(second) = agent.launch("ViewChart", &instrument("MSFT"), None, 9) else {
+            panic!("launched");
+        };
+        let Some(waiting) = agent.raised(first) else {
+            panic!("kept");
+        };
+        assert_eq!(
+            (&waiting["launching"], &waiting["done"], &waiting["handler"]),
+            (&json!(9), &json!(false), &Value::Null)
+        );
+        // A handler of other types, or another intent, takes neither.
+        let pane = Handler::Pane(9);
+        assert_eq!(
+            agent.launched(&pane, "ViewChart", &["fdc3.contact".to_owned()]),
+            Vec::<Delivery>::new()
+        );
+        assert_eq!(
+            agent.launched(&pane, "ViewNews", &[]),
+            Vec::<Delivery>::new()
+        );
+        // Declared: both are its, in the order raised, each once.
+        let told = agent.launched(&pane, "ViewChart", &["fdc3.instrument".to_owned()]);
+        assert_eq!(
+            told,
+            vec![
+                (first, "ViewChart".to_owned(), instrument("AAPL"), Some(3)),
+                (second, "ViewChart".to_owned(), instrument("MSFT"), None),
+            ]
+        );
+        assert_eq!(
+            agent.launched(&pane, "ViewChart", &[]),
+            Vec::<Delivery>::new(),
+            "once"
+        );
+        assert_eq!(agent.launching("ViewChart", "fdc3.instrument"), None);
+        assert_eq!(
+            agent.raised(first).map(|raised| raised["handler"].clone()),
+            Some(pane.json())
+        );
+        assert_eq!(agent.result(first, json!("charted")), Ok("ViewChart"));
+        // One that never comes: the raise ends, said why, and is not
+        // told to a handler declared too late.
+        let Ok(late) = agent.launch("ViewNews", &instrument("IBM"), None, 11) else {
+            panic!("launched");
+        };
+        if let (Some(raised), Some(long_ago)) = (
+            agent.raised.get_mut(&late),
+            Instant::now().checked_sub(LAUNCH_WAIT),
+        ) {
+            raised.at = long_ago;
+        }
+        let Some(ended) = agent.raised(late) else {
+            panic!("kept");
+        };
+        assert_eq!(ended["done"], true);
+        assert!(
+            ended["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("never took ViewNews")),
+            "{ended}"
+        );
+        assert_eq!(agent.launching("ViewNews", "fdc3.instrument"), None);
+        assert_eq!(
+            agent.launched(&Handler::Pane(11), "ViewNews", &[]),
+            Vec::<Delivery>::new()
         );
     }
 

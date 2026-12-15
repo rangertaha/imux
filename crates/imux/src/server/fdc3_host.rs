@@ -270,7 +270,12 @@ impl super::Session {
                 // The handlers of panes closed since go first.
                 let alive = self.fdc3_alive();
                 self.fdc3.forget_gone(alive);
-                self.fdc3.add(handler.clone(), &intent, contexts)?;
+                self.fdc3.add(handler.clone(), &intent, contexts.clone())?;
+                // Raises that waited for a handler started for them.
+                for (id, intent, context, from) in self.fdc3.launched(&handler, &intent, &contexts)
+                {
+                    self.fdc3_deliver_raise(id, &intent, &context, from, &handler);
+                }
                 self.fdc3_view();
                 Ok(json!({ "handler": handler.json(), "intent": intent }))
             }
@@ -338,9 +343,24 @@ impl super::Session {
         };
         let alive = self.fdc3_alive();
         let from = self.fdc3_pane(params).ok().map(ctm::PaneId::get);
+        // None takes it: what the config says to start for it, if any.
+        let kind = type_of(&context)?;
+        if target.is_none()
+            && self
+                .fdc3
+                .handlers(Some(&intent), Some(kind), &alive)
+                .is_empty()
+            && let Some(run) = self
+                .manager
+                .config()
+                .intent_launcher(&intent, kind)
+                .map(|launcher| launcher.run.clone())
+        {
+            return self.fdc3_launch(&intent, &context, from, &run);
+        }
         let (id, raise) = self
             .fdc3
-            .raise(&intent, &context, target.as_ref(), from, alive)?;
+            .raise(&intent, &context, target.as_ref(), from, &alive)?;
         match raise {
             Raise::To(handler) => {
                 let told = json!({
@@ -362,6 +382,47 @@ impl super::Session {
                 Ok(json!({ "id": id, "intent": intent, "handler": Value::Null, "choosing": true }))
             }
         }
+    }
+
+    /// Raise of `intent` with `context` (from pane `from`) that no handler
+    /// takes, the config's `intent` block saying to `run` one: started
+    /// in a pane beside the raiser, on its channel and in its folder
+    /// (or a raise more waits on one already starting), the raise told
+    /// to it once it declares the intent.
+    fn fdc3_launch(
+        &mut self,
+        intent: &str,
+        context: &Value,
+        from: Option<u32>,
+        run: &str,
+    ) -> Result<Value, String> {
+        let kind = type_of(context)?.to_owned();
+        let open = self.open_panes();
+        let pane = if let Some(pane) = self
+            .fdc3
+            .launching(intent, &kind)
+            .filter(|pane| open.contains(pane))
+        {
+            pane
+        } else {
+            let raiser = from.and_then(|from| self.pane(Some(from)).ok());
+            let spawn = crate::term::Spawn {
+                command: crate::shell::script(run),
+                cwd: raiser.and_then(|raiser| self.manager.pane_cwd(raiser)),
+                name: Some(intent.to_owned()),
+                ..crate::term::Spawn::default()
+            };
+            let opened = self.open_called(crate::term::NAME, &spawn.to_saved(), raiser, false)?;
+            let channel = raiser
+                .and_then(|raiser| self.manager.pane_channel(raiser))
+                .map(str::to_owned);
+            if channel.is_some() {
+                self.manager.set_pane_channel(opened, channel);
+            }
+            opened.get()
+        };
+        let id = self.fdc3.launch(intent, context, from, pane)?;
+        Ok(json!({ "id": id, "intent": intent, "handler": Value::Null, "launching": pane }))
     }
 
     /// The rows a chooser offers `choices` as: a pane by its title, its
@@ -412,10 +473,24 @@ impl super::Session {
         let Ok((intent, context, from)) = self.fdc3.chosen(id, handler.clone()) else {
             return;
         };
+        self.fdc3_deliver_raise(id, &intent, &context, from, &handler);
+    }
+
+    /// Raise `id` of `intent` with `context`, its handler found after it
+    /// was answered (chosen, or started for it): told to `handler`, and
+    /// the pane it came from told who took it.
+    fn fdc3_deliver_raise(
+        &mut self,
+        id: u64,
+        intent: &str,
+        context: &Value,
+        from: Option<u32>,
+        handler: &Handler,
+    ) {
         let told = json!({
             "kind": "intent", "id": id, "intent": intent, "context": context, "from": from,
         });
-        self.fdc3_tell_handler(&handler, &told);
+        self.fdc3_tell_handler(handler, &told);
         if let Some(terminal) = from
             .and_then(|from| self.pane(Some(from)).ok())
             .and_then(|from| self.terminal_of(from))

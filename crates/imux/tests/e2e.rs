@@ -4525,6 +4525,79 @@ fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
 }
 
 #[test]
+fn contract_an_intent_no_one_takes_starts_the_configs_handler_and_reaches_it() {
+    let session = Session::start("launch");
+    // The handler the config starts declares the intent from its pane,
+    // a while after it starts: the raises before it wait for it.
+    std::fs::write(
+        session.dir.join("config/imux/config"),
+        format!(
+            "intent ViewChart fdc3.instrument {{\n    run \"sleep 3 && {} fdc3 add ViewChart fdc3.instrument && exec sleep 300\"\n}}\n",
+            env!("CARGO_BIN_EXE_imux")
+        ),
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "launch"]);
+    assert!(done.status.success(), "{done:?}");
+    let raiser = session.call("pane.list", "{}")[0]["pane"].as_u64().unwrap();
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{raiser},"channel":"fdc3.channel.1"}}"#),
+    );
+    let raise = |ticker: &str| {
+        session.call(
+            "fdc3.raise",
+            &format!(
+                r#"{{"pane":{raiser},"intent":"ViewChart","context":{{"type":"fdc3.instrument","id":{{"ticker":"{ticker}"}}}}}}"#
+            ),
+        )
+    };
+    // None takes it: the handler is started, the raise waits for it.
+    let first = raise("AAPL");
+    let started = first["launching"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{first}"));
+    assert_eq!(first["handler"], serde_json::Value::Null);
+    // A raise more while it starts waits on the same pane.
+    let second = raise("MSFT");
+    assert_eq!(second["launching"].as_u64(), Some(started), "{second}");
+    let handler = serde_json::json!({ "pane": started });
+    for raised in [&first, &second] {
+        wait_for("the started handler gets the raise", || {
+            session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raised["id"]))["handler"]
+                == handler
+        });
+    }
+    // On the raiser's channel.
+    let current = session.call("fdc3.current", &format!(r#"{{"pane":{started}}}"#));
+    assert_eq!(current["channel"], "fdc3.channel.1");
+    // Up now: a raise goes straight to it, nothing more started.
+    let panes = session
+        .call("pane.list", "{}")
+        .as_array()
+        .map_or(0, Vec::len);
+    let third = raise("IBM");
+    assert_eq!(third["handler"], handler, "{third}");
+    assert_eq!(
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .map_or(0, Vec::len),
+        panes
+    );
+    // Its result reaches the raiser as any handler's does.
+    session.call(
+        "fdc3.result",
+        &format!(r#"{{"id":{},"result":"charted AAPL"}}"#, first["id"]),
+    );
+    let done = session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, first["id"]));
+    assert_eq!(
+        (&done["done"], &done["result"]),
+        (&serde_json::json!(true), &serde_json::json!("charted AAPL"))
+    );
+}
+
+#[test]
 fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
     let session = Session::start("channels");
     let quotes = table_of_aapl(&session, "quotes");

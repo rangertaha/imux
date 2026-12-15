@@ -510,6 +510,10 @@ pub struct Config {
     /// ones a session starts with when none are kept, else FDC3's eight
     /// ([`STANDARD_CHANNELS`]).
     pub channels: Vec<ChannelDef>,
+    /// What to start when an intent is raised that no pane or app takes
+    /// (`intent ViewChart fdc3.instrument { run "chart-cli" }`), in the
+    /// order written: the first that takes the intent and context wins.
+    pub intents: Vec<IntentLauncher>,
     /// How panes', finders' and floats' lines are drawn (`lines`).
     pub lines: Lines,
     /// Whether the focused pane is boxed on all four sides (`focus_border
@@ -1202,6 +1206,9 @@ enum Block {
     Pane(String),
     /// A context channel's look, by its id (`channel "red" { … }`).
     Channel(String),
+    /// What starts when nothing takes an intent, by its place in
+    /// [`Config::intents`] (`intent ViewChart fdc3.instrument { … }`).
+    Intent(usize),
     Bar,
     Timer,
 }
@@ -1246,6 +1253,7 @@ impl Config {
             min_height: 1,
             pane_min: BTreeMap::new(),
             channels: Vec::new(),
+            intents: Vec::new(),
             lines: Lines::Rounded,
             focus_box: false,
             focus_lines: FocusLines::Heavy,
@@ -1638,6 +1646,42 @@ impl Config {
                     }
                 }
                 Ok(Block::Channel(id))
+            }
+            (Block::Top, ["intent", name, rest @ .., "{"]) => {
+                let name = name.trim_matches('"');
+                if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+                    return Err(format!(
+                        "{name:?} is not an intent's name: 1 to 128 characters"
+                    ));
+                }
+                if self.intents.len() >= MOST_INTENT_LAUNCHERS {
+                    return Err(format!("more than {MOST_INTENT_LAUNCHERS} intent blocks"));
+                }
+                self.intents.push(IntentLauncher {
+                    intent: name.to_owned(),
+                    contexts: rest
+                        .iter()
+                        .map(|kind| kind.trim_matches('"').to_owned())
+                        .collect(),
+                    run: String::new(),
+                });
+                Ok(Block::Intent(self.intents.len() - 1))
+            }
+            (Block::Intent(at), ["run", command @ ..]) if !command.is_empty() => {
+                let command = command.join(" ");
+                let command = command.trim_matches('"');
+                if command.is_empty() {
+                    return Err("run needs a command".to_owned());
+                }
+                command.clone_into(&mut self.intents[at].run);
+                Ok(Block::Intent(at))
+            }
+            (Block::Intent(at), ["}"]) => {
+                if self.intents[at].run.is_empty() {
+                    let gone = self.intents.remove(at);
+                    return Err(format!("intent {} {{ … }} needs a run line", gone.intent));
+                }
+                Ok(Block::Top)
             }
             (
                 Block::Mode(_) | Block::Pane(_) | Block::Channel(_) | Block::Bar | Block::Timer,
@@ -2540,6 +2584,42 @@ fn command_line(src: &str, words: &[&str]) -> Option<String> {
 /// The most context channels kept: a list drawn and looked through
 /// stays short.
 pub const MOST_CHANNELS: usize = 256;
+
+/// The most `intent` blocks a config may have.
+pub const MOST_INTENT_LAUNCHERS: usize = 256;
+
+/// What to start when an intent is raised that no running pane or app
+/// takes (`intent ViewChart fdc3.instrument { run "chart-cli" }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntentLauncher {
+    /// The intent's name (`ViewChart`).
+    pub intent: String,
+    /// The context types it is for: none, any.
+    pub contexts: Vec<String>,
+    /// The shell command run in a new pane, which declares the intent
+    /// once it is up (`imux fdc3 intent add`, `fdc3.intent.add`).
+    pub run: String,
+}
+
+impl IntentLauncher {
+    /// Whether it is for `intent` raised with a context of type `kind`.
+    #[must_use]
+    pub fn takes(&self, intent: &str, kind: &str) -> bool {
+        self.intent == intent
+            && (self.contexts.is_empty() || self.contexts.iter().any(|taken| taken == kind))
+    }
+}
+
+impl Config {
+    /// The launcher for `intent` with a context of type `kind`: the
+    /// first written that takes it.
+    #[must_use]
+    pub fn intent_launcher(&self, intent: &str, kind: &str) -> Option<&IntentLauncher> {
+        self.intents
+            .iter()
+            .find(|launcher| launcher.takes(intent, kind))
+    }
+}
 
 /// A context channel as defined: its id, name, colour and description.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3577,6 +3657,41 @@ mod tests {
         );
         let mut bad = Config::default();
         assert!(bad.extend("channel x {\n    colour rouge\n}\n").is_err());
+    }
+
+    #[test]
+    fn an_intent_block_says_what_starts_when_no_one_takes_an_intent() {
+        let block = "intent ViewChart fdc3.instrument {\n    run \"chart-cli --fdc3\"\n}\n";
+        let commented = block.lines().fold(String::new(), |mut out, line| {
+            out.push_str("# ");
+            out.push_str(line);
+            out.push('\n');
+            out
+        });
+        assert!(
+            DEFAULT_CONFIG.contains(&commented),
+            "shown in default.config"
+        );
+        let mut config = Config::default();
+        let text = format!("{block}intent ViewNews {{\n    run news --follow\n}}\n");
+        assert_eq!(config.extend(&text), Ok(()));
+        let chart = config.intent_launcher("ViewChart", "fdc3.instrument");
+        assert_eq!(
+            chart.map(|launcher| launcher.run.as_str()),
+            Some("chart-cli --fdc3")
+        );
+        assert_eq!(config.intent_launcher("ViewChart", "fdc3.contact"), None);
+        // No types: any.
+        let news = config.intent_launcher("ViewNews", "fdc3.contact");
+        assert_eq!(
+            news.map(|launcher| launcher.run.as_str()),
+            Some("news --follow")
+        );
+        assert_eq!(config.intent_launcher("ViewQuote", "fdc3.instrument"), None);
+        // A block without a run line is refused, and kept out.
+        let mut bad = Config::default();
+        assert!(bad.extend("intent ViewChart {\n}\n").is_err());
+        assert_eq!(bad.intents, Vec::new());
     }
 
     #[test]

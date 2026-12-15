@@ -64,6 +64,31 @@ $ imux fdc3 raised 7                               # a raise as it stands
 A pane's intents go when the pane closes. A raise's result is kept for
 ten minutes.
 
+### Starting a handler
+
+When no running pane or app takes an intent, the config can say what to
+start for it:
+
+```
+intent ViewChart fdc3.instrument {
+    run "chart-cli --fdc3"
+}
+```
+
+The context types after the intent's name are optional: without any, the
+block is for every type. A raise no handler takes runs the command in a
+new pane beside the raising pane, on the raiser's channel and in its
+folder. The raise is answered at once with `"launching"` (the new
+pane's number) and no handler. The program takes it by declaring the
+intent like any handler (`imux fdc3 add ViewChart fdc3.instrument`);
+the raise is then told to it, and the raising pane hears `raised`. A
+raise made while the handler is still starting waits on the same pane;
+once it has declared the intent, raises go straight to it. A handler
+that does not declare the intent within 30 seconds ends the raise, and
+`fdc3.raised` says why. A raise that names its handler (`--to-pane`,
+`--to-app`) never starts one. The first `intent` block that takes the
+intent and context's type is the one used.
+
 ## How a pane is told
 
 Everything a pane is told comes on its `events` stream, as one JSON
