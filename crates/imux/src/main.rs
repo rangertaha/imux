@@ -2712,7 +2712,7 @@ fn copy(args: Vec<std::ffi::OsString>) -> ExitCode {
     }
     #[cfg(not(feature = "mesh"))]
     {
-        let _ = args;
+        drop(args);
         not_built("mesh")
     }
 }
