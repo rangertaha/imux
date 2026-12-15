@@ -176,6 +176,67 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --verify-tag --title "imux $GITHUB_REF_NAME" --generate-notes "${flags[@]}"
 
+  # The container image (contrib/container/Dockerfile): the release's
+  # Linux binaries, for amd64 and arm64, pushed to GitHub's registry as
+  # the version and, unless a pre-release, `latest`. Run by hand, it is
+  # built and not pushed.
+  image:
+    name: Container image
+    needs: [build, packages]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: imux-*-unknown-linux-gnu
+          merge-multiple: true
+      - name: The binaries, laid out by platform
+        run: |
+          mkdir -p context
+          for pair in x86_64:amd64 aarch64:arm64; do
+            arch=${pair%%:*} platform=${pair##*:}
+            mkdir -p "context/linux-$platform"
+            tar -xzf dist/imux-*-"$arch"-unknown-linux-gnu.tar.gz -C "$RUNNER_TEMP"
+            cp "$RUNNER_TEMP"/imux-*-"$arch"-unknown-linux-gnu/imux "context/linux-$platform/"
+          done
+          ls -l context/*
+      - name: Tags
+        id: tags
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          version=${GITHUB_REF_NAME#v}
+          tags="$image:$version"
+          case "$GITHUB_REF_NAME" in *-*) ;; *) tags="$tags,$image:latest" ;; esac
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      # The image starts a session that answers, before it is pushed.
+      - name: Try it
+        run: |
+          docker buildx build --load --platform linux/amd64 -t imux-try -f contrib/container/Dockerfile context
+          docker run -d --name imux-try imux-try
+          for _ in $(seq 30); do docker exec imux-try imux ls && break; sleep 1; done
+          docker exec imux-try imux panes -t main
+          docker stop imux-try
+      - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: context
+          file: contrib/container/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
+          tags: ${{ steps.tags.outputs.tags }}
+
   # The patched crates in vendor/ (imux-vt100, imux-rune,
   # imux-libp2p-stream) go to crates.io first, then the workspace's crates
   # in dependency order, imux and imux-mesh among them. Tags only, after
