@@ -1,0 +1,31 @@
+# The flake built from source: when it, the lock files or this change,
+# for each release tag, and by hand.
+name: nix
+
+on:
+  push:
+    paths:
+      - flake.nix
+      - flake.lock
+      - .github/workflows/nix.yml
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: nix build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - run: nix build -L .#imux
+      - run: ./result/bin/imux --version
+      - run: test -f result/share/imux/nvim/plugin/imux.lua
