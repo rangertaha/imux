@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: Rangertaha.imux
+PackageVersion: 0.0.2
+MinimumOSVersion: 10.0.17763.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: imux-0.0.2-x86_64-pc-windows-msvc\imux.exe
+  PortableCommandAlias: imux
+- RelativeFilePath: imux-0.0.2-x86_64-pc-windows-msvc\nu_plugin_imux.exe
+  PortableCommandAlias: nu_plugin_imux
+ReleaseDate: 2026-12-15
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/rangertaha/imux/releases/download/v0.0.2/imux-0.0.2-x86_64-pc-windows-msvc.zip
+  InstallerSha256: DC43F7AC684A5815DBAC81B10A54DA32B0570ADDB5B03FF552E41D59D00AA99B
+ManifestType: installer
+ManifestVersion: 1.28.0

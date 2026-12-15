@@ -1,0 +1,42 @@
+# The winget manifests in contrib/packaging/winget, validated and
+# installed by winget itself on Windows, as winget-pkgs' checks do:
+# run when they change, and by hand.
+name: winget
+
+on:
+  push:
+    paths:
+      - contrib/packaging/winget/**
+      - .github/workflows/winget.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    name: Validate and install
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: winget
+        shell: pwsh
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-PackageProvider -Name NuGet -Force | Out-Null
+            Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery
+            Repair-WinGetPackageManager -AllUsers -Latest
+          }
+          winget --version
+      - name: Validate
+        shell: pwsh
+        run: winget validate --manifest contrib/packaging/winget
+      - name: Install
+        shell: pwsh
+        run: |
+          winget settings --enable LocalManifestFiles
+          winget install --manifest contrib/packaging/winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          imux --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
