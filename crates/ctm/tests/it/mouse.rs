@@ -1074,7 +1074,7 @@ fn a_drag_on_the_line_between_panes_resizes_them_past_their_minimums() {
         .filter(|(_, area)| area.x == 0)
         .max_by_key(|(_, area)| area.y)
         .map_or_else(|| panic!("a pane below: {shown:?}"), |(_, area)| *area);
-    click(&mut m, 10, lower.y);
+    // By the right button: the left one on a top line lifts the pane.
     let held = |kind, row| MouseEvent {
         kind,
         column: 10,
@@ -1082,13 +1082,18 @@ fn a_drag_on_the_line_between_panes_resizes_them_past_their_minimums() {
         modifiers: KeyModifiers::NONE,
     };
     m.update(Event::Mouse(held(
-        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+        lower.y,
+    )));
+    m.update(Event::Mouse(held(
+        MouseEventKind::Drag(MouseButton::Right),
         lower.y + 4,
     )));
     m.update(Event::Mouse(held(
-        MouseEventKind::Up(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Right),
         lower.y + 4,
     )));
+    assert!(!m.overlay_open(), "a right press on a line opens no menu");
     let _ = terminal(&mut m, 80, 24);
     let moved = m
         .shown(area)
@@ -1098,4 +1103,82 @@ fn a_drag_on_the_line_between_panes_resizes_them_past_their_minimums() {
         .max()
         .unwrap_or(0);
     assert_eq!(moved, lower.y + 4, "the line moved down 4");
+}
+
+#[test]
+fn a_pane_dragged_by_its_top_line_floats_and_follows_the_mouse() {
+    let mut m = manager();
+    // v[1 2*]: pane 2 has a top line, under pane 1.
+    press(&mut m, "$mod+Return $mod+v $mod+Return");
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = terminal(&mut m, 80, 24);
+    let lower = m
+        .shown(area)
+        .iter()
+        .map(|(_, area)| *area)
+        .max_by_key(|area| area.y)
+        .unwrap_or_else(|| panic!("two panes"));
+    let at = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    // Pressed and let go where it went down: a click, nothing floats.
+    m.update(Event::Mouse(at(
+        MouseEventKind::Down(MouseButton::Left),
+        20,
+        lower.y,
+    )));
+    m.update(Event::Mouse(at(
+        MouseEventKind::Up(MouseButton::Left),
+        20,
+        lower.y,
+    )));
+    let _ = terminal(&mut m, 80, 24);
+    assert_eq!(now(m.tree()), "v[1 2*]");
+    // Dragged: out of the tiling, floating, its corner where the mouse
+    // went, and on with it.
+    m.update(Event::Mouse(at(
+        MouseEventKind::Down(MouseButton::Left),
+        20,
+        lower.y,
+    )));
+    m.update(Event::Mouse(at(
+        MouseEventKind::Drag(MouseButton::Left),
+        30,
+        6,
+    )));
+    let _ = terminal(&mut m, 80, 24);
+    let float = |m: &ctm::Manager| {
+        m.tree()
+            .focused()
+            .and_then(|pane| m.tree().float_of(pane))
+            .unwrap_or_else(|| panic!("the pane floats: {}", now(m.tree())))
+    };
+    let first = float(&m);
+    m.update(Event::Mouse(at(
+        MouseEventKind::Drag(MouseButton::Left),
+        40,
+        10,
+    )));
+    m.update(Event::Mouse(at(
+        MouseEventKind::Up(MouseButton::Left),
+        40,
+        10,
+    )));
+    let _ = terminal(&mut m, 80, 24);
+    let moved = float(&m);
+    assert!(
+        moved.x > first.x && moved.y > first.y,
+        "{first:?} then {moved:?}"
+    );
+    // The other pane has the tiling to itself.
+    let shown = m.shown(area);
+    assert!(
+        shown
+            .iter()
+            .any(|(_, shown)| shown.width == 80 && shown.height >= 20),
+        "{shown:?}"
+    );
 }

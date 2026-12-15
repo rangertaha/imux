@@ -2267,11 +2267,15 @@ impl<A: App> Manager<A> {
         if let MouseEventKind::Down(_) = mouse.kind {
             self.mouse_held = Some(Gesture::Ctm);
         }
+        let target = self.hits.at(at);
+        // The right button on a line between panes holds it, to resize
+        // them by a drag; anywhere else, the pane's menu.
         if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
-            self.right_click(at);
+            if !self.grab_border(target, at) {
+                self.right_click(at);
+            }
             return;
         }
-        let target = self.hits.at(at);
         if self.wheel_pans(target, mouse) {
             return;
         }
@@ -2281,7 +2285,11 @@ impl<A: App> Manager<A> {
             MouseEventKind::ScrollUp => Some(false),
             _ => return,
         };
-        if down.is_none() && (self.grab_float(target, at) || self.grab_border(target, at)) {
+        if down.is_none()
+            && (self.grab_float(target, at)
+                || self.grab_lift(target, at)
+                || self.grab_border(target, at))
+        {
             return;
         }
         if down.is_none()
@@ -2314,8 +2322,19 @@ impl<A: App> Manager<A> {
                 self.drag(pane, at);
                 true
             }
+            (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Lift(pane, from))) => {
+                if at != from {
+                    self.lift(pane, at);
+                }
+                true
+            }
+            // Let go where it went down: a click on the pane.
+            (MouseEventKind::Up(MouseButton::Left), Some(Gesture::Lift(pane, from))) => {
+                self.left_click(Some(Target::Pane(pane)), from);
+                true
+            }
             (
-                MouseEventKind::Drag(MouseButton::Left),
+                MouseEventKind::Drag(MouseButton::Left | MouseButton::Right),
                 Some(Gesture::Border {
                     before,
                     after,
@@ -3586,6 +3605,53 @@ impl<A: App> Manager<A> {
         self.tree.set_focus(pane);
         self.after();
         true
+    }
+
+    /// A left press on a tiled pane's top line (its name and its mode's
+    /// letter on it): held, for a drag to lift the pane out floating
+    /// ([`Self::lift`]). Whether it was one.
+    fn grab_lift(&mut self, target: Option<Target>, at: Position) -> bool {
+        let Some(Target::Pane(pane)) = target else {
+            return false;
+        };
+        if self.tree.float_of(pane).is_some() {
+            return false;
+        }
+        if self
+            .hits
+            .inside_of(pane)
+            .is_none_or(|inside| at.y + 1 != inside.y)
+        {
+            return false;
+        }
+        self.mouse_held = Some(Gesture::Lift(pane, at));
+        true
+    }
+
+    /// Tiled pane `pane`, held by its top line, dragged to `at`: made
+    /// floating, its top left corner where the mouse is, then held as a
+    /// floating pane by its top border, so the drag goes on moving it.
+    fn lift(&mut self, pane: PaneId, at: Position) {
+        let Some(tiling) = self.tiling.filter(|tiling| !tiling.is_empty()) else {
+            return;
+        };
+        self.tree.set_focus(pane);
+        self.run(&Command::FloatingToggle);
+        let percent = |cell: u16, from: u16, cells: u16| {
+            u16::try_from((u32::from(cell.saturating_sub(from)) * 100 / u32::from(cells)).min(100))
+                .unwrap_or(0)
+        };
+        let (x, y) = (
+            percent(at.x, tiling.x, tiling.width),
+            percent(at.y, tiling.y, tiling.height),
+        );
+        self.tree.float_to(pane, x, y);
+        self.after();
+        self.mouse_held = self
+            .tree
+            .float_of(pane)
+            .map(|float| Gesture::Float(pane, at, float))
+            .or(Some(Gesture::Ctm));
     }
 
     /// A press on the line between two tiled panes (a pane's right line,
@@ -5211,6 +5277,10 @@ enum Gesture {
     /// A floating pane held by its top border: it, where the button went
     /// down, and where it was then.
     Float(PaneId, Position, crate::tree::Float),
+    /// A tiled pane held by its top line (its name, its mode's letter),
+    /// where the button went down: a drag lifts it out floating and moves
+    /// it ([`Manager::lift`]); let go where it was, a click.
+    Lift(PaneId, Position),
     /// The line between two tiled siblings, held: `before` (the node left
     /// of it or above it) and `after` share their place as it moves, the
     /// cells along `across` (true: a line down, moved left and right).

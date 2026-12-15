@@ -196,9 +196,12 @@ your size wins, down to a cell, and a pane you made smaller than its
 least size keeps that size as its least from then on, so a split or a
 pane opened beside it does not undo it (a step with nothing left to shrink
 is refused: "Nothing to resize that way"). The mouse resizes as RESIZE
-does, from any mode: drag the line between two panes (a pane's right
-line, or the top line of one below another) and they share their place
-where you let go; Escape,
+does, from any mode: drag the line between two panes with the right
+button (a pane's right line, or the top line of one below another; the
+left button works on a right line too) and they share their place where
+you let go. Dragging a pane by its top line (its name, its mode's
+letter) with the left button lifts it out of the tiling, floating, and
+it follows the mouse; let go where you pressed and it is a click; Escape,
 Return or `r` again leave it, `i` to INPUT, as VISUAL is left. The
 `$mod` layer is i3's keys (`$mod+h`, `$mod+1`, `$mod+Shift+q`; `$mod+b`
 splits beside, as i3's `$mod+h`), the same from any mode, as in i3; in
