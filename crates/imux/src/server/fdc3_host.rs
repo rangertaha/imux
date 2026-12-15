@@ -396,30 +396,34 @@ impl super::Session {
         from: Option<u32>,
         run: &str,
     ) -> Result<Value, String> {
-        let kind = type_of(context)?.to_owned();
         let open = self.open_panes();
-        let pane = if let Some(pane) = self
-            .fdc3
-            .launching(intent, &kind)
-            .filter(|pane| open.contains(pane))
-        {
-            pane
-        } else {
-            let raiser = from.and_then(|from| self.pane(Some(from)).ok());
-            let spawn = crate::term::Spawn {
-                command: crate::shell::script(run),
-                cwd: raiser.and_then(|raiser| self.manager.pane_cwd(raiser)),
-                name: Some(intent.to_owned()),
-                ..crate::term::Spawn::default()
-            };
-            let opened = self.open_called(crate::term::NAME, &spawn.to_saved(), raiser, false)?;
-            let channel = raiser
-                .and_then(|raiser| self.manager.pane_channel(raiser))
-                .map(str::to_owned);
-            if channel.is_some() {
-                self.manager.set_pane_channel(opened, channel);
+        let pane = match self.fdc3.starting(run, &open) {
+            Some(crate::fdc3::Starting::Waiting(pane)) => pane,
+            Some(crate::fdc3::Starting::Failed(pane)) => {
+                return Err(format!(
+                    "the handler for {intent} started in pane {pane} (`{run}`) never declared it within {} s: close pane {pane} to start it again",
+                    crate::fdc3::LAUNCH_WAIT.as_secs()
+                ));
             }
-            opened.get()
+            None => {
+                let raiser = from.and_then(|from| self.pane(Some(from)).ok());
+                let spawn = crate::term::Spawn {
+                    command: crate::shell::script(run),
+                    cwd: raiser.and_then(|raiser| self.manager.pane_cwd(raiser)),
+                    name: Some(intent.to_owned()),
+                    ..crate::term::Spawn::default()
+                };
+                let opened =
+                    self.open_called(crate::term::NAME, &spawn.to_saved(), raiser, false)?;
+                let channel = raiser
+                    .and_then(|raiser| self.manager.pane_channel(raiser))
+                    .map(str::to_owned);
+                if channel.is_some() {
+                    self.manager.set_pane_channel(opened, channel);
+                }
+                self.fdc3.start(run, opened.get(), &open);
+                opened.get()
+            }
         };
         let id = self.fdc3.launch(intent, context, from, pane)?;
         Ok(json!({ "id": id, "intent": intent, "handler": Value::Null, "launching": pane }))
