@@ -4,6 +4,9 @@ name: nix
 
 on:
   push:
+    # Branches named too: with tags alone, no branch push would run it.
+    branches:
+      - "**"
     paths:
       - flake.nix
       - flake.lock
