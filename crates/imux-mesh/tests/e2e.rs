@@ -1324,6 +1324,13 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
         log.contains("\"file.put\"") && log.contains("\"file.get\""),
         "{log}"
     );
+    // Each transfer gone from b's list once it ended.
+    b.until("mesh.transfers", "{}", |going| {
+        going
+            .as_ref()
+            .is_ok_and(|going| going["transfers"] == serde_json::json!([]))
+    })
+    .unwrap();
     // An operator, below `[files]`'s admin: refused.
     let toml = std::fs::read_to_string(b.dir.join("config/imux/mesh.toml"))
         .unwrap()

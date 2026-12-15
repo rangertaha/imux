@@ -689,7 +689,7 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 16] = [
+const METHODS: [(&str, Role); 17] = [
     ("mesh.unlock", Role::Admin),
     ("mesh.invite", Role::Admin),
     ("mesh.enrollment", Role::Admin),
@@ -701,6 +701,7 @@ const METHODS: [(&str, Role); 16] = [
     ("mesh.revocations", Role::Admin),
     ("command.mesh", Role::Viewer),
     ("mesh.peers", Role::Viewer),
+    ("mesh.transfers", Role::Operator),
     ("mesh.call", Role::Viewer),
     ("mesh.publish", Role::Operator),
     ("mesh.say", Role::Operator),
@@ -1602,6 +1603,10 @@ impl Extension {
             .and_then(|text| self.ask(|reply| Ask::Revocations { text, reply }))
             .and_then(|taken| taken),
             "command.mesh" => self.show_tree().map(|()| json!({})),
+            "mesh.transfers" => match &self.node {
+                Some(_) => self.ask(|reply| Ask::Transfers { reply }),
+                None => Ok(json!({ "transfers": [] })),
+            },
             "mesh.peers" => match &self.node {
                 Some(node) => {
                     let (reply, answer) = oneshot::channel();
