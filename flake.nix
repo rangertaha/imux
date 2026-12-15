@@ -31,9 +31,12 @@
           ];
           doCheck = false;
           # nixpkgs asks aws-lc-sys (QUIC's crypto, for the mesh) for a system
-          # AWS-LC it doesn't provide: built from source instead, with cmake
-          # and perl below.
-          env.AWS_LC_SYS_USE_SYSTEM = "0";
+          # AWS-LC it doesn't provide (AWS_LC_SYS_USE_SYSTEM=1, set in its
+          # own build): built from source instead, with cmake and perl
+          # below. The target's variable is read before that one.
+          env."AWS_LC_SYS_USE_SYSTEM_${
+            builtins.replaceStrings [ "-" ] [ "_" ] pkgs.stdenv.hostPlatform.rust.rustcTarget
+          }" = "0";
           nativeBuildInputs = [
             pkgs.cmake
             pkgs.perl
