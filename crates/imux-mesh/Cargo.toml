@@ -42,11 +42,29 @@ rand = "0.10"
 base64.workspace = true
 # YubiKeys (and other tokens) over PKCS#11: keys that never leave them.
 cryptoki = "0.12"
+# A chain read from a YubiKey slot's certificate (X.509, DER).
+der = "0.8"
+x509-cert = "0.3"
+# A YubiKey's PIV applet over PC/SC (`piv`): keys made on it with PIN and
+# touch policies, chains kept in its slots. A release candidate, the one
+# on the RustCrypto releases imux uses (p256 0.14, ecdsa 0.17).
+yubikey = { version = "=0.9.0-rc.0", optional = true }
 sha2 = "0.11"
 # Keys sealed before they go to the store's database (vault.rs).
 chacha20poly1305 = "0.11"
 # A token's P-256 signature (r, s) as the DER libp2p checks.
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std"] }
 
+[dev-dependencies]
+# A slot's certificate made in a test, with a software key.
+x509-cert = { version = "0.3", features = ["builder"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
+cryptoki = "0.12"
+
 [lints]
 workspace = true
+
+[features]
+# `imux mesh key new` and chains on a YubiKey, over PC/SC: needs the PC/SC
+# library (libpcsclite-dev on Linux to build; built into macOS and Windows).
+piv = ["dep:yubikey"]

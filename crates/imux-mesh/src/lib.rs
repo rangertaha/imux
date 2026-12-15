@@ -21,8 +21,11 @@ pub mod guard;
 pub mod invite;
 pub mod join;
 pub mod node;
+#[cfg(feature = "piv")]
+pub mod piv;
 mod pki;
 mod remote;
+pub mod slotcert;
 pub mod stored;
 pub mod token;
 mod tree;

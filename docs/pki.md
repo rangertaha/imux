@@ -133,6 +133,31 @@ imux mesh ca revoke SERIAL                # into the signed list, gossiped
 Without `--pkcs11`, keys are software keys in files (mode 0600), for
 development and CI.
 
+A person's identity can travel on the YubiKey alone, its key made there
+and its chain kept in the same slot, so `login` needs no files:
+
+```sh
+imux mesh key new --yubikey --slot 9a --name alice     # made on the key; prints its public key
+imux mesh ca sign user alice --key ecdsa:… > alice.chain
+imux mesh key chain put alice.chain --slot 9a          # kept in 9a's certificate
+imux mesh login --pkcs11 /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --slot 9a
+imux mesh key slots                                    # what each slot holds
+```
+
+`key new --yubikey` asks for the PIN and touch policies
+(`--pin-policy never|once|always`, `--touch-policy never|always|cached`;
+once and always unless said), and leaves a slot that holds a key alone
+unless `--force` is given. It and `key chain put` talk to the YubiKey
+itself over PC/SC, as PKCS#11 cannot set a YubiKey's policies: they need
+imux built with the `piv` feature (the macOS and Windows releases are;
+on Linux `cargo install imux --features piv`, with `libpcsclite-dev`),
+the YubiKey's management key (the factory one, or `IMUX_PIV_MGM` as hex)
+and its PIN. The slot's certificate is X.509, self-signed by the slot's
+key, so `ykman`, OpenSSL and other PIV tools read it as any other; the
+chain is in its Netscape Comment extension, after `imux-chain-1`.
+Reading it back (`login`, `key chain show --pkcs11 …`) goes through
+PKCS#11 and needs no PIN.
+
 <div class="cast" data-src="casts/pki.cast"></div>
 
 ## Build order
@@ -171,7 +196,12 @@ development and CI.
    never leaves it. A slot is a PIV slot as `libykcs11` numbers them
    (`9a` 1, `9c` 2, `9d` 3, `9e` 4) or `id:HEX` for any token. CI makes a
    SoftHSM token and signs a CA's certificates and revocation list on
-   it; with a YubiKey, the module is `libykcs11.so`.
+   it; with a YubiKey, the module is `libykcs11.so`. Keys made on the
+   YubiKey with its policies and chains kept in its slots (`key new
+   --yubikey`, `key chain put|show`, `key slots`, `login` with no
+   `--user-chain`) are built on PC/SC (the `piv` feature); CI reads a
+   chain from a SoftHSM slot's certificate for `login`, and the rest is
+   tried by hand on a YubiKey.
 5. The CA's signed revocation list, gossiped and kept; renewal.
    **Built** (renewal is signing again): `imux mesh ca revoke SERIAL|ID…`
    signs the CA's list again; `mesh.revocations {text}` gives it to a

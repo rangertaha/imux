@@ -82,10 +82,43 @@ pub(crate) enum Subject {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Keys {
     /// Make a person's key (P-256, as a `YubiKey` holds them) in a file
-    /// of its own (mode 0600); print its public key, for `ca sign user`
+    /// of its own (mode 0600), or (--yubikey) on the `YubiKey`, in --slot;
+    /// print its public key, for `ca sign`
     New {
-        /// The file
-        file: PathBuf,
+        /// The file (not with --yubikey)
+        #[arg(required_unless_present = "yubikey", conflicts_with = "yubikey")]
+        file: Option<PathBuf>,
+        /// Make it on the `YubiKey`, in --slot: it never leaves it
+        #[arg(long)]
+        yubikey: bool,
+        /// Its name in the slot's certificate [default: the slot's]
+        #[arg(long, requires = "yubikey")]
+        name: Option<String>,
+        /// When the `YubiKey` asks its PIN: never, once (a session), always
+        #[arg(long, default_value = "once", requires = "yubikey")]
+        pin_policy: String,
+        /// When it asks a touch: never, always, cached (15 seconds)
+        #[arg(long, default_value = "always", requires = "yubikey")]
+        touch_policy: String,
+        /// Put it in place of a key the slot holds (that one gone for good)
+        #[arg(long, requires = "yubikey")]
+        force: bool,
+        /// Which `YubiKey`, when more than one is in
+        #[arg(long, requires = "yubikey")]
+        serial: Option<u32>,
+    },
+    /// A chain kept on the `YubiKey`, in --slot's certificate: `put` one
+    /// (`ca sign`'s, for the key there), `show` the one there
+    Chain {
+        #[command(subcommand)]
+        what: Chains,
+    },
+    /// What each PIV slot of the `YubiKey` holds: a key, a certificate, a
+    /// chain
+    Slots {
+        /// Which `YubiKey`, when more than one is in
+        #[arg(long)]
+        serial: Option<u32>,
     },
     /// Print a key's public key: a file's, or (--pkcs11) a token's
     Show {
@@ -114,6 +147,22 @@ pub(crate) enum Keys {
         #[arg(default_value = "9d")]
         slot: String,
     },
+}
+
+/// `imux mesh key chain …`
+#[derive(Debug, Subcommand)]
+pub(crate) enum Chains {
+    /// Keep the chain in FILE in --slot's certificate on the `YubiKey`:
+    /// its PIN and a touch
+    Put {
+        /// The chain (`ca sign`'s)
+        file: PathBuf,
+        /// Which `YubiKey`, when more than one is in
+        #[arg(long)]
+        serial: Option<u32>,
+    },
+    /// Print the chain in --slot (--pkcs11 MODULE): no PIN asked
+    Show,
 }
 
 /// A key on a token, instead of in a file.
@@ -159,9 +208,10 @@ pub(crate) struct LoginHow {
     /// The person's key (`imux mesh key new`), unless on a token
     #[arg(long, required_unless_present = "pkcs11")]
     pub(crate) user_key: Option<PathBuf>,
-    /// The person's chain (`imux mesh ca sign user`)
-    #[arg(long)]
-    pub(crate) user_chain: PathBuf,
+    /// The person's chain (`imux mesh ca sign user`) [default: the one in
+    /// the token's slot, with --pkcs11]
+    #[arg(long, required_unless_present = "pkcs11")]
+    pub(crate) user_chain: Option<PathBuf>,
     /// How long it lasts, 1 to 8760 hours (a year)
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..=MOST_HOURS))]
     pub(crate) hours: u64,
@@ -380,7 +430,9 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
 /// `imux mesh key …`
 pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
     match what {
-        Keys::New { file } => {
+        Keys::New {
+            file: Some(file), ..
+        } => {
             if file.exists() {
                 return Err(format!("{}: there is a key there already", file.display()));
             }
@@ -388,6 +440,42 @@ pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
                 &config::key_of_kind(file, true)?.public(),
             ))
         }
+        Keys::New {
+            file: None,
+            name,
+            pin_policy,
+            touch_policy,
+            force,
+            serial,
+            ..
+        } => yubikey_key(
+            token,
+            name.as_deref(),
+            pin_policy,
+            touch_policy,
+            *force,
+            *serial,
+        ),
+        Keys::Chain {
+            what: Chains::Put { file, serial },
+        } => {
+            let chain = std::fs::read_to_string(file)
+                .map_err(|err| format!("{}: {err}", file.display()))?;
+            yubikey_chain(token, &chain, *serial)
+        }
+        Keys::Chain { what: Chains::Show } => {
+            let module = token
+                .pkcs11
+                .as_ref()
+                .ok_or("--pkcs11 MODULE: the token to read")?;
+            let chain = crate::token::chain_in(module, &token.slot)?;
+            let shown = cert::chain_from_text(&chain)?
+                .iter()
+                .map(|cert| cert.body().map(|body| shown(&body)))
+                .collect::<Result<Vec<Value>, _>>()?;
+            serde_json::to_string_pretty(&shown).map_err(|err| err.to_string())
+        }
+        Keys::Slots { serial } => yubikey_slots(*serial),
         Keys::Show { file } => {
             let file = file.clone().unwrap_or_default();
             Ok(cert::key_to_text(&signer(token, None, &file)?.public()))
@@ -396,6 +484,79 @@ pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
             Err("the node's keys are its session's: imux mesh key list|export|import".to_owned())
         }
     }
+}
+
+/// The PIN for the `YubiKey`: `IMUX_PKCS11_PIN`, else asked on the
+/// terminal.
+#[cfg(feature = "piv")]
+fn yubikey_pin() -> Result<String, String> {
+    std::env::var("IMUX_PKCS11_PIN")
+        .ok()
+        .or_else(crate::vault::ask_pin)
+        .ok_or_else(|| {
+            "the YubiKey's PIN: set IMUX_PKCS11_PIN, or run this in a terminal".to_owned()
+        })
+}
+
+/// `imux mesh key new --yubikey`.
+#[cfg(feature = "piv")]
+fn yubikey_key(
+    token: &TokenArgs,
+    name: Option<&str>,
+    pins: &str,
+    touches: &str,
+    force: bool,
+    serial: Option<u32>,
+) -> Result<String, String> {
+    let name = name.unwrap_or(&token.slot);
+    let public = crate::piv::new_key(
+        serial,
+        &token.slot,
+        pins,
+        touches,
+        name,
+        force,
+        &yubikey_pin()?,
+    )?;
+    Ok(cert::key_to_text(&public))
+}
+
+/// `imux mesh key chain put`.
+#[cfg(feature = "piv")]
+fn yubikey_chain(token: &TokenArgs, chain: &str, serial: Option<u32>) -> Result<String, String> {
+    crate::piv::put_chain(serial, &token.slot, chain, &yubikey_pin()?)
+}
+
+/// `imux mesh key slots`.
+#[cfg(feature = "piv")]
+fn yubikey_slots(serial: Option<u32>) -> Result<String, String> {
+    serde_json::to_string_pretty(&crate::piv::slots(serial)?).map_err(|err| err.to_string())
+}
+
+/// What a build without the `piv` feature says.
+#[cfg(not(feature = "piv"))]
+const NO_PIV: &str = "this imux was built without the YubiKey's PIV over PC/SC (the piv feature)";
+
+#[cfg(not(feature = "piv"))]
+fn yubikey_key(
+    _: &TokenArgs,
+    _: Option<&str>,
+    _: &str,
+    _: &str,
+    _: bool,
+    _: Option<u32>,
+) -> Result<String, String> {
+    Err(NO_PIV.to_owned())
+}
+
+#[cfg(not(feature = "piv"))]
+fn yubikey_chain(_: &TokenArgs, _: &str, _: Option<u32>) -> Result<String, String> {
+    Err(NO_PIV.to_owned())
+}
+
+#[cfg(not(feature = "piv"))]
+fn yubikey_slots(_: Option<u32>) -> Result<String, String> {
+    Err(NO_PIV.to_owned())
 }
 
 /// `imux mesh login`: a session certificate for `node`'s key, signed by
@@ -409,8 +570,15 @@ pub(crate) fn login(
         how.role.parse::<imux_kernel::Role>()?;
     }
     let person = signer(token, None, &how.user_key.clone().unwrap_or_default())?;
-    let text = std::fs::read_to_string(&how.user_chain)
-        .map_err(|err| format!("{}: {err}", how.user_chain.display()))?;
+    let text = match (&how.user_chain, &token.pkcs11) {
+        (Some(file), _) => {
+            std::fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?
+        }
+        (None, Some(module)) => crate::token::chain_in(module, &token.slot)?,
+        (None, None) => {
+            return Err("--user-chain, or --pkcs11 with the chain on the token".to_owned());
+        }
+    };
     let chain = cert::chain_from_text(&text)?;
     let user = chain.first().ok_or("an empty chain")?.body()?;
     if user.kind != Kind::User as i32 || user.key != person.public().encode_protobuf() {

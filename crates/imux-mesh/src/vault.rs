@@ -241,7 +241,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// Hex text as bytes.
-fn hex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }

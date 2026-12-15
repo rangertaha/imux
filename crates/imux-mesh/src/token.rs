@@ -61,6 +61,56 @@ pub fn key_id(slot: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The chain kept in `slot`'s certificate on the first token `module`
+/// finds ([`crate::slotcert`]): read with no PIN, a certificate being
+/// public.
+pub fn chain_in(module: &Path, slot: &str) -> Result<String, String> {
+    let shown = module.display();
+    let context = Pkcs11::new(module).map_err(|err| format!("{shown}: {err}"))?;
+    match context.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
+        Ok(())
+        | Err(cryptoki::error::Error::Pkcs11(
+            cryptoki::error::RvError::CryptokiAlreadyInitialized,
+            _,
+        )) => {}
+        Err(err) => return Err(format!("{shown}: {err}")),
+    }
+    let token = *context
+        .get_slots_with_token()
+        .map_err(|err| format!("{shown}: {err}"))?
+        .first()
+        .ok_or_else(|| format!("{shown}: no token (is the YubiKey in?)"))?;
+    let session = context
+        .open_ro_session(token)
+        .map_err(|err| format!("{shown}: {err}"))?;
+    let found = session
+        .find_objects(&[
+            Attribute::Class(ObjectClass::CERTIFICATE),
+            Attribute::Id(key_id(slot)?),
+        ])
+        .map_err(|err| format!("{shown}: {err}"))?;
+    let cert = found
+        .first()
+        .copied()
+        .ok_or_else(|| format!("{slot}: no certificate (imux mesh key chain put)"))?;
+    let der = session
+        .get_attributes(cert, &[AttributeType::Value])
+        .map_err(|err| format!("{shown}: {err}"))?
+        .into_iter()
+        .find_map(|attribute| match attribute {
+            Attribute::Value(der) => Some(der),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{slot}: an empty certificate"))?;
+    match crate::slotcert::chain_of(&der)? {
+        Some(Some(chain)) => Ok(chain),
+        Some(None) => Err(format!(
+            "{slot}: no chain yet (imux mesh key chain put FILE --slot {slot})"
+        )),
+        None => Err(format!("{slot}: its certificate is not imux's")),
+    }
+}
+
 impl Token {
     /// The key in `slot` of the first token `module` finds, logged in
     /// with `pin` when one is given (a slot with no PIN asked, a
@@ -183,7 +233,7 @@ fn sec1_of(point: &[u8]) -> &[u8] {
 
 /// A P-256 public key from a token's `CKA_EC_POINT`: the point, often in
 /// a DER OCTET STRING.
-fn public_of_point(point: &[u8]) -> Result<PublicKey, String> {
+pub(crate) fn public_of_point(point: &[u8]) -> Result<PublicKey, String> {
     let sec1 = sec1_of(point);
     libp2p::identity::ecdsa::PublicKey::try_from_bytes(sec1)
         .map(PublicKey::from)

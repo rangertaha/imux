@@ -22,6 +22,9 @@ store = ["dep:imux-store"]
 # `imux mesh`: libp2p over QUIC, its crypto aws-lc (C), which the BSDs'
 # cross builds lack; they build with `--no-default-features`.
 mesh = ["dep:imux-mesh"]
+# A YubiKey over PC/SC for `imux mesh` (keys made on it, chains in its
+# slots): needs the PC/SC library; release builds turn it on.
+piv = ["mesh", "imux-mesh/piv"]
 # Search by Model2Vec models, one named on Hugging Face fetched once
 # (C and C++ in its tokenizer and TLS, which cross builds lack); without
 # it search goes by hashed words.

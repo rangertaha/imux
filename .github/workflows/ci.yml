@@ -93,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
-      - run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc
+      - run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc libpcsclite-dev
       - run: |
           mkdir -p tokens
           printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\n' "$PWD" > softhsm2.conf
@@ -104,6 +104,9 @@ jobs:
           pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 03 --label unlock --usage-derive
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p imux-mesh --test token --test stored -- --nocapture
+      # A YubiKey over PC/SC (keys made on it, chains in its slots): built
+      # and linted here; it needs the key itself to run.
+      - run: cargo clippy -p imux-mesh --features piv --all-targets -- -D warnings
 
   casts:
     name: The docs' recordings still record
