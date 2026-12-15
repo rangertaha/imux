@@ -446,6 +446,14 @@ impl Place {
         })
     }
 
+    /// The peer ID of the node key the store keeps sealed, read without
+    /// opening it: none when the store does not answer or holds none.
+    #[must_use]
+    pub fn sealed_id(&self) -> Option<String> {
+        let keys = self.ask("store.mesh.keys", &json!({})).ok()?;
+        keys.get(0)?.get("public")?.as_str().map(str::to_owned)
+    }
+
     /// The sealed key's copy in the state folder, written whole.
     fn keep_copy(&self, sealed: &str) -> Result<(), String> {
         let copy = self.dir.join(NODE_SEALED);

@@ -130,12 +130,44 @@ impl<A: App> Manager<A> {
     }
 
     /// The nodes `nodes` taken out of the tree into the register, in
-    /// their order, their panes running on.
+    /// their order, their panes running on. Every caller (COMMAND's d and
+    /// x, the map's) gets the same gates here: a node in a locked group
+    /// is the group, taken whole; a pane locked in its place stays.
     pub(crate) fn delete_nodes(&mut self, nodes: &[Focus]) {
+        let mut refused = 0;
+        let widened: Vec<Focus> = nodes
+            .iter()
+            .filter_map(|focus| match *focus {
+                Focus::Node(id) => {
+                    let id = self.tree.outside_lock(id);
+                    if self.tree.stays(id).is_some() {
+                        refused += 1;
+                        None
+                    } else {
+                        Some(Focus::Node(id))
+                    }
+                }
+                floating @ Focus::Floating(_) => Some(floating),
+            })
+            .collect();
+        // Each target read whole before any is taken: a kill's tidying
+        // frees containers (ids held would go stale), so each is found
+        // again by its panes as its turn comes.
+        let targets: Vec<(Focus, Shape)> = self
+            .outermost(&widened)
+            .into_iter()
+            .filter_map(|focus| self.shape_of_focus(focus).map(|shape| (focus, shape)))
+            .collect();
         let mut shapes = Vec::new();
-        for focus in self.outermost(nodes) {
-            let Some(shape) = self.shape_of_focus(focus) else {
-                continue;
+        for (focus, shape) in targets {
+            let focus = match focus {
+                Focus::Node(id) if self.tree.parent(id).is_some() => {
+                    match self.tree.node_of(&shape.panes()) {
+                        Some(id) => Focus::Node(id),
+                        None => continue,
+                    }
+                }
+                other => other,
             };
             let focused = match focus {
                 Focus::Node(id) => self.tree.focus_node(id),
@@ -147,7 +179,11 @@ impl<A: App> Manager<A> {
             // What the kill took, as it says: a workspace takes its
             // floating panes too, which its shape does not hold; each
             // kept, never left running out of reach.
-            let Some(crate::note::Note::Killed(taken, _)) = self.tree.kill() else {
+            let killed = match focus {
+                Focus::Node(id) => self.tree.kill_node(id),
+                Focus::Floating(_) => self.tree.kill(),
+            };
+            let Some(crate::note::Note::Killed(taken, _)) = killed else {
                 continue;
             };
             for pane in &taken {
@@ -164,7 +200,11 @@ impl<A: App> Manager<A> {
             );
         }
         if shapes.is_empty() {
-            self.message = Some("Nothing to delete".to_owned());
+            self.message = Some(if refused > 0 {
+                "Locked in its place: nothing deleted".to_owned()
+            } else {
+                "Nothing to delete".to_owned()
+            });
             return;
         }
         let n: usize = shapes.iter().map(|shape| shape.panes().len()).sum();

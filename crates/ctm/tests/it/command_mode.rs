@@ -297,32 +297,35 @@ fn command_s_vim_keys_fold_walk_and_move_the_tree_s_nodes() {
         crate::shape::now(m.tree())
     };
     assert_eq!(after(&mut m, "z c"), "h[t[1 2 3*]]");
-    assert_eq!(after(&mut m, "z o"), "h[h[1 2 3*]]");
+    assert_eq!(after(&mut m, "z o"), "h[1 2 3*]");
     assert_eq!(after(&mut m, "z a"), "h[t[1 2 3*]]");
-    assert_eq!(after(&mut m, "z a"), "h[h[1 2 3*]]");
-    assert_eq!(after(&mut m, "g g"), "h[h[1* 2 3]]");
-    assert_eq!(after(&mut m, "Shift+g"), "h[h[1 2 3*]]");
-    assert_eq!(after(&mut m, "braceleft"), "h[h[1 2* 3]]");
+    assert_eq!(after(&mut m, "z a"), "h[1 2 3*]");
+    assert_eq!(after(&mut m, "g g"), "h[1* 2 3]");
+    assert_eq!(after(&mut m, "Shift+g"), "h[1 2 3*]");
+    assert_eq!(after(&mut m, "braceleft"), "h[1 2* 3]");
     // Deleted, its pane running on; put after the node focused.
-    assert_eq!(after(&mut m, "d"), "h[h[1 3*]]");
-    assert_eq!(after(&mut m, "p"), "h[h[1 3 2*]]");
-    // The container yanked (a: its parent), put before it: the same
-    // terminals shown again, in places of their own.
+    assert_eq!(after(&mut m, "d"), "h[1 3*]");
+    assert_eq!(after(&mut m, "p"), "h[1 3 2*]");
+    // The workspace's tiling yanked (a: its parent), put before the
+    // focused pane: the same terminals shown again, in places of their
+    // own.
     press(&mut m, "a y Shift+p");
-    assert_eq!(crate::shape::now(m.tree()), "h[h[4* 5 6] h[1 3 2]]");
+    assert_eq!(crate::shape::now(m.tree()), "h[h[4* 5 6] 1 3 2]");
     // Every container but the workspace's own, and back: the tree as it
     // was, no level added.
-    assert_eq!(after(&mut m, "z Shift+m"), "h[t[4* 5 6] t[1 3 2]]");
-    assert_eq!(after(&mut m, "z Shift+r"), "h[h[4* 5 6] h[1 3 2]]");
+    assert_eq!(after(&mut m, "z Shift+m"), "h[t[4* 5 6] 1 3 2]");
+    assert_eq!(after(&mut m, "z Shift+r"), "h[h[4* 5 6] 1 3 2]");
     // vim's window keys: the next pane, focus right, close.
-    assert_eq!(after(&mut m, "ctrl+w w"), "h[h[4 5* 6] h[1 3 2]]");
-    assert_eq!(after(&mut m, "ctrl+w l"), "h[h[4 5 6*] h[1 3 2]]");
-    assert_eq!(after(&mut m, "x"), "h[h[4 5*] h[1 3 2]]");
+    assert_eq!(after(&mut m, "ctrl+w w"), "h[h[4 5* 6] 1 3 2]");
+    assert_eq!(after(&mut m, "ctrl+w l"), "h[h[4 5 6*] 1 3 2]");
+    assert_eq!(after(&mut m, "x"), "h[h[4 5*] 1 3 2]");
     // A locked group is never folded by zM, nor what is in it.
     press(&mut m, "a");
     let _ = m.command("lock");
     let _ = m.command("focus right");
-    assert_eq!(after(&mut m, "z Shift+m"), "h[h[4 5] t[1 3 2*]]");
+    let _ = m.command("split v");
+    let _ = m.command("open");
+    assert_eq!(after(&mut m, "z Shift+m"), "h[h[4 5] t[1 7*] 3 2]");
 }
 
 /// COMMAND's other vim keys: a pane below (o), the split's way turned
@@ -368,4 +371,63 @@ fn an_unknown_key_after_a_prefix_runs_nothing() {
     // has one too: nothing else changed.
     press(&mut m, "d");
     assert_ne!(crate::shape::now(m.tree()), was, "d alone deletes");
+}
+
+/// The map's d passes the gates COMMAND's d does: a pane in a locked
+/// group takes the group whole, a pane locked in its place stays.
+#[test]
+fn the_map_s_delete_takes_a_locked_group_whole_and_leaves_a_pane_locked_in_place() {
+    let mut m = crate::support::manager();
+    press(&mut m, "$mod+Return $mod+Return o");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 v[2 3*]]");
+    press(&mut m, "a");
+    let _ = m.command("lock");
+    let _ = m.command("focus child");
+    let _ = m.command("map");
+    press(&mut m, "d");
+    assert_eq!(m.tree().panes().len(), 1, "{}", crate::shape::now(m.tree()));
+    press(&mut m, "Escape");
+
+    let mut m = crate::support::manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let _ = m.command("lock");
+    let _ = m.command("map");
+    press(&mut m, "d");
+    assert_eq!(m.tree().panes().len(), 2, "locked in its place: it stays");
+}
+
+/// Undo never puts a pane into a group locked since it was killed: it
+/// comes back beside the group.
+#[test]
+fn undo_puts_a_pane_beside_a_group_locked_since_never_in_it() {
+    let mut m = crate::support::manager();
+    press(&mut m, "$mod+Return $mod+Return o");
+    let _ = m.command("kill");
+    let before = crate::shape::now(m.tree());
+    press(&mut m, "a");
+    let _ = m.command("lock");
+    let _ = m.command("undo");
+    let after = crate::shape::now(m.tree());
+    assert_eq!(m.tree().panes().len(), 3, "{before} → {after}");
+    assert_eq!(m.tree().check(), Ok(()));
+    // The locked group holds what it held when it was locked.
+    assert_eq!(
+        (before.as_str(), after.as_str()),
+        ("h[1 v[2*]]", "h[1 v[2] 3*]")
+    );
+}
+
+/// zc on the workspace's panes folds them into tabs (in a container: the
+/// workspace's own is never tabs), and zo gives them back to it, no
+/// level left over: moves at the edge stay at the edge.
+#[test]
+fn the_workspace_s_panes_fold_and_unfold_with_no_level_left_over() {
+    let mut m = crate::support::manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 2*]");
+    press(&mut m, "z c");
+    assert_eq!(crate::shape::now(m.tree()), "h[t[1 2*]]");
+    press(&mut m, "z o");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 2*]");
+    assert_eq!(m.tree().check(), Ok(()));
 }

@@ -1594,6 +1594,38 @@ impl Tree {
         }
     }
 
+    /// Container `id`, the root's only child, a plain split (no name, no
+    /// lock, not room's tabs), given way to: its children the root's, laid
+    /// out as it was. `split_root`'s way back.
+    pub(crate) fn give_way_to_root(&mut self, id: NodeId) {
+        let Some(root) = self.parent(id) else {
+            return;
+        };
+        let plain = self.container(id).is_some_and(|con| {
+            con.layout.is_split() && con.label.is_none() && !con.locked && !con.room
+        });
+        let only = self.container(root).is_some_and(|con| con.children == [id]);
+        if self.parent(root).is_some() || !plain || !only {
+            return;
+        }
+        let Some(con) = self.container(id) else {
+            return;
+        };
+        let (children, focus, layout) = (con.children.clone(), con.focus, con.layout);
+        for child in &children {
+            if let Some(node) = self.nodes.get_mut(*child) {
+                node.parent = Some(root);
+            }
+        }
+        if let Some(held) = self.con_mut(root) {
+            held.children = children;
+            held.focus = focus;
+            held.layout = layout;
+        }
+        self.nodes.remove(id);
+        self.rescope(id, root);
+    }
+
     /// Whether container `scope` is above `leaf`.
     fn is_scope_of(&self, scope: NodeId, leaf: Option<NodeId>) -> bool {
         self.container(scope).is_some()

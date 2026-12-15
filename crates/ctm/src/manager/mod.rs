@@ -634,6 +634,10 @@ pub struct Manager<A: App = NoApp> {
     /// release are theirs alone, wherever they fall.
     mouse_held: Option<Gesture>,
     undo: Vec<Undo>,
+    /// The undo entry an `undo` running now took: given back when the
+    /// nesting gate puts the session back ([`Manager::run`]), never lost
+    /// with the change it refused.
+    undoing: Option<Undo>,
     /// The colours kept in Settings › Colours (Ctrl+s): a theme, and each
     /// role's colour (none: the theme's own), read over the config each
     /// time it is put in place, until the session ends.
@@ -856,6 +860,7 @@ impl<A: App> Manager<A> {
             failure: None,
             mouse_held: None,
             undo: Vec::new(),
+            undoing: None,
             kept_colours: (None, std::collections::BTreeMap::new()),
             offered: None,
             action: None,
@@ -4320,7 +4325,7 @@ impl<A: App> Manager<A> {
             return;
         };
         let groups = self.groups_now();
-        self.close_groups_of(&[shown.head], &groups);
+        let _ = self.close_groups_of(&[shown.head], &groups);
         self.tree.set_focus(from);
         self.effects.push(Effect::Save);
     }
@@ -4405,11 +4410,14 @@ impl<A: App> Manager<A> {
 
     /// Closes the groups (as `groups_now` took them) whose head is among
     /// `gone`: their other panes still in place go too.
+    /// The groups whose head is among `gone` closed, their members with
+    /// them: the members closed, for an undo to bring back with the head.
     pub(crate) fn close_groups_of(
         &mut self,
         gone: &[PaneId],
         groups: &[(PaneId, PaneId, Vec<PaneId>)],
-    ) {
+    ) -> Vec<PaneId> {
+        let mut closed = Vec::new();
         for (from, head, members) in groups {
             if !gone.contains(head) {
                 continue;
@@ -4423,9 +4431,12 @@ impl<A: App> Manager<A> {
                 }
                 // Closed here as kill closes: what another view shows
                 // lives on there.
-                self.panes.close(member);
+                if self.panes.close(member).is_some() {
+                    closed.push(*member);
+                }
             }
         }
+        closed
     }
 
     /// Whether pane `id`'s component steps aside (nothing to show).

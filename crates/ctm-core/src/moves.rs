@@ -442,7 +442,8 @@ impl Tree {
     /// pane locked in its place stays there, and so does what is inside a
     /// locked group (the group itself moves, as one). The one gate they
     /// all ask.
-    pub(crate) fn stays(&self, node: NodeId) -> Option<Note> {
+    #[must_use]
+    pub fn stays(&self, node: NodeId) -> Option<Note> {
         if self
             .pane_at(node)
             .is_some_and(|pane| self.pane_locked(pane))

@@ -130,12 +130,28 @@ impl<A: App> Manager<A> {
         // is not put back over it either.
         self.replaced |= replaced;
         let now = self.tree.nesting();
+        let undone = self.undoing.take();
         if !replaced && now > crate::tree::MAX_NESTING && now > nesting {
             before.put_back(self);
+            // An undo refused here is kept for another try, as one that
+            // could not be done is.
+            if let Some(undo) = undone {
+                self.undo.push(undo);
+            }
             self.fail(format!(
                 "containers nest {} deep at most",
                 crate::tree::MAX_NESTING
             ));
+        }
+    }
+
+    /// `resize …` and `resize even`, both through the gate every resize
+    /// passes: refused when it would leave a pane below its minimum, the
+    /// person's sizes kept.
+    fn resize_by(&mut self, command: &Command) -> Result<Option<Note>, String> {
+        match command {
+            Command::Resize(dimension, grow) => self.resize(*dimension, *grow),
+            _ => self.sized_by_person(crate::tree::Tree::resize_even),
         }
     }
 
@@ -215,14 +231,13 @@ impl<A: App> Manager<A> {
             Command::Split(layout) => self.tree.split(*layout),
             Command::Layout(arg) => self.tree.set_layout(*arg),
             Command::Kill => self.as_group(Self::kill),
-            Command::Resize(dimension, grow) => match self.resize(*dimension, *grow) {
+            Command::Resize(..) | Command::ResizeEven => match self.resize_by(command) {
                 Ok(note) => note,
                 Err(refused) => {
                     self.fail(refused);
                     return;
                 }
             },
-            Command::ResizeEven => self.tree.resize_even(),
             Command::FloatingToggle => self.tree.toggle_floating(),
             Command::FullscreenToggle => {
                 self.tree.fullscreen_toggle();
@@ -1307,8 +1322,13 @@ impl<A: App> Manager<A> {
                     closed.push(of);
                 }
             }
-            // A group's head gone: the group with it.
-            self.close_groups_of(panes, &groups);
+            // A group's head gone: the group with it, and back with it
+            // on undo.
+            for member in self.close_groups_of(panes, &groups) {
+                if !closed.contains(&member) {
+                    closed.push(member);
+                }
+            }
             let label = if *container {
                 format!("close {} panes", panes.len())
             } else {
@@ -1338,7 +1358,10 @@ impl<A: App> Manager<A> {
             return;
         };
         match self.undo_this(&undo) {
-            Ok(()) => self.message = Some(format!("Undid: {}", undo.label)),
+            Ok(()) => {
+                self.message = Some(format!("Undid: {}", undo.label));
+                self.undoing = Some(undo);
+            }
             // Not done, nothing changed: kept for another try.
             Err(why) => {
                 self.undo.push(undo);

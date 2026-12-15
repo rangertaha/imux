@@ -509,11 +509,13 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
         pki::Keys::Import { file } => {
             let key = config::existing_key(file)?;
             // The key it had, read as it is (never made, no PIN asked): the
-            // open file's; a sealed one's is not shown without the PIN.
+            // open file's, else the one the store keeps sealed (its ID is
+            // kept beside it).
             let open = place.dir.join(vault::NODE_PLAIN);
             let was = config::existing_key(&open)
                 .ok()
-                .map(|was| was.public().to_peer_id().to_string());
+                .map(|was| was.public().to_peer_id().to_string())
+                .or_else(|| place.sealed_id());
             // The new key kept first; the old one goes only as it is
             // replaced (take_in removes the open file once the sealed copy
             // opens; keep_open writes over it whole), so a failure on the

@@ -572,23 +572,16 @@ fn a_note_reads_as_a_sentence_on_the_command_line() {
         ("$mod+w", "Layout of the pane's container: tabbed"),
         ("$mod+e", "Layout of the pane's container: split h"),
         ("Space l f", "Folded 2 nodes into tabs"),
-        ("Space l u", "Unfolded to hsplit"),
-        (
-            "$mod+a",
-            "Focus: container hsplit (2) · Alt+Shift+a goes back down",
-        ),
         // `layout tabbed` put the workspace's panes in a container of
-        // their own (i3's `con_set_layout` on a workspace): one more up.
+        // their own (i3's `con_set_layout` on a workspace); unfolded,
+        // they are the workspace's again, no level left over.
+        ("Space l u", "Unfolded to hsplit"),
         (
             "$mod+a",
             "Focus: container hsplit (2) · Alt+Shift+a goes back down",
         ),
         ("$mod+a", "The workspace: the top of the tree"),
         ("$mod+Shift+h", "The workspace does not move"),
-        (
-            "Shift+a",
-            "Focus: container hsplit (2) · Alt+Shift+a goes back down",
-        ),
         ("Shift+a", "Focus: Table 2"),
         (
             "$mod+Shift+Space",

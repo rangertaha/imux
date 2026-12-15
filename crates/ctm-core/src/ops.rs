@@ -353,8 +353,12 @@ impl Tree {
         name: &str,
         fullscreen: Option<PaneId>,
     ) {
-        self.goto_workspace(n);
+        // Shown as it is, never gone back and forth from (`goto_workspace`
+        // with workspace_auto_back_and_forth leaves a workspace asked for
+        // when it is the one showing): the floats below go where
+        // `current` is, so it must be `n`.
         let root = self.ensure_workspace(n);
+        self.show(n);
         match shape {
             Some(container @ Shape::Container { .. }) => self.fill(root, container),
             Some(pane) => {
@@ -584,6 +588,17 @@ impl Tree {
         self.close_pane(pane)
     }
 
+    /// Closes node `node` of the workspace showing: a pane alone, or a
+    /// container with every pane in it (a workspace's own, its floating
+    /// panes too, as `kill` on a workspace does). None for a node of
+    /// another workspace: the caller shows it first.
+    pub fn kill_node(&mut self, node: NodeId) -> Option<Note> {
+        if let Some(pane) = self.pane_at(node) {
+            return self.close_pane(pane);
+        }
+        (self.workspace_of_node(node)? == self.current).then(|| self.kill_container(node))
+    }
+
     /// Closes pane `pane`, tiled or floating, wherever it is: the focus,
     /// the fullscreen pane, the scope and the workspace gone back to stay
     /// as they are unless they were on it. The note names it.
@@ -767,6 +782,9 @@ impl Tree {
             && self.container(target)?.children.len() == 1
             && self.container(above)?.children.len() == 1
             && !self.fixed(target)
+            // Never one with a name of its own, nor room's tabs: `tidy`
+            // keeps those (`redundant`), and so does this.
+            && self.container(target).is_some_and(|con| con.label.is_none() && !con.room)
         {
             let child = *self.container(target)?.children.first()?;
             let last = self.container(target)?.last_split;
@@ -907,7 +925,8 @@ impl Tree {
     /// `collapse`: folds the focused pane's split into tabs.
     pub fn collapse(&mut self) -> Option<Note> {
         let leaf = self.leaf(self.focused()?)?;
-        let con = self.con_mut(self.parent(leaf)?)?;
+        let parent = self.parent(leaf)?;
+        let con = self.con_mut(parent)?;
         if con.children.len() < 2 {
             return Some(Note::NothingToFold);
         }
@@ -980,11 +999,16 @@ impl Tree {
             self.container(*id)
                 .is_some_and(|con| !con.layout.is_split())
         });
-        let Some(con) = folded.and_then(|id| self.con_mut(id)) else {
+        let Some((id, con)) = folded.and_then(|id| Some((id, self.con_mut(id)?))) else {
             return Some(Note::NotFolded);
         };
         con.layout = con.last_split.unwrap_or(Layout::SplitH);
-        Some(Note::Unfolded(con.layout))
+        let layout = con.layout;
+        // The workspace's panes folded (`zc` on them: the workspace's own
+        // container is never tabs, so they were put in one): given back to
+        // it, no level left over.
+        self.give_way_to_root(id);
+        Some(Note::Unfolded(layout))
     }
 
     /// `workspace back_and_forth`: shows the workspace shown before this
@@ -1121,11 +1145,15 @@ impl Tree {
     fn place_beside(&mut self, beside: Beside, locked: bool) -> Option<(NodeId, usize)> {
         let mut sibling = self.leaf(beside.pane)?;
         // The container they shared still holds the sibling (a split of
-        // one stays, as in i3): back into it, where it was.
-        if let Some(at) = self
-            .ancestors(sibling)
-            .iter()
-            .position(|a| *a == beside.shared)
+        // one stays, as in i3): back into it, where it was. Unless it was
+        // locked since (it held this pane unlocked): nothing goes into a
+        // locked group, so beside the group, as below.
+        let locked_since = !locked && self.lock_of(beside.shared).is_some();
+        if !locked_since
+            && let Some(at) = self
+                .ancestors(sibling)
+                .iter()
+                .position(|a| *a == beside.shared)
         {
             let child = if at == 0 {
                 sibling
@@ -1174,10 +1202,16 @@ impl Tree {
         {
             sibling = lock;
         }
+        // The sibling itself in the group locked since: the group is the
+        // one to go beside.
+        if locked_since && let Some(lock) = self.lock_of(sibling) {
+            sibling = lock;
+        }
         let (parent, index) = self.place(sibling)?;
         // The pair it made dissolved as it went: made again, whatever
-        // layout took it in since.
-        if let Some(layout) = beside.pair {
+        // layout took it in since. Not when its container is there still,
+        // locked since: beside the group, in what holds it.
+        if !locked_since && let Some(layout) = beside.pair {
             let wrap = self.wrap(sibling, layout)?;
             return Some((wrap, usize::from(!beside.before)));
         }
