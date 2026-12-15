@@ -1,0 +1,64 @@
+# One test run many times in a row on one runner, by hand: for a test
+# that fails now and then (#39). Stops at the first failure.
+name: repeat
+
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: The test's name (as cargo test filters it)
+        required: true
+      package:
+        description: Its package
+        default: imux
+      os:
+        description: The runner
+        default: macos-latest
+        type: choice
+        options: [macos-latest, ubuntu-latest, windows-latest]
+      times:
+        description: How many runs
+        default: "50"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  repeat:
+    name: ${{ inputs.test }} ×${{ inputs.times }} (${{ inputs.os }})
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # As the CI's test job has it on macOS (ci.yml).
+      - if: runner.os == 'macOS'
+        run: |
+          brew install bash coreutils
+          echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+          echo "BASH_SILENCE_DEPRECATION_WARNING=1" >> "$GITHUB_ENV"
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - run: cargo test -p "${{ inputs.package }}" --no-run
+      - name: Run it
+        shell: bash
+        env:
+          TEST: ${{ inputs.test }}
+          PACKAGE: ${{ inputs.package }}
+          TIMES: ${{ inputs.times }}
+        run: |
+          # The test by its whole path (term::tests::NAME): a run passes
+          # only when it ran and passed.
+          for i in $(seq "$TIMES"); do
+            cargo test -q -p "$PACKAGE" -- --exact "$TEST" > run.log 2>&1 || true
+            if ! grep -q "test result: ok. 1 passed" run.log; then
+              cat run.log
+              echo "failed on run $i of $TIMES"
+              exit 1
+            fi
+          done
+          echo "passed $TIMES runs in a row"

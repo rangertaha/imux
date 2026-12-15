@@ -4366,6 +4366,16 @@ impl Component for Terminal {
                         }
                         std::thread::sleep(EDITOR_LOOK);
                     }
+                    // An editor that asked for bracketed paste (bash 5.1+,
+                    // zsh) takes each tab as a paste of its own: no Ctrl+V
+                    // for the terminal to take first (the BSDs' and
+                    // macOS's driver acts on it, IEXTEN set, cooked or
+                    // not), the tab put in as it is.
+                    let typed = if shared.parser().screen().bracketed_paste() {
+                        typed.replace(QUOTED_TAB, PASTED_TAB)
+                    } else {
+                        typed
+                    };
                     // Its cause is the script's, typed now.
                     shared.reached(cause);
                     shared.typed_in(typed.as_bytes());
@@ -4686,11 +4696,19 @@ fn startup_keys(script: &str, base: Option<&Path>, quote_tabs: bool) -> String {
     };
     let keys = String::from_utf8_lossy(&pasted(&text, false)).into_owned();
     if quote_tabs {
-        keys.replace('\t', "\x16\t")
+        keys.replace('\t', QUOTED_TAB)
     } else {
         keys
     }
 }
+
+/// A tab after Ctrl+V: put in by a line editor (or a cooked terminal),
+/// not completed.
+const QUOTED_TAB: &str = "\x16\t";
+
+/// A tab as a bracketed paste of its own: put in as it is by an editor
+/// that asked for bracketed paste, with nothing the terminal acts on.
+const PASTED_TAB: &str = "\x1b[200~\t\x1b[201~";
 
 /// The number of the signal the system names `name` (as `strsignal`
 /// does): "Signal 9" and "Unknown signal 32" anywhere, "Killed: 9" on the
