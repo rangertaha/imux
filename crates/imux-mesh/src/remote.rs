@@ -363,6 +363,57 @@ async fn copy_out(
     }
 }
 
+/// `spec` as `NODE:PATH`, when it names a node: a name before the first
+/// `:` with no `/` or `\` in it (on Windows, a lone letter there is a
+/// drive: `C:\x`).
+fn node_path(spec: &str) -> Option<(&str, &str)> {
+    let (node, path) = spec.split_once(':')?;
+    let drive = cfg!(windows) && node.len() == 1 && node.bytes().all(|b| b.is_ascii_alphabetic());
+    let named = !node.is_empty()
+        && !drive
+        && !node.contains(['/', '\\'])
+        && !node.starts_with(['.', '~'])
+        && !path.is_empty();
+    named.then_some((node, path))
+}
+
+/// `imux cp`: files from `from` to `to`, one of them `NODE:PATH`; a
+/// file there with other content replaced only when `force`. Pulled or
+/// pushed, the side that receives asks for the chunks it lacks.
+pub(crate) fn copy(
+    reach: Reach,
+    from: &str,
+    to: &str,
+    force: bool,
+) -> Result<crate::files::Done, String> {
+    match (node_path(from), node_path(to)) {
+        (Some(_), Some(_)) => {
+            Err("one side here: from one node to another, copy through this machine".to_owned())
+        }
+        (None, None) => Err("one side a node's: NODE:PATH".to_owned()),
+        (Some((node, path)), None) => {
+            let params = json!({ "op": "get", "path": path });
+            let landing = crate::files::Landing {
+                dest: PathBuf::from(to),
+                force,
+                most: None,
+            };
+            linked(reach, |link| async move {
+                let mut pipe = link.open(node, "file", params).await?;
+                crate::files::receive(&mut pipe, landing).await
+            })
+        }
+        (None, Some((node, path))) => {
+            let root = std::fs::canonicalize(from).map_err(|err| format!("{from}: {err}"))?;
+            let params = json!({ "op": "put", "path": path, "force": force });
+            linked(reach, |link| async move {
+                let mut pipe = link.open(node, "file", params).await?;
+                crate::files::send_tree(&mut pipe, root).await
+            })
+        }
+    }
+}
+
 /// `imux mesh run`: `command` in a pane of its own on `node` (in `cwd`),
 /// its output here, stdin to it when `tty` (the terminal raw meanwhile):
 /// its exit code. One stream ([`wire::RUN`]), the node doing every step;

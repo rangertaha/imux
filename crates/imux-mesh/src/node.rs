@@ -621,10 +621,11 @@ type Opened = (PeerId, u64);
 /// A stream a peer asked for, its header read.
 type StreamAsked = (StreamProtocol, PeerId, Request, libp2p::Stream);
 
-/// The stream protocols a node takes: runs, each kind of pane stream,
+/// The stream protocols a node takes: runs, files, each kind of pane stream,
 /// the older one shared by all, and channels.
-const ACCEPTED: [StreamProtocol; 7] = [
+const ACCEPTED: [StreamProtocol; 8] = [
     wire::RUN,
+    wire::FILE,
     wire::STREAM,
     wire::STREAM_OUTPUT,
     wire::STREAM_EVENTS,
@@ -932,6 +933,8 @@ pub struct Node {
     streams: Counts,
     /// The runs each peer has going here.
     runs: Counts,
+    /// The transfers of files each peer has going (`imux cp`).
+    files: Counts,
     /// Records for the session its full queue had no room for, in order:
     /// sent as room comes, never dropped ([`Node::keep`]).
     unsent: std::collections::VecDeque<Local>,
@@ -1031,6 +1034,7 @@ impl Node {
             channels: Channels::default(),
             streams: Counts::new("streams"),
             runs: Counts::new("runs"),
+            files: Counts::new("transfers"),
             unsent: std::collections::VecDeque::new(),
             dropped: 0,
             dropped_said: None,
@@ -1088,6 +1092,8 @@ impl Node {
                         self.channel_asked(peer, &request, stream);
                     } else if protocol == wire::RUN {
                         self.run_asked(peer, &request, stream);
+                    } else if protocol == wire::FILE {
+                        self.file_asked(peer, &request, stream);
                     } else if wire::stream_kind(&protocol)
                         .is_some_and(|kind| kind != request.method)
                     {
@@ -1333,6 +1339,7 @@ impl Node {
                 let protocol = match kind.as_str() {
                     "channel" => wire::CHANNEL,
                     "run" => wire::RUN,
+                    "file" => wire::FILE,
                     kind => wire::stream_protocol(kind).unwrap_or(wire::STREAM),
                 };
                 // Watching a pane is a look: among the peer's reads
@@ -3034,6 +3041,108 @@ impl Node {
         }
     }
 
+    /// A peer asked to send files here or take files from here
+    /// ([`wire::FILE`], `imux cp`): checked as a call is (`file.get`,
+    /// `file.put`), then for the least role `[files]` asks (admin unless
+    /// said) and a path inside a folder it shares; every one in the audit
+    /// log. Then done on a task of its own, the receiving side driving.
+    fn file_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let op = params
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let asked = params
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let force = params
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let method = format!("file.{op}");
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": method,
+            "path": asked,
+        });
+        let shares = self.config.files.clone();
+        let checked = if request.method != "file" {
+            Err(format!("{}: not a transfer", request.method))
+        } else if op != "get" && op != "put" {
+            Err(format!("{op:?}: get or put"))
+        } else {
+            self.guard
+                .check(
+                    &peer,
+                    &Request {
+                        method: method.clone(),
+                        ..request.clone()
+                    },
+                    &params,
+                    now_ms(),
+                )
+                .and_then(|lets| {
+                    if lets.role < shares.role {
+                        Err(format!(
+                            "{method} needs the {} role here",
+                            shares.role.name()
+                        ))
+                    } else {
+                        Ok(lets)
+                    }
+                })
+                .and_then(|lets| shares.resolve(&asked, op == "put").map(|path| (lets, path)))
+                .and_then(|(lets, path)| {
+                    self.files
+                        .take(peer, MOST_FILES)
+                        .map(|going| (lets, path, going))
+                })
+        };
+        match checked {
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited_refusal(peer, entry);
+                refuse(stream, why);
+            }
+            Ok((lets, path, going)) => {
+                entry["status"] = "ok".into();
+                entry["role"] = lets.role.name().into();
+                entry["real"] = path.display().to_string().into();
+                self.audited(entry);
+                tokio::spawn(async move {
+                    let _going = going;
+                    let mut stream = stream;
+                    let answer = Response {
+                        ok: true,
+                        result: "{}".to_owned(),
+                    };
+                    if wire::send(&mut stream, &answer).await.is_err() {
+                        return;
+                    }
+                    let done = if op == "get" {
+                        crate::files::send_tree(&mut stream, path).await
+                    } else {
+                        let landing = crate::files::Landing {
+                            dest: path,
+                            force,
+                            most: shares.most,
+                        };
+                        crate::files::receive(&mut stream, landing).await
+                    };
+                    if let Err(err) = done {
+                        eprintln!("imux mesh: a peer's {method}: {err}");
+                    }
+                    let _ = futures::AsyncWriteExt::close(&mut stream).await;
+                });
+            }
+        }
+    }
+
     /// A peer asked for a channel of topics: checked as a call is, then
     /// bridged to the session (`imux channel`): what is published under
     /// them here goes to it; what it sends is published here where its
@@ -3229,6 +3338,9 @@ const MOST_STREAMS: usize = 32;
 /// The most runs one peer has going here at once: each is a pane, and
 /// an `imux` reading it, while it runs.
 const MOST_RUNS: usize = 16;
+
+/// The most transfers of files a peer has going at once.
+const MOST_FILES: usize = 4;
 
 /// A channel whose first link lasted less than this was never in use:
 /// its session side let go at once, not kept for [`HELD_GRACE`].

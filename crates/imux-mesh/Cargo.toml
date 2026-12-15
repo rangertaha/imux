@@ -52,6 +52,8 @@ sha2 = "0.11"
 chacha20poly1305 = "0.11"
 # A token's P-256 signature (r, s) as the DER libp2p checks.
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std"] }
+blake3 = "1.8"
+fastcdc = "3"
 
 [dev-dependencies]
 # A slot's certificate made in a test, with a software key.

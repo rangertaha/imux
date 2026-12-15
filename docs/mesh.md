@@ -497,6 +497,55 @@ a message round.
 `imux mesh channel NODE TOPICS…` puts stdin and stdout on a channel of a
 peer, for a script.
 
+## Files
+
+`imux cp` (the same as `imux mesh cp`) copies files and folders between
+this machine and a node, as `scp` does, one side `NODE:PATH`:
+
+```sh
+imux cp db1:~/logs/app.log .          # pulled here
+imux cp ./build db1:/srv/app/         # pushed into a folder there
+imux cp --force ./build db1:/srv/app/ # a file there with other content replaced
+```
+
+A node takes part only for the folders it shares, and only for the role
+it names (an admin's unless said):
+
+```toml
+[files]
+folders = ["~/shared", "/srv/app"]  # nothing is shared until listed
+role = "admin"                      # or "operator"
+most = "10G"                        # the most one transfer brings here
+```
+
+It goes on a stream of its own, `/imux/mesh/file/1`, checked as a call
+is (`file.get`, `file.put`: the peer's role, the request fresh and not
+replayed, its rate), then against `[files]`: the path, links resolved,
+must be inside a shared folder; every transfer is in the audit log, at
+most 4 at once from a peer.
+
+Files are content addressed. Each is cut where its content says
+(FastCDC, chunks of 16 to 256 KB, 64 KB on average) and each chunk is
+named by its BLAKE3 hash. The side that sends lists the tree, each
+file's chunks with it; the side that receives asks only for the chunks
+it has nowhere else (the file it replaces, a copy cut short before) and
+checks each one's hash as it lands. So a copy made again sends nothing,
+a file changed in the middle sends only the chunks near the change, and
+a copy cut short goes on where it stopped. Whichever side opened the
+stream, the one that receives drives it.
+
+What lands, lands safely:
+
+- A name in the tree is plain parts only (no `..`, nothing absolute),
+  and nothing is written through a link, one there already or one the
+  tree made.
+- Each file is written as `.NAME.imux-part` beside its place and moved
+  over it once whole: never half a file.
+- A file there with other content is refused unless `--force`; one with
+  the same content is left as it is.
+- Links are kept as links, never followed; of a file's mode only the
+  executable bit is kept.
+
 ### A cluster in containers
 
 `make cluster` (`examples/cluster/cluster.sh`, `NODES=3`) starts

@@ -519,6 +519,14 @@ enum Command {
         #[arg(short = 't', long = "target")]
         name: Option<String>,
     },
+    /// Copies files to or from another node over the mesh, as scp does:
+    /// `imux cp NODE:PATH .`, `imux cp ./build NODE:/tmp/` (`imux mesh cp`)
+    #[command(disable_help_flag = true)]
+    Cp {
+        /// FROM TO [--force]: one side `NODE:PATH`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Runs a program for a pane: at a gate, its streams apart (what a
     /// pane opened with split or gate runs)
     #[command(hide = true)]
@@ -2288,7 +2296,7 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::History { .. }),
         ) => remote(&dir, command),
         // Each taken in `main`, before this.
-        Some(Command::TaskWrap { .. } | Command::Own(_)) => Ok(()),
+        Some(Command::TaskWrap { .. } | Command::Own(_) | Command::Cp { .. }) => Ok(()),
         Some(Command::Progress { state, percent }) => {
             let escape = progress_escape(&state, percent)?;
             write_to_terminal(&escape)
@@ -2695,6 +2703,20 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
     }
 }
 
+/// `imux cp ARGS…`: `imux mesh cp ARGS…`.
+fn copy(args: Vec<std::ffi::OsString>) -> ExitCode {
+    #[cfg(feature = "mesh")]
+    {
+        let words = ["imux mesh", "cp"].map(std::ffi::OsString::from);
+        imux_mesh::cli::main(words.into_iter().chain(args))
+    }
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = args;
+        not_built("mesh")
+    }
+}
+
 fn main() -> ExitCode {
     // Found now, before a rebuild can replace the binary under a server.
     let _ = imux_kernel::process::program_path();
@@ -2708,6 +2730,9 @@ fn main() -> ExitCode {
         return own_extension(own.name, args.collect());
     }
     let cli = Cli::parse();
+    if let Some(Command::Cp { args }) = cli.command {
+        return copy(args);
+    }
     if let Some(Command::TaskWrap {
         split,
         gate,

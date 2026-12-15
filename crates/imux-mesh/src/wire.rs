@@ -43,6 +43,12 @@ pub const STREAM_GATE: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/g
 /// closed or reset, a frame to it failing) closes the pane.
 pub const RUN: StreamProtocol = StreamProtocol::new("/imux/mesh/run/1");
 
+/// The protocol files are sent over (`imux cp`): a [`Request`] (`file`,
+/// `{"op": "get"|"put", "path", "force"?}`), checked as `file.get` or
+/// `file.put` and against the node's `[files]`; a [`Response`]; then the
+/// frames of [`crate::files`], the side that receives driving.
+pub const FILE: StreamProtocol = StreamProtocol::new("/imux/mesh/file/1");
+
 /// A run's frame of its program's output.
 pub const OUTPUT: u8 = 1;
 /// A run's last frame: `{"code"}`, its program's exit code (null: the

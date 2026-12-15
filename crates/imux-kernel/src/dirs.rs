@@ -153,6 +153,37 @@ pub fn own_dir(dir: &std::path::Path) -> std::io::Result<()> {
     folder_check(dir, Fix::Refuse)
 }
 
+/// Folder `dir`, the person's, for what they asked to be put there (a
+/// copy received): made when missing, with those above it, as a program
+/// they run makes one (the umask's mode); one there kept as it is. A
+/// link at `dir` is refused, never followed: what lands in it could land
+/// anywhere.
+pub fn their_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::other(format!(
+            "{}: a link, not a folder",
+            dir.display()
+        ))),
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(std::io::Error::other(format!(
+            "{}: not a folder",
+            dir.display()
+        ))),
+        Err(_) => std::fs::DirBuilder::new().recursive(true).create(dir),
+    }
+}
+
+/// File `path`, the person's, new: made only where nothing is (never a
+/// link followed, never a file written over), as a program they run
+/// makes one (the umask's mode). The one way a file of theirs is made
+/// whole: a copy received is written so, then moved over its place.
+pub fn new_theirs(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
 /// File `path`, opened as `how` says, its owner's alone (0600) whether
 /// made now or there before; a link at `path` is refused, not followed.
 /// The folders above it that are missing are made 0700; those there are

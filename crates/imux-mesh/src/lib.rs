@@ -17,6 +17,7 @@ pub mod config;
 mod door;
 mod edit;
 pub mod enroll;
+pub mod files;
 mod gate;
 pub mod guard;
 pub mod invite;

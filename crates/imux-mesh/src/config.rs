@@ -50,6 +50,8 @@ pub struct Config {
     pub share: Vec<String>,
     /// Admission by certificate (`[ca]`): none, by mesh.toml's peers only.
     pub ca: Option<Ca>,
+    /// The folders it shares for `imux cp` (`[files]`): none, none.
+    pub files: crate::files::Shares,
 }
 
 /// Admission by certificate (`docs/pki.md`).
@@ -234,8 +236,58 @@ struct File {
     share: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ca: Option<CaFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<FilesFile>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     peer: BTreeMap<String, PeerFile>,
+}
+
+/// `[files]`: the folders a node shares for `imux cp`, the least role
+/// that may read from them or write to them (admin unless said), and the
+/// most one transfer brings here.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FilesFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folders: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    most: Option<String>,
+}
+
+impl FilesFile {
+    fn read(self) -> Result<crate::files::Shares, String> {
+        let home = imux_kernel::dirs::home();
+        let mut folders = Vec::new();
+        for folder in &self.folders {
+            let path = crate::files::expand(folder, home.as_deref());
+            if !path.is_absolute() {
+                return Err(format!("files.folders: {folder:?}: a folder from / or ~"));
+            }
+            folders.push(path);
+        }
+        let role = match self.role.as_deref() {
+            None => Role::Admin,
+            Some(role) => role
+                .parse::<Role>()
+                .map_err(|err| format!("files.role: {err}"))?,
+        };
+        if role < Role::Operator {
+            return Err("files.role: operator or admin (a viewer changes nothing)".to_owned());
+        }
+        let most = self
+            .most
+            .as_deref()
+            .map(crate::files::parse_bytes)
+            .transpose()
+            .map_err(|err| format!("files.most: {err}"))?;
+        Ok(crate::files::Shares {
+            folders,
+            role,
+            most,
+        })
+    }
 }
 
 #[expect(
@@ -506,6 +558,11 @@ impl Config {
             subscribe: file.subscribe,
             share: file.share,
             ca: file.ca.map(CaFile::read).transpose()?,
+            files: file
+                .files
+                .map(FilesFile::read)
+                .transpose()?
+                .unwrap_or_default(),
             bootstrap: named("bootstrap", &file.bootstrap)?,
             relays: named("relays", &file.relays)?,
             relay: file.relay,
