@@ -7,7 +7,10 @@ metrics (`session.metrics`). Exits 1 when a gate fails.
 The limits are loose on purpose (CI machines are shared and noisy): they
 catch a change that makes imux several times slower, not a few percent.
 Each can be set by environment: GATE_IDLE_CPU (% of a core), GATE_FLOOD_S,
-GATE_DRAW_P95_MS, GATE_INPUT_P95_MS, GATE_RSS_MB, GATE_FDC3_S (1000
+GATE_DRAW_P95_MS, GATE_INPUT_P99_MS (key to frame with 24 panes
+printing), GATE_RSS_MB, GATE_PANE_MB (the server's memory a pane, each
+kind), GATE_PANE_GROWTH_MB (what a pane's memory may grow over three
+rounds of opening and closing ten, each kind: a leak), GATE_FDC3_S (1000
 broadcasts), GATE_FDC3_CPU_US (the server's CPU a broadcast) and
 GATE_CHANNEL_DRAW (how many times a frame with channel colours may cost
 one without).
@@ -35,8 +38,12 @@ LIMITS = {
     "idle_cpu": float(os.environ.get("GATE_IDLE_CPU", 3)),
     "flood_s": float(os.environ.get("GATE_FLOOD_S", 20)),
     "draw_p95_ms": float(os.environ.get("GATE_DRAW_P95_MS", 25)),
-    "input_p95_ms": float(os.environ.get("GATE_INPUT_P95_MS", 120)),
+    # Measured at 18.7 ms on a laptop (p50 1.4 ms), 24 panes printing.
+    "input_p99_ms": float(os.environ.get("GATE_INPUT_P99_MS", 40)),
     "rss_mb": float(os.environ.get("GATE_RSS_MB", 200)),
+    # Measured at 0.1 MB or less a pane of each kind, no growth.
+    "pane_mb": float(os.environ.get("GATE_PANE_MB", 2)),
+    "pane_growth_mb": float(os.environ.get("GATE_PANE_GROWTH_MB", 0.5)),
     "fdc3_s": float(os.environ.get("GATE_FDC3_S", 6)),
     "fdc3_cpu_us": float(os.environ.get("GATE_FDC3_CPU_US", 2000)),
     "channel_draw": float(os.environ.get("GATE_CHANNEL_DRAW", 1.5)),
@@ -112,29 +119,80 @@ def main():
     if flooded["rss_kb"] is not None:
         gate("memory after the flood", flooded["rss_kb"] / 1024, LIMITS["rss_mb"], "MB")
 
-    # Typing: keys through the client, each to the frame that shows it.
-    # INPUT first: in COMMAND, Return opens a pane and the rest are
-    # commands, never typed.
+    # Typing with 24 other panes printing: keys through the client, each
+    # to the frame that shows it. INPUT first: in COMMAND, Return opens a
+    # pane and the rest are commands, never typed.
+    typing = focused()
+    busy = [call("pane.open", {"command": BUSY, "room": "tabs"})["pane"] for _ in range(24)]
+    call("pane.focus", {"pane": typing})
+    time.sleep(1)
     subprocess.run([*TMUX, "send-keys", "-t", "0", "i"], check=True)
     time.sleep(0.2)
     panes = len(call("pane.list", {}))
-    for i in range(30):
+    for i in range(100):
         subprocess.run([*TMUX, "send-keys", "-t", "0", f"# {i}", "Enter"], check=True)
         time.sleep(0.05)
     time.sleep(0.5)
     typed = metrics()["input_to_frame_us"]
     if len(call("pane.list", {})) != panes:
         sys.exit("gate: the typing opened panes: the keys went to COMMAND, not the shell")
-    if "# 29" not in imux("capture", "-t", SESSION):
+    if "# 99" not in imux("capture", "-t", SESSION):
         sys.exit("gate: the typing never reached the shell")
-    gate("key to frame p95", typed.get("p95", 0) / 1000, LIMITS["input_p95_ms"], "ms")
+    print(f"     key to frame p50, p95       {typed.get('p50', 0) / 1000:9.1f} {typed.get('p95', 0) / 1000:.1f} ms ({typed.get('count', 0)} keys)")
+    gate("key to frame p99, 24 printing", typed.get("p99", 0) / 1000, LIMITS["input_p99_ms"], "ms")
+    for pane in busy:
+        call("pane.close", {"pane": pane})
+    subprocess.run([*TMUX, "send-keys", "-t", "0", "Escape"], check=True)
 
+    memory()
     fdc3()
     print(json.dumps(metrics(), indent=None)[:400])
 
 
 def call(method, params):
     return json.loads(imux("call", "-t", SESSION, method, json.dumps(params)))
+
+
+# A pane printing a line every 50 ms, for ever.
+BUSY = ["sh", "-c", "i=0; while :; do i=$((i+1)); echo busy $i; sleep 0.05; done"]
+
+# The kinds of pane whose memory is gated, each as pane.open opens it.
+KINDS = {
+    "terminal": {"command": ["sh"]},
+    "iterm": {"kind": "iterm", "command": ["sh"]},
+    "table": {"kind": "table"},
+    "feed": {"kind": "feed"},
+}
+
+
+def focused():
+    return next(p["pane"] for p in call("pane.list", {}) if p.get("focused"))
+
+
+def rss_mb():
+    time.sleep(1)
+    return metrics()["rss_kb"] / 1024
+
+
+def memory():
+    """Each kind of pane's cost in the server's memory: ten opened, what
+    the server grew by, a pane; then three rounds of ten opened and
+    closed, which should come back to the same (glibc keeps what was
+    freed for the next round): what a pane grows by over them is a leak."""
+    if metrics()["rss_kb"] is None:
+        return
+    for kind, how in KINDS.items():
+        rounds = []
+        for _ in range(3):
+            before = rss_mb()
+            opened = [call("pane.open", {**how, "room": "tabs"})["pane"] for _ in range(10)]
+            rounds.append((before, rss_mb()))
+            for pane in opened:
+                call("pane.close", {"pane": pane})
+        each = (rounds[0][1] - rounds[0][0]) / 10
+        growth = (rounds[2][1] - rounds[0][1]) / 10
+        gate(f"memory per {kind} pane", each, LIMITS["pane_mb"], "MB")
+        gate(f"growth per {kind} pane, 3 rounds", growth, LIMITS["pane_growth_mb"], "MB")
 
 
 def ticking():

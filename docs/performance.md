@@ -21,7 +21,7 @@ meanwhile. A pane's scrollback costs up to 32 bytes a cell (2000 lines of
 
 The server counts what it costs, always and cheaply: frames and the time
 each took to draw, how long input waits for the frame that shows it
-(p50, p95, max over the last 512), bytes read from programs and sent to
+(p50, p95, p99, max over the last 512), bytes read from programs and sent to
 clients, messages handled, its memory and CPU time, and each pane's
 bytes and parse time. `session.metrics` answers with them; every ten
 seconds they are published as `metrics.sample`, which `imux store` keeps
@@ -29,8 +29,8 @@ for a week.
 
 ```console
 $ imux call session.metrics
-{"fps":31.2,"draw_us":{"count":512,"p50":180,"p95":610,"max":2400},
- "input_to_frame_us":{"count":40,"p50":900,"p95":4100,"max":6200},
+{"fps":31.2,"draw_us":{"count":512,"p50":180,"p95":610,"p99":1500,"max":2400},
+ "input_to_frame_us":{"count":40,"p50":900,"p95":4100,"p99":5800,"max":6200},
  "bytes_in":5231200,"bytes_out":812000,"rss_kb":21400,"cpu_ms":1830,
  "panes":[{"pane":1,"bytes_in":5230000,"parse_us":91000,"epoch":0}, …], …}
 ```

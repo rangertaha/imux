@@ -60,7 +60,7 @@ impl Series {
             .push_back(u32::try_from(took.as_micros()).unwrap_or(u32::MAX));
     }
 
-    /// Its median, 95th percentile and most, in microseconds.
+    /// Its median, 95th and 99th percentiles and most, in microseconds.
     fn summary(&self) -> Value {
         if self.0.is_empty() {
             return json!({ "count": 0 });
@@ -72,6 +72,7 @@ impl Series {
             "count": sorted.len(),
             "p50": at(50),
             "p95": at(95),
+            "p99": at(99),
             "max": sorted[sorted.len() - 1],
         })
     }
@@ -411,7 +412,7 @@ mod tests {
         }
         assert_eq!(
             series.summary(),
-            json!({ "count": 100, "p50": 50, "p95": 95, "max": 100 })
+            json!({ "count": 100, "p50": 50, "p95": 95, "p99": 99, "max": 100 })
         );
         for _ in 0..KEPT {
             series.add(Duration::from_micros(7));
