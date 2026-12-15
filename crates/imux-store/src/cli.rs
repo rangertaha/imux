@@ -819,6 +819,9 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             )?;
         imux_kernel::dirs::private_dir(&path).map_err(|err| err.to_string())?;
         let db = open_waiting(&path)?;
+        // The fleet's inventory as it is here, for sessions whose stores
+        // wait on this database.
+        crate::fleet::sync_copy(&db);
         let target = cli.session.clone();
         let imux = imux_program(cli.imux.clone());
         let session = Session::join(&imux, target.as_deref(), "store", &TOPICS)?;

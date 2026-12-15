@@ -403,8 +403,14 @@ imux fleet reset                  # fleet.toml again
 The first change copies `fleet.toml` into the store (`imux store`), and
 from then the store's inventory is the fleet of every session on the
 machine: the fleet extension, plans' and agents' nodes. Each change is
-told (`fleet.changed`) and the fleet reads it at once. `fleet.toml` is
-read again only after `imux fleet reset`, and whenever no store runs. A
+told (`fleet.changed`) and the fleet reads it at once. The store also
+keeps a copy, `$XDG_STATE_HOME/imux/fleet.toml`, written as it opens and
+with every change: a session whose store does not answer (another
+session's holds the database) reads that copy, and reads it again when
+it changes, never the `fleet.toml` the store took over from. A store
+that answers with an error (none in time, its database failing) is
+said, never taken for none. `fleet.toml` is read again only after
+`imux fleet reset`, and when no store has kept an inventory. A
 change is checked as the inventory is read, and refused whole if it
 would not read. Changing it is an admin's (`store.fleet.edit`,
 `store.fleet.reset`): a node's options are words of the program that
