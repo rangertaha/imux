@@ -24,7 +24,7 @@ jobs:
         shell: pwsh
         run: |
           Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery
-          Repair-WinGetPackageManager -AllUsers -Latest
+          Repair-WinGetPackageManager -Latest -Force
           winget --version
       - name: Validate
         shell: pwsh

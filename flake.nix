@@ -30,6 +30,10 @@
             "imux-nu"
           ];
           doCheck = false;
+          # nixpkgs asks aws-lc-sys (QUIC's crypto, for the mesh) for a system
+          # AWS-LC it doesn't provide: built from source instead, with cmake
+          # and perl below.
+          env.AWS_LC_SYS_USE_SYSTEM = "0";
           nativeBuildInputs = [
             pkgs.cmake
             pkgs.perl
