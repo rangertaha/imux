@@ -97,9 +97,38 @@ pub(crate) struct Hits {
     /// its component drew that shows at its corner (a place cropped and
     /// panned: not its first).
     insides: Vec<(PaneId, Rect, Rect, Position)>,
+    /// Each pane's grip: its mode's letter, in its top left corner (else
+    /// on the line beside it). A drag from it moves the pane; from the
+    /// rest of its lines (its name too), it sizes it.
+    grips: Vec<(PaneId, Rect)>,
 }
 
 impl Hits {
+    /// Records pane `pane`'s grip, drawn in `area`.
+    pub(crate) fn grip(&mut self, pane: PaneId, area: Rect) {
+        if !area.is_empty() {
+            self.grips.push((pane, area));
+        }
+    }
+
+    /// The pane whose grip is at `at`: the last drawn, on top.
+    pub(crate) fn grip_at(&self, at: Position) -> Option<PaneId> {
+        self.grips
+            .iter()
+            .rev()
+            .find(|(_, area)| area.contains(at))
+            .map(|(pane, _)| *pane)
+    }
+
+    /// Pane `pane`'s whole place, lines and all, as drawn last.
+    pub(crate) fn area_of(&self, pane: PaneId) -> Option<Rect> {
+        self.targets
+            .iter()
+            .rev()
+            .find(|(_, target)| *target == Target::Pane(pane))
+            .map(|(area, _)| *area)
+    }
+
     /// Records that `target` was drawn in `area`, over what came before.
     pub(crate) fn put(&mut self, area: Rect, target: Target) {
         self.targets.push((area, target));
@@ -632,6 +661,9 @@ pub struct Manager<A: App = NoApp> {
     /// The last click on a pane, when, which and where: a second soon
     /// after on the same cell of the same pane is a double click.
     last_click: Option<(std::time::Instant, PaneId, Position)>,
+    /// The last click on a floating pane's grip, when and which: a second
+    /// soon after tiles it again where it was ([`Tree::tile_back`]).
+    last_grip: Option<(std::time::Instant, PaneId)>,
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
@@ -827,6 +859,7 @@ impl<A: App> Manager<A> {
             channel_changes: Vec::new(),
             overlay: None,
             last_click: None,
+            last_grip: None,
             jumps: Jumps::default(),
             replaced: false,
             shows: Shows::default(),
@@ -2286,8 +2319,8 @@ impl<A: App> Manager<A> {
             _ => return,
         };
         if down.is_none()
-            && (self.grab_float(target, at)
-                || self.grab_lift(target, at)
+            && (self.grab_grip(target, at)
+                || self.grab_float_edge(target, at)
                 || self.grab_border(target, at))
         {
             return;
@@ -2318,6 +2351,13 @@ impl<A: App> Manager<A> {
                 self.drag_float((pane, from, float), at);
                 true
             }
+            (
+                MouseEventKind::Drag(MouseButton::Left | MouseButton::Right),
+                Some(Gesture::FloatSize(pane, edges, from, float)),
+            ) => {
+                self.size_float((pane, edges, from, float), at);
+                true
+            }
             (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Pick(pane))) => {
                 self.drag(pane, at);
                 true
@@ -2325,6 +2365,22 @@ impl<A: App> Manager<A> {
             (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Lift(pane, from))) => {
                 if at != from {
                     self.lift(pane, at);
+                }
+                true
+            }
+            // A floating pane's grip let go where it went down: a click;
+            // a second soon after, the pane tiled again where it was.
+            (MouseEventKind::Up(MouseButton::Left), Some(Gesture::Float(pane, from, _)))
+                if at == from =>
+            {
+                let now = std::time::Instant::now();
+                let double = self.last_grip.is_some_and(|(when, on)| {
+                    on == pane && now.duration_since(when) < Self::DOUBLE
+                });
+                self.last_grip = if double { None } else { Some((now, pane)) };
+                if double {
+                    self.tree.tile_back(pane);
+                    self.after();
                 }
                 true
             }
@@ -3584,48 +3640,105 @@ impl<A: App> Manager<A> {
             })
     }
 
-    /// Hands a turn of the wheel to pane `id`'s component.
-    /// A press on a floating pane's top border at `at`: the pane held,
-    /// to be dragged, and focused. Whether it was one.
-    fn grab_float(&mut self, target: Option<Target>, at: Position) -> bool {
+    /// A left press on a pane's grip (its mode's letter, top left):
+    /// a floating pane held to move, a tiled one held for a drag to lift
+    /// it out floating ([`Self::lift`]). Whether it was one.
+    fn grab_grip(&mut self, target: Option<Target>, at: Position) -> bool {
+        let Some(pane) = self.hits.grip_at(at) else {
+            return false;
+        };
+        // Another floating pane over it: that one's lines, not this grip.
+        if let Some(Target::Pane(over)) = target
+            && over != pane
+            && self.tree.float_of(over).is_some()
+        {
+            return false;
+        }
+        if let Some(float) = self.tree.float_of(pane) {
+            self.mouse_held = Some(Gesture::Float(pane, at, float));
+            self.tree.set_focus(pane);
+            self.after();
+        } else {
+            self.mouse_held = Some(Gesture::Lift(pane, at));
+        }
+        true
+    }
+
+    /// A press on a floating pane's lines (not its grip): the edges under
+    /// it held, to size it as they move. Whether it was one.
+    fn grab_float_edge(&mut self, target: Option<Target>, at: Position) -> bool {
         let Some(Target::Pane(pane)) = target else {
             return false;
         };
         let Some(float) = self.tree.float_of(pane) else {
             return false;
         };
-        if self
-            .hits
-            .inside_of(pane)
-            .is_none_or(|inside| at.y + 1 != inside.y)
-        {
+        let (Some(area), Some(inside)) = (self.hits.area_of(pane), self.hits.inside_of(pane))
+        else {
+            return false;
+        };
+        if inside.contains(at) {
             return false;
         }
-        self.mouse_held = Some(Gesture::Float(pane, at, float));
+        let edges = Edges {
+            left: at.x == area.x,
+            right: at.x + 1 == area.right(),
+            top: at.y == area.y,
+            bottom: at.y + 1 == area.bottom(),
+        };
+        if !(edges.left || edges.right || edges.top || edges.bottom) {
+            return false;
+        }
+        self.mouse_held = Some(Gesture::FloatSize(pane, edges, at, float));
         self.tree.set_focus(pane);
         self.after();
         true
     }
 
-    /// A left press on a tiled pane's top line (its name and its mode's
-    /// letter on it): held, for a drag to lift the pane out floating
-    /// ([`Self::lift`]). Whether it was one.
-    fn grab_lift(&mut self, target: Option<Target>, at: Position) -> bool {
-        let Some(Target::Pane(pane)) = target else {
-            return false;
+    /// A floating pane held by `edges` when it was `float`, the mouse gone
+    /// from `from` to `at`: those edges moved with it, the others kept.
+    fn size_float(&mut self, grab: (PaneId, Edges, Position, crate::tree::Float), at: Position) {
+        let (pane, edges, from, float) = grab;
+        let Some(tiling) = self.tiling.filter(|tiling| !tiling.is_empty()) else {
+            return;
         };
-        if self.tree.float_of(pane).is_some() {
-            return false;
+        let by = |to: u16, was: u16, cells: u16| {
+            (i32::from(to) - i32::from(was)) * 100 / i32::from(cells.max(1))
+        };
+        let (dx, dy) = (
+            by(at.x, from.x, tiling.width),
+            by(at.y, from.y, tiling.height),
+        );
+        let (mut x, mut y) = (i32::from(float.x), i32::from(float.y));
+        let (mut right, mut bottom) = (x + i32::from(float.w), y + i32::from(float.h));
+        if edges.left {
+            x = (x + dx).clamp(0, right - 1);
         }
-        if self
-            .hits
-            .inside_of(pane)
-            .is_none_or(|inside| at.y + 1 != inside.y)
-        {
-            return false;
+        if edges.right {
+            right = (right + dx).clamp(x + 1, 100);
         }
-        self.mouse_held = Some(Gesture::Lift(pane, at));
-        true
+        if edges.top {
+            y = (y + dy).clamp(0, bottom - 1);
+        }
+        if edges.bottom {
+            bottom = (bottom + dy).clamp(y + 1, 100);
+        }
+        let cut = |value: i32| u16::try_from(value.clamp(0, 100)).unwrap_or(0);
+        let (w, h) = (cut(right - x), cut(bottom - y));
+        // Narrower than it may be: the edge held stops, the other stays.
+        let x = if edges.left {
+            cut(right).saturating_sub(w.max(Tree::FLOAT_MIN_W))
+        } else {
+            cut(x)
+        };
+        let y = if edges.top {
+            cut(bottom).saturating_sub(h.max(Tree::FLOAT_MIN_H))
+        } else {
+            cut(y)
+        };
+        if self.tree.float_set(pane, x, y, w, h) {
+            self.after();
+        }
     }
 
     /// Tiled pane `pane`, held by its top line, dragged to `at`: made
@@ -5274,10 +5387,13 @@ enum Gesture {
     Pane(PaneId, Rect),
     /// ctm's drag in a pane: picking its text.
     Pick(PaneId),
-    /// A floating pane held by its top border: it, where the button went
-    /// down, and where it was then.
+    /// A floating pane held by its grip (its mode's letter): it, where the
+    /// button went down,
+    /// and where it was then.
     Float(PaneId, Position, crate::tree::Float),
-    /// A tiled pane held by its top line (its name, its mode's letter),
+    /// A floating pane held by its edges (`Edges`): sized as they move.
+    FloatSize(PaneId, Edges, Position, crate::tree::Float),
+    /// A tiled pane held by its grip (its mode's letter),
     /// where the button went down: a drag lifts it out floating and moves
     /// it ([`Manager::lift`]); let go where it was, a click.
     Lift(PaneId, Position),
@@ -5292,4 +5408,14 @@ enum Gesture {
     /// ctm otherwise (a click, a pick, an overlay): no program hears the
     /// rest.
     Ctm,
+}
+
+/// The edges of a floating pane held: a corner holds two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "four edges")]
+struct Edges {
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
 }

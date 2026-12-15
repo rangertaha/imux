@@ -243,6 +243,8 @@ fn runs_host(command: &ctm::Command) -> bool {
         | C::Open(_)
         | C::Collapse
         | C::Expand
+        | C::FoldToggle
+        | C::FoldAll(_)
         | C::Undo
         | C::Yank
         | C::Delete

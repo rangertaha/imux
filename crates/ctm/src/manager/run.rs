@@ -201,6 +201,7 @@ impl<A: App> Manager<A> {
             | Command::FloatingToggle
             | Command::Collapse
             | Command::Expand
+            | Command::FoldToggle
                 if self.tree.focused_lock().is_some() =>
             {
                 self.fail(self.locked());
@@ -229,6 +230,8 @@ impl<A: App> Manager<A> {
             }
             Command::Collapse => self.tree.collapse(),
             Command::Expand => self.tree.expand(),
+            Command::FoldToggle => self.tree.fold_toggle(),
+            Command::FoldAll(fold) => self.tree.fold_all(*fold),
             _ => return self.run_other(command),
         };
         if let Some(note) = note {

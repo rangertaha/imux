@@ -919,6 +919,53 @@ impl Tree {
         Some(Note::Folded(con.children.len()))
     }
 
+    /// `fold toggle` (vim's `za`): the focused pane's container folded
+    /// into tabs when it is a split of more than one, else the nearest
+    /// folded one above it unfolded.
+    pub fn fold_toggle(&mut self) -> Option<Note> {
+        let leaf = self.leaf(self.focused()?)?;
+        let parent = self.parent(leaf)?;
+        let splits = self
+            .container(parent)
+            .is_some_and(|con| con.children.len() >= 2 && con.layout.is_split());
+        if splits {
+            self.collapse()
+        } else {
+            self.expand()
+        }
+    }
+
+    /// `collapse all` and `expand all` (vim's `zM`, `zR`): every
+    /// container of the workspace showing that holds more than one node,
+    /// its split folded into tabs (`fold`), or its tabs unfolded to the
+    /// split it was. How many changed.
+    pub fn fold_all(&mut self, fold: bool) -> Option<Note> {
+        let root = self.workspace(self.current)?.root;
+        let mut todo = vec![root];
+        let mut changed = 0;
+        while let Some(id) = todo.pop() {
+            let Some(con) = self.con_mut(id) else {
+                continue;
+            };
+            todo.extend(con.children.iter().copied());
+            if con.children.len() < 2 || con.layout.is_split() != fold {
+                continue;
+            }
+            if fold {
+                con.last_split = Some(con.layout);
+                con.layout = Layout::TabbedH;
+            } else {
+                con.layout = con.last_split.unwrap_or(Layout::SplitH);
+            }
+            changed += 1;
+        }
+        Some(if fold {
+            Note::FoldedAll(changed)
+        } else {
+            Note::UnfoldedAll(changed)
+        })
+    }
+
     /// `expand`: unfolds the nearest tabbed or stacking container above
     /// the focused pane into the split it had.
     pub fn expand(&mut self) -> Option<Note> {

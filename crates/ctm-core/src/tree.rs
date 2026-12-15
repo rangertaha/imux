@@ -332,6 +332,20 @@ pub struct Float {
     pub w: u16,
     /// Its height.
     pub h: u16,
+    /// Where it was tiled before it floated: the pane beside it, to go
+    /// back next to ([`Tree::tile_back`]). None for one never tiled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<Back>,
+}
+
+/// Where a floating pane was tiled: next to node `beside`, after it (or
+/// before it, when it was its container's first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Back {
+    /// The node it was beside.
+    pub beside: NodeId,
+    /// Whether it came after that node.
+    pub after: bool,
 }
 
 /// A workspace: one tree of tiled nodes and the panes floating over it.

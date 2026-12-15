@@ -11,7 +11,8 @@ use std::time::Duration;
 use ratatui::crossterm::cursor::{SetCursorStyle, Show};
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, Event, KeyEventKind,
+    EnableFocusChange, EnableMouseCapture, Event, KeyEventKind, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::style::ResetColor;
@@ -25,13 +26,20 @@ use crate::proto::{self, Control, Info, Reply, Request};
 const POLL: Duration = Duration::from_millis(50);
 
 /// The terminal in raw mode on the alternate screen, the mouse and pastes
-/// reported; put back when dropped, a panic's unwinding included.
-struct Raw;
+/// reported; put back when dropped, a panic's unwinding included. A
+/// terminal that tells keys apart (kitty's keyboard protocol: kitty,
+/// foot, `WezTerm`, Ghostty, Alacritty, `iTerm2`) is asked to: Shift+Space
+/// is then not Space, so `$mod+Shift+space` is not `$mod+space`.
+struct Raw {
+    /// Whether the terminal was asked to tell keys apart: asked to stop
+    /// as it is put back.
+    told_apart: bool,
+}
 
 impl Raw {
     fn on() -> io::Result<Self> {
         enable_raw_mode()?;
-        let guard = Self;
+        let mut guard = Self { told_apart: false };
         execute!(
             io::stdout(),
             EnterAlternateScreen,
@@ -40,12 +48,22 @@ impl Raw {
             EnableFocusChange,
             SetCursorStyle::DefaultUserShape
         )?;
+        if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
+            guard.told_apart = true;
+        }
         Ok(guard)
     }
 }
 
 impl Drop for Raw {
     fn drop(&mut self) {
+        if self.told_apart {
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = execute!(
             io::stdout(),
             ResetColor,

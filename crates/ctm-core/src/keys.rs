@@ -136,6 +136,34 @@ const NAMES: &[(&str, Key)] = &[
     ("greater", Key::Char('>')),
 ];
 
+/// The characters a US keyboard has over its other keys' symbols, with
+/// those symbols.
+const SHIFTED_SYMBOLS: &[(char, char)] = &[
+    ('<', ','),
+    ('>', '.'),
+    ('?', '/'),
+    (':', ';'),
+    ('"', '\''),
+    ('{', '['),
+    ('}', ']'),
+    ('|', '\\'),
+    ('_', '-'),
+    ('+', '='),
+    ('~', '`'),
+];
+
+/// The character Shift makes of key `c` on a US keyboard (`3` → `#`, `,`
+/// → `<`), as a terminal that sends characters sends it: none for a key
+/// that is no digit or symbol.
+#[must_use]
+pub fn shifted_char(c: char) -> Option<char> {
+    SHIFTED_DIGITS
+        .iter()
+        .chain(SHIFTED_SYMBOLS)
+        .find(|(_, under)| *under == c)
+        .map(|(over, _)| *over)
+}
+
 /// The characters a US keyboard has over the digits, with their digits.
 const SHIFTED_DIGITS: &[(char, char)] = &[
     ('!', '1'),

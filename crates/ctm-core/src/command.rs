@@ -307,6 +307,12 @@ pub enum Command {
     Collapse,
     /// `expand`: unfolds it.
     Expand,
+    /// `fold toggle`: folds the focused pane's split, or unfolds the
+    /// folded container above it (vim's `za`).
+    FoldToggle,
+    /// `collapse all` (true), `expand all`: every container of the
+    /// workspace folded, or unfolded (vim's `zM`, `zR`).
+    FoldAll(bool),
     /// `undo`: brings back what the last `kill` closed.
     Undo,
     /// `yank`: copies the focused node (a pane, or a container with its
@@ -702,6 +708,7 @@ pub const WORDS: &[&str] = &[
     "files",
     "floating",
     "focus",
+    "fold",
     "fullscreen",
     "h",
     "help",
@@ -1034,6 +1041,9 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
         ["open", ..] => Command::Open(rest(1)),
         ["collapse"] => Command::Collapse,
         ["expand"] => Command::Expand,
+        ["fold", "toggle"] => Command::FoldToggle,
+        ["collapse", "all"] => Command::FoldAll(true),
+        ["expand", "all"] => Command::FoldAll(false),
         ["undo"] => Command::Undo,
         ["yank"] => Command::Yank,
         ["delete"] => Command::Delete,
@@ -1233,6 +1243,9 @@ impl fmt::Display for Command {
             Self::Open(Some(component)) => write!(f, "open {}", text_arg(component)),
             Self::Collapse => f.write_str("collapse"),
             Self::Expand => f.write_str("expand"),
+            Self::FoldToggle => f.write_str("fold toggle"),
+            Self::FoldAll(true) => f.write_str("collapse all"),
+            Self::FoldAll(false) => f.write_str("expand all"),
             Self::Undo => f.write_str("undo"),
             Self::Yank => f.write_str("yank"),
             Self::Delete => f.write_str("delete"),
@@ -1388,7 +1401,7 @@ impl Command {
             Self::Mode(_) | Self::ModeOnce(_) => "mode",
             Self::Pass => "pass",
             Self::Open(_) => "new",
-            Self::Collapse | Self::Expand => "fold",
+            Self::Collapse | Self::Expand | Self::FoldToggle | Self::FoldAll(_) => "fold",
             Self::Undo => "undo",
             Self::Yank | Self::Delete | Self::Put(_) => "register",
             Self::Scroll(..) => "scroll",
@@ -1710,6 +1723,9 @@ mod tests {
         "open relation:works for",
         "collapse",
         "expand",
+        "fold toggle",
+        "collapse all",
+        "expand all",
         "undo",
         "restore",
         "label",

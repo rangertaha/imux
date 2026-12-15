@@ -6,16 +6,16 @@
 
 use crate::note::Note;
 use crate::ops::Dimension;
-use crate::tree::{Direction, Float, PaneId, Tree};
+use crate::tree::{Back, Direction, Float, PaneId, Tree};
 
 impl Tree {
     /// How far one `move` takes a floating pane, and how much one
     /// `resize` changes it.
     const FLOAT_STEP: u16 = 4;
     /// The narrowest a floating pane gets.
-    const FLOAT_MIN_W: u16 = 20;
+    pub const FLOAT_MIN_W: u16 = 20;
     /// The shortest a floating pane gets.
-    const FLOAT_MIN_H: u16 = 15;
+    pub const FLOAT_MIN_H: u16 = 15;
     /// Where a pane lands when it starts to float.
     pub const FLOAT_DEFAULT: (u16, u16, u16, u16) = (22, 14, 56, 62);
 
@@ -31,6 +31,7 @@ impl Tree {
             y: at.1.min(100 - h),
             w,
             h,
+            back: None,
         };
         self.ensure_workspace(self.current);
         let Some(ws) = self.ws_mut(self.current) else {
@@ -67,6 +68,21 @@ impl Tree {
             return Some(note);
         }
         let fullscreen = self.ws_mut(n).is_some_and(|ws| ws.fullscreen == Some(pane));
+        // The node beside it, before it if any, else after: where it goes
+        // back to ([`Self::tile_back`]).
+        let back = self.place(leaf).and_then(|(parent, index)| {
+            let children = &self.container(parent)?.children;
+            match index.checked_sub(1) {
+                Some(before) => children.get(before).map(|beside| Back {
+                    beside: *beside,
+                    after: true,
+                }),
+                None => children.get(index + 1).map(|beside| Back {
+                    beside: *beside,
+                    after: false,
+                }),
+            }
+        });
         self.detach(leaf);
         self.free(leaf);
         if let Some(ws) = self.ws_mut(n) {
@@ -74,12 +90,46 @@ impl Tree {
         }
         self.tidy();
         self.add_float(pane, Self::FLOAT_DEFAULT);
+        if let Some(float) = self
+            .ws_mut(n)
+            .and_then(|ws| ws.floating.iter_mut().find(|float| float.pane == pane))
+        {
+            float.back = back;
+        }
         // `tidy` ran while the pane was neither tiled nor floating, and
         // cleared its fullscreen: it is still the same pane, shown whole.
         if fullscreen && let Some(ws) = self.ws_mut(n) {
             ws.fullscreen = Some(pane);
         }
         Some(Note::Floated)
+    }
+
+    /// Floating pane `pane` tiled again where it floated from: beside the
+    /// node it was next to, on the same side, when that node is still in
+    /// this workspace's tiling; else as `floating toggle` tiles it.
+    /// Focused either way.
+    pub fn tile_back(&mut self, pane: PaneId) -> Option<Note> {
+        let n = self.current;
+        let float = self.float_of(pane)?;
+        let place = float.back.and_then(|back| {
+            (self.workspace_of_node(back.beside) == Some(n))
+                .then(|| self.place(back.beside))
+                .flatten()
+                .map(|(parent, index)| (parent, index + usize::from(back.after)))
+        });
+        let Some((parent, index)) = place else {
+            self.set_focus(pane);
+            return self.toggle_floating();
+        };
+        let ws = self.ws_mut(n)?;
+        ws.floating.retain(|float| float.pane != pane);
+        ws.float_focus = None;
+        ws.scope = None;
+        let leaf = self.new_leaf(pane);
+        self.attach(parent, index, leaf);
+        self.tidy();
+        self.set_focus(pane);
+        Some(Note::Tiled)
     }
 
     /// `focus mode_toggle`: moves focus between the tiling and the
@@ -141,6 +191,24 @@ impl Tree {
             Dimension::Height => float.h = change(float.h, Self::FLOAT_MIN_H, 100 - float.y),
         }
         Some(Note::FloatSize(float.w, float.h))
+    }
+
+    /// Floating pane `pane` placed at `x`, `y`, `w` wide and `h` high (in
+    /// hundredths of the tiling): where a drag by its edges takes it, its
+    /// size kept at least the narrowest and shortest one gets, and on the
+    /// tiling. Whether it floats here.
+    pub fn float_set(&mut self, pane: PaneId, x: u16, y: u16, w: u16, h: u16) -> bool {
+        let Some(float) = self
+            .ws_mut(self.current)
+            .and_then(|ws| ws.floating.iter_mut().find(|float| float.pane == pane))
+        else {
+            return false;
+        };
+        float.w = w.clamp(Self::FLOAT_MIN_W, 100);
+        float.h = h.clamp(Self::FLOAT_MIN_H, 100);
+        float.x = x.min(100 - float.w);
+        float.y = y.min(100 - float.h);
+        true
     }
 
     /// Pane `pane`'s place over the workspace showing, when it floats

@@ -284,3 +284,63 @@ fn mod_keys_b_lays_out_beside_v_below_and_h_focuses_left() {
         Some("split h")
     );
 }
+
+/// COMMAND's vim keys on the tree: folds (zc zo za zM zR), siblings (gg
+/// G { }), the node yanked, deleted and put (y d x p P), and vim's
+/// window keys (Ctrl+w, then one).
+#[test]
+fn command_s_vim_keys_fold_walk_and_move_the_tree_s_nodes() {
+    let mut m = crate::support::manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    let after = |m: &mut ctm::Manager, keys: &str| {
+        press(m, keys);
+        crate::shape::now(m.tree())
+    };
+    assert_eq!(after(&mut m, "z c"), "h[t[1 2 3*]]");
+    assert_eq!(after(&mut m, "z o"), "h[h[1 2 3*]]");
+    assert_eq!(after(&mut m, "z a"), "h[t[1 2 3*]]");
+    assert_eq!(after(&mut m, "z a"), "h[h[1 2 3*]]");
+    assert_eq!(after(&mut m, "g g"), "h[h[1* 2 3]]");
+    assert_eq!(after(&mut m, "Shift+g"), "h[h[1 2 3*]]");
+    assert_eq!(after(&mut m, "braceleft"), "h[h[1 2* 3]]");
+    // Deleted, its pane running on; put after the node focused.
+    assert_eq!(after(&mut m, "d"), "h[h[1 3*]]");
+    assert_eq!(after(&mut m, "p"), "h[h[1 3 2*]]");
+    // The container yanked (a: its parent), put before it: the same
+    // terminals shown again, in places of their own.
+    press(&mut m, "a y Shift+p");
+    assert_eq!(crate::shape::now(m.tree()), "h[h[4* 5 6] h[1 3 2]]");
+    assert_eq!(after(&mut m, "z Shift+m"), "h[t[t[4* 5 6] t[1 3 2]]]");
+    assert_eq!(after(&mut m, "z Shift+r"), "h[h[h[4* 5 6] h[1 3 2]]]");
+    // vim's window keys: the next pane, focus right, close.
+    assert_eq!(after(&mut m, "ctrl+w w"), "h[h[h[4 5* 6] h[1 3 2]]]");
+    assert_eq!(after(&mut m, "ctrl+w l"), "h[h[h[4 5 6*] h[1 3 2]]]");
+    assert_eq!(after(&mut m, "x"), "h[h[h[4 5*] h[1 3 2]]]");
+}
+
+/// COMMAND's other vim keys: a pane below (o), the split's way turned
+/// (~), the jump list (Ctrl+o, Tab); every pane's own z S still reached.
+#[test]
+fn command_s_vim_keys_open_below_turn_jump_and_change_workspace() {
+    let mut m = crate::support::manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let after = |m: &mut ctm::Manager, keys: &str| {
+        press(m, keys);
+        crate::shape::now(m.tree())
+    };
+    assert_eq!(after(&mut m, "o"), "h[1 v[2 3*]]");
+    assert_eq!(after(&mut m, "asciitilde"), "h[1 h[2 3*]]");
+    assert_eq!(after(&mut m, "ctrl+o"), "h[1 h[2* 3]]");
+    assert_eq!(after(&mut m, "Tab"), "h[1 h[2 3*]]");
+    // Every pane's own z S and g t, beside COMMAND's z and g keys: the
+    // status bar pinned, the next tab.
+    let before = m.tree().focused();
+    press(&mut m, "z Shift+s");
+    assert!(
+        !m.message().unwrap_or_default().contains("stacking"),
+        "z S pins the status bar, not S's stacking"
+    );
+    // gt: the next tab of a tabbed container.
+    press(&mut m, "w g t");
+    assert_ne!(m.tree().focused(), before, "the next tab");
+}

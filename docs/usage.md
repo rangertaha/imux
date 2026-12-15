@@ -196,13 +196,16 @@ your size wins, down to a cell, and a pane you made smaller than its
 least size keeps that size as its least from then on, so a split or a
 pane opened beside it does not undo it (a step with nothing left to shrink
 is refused: "Nothing to resize that way"). The mouse resizes as RESIZE
-does, from any mode: drag the line between two panes with the right
-button (a pane's right line, or the top line of one below another; the
-left button works on a right line too) and they share their place where
-you let go. Dragging a pane by its top line (its name, its mode's
-letter) with the left button lifts it out of the tiling, floating, and
-it follows the mouse; let go where you pressed and it is a click; Escape,
-Return or `r` again leave it, `i` to INPUT, as VISUAL is left. The
+does, from any mode: drag any of a pane's lines, up, down, left or
+right, with either button (its name on the top line too) and the panes
+either side share their place where you let go; a floating pane's edges
+and corners size it the same way. Only its mode's letter in the top
+left corner (`C`, `I`) moves a pane: dragged with the left button, a
+tiled pane lifts out of the tiling, floating, and follows the mouse, a
+floating one moves; let go where you pressed and it is a click. A
+floating pane's lines, letter and name are drawn as a tiled pane's are,
+heavy when it has the focus (`focus_lines`). Escape,
+Return or `r` again leave RESIZE, `i` to INPUT, as VISUAL is left. The
 `$mod` layer is i3's keys (`$mod+h`, `$mod+1`, `$mod+Shift+q`; `$mod+b`
 splits beside, as i3's `$mod+h`), the same from any mode, as in i3; in
 INPUT any other `$mod` key is the program's (a shell's `Alt+f`). imux's own keys are the **leader**'s:
@@ -219,7 +222,7 @@ elsewhere: [docs/keys.md](keys.md).
 | `i`, `v`, `r`           | INPUT, VISUAL, RESIZE                       |
 | `Return`                | a new pane beside the focused one           |
 | `h j k l`, arrows       | focus left/down/up/right                    |
-| `H J K L`, Shift+arrows | move the pane; a floating one a step across the screen (or drag it by its top border) |
+| `H J K L`, Shift+arrows | move the pane; a floating one a step across the screen (or drag it by its mode's letter) |
 | `1`…`0`                 | workspace 1…10 (the one showing: it stays, as i3's default); with Shift, send the pane there (a floating one floats there; a locked one stays) |
 | `a`, `A`                | focus parent, child                         |
 | `b` / `s`               | the next pane opens to the right / below    |
@@ -258,7 +261,7 @@ closing it gives the focus back.
 | `$mod+1`…`0`, with Shift | workspace; send the node there            |
 | `$mod+b`, `$mod+v`      | the next pane opens beside, below (no pane opened) |
 | `$mod+f`, `$mod+s`, `$mod+w`, `$mod+e` | fullscreen; stacked, tabbed, toggle split |
-| `$mod+Shift+Space`, `$mod+Space` | floating; focus between floating and tiled |
+| `$mod+Shift+Space`, `$mod+Space` | floating; focus between floating and tiled (Shift+Space told from Space where the terminal speaks kitty's keyboard protocol: kitty, foot, WezTerm, Ghostty, Alacritty, iTerm2) |
 | `$mod+a`, `$mod+d`, `$mod+r` | focus parent; the launcher; RESIZE    |
 | `$mod+Shift+c`, `$mod+Shift+e` | read the config again; detach       |
 | `$mod+Esc`, `$mod+i`    | back to COMMAND from INPUT; `$mod+i` into INPUT from the others |

@@ -7,7 +7,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::keys::{Chord, Key, lower_of};
+use crate::keys::{Chord, Key, lower_of, shifted_char};
 
 /// The chord of a key event as the terminal sent it, `$mod` not yet
 /// told from Alt. None for a key release, and for a key that is only
@@ -33,9 +33,14 @@ pub fn chord(event: &KeyEvent) -> Option<Chord> {
                 Key::Char(c)
             }
         }
+        // A terminal that tells keys apart (kitty's keyboard protocol)
+        // reports the key under a symbol with Shift held (`3`, Shift):
+        // taken as the character it makes, as every other terminal sends
+        // it (`#`).
         KeyCode::Char(c) => {
+            let made = if shift { shifted_char(c) } else { None };
             shift = false;
-            Key::Char(c)
+            Key::Char(made.unwrap_or(c))
         }
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Esc,
@@ -73,6 +78,23 @@ mod tests {
 
     fn event(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, mods)
+    }
+
+    #[test]
+    fn a_digit_or_symbol_with_shift_held_is_the_character_it_makes() {
+        let read = |code, mods| chord(&event(code, mods)).unwrap_or_else(|| panic!("a chord"));
+        let mods = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let three = read(KeyCode::Char('3'), mods);
+        assert_eq!(
+            (three.key, three.shift, three.alt),
+            (Key::Char('#'), false, true)
+        );
+        assert_eq!(read(KeyCode::Char(','), mods).key, Key::Char('<'));
+        // As every other terminal sends them: the same chords.
+        assert_eq!(three, read(KeyCode::Char('#'), KeyModifiers::ALT));
+        // Space keeps its Shift: $mod+Shift+space is not $mod+space.
+        let space = read(KeyCode::Char(' '), mods);
+        assert_eq!((space.key, space.shift), (Key::Space, true));
     }
 
     #[test]

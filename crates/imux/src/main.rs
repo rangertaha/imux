@@ -99,11 +99,11 @@ leader b pane blocks
 # The sessions: choose one to switch to, or name a new one; detach.
 leader s S host sessions
 leader s d host detach
-# imux's COMMAND keys (docs/keys.md): p pastes the last copy, / finds
+# imux's COMMAND keys (docs/keys.md): ] pastes the last copy, / finds
 # a pane as Telescope finds files, and i3's Shift+e leaves: the session
 # runs on.
 mode \"command\" {
-    bindsym p pane paste
+    bindsym bracketright pane paste
     bindsym slash host find panes
     bindsym Shift+e host detach
 }

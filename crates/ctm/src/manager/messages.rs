@@ -195,6 +195,10 @@ impl<A: App> Manager<A> {
             Note::Folded(count) => format!("Folded {count} nodes into tabs"),
             Note::NotFolded => "Not inside a folded container".to_owned(),
             Note::Unfolded(layout) => format!("Unfolded to {}", layout.long_name()),
+            Note::FoldedAll(0) => "Nothing to fold".to_owned(),
+            Note::FoldedAll(count) => format!("Folded {count} containers into tabs"),
+            Note::UnfoldedAll(0) => "Nothing folded".to_owned(),
+            Note::UnfoldedAll(count) => format!("Unfolded {count} containers"),
             Note::Killed(panes, true) => {
                 format!(
                     "Closed the container: {} pane(s) (undo brings them back)",

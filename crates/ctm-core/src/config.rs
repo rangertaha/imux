@@ -3223,9 +3223,10 @@ mod tests {
                 .as_deref(),
             Some("leader")
         );
-        // COMMAND keeps i3's keys, the modes' and the leader's: no
-        // more of ctm's own but undo.
-        for gone in ["x", "o", "Tab", "n", "comma", "bracketright", "Shift+m"] {
+        // COMMAND keeps i3's keys, the modes' and the leader's, and
+        // vim's on the tree where i3 leaves a key free (x, o, Tab, z…):
+        // nothing else.
+        for gone in ["n", "comma", "bracketright", "Shift+m"] {
             assert_eq!(config.binding(DEFAULT_MODE, &chord(gone)), None, "{gone}");
         }
         assert!(

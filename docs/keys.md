@@ -163,7 +163,17 @@ block; `?` shows every key as bound.
 | `f` | fullscreen | i3 |
 | `Shift+Space` | floating | i3 |
 | `a`, `A` | focus parent, child | i3 |
-| `d` | the launcher | i3 (dmenu) |
+| `y`, `d` | yank the focused node (a pane; after `a`, its container with its panes); delete it, its panes running on | Neovim |
+| `p`, `P` | put what was yanked or deleted after the focused node, before it, on any workspace (a yank: the same panes again, never copies) | Neovim |
+| `x` | delete, as `d` | Neovim |
+| `zc`, `zo`, `za` | fold the focused pane's split into tabs, unfold it, either | Neovim folds |
+| `zM`, `zR` | fold every container of the workspace, unfold them all | Neovim folds |
+| `gg`, `G`, `{`, `}` | the first sibling, the last, the one before, the one after | Neovim |
+| `gt`, `gT`, `zS` | the next tab, the one before; the pane's status bar pinned shown or hidden | Neovim's tab pages |
+| `Ctrl+o`, `Tab` | back and forward through the panes focused | Neovim's jump list |
+| `o` | a new pane below | Neovim |
+| `~` | turn the split's way (beside ↔ below) | Neovim |
+| `Ctrl+w` then `h j k l`, `H J K L`, `s v n`, `c q`, `o`, `w W p`, `= + - > <` | vim's window keys: focus, move, split, new, close, only (fullscreen), next, previous, last, sizes | Neovim |
 | `Return` | a new pane | i3 |
 | `Q` | close the pane | i3 |
 | `E` | detach (i3's exit; the session runs on) | i3 |
@@ -172,7 +182,7 @@ block; `?` shows every key as bound.
 | `/` | find a pane (Telescope's find_files over panes) | Neovim's search, Telescope |
 | `?` | help | |
 | `Space` | the leader and its panel | LazyVim |
-| `p` | paste the last copy into the terminal | Neovim, tmux `]` |
+| `]` | paste the last copy into the terminal | tmux |
 
 Nothing else: imux's other keys are the leader's. `u`, and imux's `p`
 and `/`, are the plain keys kept beside i3's.
@@ -429,3 +439,11 @@ It is made to help someone who knows none of the keys:
     terminal below the pane and `$mod+n` one beside it. Each is a
     `bindsym` line any config changes or takes away (`bindsym $mod+m
     nop`).
+14. (2026-12-14) COMMAND's `y`, `d`, `p` and `P` yank, delete and put
+    the focused node, as the map's do: a pane, or with `a` its
+    container and every pane in it. The launcher stays on `$mod+d`, as
+    i3 has it; pasting the last copy into a terminal moves from `p` to
+    `]`, tmux's paste. With them, Neovim's folds (`zc zo za zM zR`) on
+    the containers, its sibling motions (`gg G { }`), tabs (`gt
+    gT`), jump list (`Ctrl+o`, `Tab`) and window keys (`Ctrl+w`, then
+    one), wherever i3 leaves the key free.

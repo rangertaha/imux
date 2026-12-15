@@ -302,7 +302,10 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     };
     assert!(has("COMMAND", ":", "cmdline"));
     assert!(has("leader", "Space :", "cmdline"));
-    assert!(has("COMMAND", "Shift+q", "kill"));
+    // Keys that run the same command share a row: Shift+q|Ctrl+w c|….
+    assert!(rows.iter().any(|row| row.place == "COMMAND"
+        && row.does == "kill"
+        && row.keys.split('|').any(|key| key == "Shift+q")));
     assert!(has("leader", "Space f o", "picker open"));
     assert!(has("Table · NORMAL", "3", "go to that row"));
     press(&mut m, "v");

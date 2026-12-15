@@ -538,7 +538,7 @@ impl<A: App> Manager<A> {
             }
             let name = self.pane_name(placed.pane);
             let is_focused = focused == Some(placed.pane);
-            let inner = self.draw_frame(placed, is_focused, theme, buf);
+            let inner = self.draw_frame_gripped(placed, is_focused, theme, buf);
             // A pane too small to have an inside is its border alone: a
             // component is never handed an empty area to write past.
             if inner.is_empty() {
@@ -667,7 +667,7 @@ impl<A: App> Manager<A> {
     /// ones: the selected node's outline (or, with every pane's lines
     /// drawn, the containers' labels alone), then the weights.
     fn draw_lines(
-        &self,
+        &mut self,
         placement: &crate::layout::Placement,
         tiling: Rect,
         theme: &Theme,
@@ -931,28 +931,42 @@ impl<A: App> Manager<A> {
     }
 
     /// Draws a pane's border and title; gives its inside.
-    fn draw_frame(&self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) -> Rect {
+    /// [`Self::draw_frame`], its grip kept for the mouse: its inside.
+    fn draw_frame_gripped(
+        &mut self,
+        placed: &Placed,
+        focused: bool,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) -> Rect {
+        let (inner, grip) = self.draw_frame(placed, focused, theme, buf);
+        self.hits.grip(placed.pane, grip);
+        inner
+    }
+
+    /// Pane `placed`'s lines, mode's letter and name: its inside, and its
+    /// grip (its mode's letter; empty, none).
+    fn draw_frame(
+        &self,
+        placed: &Placed,
+        focused: bool,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) -> (Rect, Rect) {
         let _span = crate::trace::span("ctm.frame");
         // Fullscreen: the pane alone, no lines, no number.
         if placed.frame == crate::layout::Frame::Bare {
-            return placed.area;
+            return (placed.area, Rect::default());
         }
         if placed.floating {
             crate::text::clear(buf, placed.area);
         }
-        // A floating pane stands out over the tiling: in the accent, focused
-        // or not.
+        // A floating pane's lines as a tiled one's: the focus's colour
+        // (its mode's), else the unfocused one's, the same chips on them.
         let errors = self.pane_errors(placed.pane);
         let danger = self.pane_danger(placed.pane);
-        let colour = match (placed.scoped, focused || placed.floating) {
+        let colour = match (placed.scoped, focused) {
             (true, _) => theme.scope,
-            // A floating pane's lines are its own: weighed, when it is.
-            (false, true) if placed.floating && !focused && danger > 0 => {
-                theme.weighed(danger, crate::manager::FULL)
-            }
-            (false, true) if placed.floating && !focused && self.pane_matches(placed.pane) > 0 => {
-                theme.info
-            }
             (false, true) => theme.focused,
             (false, false) => theme.unfocused,
         };
@@ -961,14 +975,14 @@ impl<A: App> Manager<A> {
         let faint = !placed.floating && self.shows.outline == crate::chrome::frame::Outline::Focus;
         // An idle tiled pane on a context channel: its lines in the
         // channel's colour, never faint.
-        let channel = (!focused && !placed.scoped && !placed.floating)
+        let channel = (!focused && !placed.scoped)
             .then(|| self.channel_colour(placed.pane))
             .flatten()
             .map(|crate::config::Rgb(r, g, b)| ratatui::style::Color::Rgb(r, g, b));
         let faint = faint && channel.is_none();
         // The focused pane's lines in its mode's colour, as the bar's
         // letter is: every mode's line thin, the colour telling it.
-        let colour = if focused && !placed.scoped && !placed.floating {
+        let colour = if focused && !placed.scoped {
             self.mode_colour_for_lines(theme).unwrap_or(colour)
         } else {
             channel.unwrap_or(colour)
@@ -1039,6 +1053,11 @@ impl<A: App> Manager<A> {
         }
         let inner = block.inner(placed.area);
         block.render(placed.area, buf);
+        // The focused floating pane's lines as the tiled focus's outline
+        // is (`focus_lines`): it has no outline drawn over it.
+        if focused && placed.floating {
+            thicken_box(buf, placed.area, self.config().focus_lines);
+        }
         // The mode's letter in the top left corner (`mode_chip`) of a pane
         // with a top line (titled, or under tabs or a stack), then the
         // name: the focused pane's a chip, the others' in their lines'
@@ -1052,13 +1071,13 @@ impl<A: App> Manager<A> {
         } else {
             Letter::In(Theme::coloured(colour))
         };
-        self.draw_top_left(placed.area, letter, named, theme, buf);
+        let grip = self.draw_top_left(placed.area, letter, named, theme, buf);
         // A floating pane's progress as it is drawn; a tiled one's over
         // the outline ([`Self::draw_lines`]).
         if placed.floating {
             self.draw_progress(placed, theme, buf);
         }
-        inner
+        (inner, grip)
     }
 
     /// The mode's letter for each tiled pane with no top line to hold it
@@ -1066,7 +1085,7 @@ impl<A: App> Manager<A> {
     /// leftmost, on its own first cell. Drawn after the panes, so their
     /// programs draw none over it.
     fn draw_side_letters(
-        &self,
+        &mut self,
         placement: &crate::layout::Placement,
         tiling: Rect,
         theme: &Theme,
@@ -1094,13 +1113,15 @@ impl<A: App> Manager<A> {
             } else {
                 Letter::In(Theme::coloured(theme.unfocused))
             };
-            self.draw_top_left(at, letter, None, theme, buf);
+            let grip = self.draw_top_left(at, letter, None, theme, buf);
+            self.hits.grip(placed.pane, grip);
         }
     }
 
     /// A pane's top left: the mode's letter (`C`, `I`) in its corner as
     /// `letter` says, then its `named` name right of it, else over the
-    /// corner.
+    /// corner. Where the letter was drawn: the pane's grip (none, when it
+    /// has none).
     fn draw_top_left(
         &self,
         area: Rect,
@@ -1108,7 +1129,7 @@ impl<A: App> Manager<A> {
         named: Option<(String, Style)>,
         theme: &Theme,
         buf: &mut Buffer,
-    ) {
+    ) -> Rect {
         let lettered = letter != Letter::None && area.width >= 2;
         if lettered {
             let word = self.chip();
@@ -1126,15 +1147,11 @@ impl<A: App> Manager<A> {
         }
         if let Some((title, style)) = named {
             let skip = u16::from(lettered);
-            crate::text::put(
-                buf,
-                area.x + skip,
-                area.y,
-                &title,
-                usize::from(area.width.saturating_sub(skip)),
-                style,
-            );
+            let room = area.width.saturating_sub(skip);
+            crate::text::put(buf, area.x + skip, area.y, &title, usize::from(room), style);
         }
+        let held = u16::from(lettered);
+        Rect::new(area.x, area.y, held, held)
     }
 
     /// Draws the tabs' lines, and keeps what a click hits, in the order
@@ -1886,6 +1903,18 @@ fn thicken(buf: &mut Buffer, x: u16, y: u16, how: crate::config::FocusLines) {
         FocusLines::Double => double(all),
     };
     cell.set_symbol(symbol);
+}
+
+/// Every line cell round `area` drawn as `how` says ([`thicken`]).
+fn thicken_box(buf: &mut Buffer, area: Rect, how: crate::config::FocusLines) {
+    for x in area.left()..area.right() {
+        thicken(buf, x, area.top(), how);
+        thicken(buf, x, area.bottom().saturating_sub(1), how);
+    }
+    for y in area.top()..area.bottom() {
+        thicken(buf, area.left(), y, how);
+        thicken(buf, area.right().saturating_sub(1), y, how);
+    }
 }
 
 /// The heavy box-drawn glyph with `arms`.

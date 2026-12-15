@@ -107,6 +107,10 @@ pub enum Note {
     NotFolded,
     /// A tabbed or stacking container became this split again.
     Unfolded(Layout),
+    /// `collapse all`: how many splits became tabs.
+    FoldedAll(usize),
+    /// `expand all`: how many tabbed or stacking containers became splits.
+    UnfoldedAll(usize),
     /// These panes were closed; whether as a container.
     Killed(Vec<PaneId>, bool),
 }

@@ -387,8 +387,9 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
 }
 
 #[test]
-fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
-    let mut m = manager();
+fn a_floating_pane_is_dragged_by_its_mode_letter_and_moved_by_keys() {
+    // The mode's letter shown: the grip a pane is moved by.
+    let mut m = crate::support::plain_manager();
     press(&mut m, "$mod+Return $mod+Return");
     assert!(m.command("floating toggle").is_ok());
     // Named, so its top line has a title to find it by.
@@ -401,16 +402,15 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .tree()
         .float_of(pane)
         .unwrap_or_else(|| panic!("it floats"));
-    // Its top border: the row its title is on, a little in from the left.
+    // Its mode's letter: its top left corner, its title right of it.
     let shown = crate::support::screen(&mut m, 80, 24);
     let (row, column) = shown
         .lines()
         .enumerate()
         .skip(1)
         .find_map(|(row, line)| {
-            // Its title at its left edge, over its corner.
-            line.find(" Float ─")
-                .map(|at| (row, line[..at].chars().count() + 12))
+            line.find(" Float ")
+                .map(|at| (row, line[..at].chars().count() - 1))
         })
         .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));
     let row = u16::try_from(row).unwrap_or(0);
@@ -622,7 +622,7 @@ fn a_pane_s_action_from_the_menu_does_what_its_key_does() {
     click(&mut m, 1, 0);
     crate::support::type_in(&mut m, "/sibling next");
     let shown = crate::support::screen(&mut m, 100, 30);
-    assert!(shown.contains("1 / "), "found: {shown}");
+    assert!(shown.contains("Focus sibling next"), "found: {shown}");
     press(&mut m, "Return");
     assert_ne!(
         m.tree().focused(),
@@ -1106,8 +1106,8 @@ fn a_drag_on_the_line_between_panes_resizes_them_past_their_minimums() {
 }
 
 #[test]
-fn a_pane_dragged_by_its_top_line_floats_and_follows_the_mouse() {
-    let mut m = manager();
+fn a_pane_dragged_by_its_mode_letter_floats_and_follows_the_mouse() {
+    let mut m = crate::support::plain_manager();
     // v[1 2*]: pane 2 has a top line, under pane 1.
     press(&mut m, "$mod+Return $mod+v $mod+Return");
     let area = ratatui::layout::Rect::new(0, 0, 80, 24);
@@ -1127,12 +1127,12 @@ fn a_pane_dragged_by_its_top_line_floats_and_follows_the_mouse() {
     // Pressed and let go where it went down: a click, nothing floats.
     m.update(Event::Mouse(at(
         MouseEventKind::Down(MouseButton::Left),
-        20,
+        lower.x,
         lower.y,
     )));
     m.update(Event::Mouse(at(
         MouseEventKind::Up(MouseButton::Left),
-        20,
+        lower.x,
         lower.y,
     )));
     let _ = terminal(&mut m, 80, 24);
@@ -1141,7 +1141,7 @@ fn a_pane_dragged_by_its_top_line_floats_and_follows_the_mouse() {
     // went, and on with it.
     m.update(Event::Mouse(at(
         MouseEventKind::Down(MouseButton::Left),
-        20,
+        lower.x,
         lower.y,
     )));
     m.update(Event::Mouse(at(
@@ -1181,4 +1181,134 @@ fn a_pane_dragged_by_its_top_line_floats_and_follows_the_mouse() {
             .any(|(_, shown)| shown.width == 80 && shown.height >= 20),
         "{shown:?}"
     );
+}
+
+/// A left drag on a pane's lines, anywhere but its mode's letter, sizes
+/// it: a tiled pane's top line moves the line between it and the one
+/// above; a floating pane's edges move as they are dragged.
+#[test]
+fn a_left_drag_on_any_line_but_the_mode_letter_sizes_the_pane() {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "$mod+Return $mod+v $mod+Return");
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = terminal(&mut m, 80, 24);
+    let lower = |m: &ctm::Manager| {
+        m.shown(area)
+            .iter()
+            .map(|(_, area)| *area)
+            .max_by_key(|area| area.y)
+            .unwrap_or_else(|| panic!("two panes"))
+    };
+    let at = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    // The lower pane's top line, its name's cells included: up 4 rows.
+    let before = lower(&m);
+    for (kind, row) in [
+        (MouseEventKind::Down(MouseButton::Left), before.y),
+        (MouseEventKind::Drag(MouseButton::Left), before.y - 4),
+        (MouseEventKind::Up(MouseButton::Left), before.y - 4),
+    ] {
+        m.update(Event::Mouse(at(kind, 3, row)));
+    }
+    let _ = terminal(&mut m, 80, 24);
+    assert_eq!(now(m.tree()), "v[1 2*]", "still tiled");
+    assert_eq!(lower(&m).y, before.y - 4, "its line moved up");
+
+    // Floating: its bottom right corner dragged out, its left edge in.
+    assert!(m.command("floating toggle").is_ok());
+    let _ = terminal(&mut m, 80, 24);
+    let pane = m.tree().focused().unwrap_or_else(|| panic!("a pane"));
+    let was = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
+    let placed = m
+        .shown(area)
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .map_or_else(|| panic!("shown"), |(_, area)| *area);
+    let (right, bottom) = (placed.right() - 1, placed.bottom() - 1);
+    for (kind, (x, y)) in [
+        (MouseEventKind::Down(MouseButton::Left), (right, bottom)),
+        (
+            MouseEventKind::Drag(MouseButton::Left),
+            (right + 8, bottom + 2),
+        ),
+        (
+            MouseEventKind::Up(MouseButton::Left),
+            (right + 8, bottom + 2),
+        ),
+    ] {
+        m.update(Event::Mouse(at(kind, x, y)));
+    }
+    let grown = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
+    assert_eq!((grown.x, grown.y), (was.x, was.y), "its corner stays");
+    assert!(grown.w > was.w && grown.h > was.h, "{was:?} then {grown:?}");
+    let _ = terminal(&mut m, 80, 24);
+    let placed = m
+        .shown(area)
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .map_or_else(|| panic!("shown"), |(_, area)| *area);
+    let middle = placed.y + placed.height / 2;
+    for (kind, x) in [
+        (MouseEventKind::Down(MouseButton::Left), placed.x),
+        (MouseEventKind::Drag(MouseButton::Left), placed.x + 8),
+        (MouseEventKind::Up(MouseButton::Left), placed.x + 8),
+    ] {
+        m.update(Event::Mouse(at(kind, x, middle)));
+    }
+    let narrowed = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
+    assert!(narrowed.x > grown.x, "{grown:?} then {narrowed:?}");
+    assert_eq!(
+        narrowed.x + narrowed.w,
+        grown.x + grown.w,
+        "its right edge stays"
+    );
+}
+
+/// A double click on a floating pane's mode letter tiles it again where
+/// it floated from: beside the pane it was next to, on the same side.
+#[test]
+fn a_double_click_on_a_floating_pane_s_mode_letter_puts_it_back_where_it_was() {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+h");
+    assert_eq!(now(m.tree()), "h[1 2* 3]");
+    assert!(m.command("floating toggle").is_ok());
+    // Focus elsewhere, so `floating toggle` alone would tile it after 3.
+    press(&mut m, "$mod+space $mod+l");
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = terminal(&mut m, 80, 24);
+    let pane = m
+        .tree()
+        .panes()
+        .into_iter()
+        .find(|pane| m.tree().float_of(*pane).is_some())
+        .unwrap_or_else(|| panic!("a floating pane: {}", now(m.tree())));
+    let corner = m
+        .shown(area)
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .map_or_else(|| panic!("shown"), |(_, area)| *area);
+    let at = |kind| MouseEvent {
+        kind,
+        column: corner.x,
+        row: corner.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    for _ in 0..2 {
+        m.update(Event::Mouse(at(MouseEventKind::Down(MouseButton::Left))));
+        m.update(Event::Mouse(at(MouseEventKind::Up(MouseButton::Left))));
+    }
+    assert_eq!(now(m.tree()), "h[1 2* 3]");
 }
