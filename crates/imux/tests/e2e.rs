@@ -2813,6 +2813,31 @@ fn an_operator_kills_a_pane_while_a_hidden_one_keeps_the_session() {
 }
 
 #[test]
+fn a_program_started_before_a_rename_still_reaches_its_session() {
+    let mut session = Session::start("ren-before");
+    let said = session.dir.join("said");
+    let renamed = session.imux(&["rename", "-t", "ren-before", "ren-after"]);
+    assert!(renamed.status.success(), "{renamed:?}");
+    session.name = "ren-after".to_owned();
+    // The shell started under the old name: its imux, no -t, finds the
+    // session it runs in by its id.
+    session.call(
+        "pane.type",
+        &format!(
+            r#"{{"text":"{} call session.metrics > '{}'\r"}}"#,
+            env!("CARGO_BIN_EXE_imux"),
+            said.display()
+        ),
+    );
+    wait_for("the old shell's imux reaches its session", || {
+        std::fs::read_to_string(&said)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|metrics| metrics["session"] == "ren-after")
+    });
+}
+
+#[test]
 fn a_session_name_too_long_for_its_socket_is_refused_before_it_is_taken() {
     // A sockets' folder deep enough that a 64-letter name's socket is
     // past the most a socket's path may be.

@@ -19,8 +19,8 @@ use crate::client;
 /// The session's socket and this terminal's number, from the
 /// environment the pane gave.
 fn here() -> Option<(PathBuf, u64)> {
-    let socket = std::env::var_os("IMUX").map(PathBuf::from)?;
     let terminal = std::env::var("IMUX_TERMINAL").ok()?.parse().ok()?;
+    let (socket, _) = client::here()?;
     Some((socket, terminal))
 }
 

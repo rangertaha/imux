@@ -733,10 +733,11 @@ fn live(dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// The session named, else the one this runs in, else 0.
+/// The session named, else the one this runs in (by its name now, if
+/// renamed since this started), else 0.
 fn target(name: Option<String>) -> Result<String, String> {
     let name = name
-        .or_else(|| std::env::var("IMUX_SESSION").ok())
+        .or_else(here_name)
         .unwrap_or_else(|| paths::DEFAULT_SESSION.to_owned());
     session_name(&name).map(str::to_owned)
 }
@@ -1210,6 +1211,15 @@ fn leader_listed(
 fn duration(text: &str) -> Result<Option<std::time::Duration>, String> {
     let time = imux_kernel::duration::parse(text)?;
     Ok((!time.is_zero()).then_some(time))
+}
+
+/// The name of the session this runs in, now: the one it started under
+/// unless the session was renamed since ([`client::here`]).
+fn here_name() -> Option<String> {
+    match client::here() {
+        Some((_, name)) if !name.is_empty() => Some(name),
+        _ => std::env::var("IMUX_SESSION").ok(),
+    }
 }
 
 /// Refuses to attach from inside a session, as tmux does.
@@ -2016,7 +2026,7 @@ fn notify(dir: &Path, command: Command) -> Result<(), String> {
     };
     // From inside a pane of that session, and none named: about that
     // pane (a terminal's number is its session's own).
-    let here = std::env::var("IMUX_SESSION").ok();
+    let here = here_name();
     let ours = name.is_none() || name == here;
     let socket = paths::socket(dir, &target(name)?);
     let terminal = (pane.is_none() && ours)

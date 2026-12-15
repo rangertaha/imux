@@ -212,6 +212,36 @@ fn held(request: Request) -> Request {
     }
 }
 
+/// The session this program runs in, as its environment says: its
+/// socket and its name (`IMUX`, `IMUX_SESSION`), as they were when the
+/// program started. Renamed since, its socket is no longer there: found
+/// again among the sessions beside it by its id (`IMUX_SESSION_ID`),
+/// which a rename never changes. None outside a session.
+pub(crate) fn here() -> Option<(std::path::PathBuf, String)> {
+    let socket = std::path::PathBuf::from(std::env::var_os("IMUX")?);
+    let name = std::env::var("IMUX_SESSION").unwrap_or_default();
+    if socket.exists() {
+        return Some((socket, name));
+    }
+    let id = std::env::var("IMUX_SESSION_ID")
+        .ok()
+        .filter(|id| !id.is_empty())?;
+    let dir = socket.parent()?;
+    crate::paths::sessions(dir).into_iter().find_map(|session| {
+        let socket = crate::paths::socket(dir, &session);
+        let metrics = control_waiting(
+            &socket,
+            Control::Call {
+                method: "session.metrics".to_owned(),
+                params: serde_json::json!({}),
+            },
+            Duration::from_secs(2),
+        )
+        .ok()?;
+        (metrics["session_id"].as_str() == Some(id.as_str())).then_some((socket, session))
+    })
+}
+
 /// Asks the session at `socket` to do `control`: its answer, or why not.
 /// Waited for as long as it may take ([`wait_for`]).
 pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Value, String> {

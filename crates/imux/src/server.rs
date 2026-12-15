@@ -2949,6 +2949,7 @@ impl Session {
         command
             .env("IMUX_DIR", &dir)
             .env_remove("IMUX")
+            .env_remove("IMUX_SESSION_ID")
             .stdin(std::process::Stdio::null());
         let (answer, answered) = mpsc::channel();
         let waker = self.shell.waker.clone();
@@ -7671,7 +7672,8 @@ mod id_tests {
 /// Makes the session: its scripts run, ctm made over their config, and
 /// its first panes opened.
 /// What every program of the session finds in its environment: the
-/// session's socket and name.
+/// session's socket and name; its id (`IMUX_SESSION_ID`, which finds it
+/// again after a rename: [`crate::client::here`]) once it is chosen.
 fn session_env(options: &Options) -> Vec<(String, String)> {
     vec![
         ("IMUX".to_owned(), options.socket.display().to_string()),
@@ -7683,6 +7685,11 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let shell = Arc::new(Shell::new(waker, session_env(&options), options.scrollback));
     let named = !options.first.command.is_empty();
     let restoring = restoring(&options, named);
+    shell
+        .env
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(("IMUX_SESSION_ID".to_owned(), session_id().to_owned()));
     // The scripts run before ctm is made: their config lines are its.
     let mut config = options.config;
     let script_config = script::start(&options.name, &options.scripts, restoring.restores());

@@ -79,7 +79,10 @@ A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
 or `$IMUX_DIR`): its programs run on while no terminal is attached.
 Several terminals may attach at once; the session takes the smallest
 one's size (a terminal past 1000 columns or 500 rows is drawn at that
-much). Programs inside see `IMUX` (the socket) and `IMUX_SESSION`.
+much). Programs inside see `IMUX` (the socket), `IMUX_SESSION` (its
+name) and `IMUX_SESSION_ID`, which never changes: a program started
+before `imux rename` still reaches its session by it, its `imux`
+commands going to the session under its new name.
 A socket's path has a most it may be (107 bytes on Linux, 103 on
 macOS): `imux new` and `imux rename` refuse a name whose socket would
 be longer, and say so. A connection has 10 seconds, all told, to send
