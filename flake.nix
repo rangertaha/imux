@@ -42,6 +42,9 @@
             pkgs.perl
             pkgs.pkg-config
           ];
+          # The store's SQLite: nixpkgs links the system's in place of the
+          # copy sqlx bundles.
+          buildInputs = [ pkgs.sqlite ];
           postInstall = ''
             install -Dm644 contrib/nvim/plugin/imux.lua $out/share/imux/nvim/plugin/imux.lua
             install -Dm644 contrib/systemd/imux@.service $out/lib/systemd/user/imux@.service
