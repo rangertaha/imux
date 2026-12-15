@@ -130,7 +130,7 @@ fn open_waiting(path: &std::path::Path) -> Result<database::Database, String> {
 }
 
 /// Milliseconds since 1970, by this clock.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
@@ -532,6 +532,9 @@ impl Store {
     /// Answers `method` if it is one of the fleet's or the mesh's records
     /// (`fleet.rs`, `mesh.rs`), a change told to what reads them.
     fn records(&mut self, method: &str, params: &Value) -> Option<Result<Value, String>> {
+        if let Some(answer) = crate::chunks::call(&self.db, method, params) {
+            return Some(answer);
+        }
         if let Some(answer) = fleet::call(&self.db, method, params) {
             // Told, so the fleet reads it again at once.
             if answer.is_ok()
@@ -743,7 +746,8 @@ impl Store {
                 (method, role)
             })
             .chain(mesh::METHODS)
-            .chain(fleet::METHODS);
+            .chain(fleet::METHODS)
+            .chain(crate::chunks::METHODS);
         let roles: std::collections::BTreeMap<String, Role> = roles
             .map(|(method, role)| (method.to_owned(), role))
             .collect();

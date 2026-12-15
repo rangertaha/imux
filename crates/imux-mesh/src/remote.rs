@@ -386,6 +386,10 @@ pub(crate) fn copy(
     to: &str,
     force: bool,
 ) -> Result<crate::files::Done, String> {
+    let index: crate::files::Indexed = Some(std::sync::Arc::new(crate::files::StoreIndex::new(
+        reach.imux.clone(),
+        reach.session.clone(),
+    )));
     match (node_path(from), node_path(to)) {
         (Some(_), Some(_)) => {
             Err("one side here: from one node to another, copy through this machine".to_owned())
@@ -397,6 +401,7 @@ pub(crate) fn copy(
                 dest: PathBuf::from(to),
                 force,
                 most: None,
+                index,
             };
             linked(reach, |link| async move {
                 let mut pipe = link.open(node, "file", params).await?;
@@ -408,7 +413,7 @@ pub(crate) fn copy(
             let params = json!({ "op": "put", "path": path, "force": force });
             linked(reach, |link| async move {
                 let mut pipe = link.open(node, "file", params).await?;
-                crate::files::send_tree(&mut pipe, root).await
+                crate::files::send_tree(&mut pipe, root, index).await
             })
         }
     }

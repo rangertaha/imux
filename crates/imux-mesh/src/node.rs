@@ -3046,6 +3046,15 @@ impl Node {
     /// `file.put`), then for the least role `[files]` asks (admin unless
     /// said) and a path inside a folder it shares; every one in the audit
     /// log. Then done on a task of its own, the receiving side driving.
+    /// The store's index of chunks, through the session's imux.
+    fn chunk_index(&self) -> crate::files::Indexed {
+        let imux = self.here.imux.clone()?;
+        let session = Some(self.here.session.clone());
+        Some(std::sync::Arc::new(crate::files::StoreIndex::new(
+            imux, session,
+        )))
+    }
+
     fn file_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         let op = params
@@ -3114,6 +3123,7 @@ impl Node {
                 entry["role"] = lets.role.name().into();
                 entry["real"] = path.display().to_string().into();
                 self.audited(entry);
+                let index = self.chunk_index();
                 tokio::spawn(async move {
                     let _going = going;
                     let mut stream = stream;
@@ -3125,12 +3135,13 @@ impl Node {
                         return;
                     }
                     let done = if op == "get" {
-                        crate::files::send_tree(&mut stream, path).await
+                        crate::files::send_tree(&mut stream, path, index).await
                     } else {
                         let landing = crate::files::Landing {
                             dest: path,
                             force,
                             most: shares.most,
+                            index,
                         };
                         crate::files::receive(&mut stream, landing).await
                     };

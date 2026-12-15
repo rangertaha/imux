@@ -158,6 +158,32 @@ fn the_mesh_keeps_its_records_in_the_store() {
     assert!(kept["at"].is_string(), "{kept}");
     session.until("mesh.config", "{}", |answer| answer["kept"] == "store");
 
+    // The index of chunks `imux cp` keeps: a file's, then found by hash.
+    let hash = "ab".repeat(32);
+    let kept = session.call(
+        "store.chunks.keep",
+        &format!(
+            "{{\"path\": \"/data/one.bin\", \"size\": 10, \"mtime_ns\": 5, \"inode\": 7, \"chunks\": [[\"{hash}\", 0, 10]]}}"
+        ),
+    );
+    assert_eq!(
+        kept.as_ref().ok().map(|kept| kept["kept"].clone()),
+        Some(1.into()),
+        "{kept:?}"
+    );
+    let found = session
+        .call(
+            "store.chunks.find",
+            &format!("{{\"hashes\": [\"{hash}\", \"{}\"]}}", "cd".repeat(32)),
+        )
+        .unwrap();
+    assert_eq!(found["found"][&hash]["path"], "/data/one.bin", "{found}");
+    assert_eq!(
+        found["found"].as_object().map(serde_json::Map::len),
+        Some(1),
+        "{found}"
+    );
+
     // A peer added: kept in the store, taken by the node at once.
     let added = session.run(
         "imux-mesh",
