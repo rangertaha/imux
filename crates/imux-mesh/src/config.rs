@@ -52,6 +52,9 @@ pub struct Config {
     pub ca: Option<Ca>,
     /// The folders it shares for `imux cp` (`[files]`): none, none.
     pub files: crate::files::Shares,
+    /// The services it forwards to for `imux forward` (`[forward]`):
+    /// none, none.
+    pub forward: crate::forward::Forwards,
 }
 
 /// Admission by certificate (`docs/pki.md`).
@@ -238,6 +241,8 @@ struct File {
     ca: Option<CaFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<FilesFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forward: Option<ForwardFile>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     peer: BTreeMap<String, PeerFile>,
 }
@@ -254,6 +259,39 @@ struct FilesFile {
     role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     most: Option<String>,
+}
+
+/// `[forward]`: the services a node forwards to for `imux forward`
+/// (`HOST:PORT`, `HOST:*`), and the least role that may.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ForwardFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    allow: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+}
+
+impl ForwardFile {
+    fn read(self) -> Result<crate::forward::Forwards, String> {
+        let allow = self
+            .allow
+            .iter()
+            .map(|target| {
+                crate::forward::Target::parse(target).map_err(|err| format!("forward.allow: {err}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let role = match self.role.as_deref() {
+            None => Role::Admin,
+            Some(role) => role
+                .parse::<Role>()
+                .map_err(|err| format!("forward.role: {err}"))?,
+        };
+        if role < Role::Operator {
+            return Err("forward.role: operator or admin (a viewer changes nothing)".to_owned());
+        }
+        Ok(crate::forward::Forwards { allow, role })
+    }
 }
 
 impl FilesFile {
@@ -561,6 +599,11 @@ impl Config {
             files: file
                 .files
                 .map(FilesFile::read)
+                .transpose()?
+                .unwrap_or_default(),
+            forward: file
+                .forward
+                .map(ForwardFile::read)
                 .transpose()?
                 .unwrap_or_default(),
             bootstrap: named("bootstrap", &file.bootstrap)?,

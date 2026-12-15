@@ -49,6 +49,13 @@ pub const RUN: StreamProtocol = StreamProtocol::new("/imux/mesh/run/1");
 /// frames of [`crate::files`], the side that receives driving.
 pub const FILE: StreamProtocol = StreamProtocol::new("/imux/mesh/file/1");
 
+/// The protocol a connection is forwarded over (`imux forward`): a
+/// [`Request`] (`forward`, `{"host", "port"}`), checked as
+/// `forward.connect` and against the node's `[forward]`; a [`Response`]
+/// once the service took the connection (or why not); then its bytes
+/// both ways, as they are.
+pub const FORWARD: StreamProtocol = StreamProtocol::new("/imux/mesh/forward/1");
+
 /// A run's frame of its program's output.
 pub const OUTPUT: u8 = 1;
 /// A run's last frame: `{"code"}`, its program's exit code (null: the

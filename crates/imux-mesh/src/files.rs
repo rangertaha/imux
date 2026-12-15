@@ -74,6 +74,12 @@ impl Tally {
         }
     }
 
+    /// The bytes done so far set, and told (a total of none: going on).
+    pub fn set(&self, done: u64) {
+        self.done.store(done, std::sync::atomic::Ordering::Relaxed);
+        self.told();
+    }
+
     /// The bytes done so far.
     #[must_use]
     pub fn done(&self) -> u64 {

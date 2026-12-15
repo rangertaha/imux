@@ -18,6 +18,7 @@ mod door;
 mod edit;
 pub mod enroll;
 pub mod files;
+pub mod forward;
 mod gate;
 pub mod guard;
 pub mod invite;
