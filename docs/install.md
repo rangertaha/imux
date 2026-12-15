@@ -15,6 +15,21 @@ $ tar xzf imux-0.0.2-x86_64-unknown-linux-gnu.tar.gz
 $ install -m755 imux-0.0.2-x86_64-unknown-linux-gnu/imux ~/.local/bin/
 ```
 
+On Debian, Ubuntu, Fedora and the like, the release's `.deb` and `.rpm`
+install the same programs in `/usr/bin`, the systemd user unit in
+`/usr/lib/systemd/user` (see [As a service](platforms.md#as-a-service)
+for its use), and upgrade and remove as any package does:
+
+```console
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.2/imux_0.0.2_amd64.deb
+$ sudo apt install ./imux_0.0.2_amd64.deb          # arm64: imux_0.0.2_arm64.deb
+
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.2/imux-0.0.2.x86_64.rpm
+$ sudo dnf install ./imux-0.0.2.x86_64.rpm         # aarch64: imux-0.0.2.aarch64.rpm
+```
+
+`SHA256SUMS` covers them as it covers the archives.
+
 Or from the source, with Cargo and Rust 1.95 or later (a clone builds
 with the toolchain `rust-toolchain.toml` pins):
 

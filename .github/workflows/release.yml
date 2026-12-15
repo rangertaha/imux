@@ -1,9 +1,11 @@
 name: Release
 
 # A tag vX.Y.Z (matching the workspace's version) builds every program for
-# each platform and publishes a GitHub release with the archives and their
-# SHA256SUMS. Run by hand (workflow_dispatch), it builds and keeps the
-# archives as the run's artifacts without releasing anything.
+# each platform and publishes a GitHub release with the archives, the
+# Linux .deb and .rpm packages and their SHA256SUMS. Run by hand
+# (workflow_dispatch), it builds and keeps them as the run's artifacts
+# without releasing anything; the packages are installed in fresh
+# containers either way.
 on:
   push:
     tags: ["v*"]
@@ -39,11 +41,11 @@ jobs:
       matrix:
         include:
           # 22.04: binaries that run on older glibc too.
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, packages: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, packages: true }
           # piv (a YubiKey over PC/SC) where PC/SC is the system's own; on
           # Linux it would need libpcsclite to start at all, so it is left
-          # to `cargo install imux --features piv` and the packages.
+          # to `cargo install imux --features piv`.
           - { target: aarch64-apple-darwin, os: macos-latest, features: --features imux/piv }
           - { target: x86_64-apple-darwin, os: macos-latest, features: --features imux/piv }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, features: --features imux/piv }
@@ -60,6 +62,13 @@ jobs:
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
+      # The .deb and .rpm, of the binaries just packed (no second build).
+      - uses: taiki-e/install-action@v2
+        if: matrix.packages
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+      - run: contrib/release/linux-packages.sh ${{ matrix.target }}
+        if: matrix.packages
       - uses: actions/upload-artifact@v7
         with:
           name: imux-${{ matrix.target }}
@@ -90,9 +99,51 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Each package installed in a fresh system, run, and removed, before any
+  # release has it.
+  packages:
+    name: Install the ${{ matrix.kind }} on ${{ matrix.image }} (${{ matrix.arch }})
+    needs: build
+    if: ${{ !failure() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: deb, image: "debian:12", arch: x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { kind: deb, image: "ubuntu:24.04", arch: x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { kind: rpm, image: "fedora:41", arch: x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { kind: deb, image: "debian:12", arch: aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { kind: rpm, image: "fedora:41", arch: aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: imux-${{ matrix.target }}
+          path: dist
+      - name: Install, run, remove
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [ "${{ matrix.kind }}" = deb ]; then
+            apt-get update
+            apt-get install -y ./dist/imux_*.deb
+          else
+            dnf install -y ./dist/imux-*.rpm
+          fi
+          imux --version
+          test -x /usr/bin/nu_plugin_imux
+          grep -q '^ExecStart=/usr/bin/imux ' /usr/lib/systemd/user/imux@.service
+          if [ "${{ matrix.kind }}" = deb ]; then
+            apt-get remove -y imux
+          else
+            dnf remove -y imux
+          fi
+          ! command -v imux
+
   release:
     name: Publish the release
-    needs: [build, freebsd]
+    needs: [build, freebsd, packages]
     if: ${{ startsWith(github.ref, 'refs/tags/') && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:

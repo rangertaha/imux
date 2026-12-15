@@ -14,6 +14,43 @@ readme = "../../README.md"
 keywords = ["terminal", "multiplexer", "tmux", "i3", "tui"]
 categories = ["command-line-utilities"]
 
+# The .deb and .rpm a release carries (contrib/release/linux-packages.sh):
+# the binaries the archive was packed from, never built again. The unit
+# is the one in contrib/systemd, made to run /usr/bin/imux; the script
+# writes it beside the binaries first.
+[package.metadata.deb]
+maintainer = "Rangertaha"
+copyright = "Rangertaha"
+section = "utils"
+priority = "optional"
+revision = ""
+depends = "$auto"
+extended-description = """\
+imux tiles terminals as i3 tiles windows, and lets programs and agents drive \
+them: a server per session, clients that attach to it, a mesh between machines."""
+assets = [
+    ["target/release/imux", "usr/bin/", "755"],
+    ["target/release/nu_plugin_imux", "usr/bin/", "755"],
+    ["target/release/imux@.service", "usr/lib/systemd/user/", "644"],
+    ["../../README.md", "usr/share/doc/imux/README.md", "644"],
+    ["../../LICENSE", "usr/share/doc/imux/LICENSE", "644"],
+]
+
+[package.metadata.generate-rpm]
+license = "MIT"
+summary = "An i3-style tiling terminal multiplexer"
+release = "1"
+assets = [
+    { source = "target/release/imux", dest = "/usr/bin/imux", mode = "755" },
+    { source = "target/release/nu_plugin_imux", dest = "/usr/bin/nu_plugin_imux", mode = "755" },
+    { source = "target/release/imux@.service", dest = "/usr/lib/systemd/user/imux@.service", mode = "644" },
+    { source = "../../README.md", dest = "/usr/share/doc/imux/README.md", mode = "644", doc = true },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/imux/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+glibc = "*"
+
 [features]
 default = ["store", "mesh", "models"]
 # `imux store`: imux-store, the session's history in SQLite (bundled);

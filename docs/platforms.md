@@ -85,7 +85,8 @@ Or set `$mod` to a prefix key (`set $mod Ctrl+a`), as tmux does.
 
 `imux server -s NAME` runs a session's server in the foreground, for a
 service manager. With systemd, `contrib/systemd/imux@.service` is a user
-unit for any session (`make systemd` installs it):
+unit for any session (`make systemd` installs it; the `.deb` and `.rpm`
+install it already, running `/usr/bin/imux`):
 
 ```console
 $ systemctl --user enable --now imux@work    # session work, started at login
