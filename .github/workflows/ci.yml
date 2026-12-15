@@ -103,6 +103,8 @@ jobs:
           # P-256 with ID 03 (PIV slot 9d) that may derive: the mesh's keys sealed to it.
           pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 03 --label unlock --usage-derive
       - uses: Swatinem/rust-cache@v2
+      # The stored tests run imux itself, which this package's tests do not build.
+      - run: cargo build -p imux
       - run: cargo test -p imux-mesh --test token --test stored -- --nocapture
       # A YubiKey over PC/SC (keys made on it, chains in its slots): built
       # and linted here; it needs the key itself to run.
