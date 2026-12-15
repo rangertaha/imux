@@ -19,8 +19,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{mpsc, oneshot};
 
 /// Bytes both ways: a stream between nodes, or one through a door.
-pub(crate) trait Duplex: futures::AsyncRead + futures::AsyncWrite + Send + Unpin {}
-impl<T: futures::AsyncRead + futures::AsyncWrite + Send + Unpin> Duplex for T {}
+pub(crate) use crate::files::Duplex;
 
 /// A stream opened on another node, however it was reached.
 pub(crate) type Pipe = Box<dyn Duplex>;
@@ -398,6 +397,54 @@ pub(crate) fn copy(
         shown.end(copied.is_ok());
     }
     copied
+}
+
+/// `imux forward`: port `local` on `bind` here reaching `asked`'s
+/// service through its node, each connection a stream of its own, until
+/// Ctrl+C.
+pub(crate) fn forward(
+    reach: Reach,
+    asked: &crate::forward::Asked,
+    local: u16,
+    bind: &str,
+) -> Result<(), String> {
+    use futures::StreamExt as _;
+    linked(reach, |link| async move {
+        let listener = tokio::net::TcpListener::bind((bind, local))
+            .await
+            .map_err(|err| format!("{bind}:{local}: {err}"))?;
+        let at = listener.local_addr().map_err(|err| err.to_string())?;
+        eprintln!(
+            "{at} reaches {}:{}:{} (Ctrl+C to stop)",
+            asked.node, asked.host, asked.port
+        );
+        let mut going = futures::stream::FuturesUnordered::new();
+        let stop = tokio::signal::ctrl_c();
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => match accepted {
+                    Ok((tcp, _)) => {
+                        let _ = tcp.set_nodelay(true);
+                        going.push(forward_one(&link, asked, tcp));
+                    }
+                    Err(err) => eprintln!("imux forward: {err}"),
+                },
+                Some(()) = going.next(), if !going.is_empty() => {}
+                _ = &mut stop => return Ok(()),
+            }
+        }
+    })
+}
+
+/// One connection made here, forwarded: its stream opened on the node,
+/// then bytes both ways until either side ends.
+async fn forward_one(link: &Link, asked: &crate::forward::Asked, tcp: tokio::net::TcpStream) {
+    let params = json!({ "host": asked.host, "port": asked.port });
+    match link.open(&asked.node, "forward", params).await {
+        Ok(pipe) => crate::forward::pipe(pipe, tcp, |_| {}).await,
+        Err(why) => eprintln!("imux forward: {}: {why}", asked.node),
+    }
 }
 
 /// How far a copy is, shown on the terminal: a line on stderr, and in an

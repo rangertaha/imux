@@ -1378,3 +1378,138 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
         "{low:?}"
     );
 }
+
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
+fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
+    use std::io::{Read as _, Write as _};
+    let (a, b) = (Node::new("forwarda"), Node::new("forwardb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let tcp = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    // b's service: an echo, and one not listed.
+    let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let service_port = service.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for conn in service.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut conn = conn;
+                let mut buffer = [0; 4096];
+                while let Ok(read) = conn.read(&mut buffer) {
+                    if read == 0 || conn.write_all(&buffer[..read]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let hidden = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hidden_port = hidden.local_addr().unwrap().port();
+    hidden.set_nonblocking(true).unwrap();
+    let (a_port, b_port) = (tcp(), tcp());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.b]\nid = \"{b_id}\"\naddr = [\"{}\"]\n",
+            addr(a_port),
+            addr(b_port)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        b.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[forward]\nallow = [\"127.0.0.1:{service_port}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
+            addr(b_port),
+            addr(a_port)
+        ),
+    )
+    .unwrap();
+    for node in [&a, &b] {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        })
+        .unwrap();
+    }
+    let forward = |target: String, local: u16| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command
+            .args(["-t", a.name, "forward", &target, &local.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        a.env(&mut command);
+        command.spawn().unwrap()
+    };
+    let connect = |port: u16| {
+        for _ in 0..100 {
+            if let Ok(conn) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                conn.set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                return conn;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("127.0.0.1:{port}: nothing listening");
+    };
+    // Where b lets it: byte for byte, both ways.
+    let local = tcp();
+    let mut open = forward(format!("b:127.0.0.1:{service_port}"), local);
+    let mut conn = connect(local);
+    let sent: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let mut writer = conn.try_clone().unwrap();
+    let to_send = sent.clone();
+    let writing = std::thread::spawn(move || writer.write_all(&to_send).unwrap());
+    let mut back = vec![0; sent.len()];
+    conn.read_exact(&mut back).unwrap();
+    writing.join().unwrap();
+    assert_eq!(back, sent);
+    // Listed on b while it is open, with its bytes.
+    let going = b.until("mesh.transfers", "{}", |going| {
+        going.as_ref().is_ok_and(|going| {
+            going["transfers"][0]["op"] == "forward"
+                && going["transfers"][0]["done"].as_u64() >= Some(400_000)
+        })
+    });
+    assert_eq!(
+        going.unwrap()["transfers"][0]["path"],
+        format!("127.0.0.1:{service_port}")
+    );
+    drop(conn);
+    b.until("mesh.transfers", "{}", |going| {
+        going
+            .as_ref()
+            .is_ok_and(|going| going["transfers"] == serde_json::json!([]))
+    })
+    .unwrap();
+    let _ = open.kill();
+    let _ = open.wait();
+    // Where b does not: refused, the service never reached.
+    let local = tcp();
+    let mut refused = forward(format!("b:127.0.0.1:{hidden_port}"), local);
+    let mut conn = connect(local);
+    let mut nothing = [0; 1];
+    assert!(matches!(conn.read(&mut nothing), Ok(0) | Err(_)), "closed");
+    assert!(hidden.accept().is_err(), "never reached");
+    let _ = refused.kill();
+    let out = refused.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not where this node forwards"),
+        "{out:?}"
+    );
+    let log = std::fs::read_to_string(b.dir.join("state/imux/mesh/audit.log")).unwrap();
+    assert!(log.contains("\"forward.connect\""), "{log}");
+}

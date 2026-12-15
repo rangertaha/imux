@@ -497,6 +497,21 @@ a message round.
 `imux mesh channel NODE TOPICS…` puts stdin and stdout on a channel of a
 peer, for a script.
 
+### A cluster in containers
+
+`make cluster` (`examples/cluster/cluster.sh`, `NODES=3`) starts
+containers, each an imux session with a mesh node (this build's
+binaries, mounted), joined over QUIC to session `cluster` on this
+machine, each keeping a channel of `crew.*` open to it. Its keys and
+configuration are its own (`target/cluster`). `make cluster-test` checks
+it: each node's `crew.hello` heard here, the host's `crew.back` heard in
+each node, a command run in each node over the mesh. `make
+cluster-down` stops it. The crew runs across it too
+([MCP](mcp.md#across-a-cluster)).
+
+Each step is reviewed against this document before it merges; a change
+to a default is a change to this document first.
+
 ## Files
 
 `imux cp` (the same as `imux mesh cp`) copies files and folders between
@@ -581,20 +596,41 @@ What lands, lands safely:
 - Links are kept as links, never followed; of a file's mode only the
   executable bit is kept.
 
-### A cluster in containers
+## Port forwarding
 
-`make cluster` (`examples/cluster/cluster.sh`, `NODES=3`) starts
-containers, each an imux session with a mesh node (this build's
-binaries, mounted), joined over QUIC to session `cluster` on this
-machine, each keeping a channel of `crew.*` open to it. Its keys and
-configuration are its own (`target/cluster`). `make cluster-test` checks
-it: each node's `crew.hello` heard here, the host's `crew.back` heard in
-each node, a command run in each node over the mesh. `make
-cluster-down` stops it. The crew runs across it too
-([MCP](mcp.md#across-a-cluster)).
+`imux forward` (the same as `imux mesh forward`) makes a port here
+reach a service on a node, as `ssh -L` does: a database, a dev server,
+anything on TCP the node can connect to.
 
-Each step is reviewed against this document before it merges; a change
-to a default is a change to this document first.
+```sh
+imux forward db1:5432                 # 127.0.0.1:5432 here is db1's own localhost:5432
+imux forward db1:10.0.0.5:5432 15432  # a service db1 reaches, on 15432 here
+imux forward --bind 0.0.0.0 web1:3000 # listened on every address here
+```
+
+It runs until Ctrl+C. Each connection made to the port here is a
+stream of its own to the node (`/imux/mesh/forward/1`), which connects
+to the service and copies the bytes both ways until either side ends.
+
+A node forwards only where it says, and only for the role it names (an
+admin's unless said):
+
+```toml
+[forward]
+allow = ["localhost:5432", "127.0.0.1:*", "10.0.0.5:5432"]  # nothing until listed
+role = "admin"                                             # or "operator"
+```
+
+Each connection is checked as a call is (`forward.connect`: the peer's
+role, the request fresh and not replayed, its rate), then against
+`[forward]`: the host as asked and its port must be listed (a host is
+matched by the name asked, so list the names peers use). Every
+connection is in the audit log; a peer has at most 64 at once through a
+node. While one is open it is in the node's `mesh.transfers`, its bytes
+both ways so far.
+
+TCP only for now; a port there reaching one here (`ssh -R`), UDP and
+Unix sockets are for later.
 
 ## Later
 

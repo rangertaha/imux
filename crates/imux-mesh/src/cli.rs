@@ -187,6 +187,19 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// Forward a port here to a service on another node, as `ssh -L`
+    /// does: `db1:5432` (the node's own localhost), `db1:10.0.0.5:5432`.
+    /// Each connection made here goes to the node, which connects to the
+    /// service where its `[forward]` lets it; until Ctrl+C
+    Forward {
+        /// NODE:PORT or NODE:HOST:PORT
+        to: String,
+        /// The port here [default: the service's]
+        local: Option<u16>,
+        /// The address to listen on here
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+    },
     /// Copy files to or from another node, as scp does: one side
     /// `NODE:PATH` (a peer's name in mesh.toml), the other here. Only the
     /// chunks the receiving side lacks are sent
@@ -2264,6 +2277,25 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     // Found now, before a rebuild can replace the binary.
     let _ = imux_kernel::process::program_path();
     let cli = Cli::parse_from(args);
+    if let Some(Command::Forward { to, local, bind }) = &cli.command {
+        let forwarded = crate::forward::Asked::parse(to).and_then(|asked| {
+            let key = node_key(&cli)?;
+            let path = cli
+                .config
+                .clone()
+                .or_else(config::default_path)
+                .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+            let local = local.unwrap_or(asked.port);
+            remote::forward(reach(&cli, key, path), &asked, local, bind)
+        });
+        return match forwarded {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("imux forward: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if matches!(cli.command, Some(Command::Cp { .. })) {
         return match copy_there(&cli) {
             Ok(()) => ExitCode::SUCCESS,

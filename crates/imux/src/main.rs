@@ -519,6 +519,14 @@ enum Command {
         #[arg(short = 't', long = "target")]
         name: Option<String>,
     },
+    /// Forwards a port here to a service on another node, as `ssh -L`
+    /// does: `imux forward db1:5432` (`imux mesh forward`)
+    #[command(disable_help_flag = true)]
+    Forward {
+        /// `NODE:PORT` or `NODE:HOST:PORT`, then `LOCAL_PORT` and `--bind ADDR` if wanted
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Copies files to or from another node over the mesh, as scp does:
     /// `imux cp NODE:PATH .`, `imux cp ./build NODE:/tmp/` (`imux mesh cp`)
     #[command(disable_help_flag = true)]
@@ -2296,7 +2304,12 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::History { .. }),
         ) => remote(&dir, command),
         // Each taken in `main`, before this.
-        Some(Command::TaskWrap { .. } | Command::Own(_) | Command::Cp { .. }) => Ok(()),
+        Some(
+            Command::TaskWrap { .. }
+            | Command::Own(_)
+            | Command::Cp { .. }
+            | Command::Forward { .. },
+        ) => Ok(()),
         Some(Command::Progress { state, percent }) => {
             let escape = progress_escape(&state, percent)?;
             write_to_terminal(&escape)
@@ -2703,16 +2716,16 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
     }
 }
 
-/// `imux cp ARGS…`: `imux mesh cp ARGS…`.
-fn copy(args: Vec<std::ffi::OsString>) -> ExitCode {
+/// `imux WORD ARGS…`: `imux mesh WORD ARGS…` (`cp`, `forward`).
+fn mesh_command(word: &str, args: Vec<std::ffi::OsString>) -> ExitCode {
     #[cfg(feature = "mesh")]
     {
-        let words = ["imux mesh", "cp"].map(std::ffi::OsString::from);
+        let words = ["imux mesh", word].map(std::ffi::OsString::from);
         imux_mesh::cli::main(words.into_iter().chain(args))
     }
     #[cfg(not(feature = "mesh"))]
     {
-        drop(args);
+        drop((word, args));
         not_built("mesh")
     }
 }
@@ -2731,7 +2744,10 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     if let Some(Command::Cp { args }) = cli.command {
-        return copy(args);
+        return mesh_command("cp", args);
+    }
+    if let Some(Command::Forward { args }) = cli.command {
+        return mesh_command("forward", args);
     }
     if let Some(Command::TaskWrap {
         split,

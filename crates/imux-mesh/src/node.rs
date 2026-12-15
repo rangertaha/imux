@@ -640,6 +640,39 @@ impl Drop for Row {
     }
 }
 
+/// A connection forwarded for a peer: the service connected (or the
+/// peer told why not), then bytes both ways until either side ends, the
+/// row told how many.
+async fn forwarded(mut stream: libp2p::Stream, host: &str, port: u16, row: &Row) {
+    let tcp = match crate::forward::connect(host, port).await {
+        Ok(tcp) => tcp,
+        Err(why) => {
+            let _ = wire::send(
+                &mut stream,
+                &Response {
+                    ok: false,
+                    result: why,
+                },
+            )
+            .await;
+            let _ = futures::AsyncWriteExt::close(&mut stream).await;
+            return;
+        }
+    };
+    let answer = Response {
+        ok: true,
+        result: "{}".to_owned(),
+    };
+    if wire::send(&mut stream, &answer).await.is_err() {
+        return;
+    }
+    let tally = row.tally();
+    crate::forward::pipe(stream, tcp, |bytes| {
+        tally.set(bytes);
+    })
+    .await;
+}
+
 /// A transfer a peer asked for, checked: run on its stream.
 struct Transfer {
     /// Its row in `mesh.transfers`, while it goes.
@@ -750,9 +783,10 @@ type StreamAsked = (StreamProtocol, PeerId, Request, libp2p::Stream);
 
 /// The stream protocols a node takes: runs, files, each kind of pane stream,
 /// the older one shared by all, and channels.
-const ACCEPTED: [StreamProtocol; 8] = [
+const ACCEPTED: [StreamProtocol; 9] = [
     wire::RUN,
     wire::FILE,
+    wire::FORWARD,
     wire::STREAM,
     wire::STREAM_OUTPUT,
     wire::STREAM_EVENTS,
@@ -1064,6 +1098,8 @@ pub struct Node {
     files: Counts,
     /// Those transfers, and how far each is (`mesh.transfers`).
     going: Going,
+    /// The connections each peer has forwarded through this node.
+    forwards: Counts,
     /// Records for the session its full queue had no room for, in order:
     /// sent as room comes, never dropped ([`Node::keep`]).
     unsent: std::collections::VecDeque<Local>,
@@ -1165,6 +1201,7 @@ impl Node {
             runs: Counts::new("runs"),
             files: Counts::new("transfers"),
             going: Going::default(),
+            forwards: Counts::new("forwards"),
             unsent: std::collections::VecDeque::new(),
             dropped: 0,
             dropped_said: None,
@@ -1224,6 +1261,8 @@ impl Node {
                         self.run_asked(peer, &request, stream);
                     } else if protocol == wire::FILE {
                         self.file_asked(peer, &request, stream);
+                    } else if protocol == wire::FORWARD {
+                        self.forward_asked(peer, &request, stream);
                     } else if wire::stream_kind(&protocol)
                         .is_some_and(|kind| kind != request.method)
                     {
@@ -1470,6 +1509,7 @@ impl Node {
                     "channel" => wire::CHANNEL,
                     "run" => wire::RUN,
                     "file" => wire::FILE,
+                    "forward" => wire::FORWARD,
                     kind => wire::stream_protocol(kind).unwrap_or(wire::STREAM),
                 };
                 // Watching a pane is a look: among the peer's reads
@@ -3179,6 +3219,85 @@ impl Node {
     /// `file.put`), then for the least role `[files]` asks (admin unless
     /// said) and a path inside a folder it shares; every one in the audit
     /// log. Then done on a task of its own, the receiving side driving.
+    /// A peer asked for a connection to a service here (`imux forward`):
+    /// checked as a call is (`forward.connect`), then against
+    /// `[forward]` and its role; audited; connected, then its bytes
+    /// copied both ways until either side ends.
+    fn forward_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let host = params["host"].as_str().unwrap_or_default().to_owned();
+        let port = params["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or(0);
+        let method = "forward.connect";
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": method,
+            "host": host,
+            "port": port,
+        });
+        let forwards = &self.config.forward;
+        let checked = if request.method == "forward" {
+            self.guard
+                .check(
+                    &peer,
+                    &Request {
+                        method: method.to_owned(),
+                        ..request.clone()
+                    },
+                    &params,
+                    now_ms(),
+                )
+                .and_then(|lets| {
+                    if lets.role < forwards.role {
+                        Err(format!(
+                            "{method} needs the {} role here",
+                            forwards.role.name()
+                        ))
+                    } else if forwards.allow.is_empty() {
+                        Err("this node forwards nowhere ([forward] allow in mesh.toml)".to_owned())
+                    } else if !forwards.allows(&host, port) {
+                        Err(format!("{host}:{port}: not where this node forwards"))
+                    } else {
+                        Ok(lets)
+                    }
+                })
+                .and_then(|lets| {
+                    self.forwards
+                        .take(peer, crate::forward::MOST)
+                        .map(|going| (lets, going))
+                })
+        } else {
+            Err(format!("{}: not a forward", request.method))
+        };
+        match checked {
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited_refusal(peer, entry);
+                refuse(stream, why);
+            }
+            Ok((lets, going)) => {
+                entry["status"] = "ok".into();
+                entry["role"] = lets.role.name().into();
+                self.audited(entry);
+                let row = self.going.start(json!({
+                    "peer": self.guard.name(&peer).unwrap_or("?"),
+                    "id": peer.to_string(),
+                    "op": "forward",
+                    "path": format!("{host}:{port}"),
+                    "at_ms": now_ms(),
+                }));
+                tokio::spawn(async move {
+                    let _going = going;
+                    forwarded(stream, &host, port, &row).await;
+                });
+            }
+        }
+    }
+
     /// The store's index of chunks, through the session's imux.
     fn chunk_index(&self) -> crate::files::Indexed {
         let imux = self.here.imux.clone()?;
