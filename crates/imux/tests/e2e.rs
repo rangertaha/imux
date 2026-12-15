@@ -2835,6 +2835,29 @@ fn a_program_started_before_a_rename_still_reaches_its_session() {
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .is_some_and(|metrics| metrics["session"] == "ren-after")
     });
+    // Another session takes the old name: the old shell's imux still
+    // reaches its own, by its id, never the one now at its old socket.
+    let other = session.imux(&["new", "-s", "ren-before", "-d"]);
+    assert!(other.status.success(), "{other:?}");
+    let _ = std::fs::remove_file(&said);
+    session.call(
+        "pane.type",
+        &format!(
+            r#"{{"text":"{} call session.metrics > '{}'\r"}}"#,
+            env!("CARGO_BIN_EXE_imux"),
+            said.display()
+        ),
+    );
+    let mut reached = serde_json::Value::Null;
+    wait_for("the old shell's imux answers again", || {
+        reached = std::fs::read_to_string(&said)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or_default();
+        reached["session"].is_string()
+    });
+    let _ = session.imux(&["kill", "-t", "ren-before"]);
+    assert_eq!(reached["session"], "ren-after", "{reached}");
 }
 
 #[test]

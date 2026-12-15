@@ -3757,6 +3757,7 @@ impl Session {
                 }
             }
         }
+        tell_socket(&socket);
         self.socket = socket;
         to.clone_into(&mut self.name);
         self.kernel.rename(to);
@@ -6909,6 +6910,13 @@ struct Bound(PathBuf);
 impl Drop for Bound {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        // Where the id said it is: gone with it, when it is this socket.
+        if let Some(id) = SESSION_ID.get()
+            && crate::paths::socket_of_id(id).as_deref() == Some(self.0.as_path())
+            && let Some(said) = crate::paths::id_socket(id)
+        {
+            let _ = std::fs::remove_file(said);
+        }
         let log = crate::paths::log_of(&self.0);
         if std::fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
             let _ = std::fs::remove_file(log);
@@ -7092,6 +7100,8 @@ impl Start {
 fn restoring(options: &Options, named: bool) -> Start {
     let mut start = layout_to_start(options, named);
     let kept = begin_session_id(&start);
+    // Its id chosen: where it is, for its programs to find after a rename.
+    tell_socket(&options.socket);
     if let Start::Restore(state) = &mut start
         && !gates_kept(kept, options.saved.as_deref(), session_id())
     {
@@ -7555,8 +7565,25 @@ fn same_file(_: &std::fs::File, _: &Path) -> bool {
 /// Session id `id`'s lock file removed, the id forgotten: held still
 /// until the lock is dropped, so a session taking it meanwhile takes the
 /// file made anew.
+/// Writes where the session's socket is, `socket`, for its id
+/// ([`crate::paths::id_socket`]): what its programs find it by after a
+/// rename. Not written (no state folder): they find it as before.
+fn tell_socket(socket: &Path) {
+    let Some(at) = crate::paths::id_socket(session_id()) else {
+        return;
+    };
+    if let Some(dir) = at.parent()
+        && imux_kernel::dirs::private_dir(dir).is_ok()
+    {
+        let _ = imux_kernel::dirs::write_whole(&at, socket.display().to_string().as_bytes());
+    }
+}
+
 fn let_go_id(id: &str) {
     if let Some(path) = id_lock_path(id) {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(path) = crate::paths::id_socket(id) {
         let _ = std::fs::remove_file(path);
     }
 }

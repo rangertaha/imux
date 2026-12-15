@@ -212,20 +212,33 @@ fn held(request: Request) -> Request {
     }
 }
 
-/// The session this program runs in, as its environment says: its
+/// The session this program runs in: where its id (`IMUX_SESSION_ID`)
+/// says its socket is now ([`crate::paths::socket_of_id`]), which a
+/// rename keeps and a new session that took its old name never has; else
+/// as its environment says: its
 /// socket and its name (`IMUX`, `IMUX_SESSION`), as they were when the
 /// program started. Renamed since, its socket is no longer there: found
 /// again among the sessions beside it by its id (`IMUX_SESSION_ID`),
 /// which a rename never changes. None outside a session.
 pub(crate) fn here() -> Option<(std::path::PathBuf, String)> {
     let socket = std::path::PathBuf::from(std::env::var_os("IMUX")?);
+    let id = std::env::var("IMUX_SESSION_ID")
+        .ok()
+        .filter(|id| !id.is_empty());
+    if let Some(now) = id.as_deref().and_then(crate::paths::socket_of_id)
+        && now.exists()
+        && let Some(name) = now
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".sock"))
+    {
+        return Some((now.clone(), name.to_owned()));
+    }
     let name = std::env::var("IMUX_SESSION").unwrap_or_default();
     if socket.exists() {
         return Some((socket, name));
     }
-    let id = std::env::var("IMUX_SESSION_ID")
-        .ok()
-        .filter(|id| !id.is_empty())?;
+    let id = id?;
     let dir = socket.parent()?;
     crate::paths::sessions(dir).into_iter().find_map(|session| {
         let socket = crate::paths::socket(dir, &session);

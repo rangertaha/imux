@@ -130,7 +130,7 @@ pub(crate) fn command(
     pane: Option<u32>,
     action: Fdc3Action,
 ) -> Result<(), String> {
-    let ours = name.is_none() || name == std::env::var("IMUX_SESSION").ok();
+    let ours = name.is_none() || name == crate::here_name();
     let socket = crate::paths::socket(dir, &crate::target(name)?);
     let terminal = (pane.is_none() && ours)
         .then(|| std::env::var("IMUX_TERMINAL").ok()?.parse().ok())

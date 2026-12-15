@@ -819,10 +819,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             )?;
         imux_kernel::dirs::private_dir(&path).map_err(|err| err.to_string())?;
         let db = open_waiting(&path)?;
-        let target = cli
-            .session
-            .clone()
-            .or_else(|| std::env::var("IMUX_SESSION").ok());
+        let target = cli.session.clone();
         let imux = imux_program(cli.imux.clone());
         let session = Session::join(&imux, target.as_deref(), "store", &TOPICS)?;
         // Bounded: a store held up (a long query, a database failing) has
