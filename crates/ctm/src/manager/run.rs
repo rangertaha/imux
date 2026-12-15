@@ -697,8 +697,8 @@ impl<A: App> Manager<A> {
                     self.tree.focus_mode_toggle()
                 }
             }
-            FocusArg::Next => self.tree.focus_cycle(true),
-            FocusArg::Prev => self.tree.focus_cycle(false),
+            FocusArg::Next => self.tree.focus_cycle(true, self.config.focus_wrapping),
+            FocusArg::Prev => self.tree.focus_cycle(false, self.config.focus_wrapping),
             FocusArg::Predicted => {
                 self.focus_predicted();
                 None

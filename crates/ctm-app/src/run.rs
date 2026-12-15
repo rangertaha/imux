@@ -146,6 +146,13 @@ pub fn run<T: Application>(app: &mut T) -> Result<(), RunError> {
     app.save();
     ratatui::restore();
     put_back();
+    for said in BACKGROUND_PANICS
+        .lock()
+        .map(|mut said| std::mem::take(&mut *said))
+        .unwrap_or_default()
+    {
+        eprintln!("{said}");
+    }
     let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     outcome.map_err(|_| RunError::Terminal)
 }
@@ -153,16 +160,27 @@ pub fn run<T: Application>(app: &mut T) -> Result<(), RunError> {
 /// A panic hook, as `std::panic::take_hook` gives it.
 type PanicHook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static;
 
+/// What panicked on threads other than the main one while the run
+/// went on: told on stderr once the terminal is put back.
+static BACKGROUND_PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Keeps ratatui's panic hook (put the terminal back, then report) to
-/// the main thread: a task that panics on a background thread is caught
-/// there, and putting the terminal back for it would leave the interface
-/// running in a terminal no longer set up for it.
+/// the main thread: putting the terminal back for a background thread's
+/// panic would leave the interface running in a terminal no longer set
+/// up for it. A background panic is kept instead, and told when the run
+/// ends: never lost, as printing it now (over the screen) would be.
 fn restore_only_from_main() {
     let restore_then_report = std::panic::take_hook();
     let main = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
         if std::thread::current().id() == main {
             restore_then_report(info);
+        } else if let Ok(mut said) = BACKGROUND_PANICS.lock() {
+            let thread = std::thread::current();
+            said.push(format!(
+                "thread '{}' {info}",
+                thread.name().unwrap_or("<unnamed>")
+            ));
         }
     }));
 }

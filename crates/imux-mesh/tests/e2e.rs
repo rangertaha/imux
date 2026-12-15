@@ -1033,8 +1033,28 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     // it takes the certificates of nodes tagged web.
     let ca = a.dir.join("ca");
     let ca = ca.to_str().unwrap();
-    let made = a.mesh(&["ca", "init", "--dir", ca, "--issuing"]);
+    // The fleet's CA first, its root a file; the issuing CA under the
+    // same root. Alone, --issuing makes no root of its own.
+    let fleet = a.dir.join("fleet");
+    let fleet = fleet.to_str().unwrap();
+    let alone = a.mesh(&["ca", "init", "--dir", ca, "--issuing"]);
+    assert!(!alone.status.success(), "no root named: {alone:?}");
+    assert!(a.mesh(&["ca", "init", "--dir", fleet]).status.success());
+    let root_key = format!("{fleet}/root.key");
+    let made = a.mesh(&[
+        "ca",
+        "init",
+        "--dir",
+        ca,
+        "--issuing",
+        "--root-key",
+        &root_key,
+    ]);
     assert!(made.status.success(), "{made:?}");
+    assert!(
+        !a.dir.join("ca/root.key").exists(),
+        "no root made in the issuing folder"
+    );
     let made = String::from_utf8(made.stdout).unwrap();
     let root = made
         .lines()

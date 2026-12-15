@@ -25,6 +25,10 @@ pub(crate) enum Ca {
         /// is a software key in the CA's folder, to keep offline)
         #[arg(long)]
         root_slot: Option<String>,
+        /// The root's key, a file there already (the first CA's
+        /// root.key): the root a second CA is signed by
+        #[arg(long, value_name = "FILE", conflicts_with = "root_slot")]
+        root_key: Option<PathBuf>,
         /// An issuing CA, for a node to enroll servers with (`[ca]
         /// issue`): its key a file in the folder, whatever the token
         /// holds, the root's slot alone on it
@@ -201,9 +205,33 @@ pub(crate) struct TokenArgs {
     /// `libykcs11.so`), its PIN in `IMUX_PKCS11_PIN`
     #[arg(long, global = true)]
     pub(crate) pkcs11: Option<PathBuf>,
-    /// The key's PIV slot (9a, 9c, 9d, 9e) or `id:HEX`
-    #[arg(long, global = true, default_value = "9c")]
+    /// The key's PIV slot (9a, 9c, 9d, 9e) or `id:HEX` [default: 9c
+    /// for a CA's, 9a for a person's]
+    #[arg(long = "slot", global = true, value_name = "SLOT")]
+    given_slot: Option<String>,
+    /// The slot used: --slot's, else the command's own
+    /// ([`TokenArgs::slot_for`]).
+    #[arg(skip)]
     pub(crate) slot: String,
+}
+
+/// A CA's slot on a `YubiKey`, PIV's "digital signature" slot.
+pub(crate) const CA_SLOT: &str = "9c";
+/// A person's, PIV's "authentication" slot: never the CA's, which one
+/// default for both would write over.
+pub(crate) const PERSON_SLOT: &str = "9a";
+
+impl TokenArgs {
+    /// These, the slot `--slot` named, else `default`: each command says
+    /// its own, so a person's key never lands in the CA's slot unasked.
+    pub(crate) fn slot_for(&self, default: &str) -> Self {
+        let mut args = self.clone();
+        args.slot = self
+            .given_slot
+            .clone()
+            .unwrap_or_else(|| default.to_owned());
+        args
+    }
 }
 
 /// The key that signs: on the token `token` names (in `slot`, else its
@@ -282,6 +310,7 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
     match what {
         Ca::Init {
             root_slot,
+            root_key,
             issuing,
             days,
         } => {
@@ -296,8 +325,21 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
                 Some(_) if !issuing => signer(token, None, &dir.join("ca.key"))?,
                 _ => make("ca.key")?,
             };
-            let root = match (&token.pkcs11, root_slot) {
-                (Some(_), Some(slot)) => signer(token, Some(slot), &dir.join("root.key"))?,
+            // The fleet's root: on the token, or a file there already. Made
+            // only for the first CA, never for an issuing one, which a
+            // root no node trusts would leave signing for no one.
+            let root: Box<dyn Signer> = match (&token.pkcs11, root_slot, root_key) {
+                (Some(_), Some(slot), _) => signer(token, Some(slot), &dir.join("root.key"))?,
+                (_, _, Some(file)) => Box::new(config::existing_key(file)?),
+                (None, Some(_), None) => {
+                    return Err("--root-slot is a slot of --pkcs11's token".to_owned());
+                }
+                (_, _, None) if *issuing => {
+                    return Err(
+                        "an issuing CA is signed by the fleet's root: --root-key FILE, or --pkcs11 with --root-slot"
+                            .to_owned(),
+                    );
+                }
                 _ => make("root.key")?,
             };
             let days = days.unwrap_or(if *issuing { 30 } else { 5 * 365 });
@@ -311,10 +353,10 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             write(&dir.join("ca.cert"), &(ca_cert.to_text() + "\n"))?;
             Ok(format!(
                 "# In every node's mesh.toml; keep the root ({}) offline.\n[ca]\nroot = \"{}\"\n",
-                if root_slot.is_some() && token.pkcs11.is_some() {
-                    "on the token".to_owned()
-                } else {
-                    dir.join("root.key").display().to_string()
+                match (root_slot, root_key) {
+                    (Some(_), _) if token.pkcs11.is_some() => "on the token".to_owned(),
+                    (_, Some(file)) => file.display().to_string(),
+                    _ => dir.join("root.key").display().to_string(),
                 },
                 cert::key_to_text(&root.public())
             ))

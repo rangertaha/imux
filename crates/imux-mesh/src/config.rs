@@ -558,9 +558,23 @@ pub fn state_dir() -> Option<PathBuf> {
 }
 
 /// The node's key at `path`, made (Ed25519, mode 0600) when there is
-/// none. A key others may read is refused, as ssh refuses one.
+/// none. A key others may read is refused, as ssh refuses one. Only
+/// for a key that is the node's own to begin: one that must be there
+/// already (a CA's, a file to import) is [`existing_key`]'s.
 pub fn key(path: &Path) -> Result<Keypair, String> {
     key_of_kind(path, false)
+}
+
+/// The key at `path`, which must be there: never made, so a path
+/// mistyped is an error, not a key no one trusts.
+pub fn existing_key(path: &Path) -> Result<Keypair, String> {
+    let shown = path.display();
+    let bytes = std::fs::read(path).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => format!("{shown}: no key there"),
+        _ => format!("{shown}: {err}"),
+    })?;
+    refuse_open(path)?;
+    Keypair::from_protobuf_encoding(&bytes).map_err(|err| format!("{shown}: {err}"))
 }
 
 /// The key at `path`, made when there is none: P-256 when `ecdsa` (as a

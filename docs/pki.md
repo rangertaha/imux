@@ -135,6 +135,16 @@ imux mesh ca init --dir /srv/issuing --issuing \
     --pkcs11 /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --root-slot 9c   # 30 days
 ```
 
+A root kept as a file (the first `ca init` without a token leaves it as
+`root.key` in that CA's folder) is named with `--root-key`:
+
+```sh
+imux mesh ca init --dir /srv/issuing --issuing --root-key /media/offline/ca/root.key
+```
+
+An issuing CA is never made without one of the two: a root made for it
+would be one no node trusts.
+
 The node of a session on that machine issues with it, `issue` naming
 its folder:
 

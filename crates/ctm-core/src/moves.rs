@@ -145,8 +145,9 @@ impl Tree {
     }
 
     /// `focus next|prev`: `focus right|down` (`left|up`) as the focused
-    /// node's container runs, as i3 does.
-    pub fn focus_cycle(&mut self, forward: bool) -> Option<Note> {
+    /// node's container runs, as i3 does, wrapping past the edge only
+    /// with `wrap` (`focus_wrapping`), as the directions do.
+    pub fn focus_cycle(&mut self, forward: bool, wrap: bool) -> Option<Note> {
         let axis = self
             .scope_node()
             .and_then(|node| self.parent(node))
@@ -158,7 +159,7 @@ impl Tree {
             (Axis::Vertical, true) => Direction::Down,
             (Axis::Vertical, false) => Direction::Up,
         };
-        self.focus_direction(dir)
+        self.focus_toward(dir, wrap)
     }
 
     /// `focus pane next|prev`: the next tiled pane of the workspace in

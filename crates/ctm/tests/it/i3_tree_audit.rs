@@ -280,7 +280,8 @@ fn focus_from_a_focused_container_lands_on_a_window() {
 }
 
 /// i3 `focus next` is `tree_next` along the parent's orientation, with
-/// wrapping: from the bottom of a column it wraps to the column's top.
+/// wrapping (`focus_wrapping yes`, i3's default): from the bottom of a
+/// column it wraps to the column's top.
 #[test]
 fn focus_next_wraps_inside_the_column() {
     let mut tree = opened(2);
@@ -288,7 +289,7 @@ fn focus_next_wraps_inside_the_column() {
     tree.split(Layout::SplitV);
     open(&mut tree);
     assert_eq!(now(&tree), "h[v[1 3*] 2]");
-    tree.focus_cycle(true);
+    tree.focus_cycle(true, true);
     assert_eq!(now(&tree), "h[v[1* 3] 2]");
 }
 

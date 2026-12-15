@@ -555,13 +555,13 @@ fn publish(call: &EvaluatedCall, input: &Value) -> Result<Value, LabeledError> {
     let message = call.opt::<Value>(1)?.unwrap_or_else(|| input.clone());
     let mut words = args(["publish"]);
     words.extend(session(call)?);
-    // Text goes as it is; anything else as JSON. On stdin, either way.
+    // As JSON, on one line of stdin: `imux publish` takes each line for
+    // a message, so text sent as it is would go as one message a line.
+    // A string goes as a JSON string, read back as the same text.
+    words.push("--json".to_owned());
     let body = match &message {
-        Value::String { val, .. } => val.clone(),
-        other => {
-            words.push("--json".to_owned());
-            json::from_nu(other)?.to_string()
-        }
+        Value::String { val, .. } => serde_json::Value::String(val.clone()).to_string(),
+        other => json::from_nu(other)?.to_string(),
     };
     words.push(topic);
     imux(call, &words, Some(&format!("{body}\n")))?;

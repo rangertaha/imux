@@ -117,7 +117,9 @@ pub struct Grant {
 
 /// The issuing CA in folder `dir`: its key and its certificate's text.
 fn issuing(dir: &Path) -> Result<(libp2p::identity::Keypair, String), String> {
-    let key = crate::config::key(&dir.join("ca.key"))?;
+    // The issuing CA's own: one made here would not be the key its
+    // certificate names.
+    let key = crate::config::existing_key(&dir.join("ca.key"))?;
     let cert = std::fs::read_to_string(dir.join("ca.cert"))
         .map_err(|err| format!("{}: {err}", dir.join("ca.cert").display()))?;
     Ok((key, cert.trim().to_owned()))

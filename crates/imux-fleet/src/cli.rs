@@ -318,7 +318,8 @@ impl Extension {
                 Ok(Self::result(&name, run))
             }
             "fleet.reload" => {
-                let (fleet, said) = load(self.inventory.as_ref())?;
+                let (mut fleet, said) = load(self.inventory.as_ref())?;
+                fleet.imux = self.fleet.imux.take();
                 self.fleet = fleet;
                 Ok(json!({ "nodes": self.fleet.nodes.len(), "said": said }))
             }
@@ -507,7 +508,8 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let cli = Cli::parse_from(args);
     let run = || -> Result<(), String> {
         let inventory = cli.inventory.clone().or_else(crate::default_path);
-        let (fleet, _) = load(inventory.as_ref())?;
+        let (mut fleet, _) = load(inventory.as_ref())?;
+        fleet.imux = Some(imux_program(cli.imux.clone()).display().to_string());
         let target = cli
             .session
             .clone()

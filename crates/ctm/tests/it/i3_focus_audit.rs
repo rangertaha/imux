@@ -131,16 +131,22 @@ fn focus_left_on_a_float_goes_to_the_other_float() {
 }
 
 /// i3 `focus next`: `focus right|down` by the parent's orientation, so
-/// in the column it wraps within the column (`focus_wrapping` yes).
+/// in the column it wraps within the column with `focus_wrapping yes`,
+/// and stops at its end with `no` (imux's default), as the directions.
 #[test]
 fn focus_next_follows_the_parent_orientation() {
-    let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return");
-    let _ = m.command("split v");
-    press(&mut m, "$mod+Return");
-    assert_eq!(now(m.tree()), "h[1 v[2 3*]]");
-    let _ = m.command("focus next");
-    assert_eq!(now(m.tree()), "h[1 v[2* 3]]");
+    for (config, after) in [
+        ("focus_wrapping yes\n", "h[1 v[2* 3]]"),
+        ("focus_wrapping no\n", "h[1 v[2 3*]]"),
+    ] {
+        let mut m = manager_with(config);
+        press(&mut m, "$mod+Return $mod+Return");
+        let _ = m.command("split v");
+        press(&mut m, "$mod+Return");
+        assert_eq!(now(m.tree()), "h[1 v[2 3*]]");
+        let _ = m.command("focus next");
+        assert_eq!(now(m.tree()), after, "{config}");
+    }
 }
 
 /// i3 `focus next sibling` / `focus prev sibling`.

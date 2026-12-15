@@ -205,11 +205,19 @@ fn key_place(cli: &Cli) -> Result<vault::Place, String> {
     })
 }
 
-/// The node's key: the file `--key` names, as it is; else the one kept
-/// sealed (`vault`).
+/// The node's key: the file `--key` names, as it is (made there when
+/// there is none, and said, so a path mistyped is seen); else the one
+/// kept sealed (`vault`).
 fn node_key(cli: &Cli) -> Result<libp2p::identity::Keypair, String> {
     match &cli.key {
-        Some(file) => config::key(file),
+        Some(file) => {
+            let made = !file.exists();
+            let key = config::key(file)?;
+            if made {
+                eprintln!("imux mesh: a new key made at {}", file.display());
+            }
+            Ok(key)
+        }
         None => key_place(cli)?.node_key(),
     }
 }
@@ -477,10 +485,7 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
                 .to_string())
         }
         pki::Keys::Import { file } => {
-            if !file.exists() {
-                return Err(format!("{}: no such file", file.display()));
-            }
-            let key = config::key(file)?;
+            let key = config::existing_key(file)?;
             let was = node_key(cli)
                 .ok()
                 .map(|was| was.public().to_peer_id().to_string());
@@ -1882,7 +1887,8 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         Some(Command::Leave { forget_peers }) => return leave(cli, *forget_peers),
         Some(Command::Ca { what, dir, token }) => {
-            println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?, token)?);
+            let token = token.slot_for(pki::CA_SLOT);
+            println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?, &token)?);
             return Ok(());
         }
         Some(Command::Cert { what }) => {
@@ -1897,15 +1903,19 @@ fn run(cli: &Cli) -> Result<(), String> {
                 | pki::Keys::Seal { .. }),
             token,
         }) => {
-            println!("{}", node_keys(cli, what, token)?);
+            println!(
+                "{}",
+                node_keys(cli, what, &token.slot_for(pki::PERSON_SLOT))?
+            );
             return Ok(());
         }
         Some(Command::Key { what, token }) => {
-            println!("{}", pki::keys(what, token)?);
+            println!("{}", pki::keys(what, &token.slot_for(pki::PERSON_SLOT))?);
             return Ok(());
         }
         Some(Command::Login { how, token }) => {
-            println!("{}", pki::login(how, token, &node_key(cli)?)?);
+            let token = token.slot_for(pki::PERSON_SLOT);
+            println!("{}", pki::login(how, &token, &node_key(cli)?)?);
             return Ok(());
         }
         _ => {}

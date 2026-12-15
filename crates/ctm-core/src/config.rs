@@ -3223,6 +3223,17 @@ mod tests {
                 .as_deref(),
             Some("leader")
         );
+        // ctm's own config binds no program's command: a key to `host
+        // …` is the program's to bind (imux's in its own defaults), else
+        // every other program on ctm would show keys that do nothing.
+        assert!(
+            DEFAULT_CONFIG
+                .lines()
+                .chain(BUILT_IN_CONFIG.lines())
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .all(|line| !line.split_whitespace().any(|word| word == "host")),
+            "a host command in ctm's own config"
+        );
         // COMMAND keeps i3's keys, the modes' and the leader's, and
         // vim's on the tree where i3 leaves a key free (x, o, Tab, z…):
         // nothing else.

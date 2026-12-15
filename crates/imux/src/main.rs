@@ -96,6 +96,13 @@ bindsym $mod+n split h; open terminal
 leader t i open iterm
 leader t t open terminal
 leader b pane blocks
+# imux's finders and tools under ctm's leader groups: the input history,
+# the notes, a pane found as Telescope finds files; a note, the chat.
+leader f i host input
+leader f n host notes
+leader f p host find
+leader t n host note
+leader t c host chat
 # The sessions: choose one to switch to, or name a new one; detach.
 leader s S host sessions
 leader s d host detach
@@ -535,7 +542,7 @@ enum Command {
         #[arg(long)]
         fresh: bool,
         /// End the session, its layout forgotten, when process PID ends
-        #[arg(long, value_name = "PID")]
+        #[arg(long, value_name = "PID", env = DIE_WITH_ENV)]
         die_with: Option<u32>,
         /// The program its first pane runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
@@ -1287,11 +1294,10 @@ fn start(
     // An extension's name and token are its own process's alone: a
     // session it starts (`imux new` from its environment) is the
     // owner's, its panes given neither (`term::environment` too).
+    // So is `IMUX_DIE_WITH`, the starter's: `--die-with` says it.
     for key in ext::OWN_ENV {
         server.env_remove(key);
     }
-    // The starter's alone: a session its panes start is not tied to it.
-    server.env_remove(DIE_WITH_ENV);
     // A process group of its own: the terminal's signals are not its.
     imux_kernel::process::own_group(&mut server);
     // No console of its own, and not in the terminal's group (Ctrl+C).
@@ -2436,7 +2442,7 @@ fn serve(
 /// The environment variable `imux new --die-with` is read from, and
 /// whatever else starts a session (`imux mcp`, bare `imux`): a test sets
 /// it once, every session it starts ending with it.
-const DIE_WITH_ENV: &str = "IMUX_DIE_WITH";
+pub(crate) const DIE_WITH_ENV: &str = "IMUX_DIE_WITH";
 
 /// The process `IMUX_DIE_WITH` names, for a session started other than
 /// by `imux new`: one not a number is not a process, and ignored.

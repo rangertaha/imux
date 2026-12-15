@@ -424,7 +424,7 @@ impl Place {
         if !open.exists() {
             return Ok(());
         }
-        let other = config::key(&open)?;
+        let other = config::existing_key(&open)?;
         if other.public() == key.public() {
             return std::fs::remove_file(&open).map_err(|err| format!("{}: {err}", open.display()));
         }

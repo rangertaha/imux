@@ -420,7 +420,8 @@ The tree behaves as i3's does, rule for rule:
   far end of the innermost container running that way, and always lands
   on a pane (from a focused container too). On a floating pane left and
   right go round the floating panes. `focus next|prev` is right or down
-  as the focused node's container runs; `focus next sibling` stops at
+  as the focused node's container runs, wrapping as those do;
+  `focus next sibling` stops at
   the last sibling. `focus pane next|prev` (the leader's `n ]`, `n [`) steps the panes in
   tree order, round the end.
 * **Move** swaps with a pane beside it, goes into a container beside it

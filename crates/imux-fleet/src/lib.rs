@@ -387,6 +387,12 @@ pub struct Fleet {
     /// Where more are found.
     #[serde(default, rename = "source")]
     pub sources: Sources,
+    /// The imux a `mesh` node is reached by: the one running, as
+    /// [`load`] finds it (`imux_program`), so a session run from a build
+    /// never reaches its nodes with another imux on the path. None:
+    /// `imux`.
+    #[serde(skip)]
+    pub imux: Option<String>,
 }
 
 /// A line typed after a verb (`:fleet run web1, db1 echo hi`) split into
@@ -691,7 +697,8 @@ impl Fleet {
             }
             Way::Mesh(peer) => {
                 // A pane of its own on that node's session, over the mesh.
-                let mut words = vec!["imux".to_owned(), "mesh".to_owned(), "run".to_owned()];
+                let imux = self.imux.clone().unwrap_or_else(|| "imux".to_owned());
+                let mut words = vec![imux, "mesh".to_owned(), "run".to_owned()];
                 if tty {
                     words.push("--tty".to_owned());
                 }
@@ -953,15 +960,27 @@ fn ssh_config(fleet: &Fleet) -> Result<Option<String>, String> {
 /// not do; an empty fleet when there is no inventory, or only the default
 /// one is missing (one named that is not there is an error).
 pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), String> {
+    let running = || {
+        Some(
+            imux_kernel::client::imux_program(None)
+                .display()
+                .to_string(),
+        )
+    };
+    let none = || Fleet {
+        imux: running(),
+        ..Fleet::default()
+    };
     let Some(path) = path else {
-        return Ok((Fleet::default(), Vec::new()));
+        return Ok((none(), Vec::new()));
     };
     if !path.exists() && default_path().as_deref() == Some(path) {
-        return Ok((Fleet::default(), Vec::new()));
+        return Ok((none(), Vec::new()));
     }
     let mut fleet = std::fs::read_to_string(path)
         .map_err(|err| format!("{}: {err}", path.display()))
         .and_then(|text| Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display())))?;
+    fleet.imux = running();
     let (config, mut said) = match ssh_config(&fleet) {
         Ok(config) => (config, Vec::new()),
         Err(err) => (None, vec![err]),

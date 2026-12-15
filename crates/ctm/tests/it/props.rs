@@ -77,7 +77,7 @@ fn run(tree: &mut Tree, panes: &mut BTreeSet<PaneId>, op: Op) {
             panes.insert(open(tree));
         }
         Op::Focus(dir) => drop(tree.focus_direction(dir)),
-        Op::Cycle(forward) => drop(tree.focus_cycle(forward)),
+        Op::Cycle(forward) => drop(tree.focus_cycle(forward, true)),
         Op::Move(dir) => drop(tree.move_direction(dir)),
         Op::Parent => drop(tree.focus_parent()),
         Op::Child => drop(tree.focus_child()),
