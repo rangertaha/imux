@@ -1201,3 +1201,126 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
         "{renewed:?}"
     );
 }
+
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
+fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
+    let (a, b) = (Node::new("filesa"), Node::new("filesb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let tcp = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (a_port, b_port) = (tcp(), tcp());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
+    let shared = b.dir.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(b.dir.join("secret"), "not shared").unwrap();
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.b]\nid = \"{b_id}\"\naddr = [\"{}\"]\n",
+            addr(a_port),
+            addr(b_port)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        b.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[files]\nfolders = [\"{}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
+            addr(b_port),
+            shared.display(),
+            addr(a_port)
+        ),
+    )
+    .unwrap();
+    for node in [&a, &b] {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        })
+        .unwrap();
+    }
+    // A folder of a's, pushed into b's shared folder.
+    let src = a.dir.join("build");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    let big: Vec<u8> = (0..400_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    std::fs::write(src.join("big.bin"), &big).unwrap();
+    std::fs::write(src.join("sub/note.txt"), "hello from a").unwrap();
+    let push = a.mesh(&[
+        "cp",
+        &src.display().to_string(),
+        &format!("b:{}", shared.display()),
+    ]);
+    assert!(push.status.success(), "{push:?}");
+    assert_eq!(std::fs::read(shared.join("build/big.bin")).unwrap(), big);
+    assert_eq!(
+        std::fs::read_to_string(shared.join("build/sub/note.txt")).unwrap(),
+        "hello from a"
+    );
+    // Again: nothing sent, all of it there.
+    let again = a.mesh(&[
+        "cp",
+        &src.display().to_string(),
+        &format!("b:{}", shared.display()),
+    ]);
+    assert!(again.status.success(), "{again:?}");
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("0 B sent"),
+        "{again:?}"
+    );
+    // Pulled back, under a new name.
+    let back = a.dir.join("back");
+    let pull = a.mesh(&[
+        "cp",
+        &format!("b:{}", shared.join("build").display()),
+        &back.display().to_string(),
+    ]);
+    assert!(pull.status.success(), "{pull:?}");
+    assert_eq!(std::fs::read(back.join("big.bin")).unwrap(), big);
+    // Outside the shared folder: refused, nothing read.
+    let out = a.mesh(&[
+        "cp",
+        &format!("b:{}", b.dir.join("secret").display()),
+        &a.dir.join("stolen").display().to_string(),
+    ]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not in a folder this node shares"),
+        "{out:?}"
+    );
+    assert!(!a.dir.join("stolen").exists());
+    let log = std::fs::read_to_string(b.dir.join("state/imux/mesh/audit.log")).unwrap();
+    assert!(
+        log.contains("\"file.put\"") && log.contains("\"file.get\""),
+        "{log}"
+    );
+    // An operator, below `[files]`'s admin: refused.
+    let toml = std::fs::read_to_string(b.dir.join("config/imux/mesh.toml"))
+        .unwrap()
+        .replace("role = \"admin\"", "role = \"operator\"");
+    std::fs::write(b.dir.join("config/imux/mesh.toml"), toml).unwrap();
+    b.until("mesh.reload", "{}", Result::is_ok).unwrap();
+    let low = a.mesh(&[
+        "cp",
+        &format!("b:{}", shared.join("build").display()),
+        &a.dir.join("low").display().to_string(),
+    ]);
+    assert!(!low.status.success(), "{low:?}");
+    assert!(
+        String::from_utf8_lossy(&low.stderr).contains("needs the admin role"),
+        "{low:?}"
+    );
+}

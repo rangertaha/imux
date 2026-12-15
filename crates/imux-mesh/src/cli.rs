@@ -187,6 +187,18 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// Copy files to or from another node, as scp does: one side
+    /// `NODE:PATH` (a peer's name in mesh.toml), the other here. Only the
+    /// chunks the receiving side lacks are sent
+    Cp {
+        /// What to copy: a file or folder here, or `NODE:PATH`
+        from: String,
+        /// Where to: a folder takes it inside, else it is the new name
+        to: String,
+        /// Replace a file there with other content
+        #[arg(short, long)]
+        force: bool,
+    },
 }
 
 /// Where the node's key is kept: sealed in the store and the state folder
@@ -2157,12 +2169,55 @@ fn run_there(cli: &Cli) -> Result<i32, String> {
     remote::run(reach(cli, key, path), node, cwd.as_deref(), *tty, command)
 }
 
+/// `imux mesh cp`: what it copied, said; an error when anything was
+/// refused.
+fn copy_there(cli: &Cli) -> Result<(), String> {
+    let Some(Command::Cp { from, to, force }) = &cli.command else {
+        return Ok(());
+    };
+    let key = node_key(cli)?;
+    let path = cli
+        .config
+        .clone()
+        .or_else(config::default_path)
+        .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+    let began = std::time::Instant::now();
+    let done = remote::copy(reach(cli, key, path), from, to, *force)?;
+    let secs = began.elapsed().as_secs_f64().max(0.001);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a rate, said"
+    )]
+    let rate = (done.sent as f64 / secs) as u64;
+    eprintln!(
+        "{} in {secs:.1} s ({}/s)",
+        done.said(),
+        crate::files::bytes(rate)
+    );
+    if done.refused.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} refused", done.refused.len()))
+    }
+}
+
 /// `imux mesh ARGS` (`args` its words, the first the program's name):
 /// the node as its session's extension when no command is given.
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     // Found now, before a rebuild can replace the binary.
     let _ = imux_kernel::process::program_path();
     let cli = Cli::parse_from(args);
+    if matches!(cli.command, Some(Command::Cp { .. })) {
+        return match copy_there(&cli) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("imux cp: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if matches!(cli.command, Some(Command::Run { .. })) {
         return match run_there(&cli) {
             Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
