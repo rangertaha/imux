@@ -35,13 +35,14 @@ around and arrange terminals, and nothing you press reaches the shell.
 
 - Press `i` for **INPUT** (`I`): now every key goes to the terminal.
   Type `ls` and Enter, as in any shell.
-- Press `Alt+Esc` to come back to COMMAND.
+- Press `$mod+Esc` to come back to COMMAND (`$mod` is Alt, as in i3,
+  unless your config says otherwise).
 
-That is the whole trick: `i` to type, `Alt+Esc` to arrange.
+That is the whole trick: `i` to type, `$mod+Esc` to arrange.
 
 ![The four modes: COMMAND in the middle, i to INPUT, v to VISUAL, r to RESIZE](../diagrams/modes.svg)
 
-VISUAL and RESIZE come later; for now, `i` and `Alt+Esc` are enough.
+VISUAL and RESIZE come later; for now, `i` and `$mod+Esc` are enough.
 
 ## Leave, and come back
 

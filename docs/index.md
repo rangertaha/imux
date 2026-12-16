@@ -54,7 +54,7 @@ menu:
 |---|---|---|
 | **Learn** | getting going | [Get started](start/index.md), [Install](install.md), [Use cases](use-cases/index.md) |
 | **Use** | everyday work, in three levels | [Basic](guide/basic.md), [Intermediate](guide/intermediate.md), [Advanced](guide/advanced.md) |
-| **Reference** | looking things up | [Keys](keys.md), [Commands](reference/commands.md), [Settings](reference/settings.md) |
+| **Reference** | looking things up | [Keys](keys.md), [Program](reference/cli.md), [Commands](reference/commands.md), [Settings](reference/settings.md) |
 | **Automate** | making imux do the work | [Orchestration](orchestration.md), [AI Agents](ai-agents.md), [Extensions](extensions.md), [Context Links](fdc3.md) |
 | **Operate** | machines, networks, safety | [Platforms](platforms.md), [Networking](mesh-service.md), [Security](security/index.md) |
 | **Build** | programs with imux's UI | [UI tutorial](ui-tutorial.rst), [UI Components](components/index.md), [Crates](crates/index.md) |
@@ -86,6 +86,7 @@ Advanced <guide/advanced>
 :maxdepth: 2
 
 Keys <keys>
+Program <reference/cli>
 Commands <reference/commands>
 Settings <reference/settings>
 ```
