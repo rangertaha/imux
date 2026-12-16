@@ -47,12 +47,15 @@ pane in front and its neighbours behind.
 
 ## The book
 
-Seven parts. **First steps** gets you working in a few minutes and
+Nine parts. **First steps** gets you working in a few minutes and
 teaches as it goes. **Guide** shows how to do a task: a topic a page,
 then whole workflows. **UI Components** is every part of the screen and
 every widget, a page each. **FDC3** is how panes share what they show
-and ask each other for work. **Mesh** is sessions on other machines.
-**Reference** lists what there is: keys, Rune, the services, MCP, the
+and ask each other for work. **Networking** is everything across the network: sessions on other
+machines, files and ports between them, and the fleet.
+**AI Agents** is agents driving imux, and imux running agents.
+**Security** is who may reach a session and what each may do.
+**Reference** lists what there is: keys, Rune, the services, the
 crates. **Background** is how imux is built and why. The pages read on GitHub too.
 
 ```{toctree}
@@ -87,55 +90,18 @@ Extensions <extending>
 
 ```{toctree}
 :caption: UI Components
-:maxdepth: 1
+:maxdepth: 2
 
 Overview <components/index>
-Bar <components/bar>
-Pane frame <components/pane-frame>
-Status line <components/status-line>
-Layouts <components/layouts>
-Floating layer <components/floating>
-Leader <components/leader>
-Help <components/help>
-Picker <components/picker>
-Map <components/map>
-Menu <components/menu>
-Command line <components/command-line>
-Settings <components/settings>
-Explorer <components/explorer>
-Timer <components/timer>
-Away <components/away>
-Choosers <components/choosers>
-List <components/list>
-Fields <components/fields>
-Inspector <components/inspector>
-Table <components/table>
-Choices <components/choices>
-Form <components/form>
-Inputs <components/inputs>
-Textarea <components/textarea>
-Date <components/date>
-Range <components/range>
-Buttons <components/buttons>
-Tree <components/tree>
-Browser <components/browser>
-Reader <components/reader>
-Log <components/log>
-Chart <components/chart>
-Candles <components/candles>
-Ladder <components/ladder>
-Gauge <components/gauge>
-Sparks <components/sparks>
-Timeline <components/timeline>
-Tasks <components/tasks>
-Progress <components/progress>
-Spinner <components/spinner>
-Clock <components/clock>
-Toasts <components/toasts>
-Dialog <components/dialog>
-Login <components/login>
-Image <components/image>
-Spec <components/spec>
+Screen <components/screen-parts>
+Overlays <components/overlays>
+Lists <components/lists>
+Inputs <components/inputs-group>
+Trees & text <components/trees-and-text>
+Charts <components/charts>
+Activity <components/activity>
+Dialogs <components/dialogs>
+Media <components/media>
 ```
 
 ```{toctree}
@@ -150,11 +116,14 @@ Reference <fdc3-reference>
 ```
 
 ```{toctree}
-:caption: Mesh
+:caption: Networking
 :maxdepth: 2
 
 Overview <mesh-service>
 Networks <mesh-network>
+Files <mesh-files>
+Ports <mesh-ports>
+Fleet <fleet>
 PKI <pki>
 Records <mesh-records>
 Design <mesh>
@@ -162,6 +131,28 @@ Design <mesh>
 
 A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
 turn and zoom.
+
+```{toctree}
+:caption: AI Agents
+:maxdepth: 2
+
+Overview <ai-agents>
+MCP server <mcp>
+Agents <agents>
+Crews <agent-crews>
+MCP tools <reference/mcp-tools>
+```
+
+```{toctree}
+:caption: Security
+:maxdepth: 2
+
+Overview <security/index>
+Authentication <security/authentication>
+Authorization <security/authorization>
+Roles <security/roles>
+Permissions <security/permissions>
+```
 
 ```{toctree}
 :caption: Reference
@@ -174,11 +165,7 @@ Rune <rune>
 Actions <rune-actions>
 Services <services>
 DAG <dag>
-Fleet <fleet>
-Agents <agents>
 Store <store>
-MCP <mcp>
-MCP tools <reference/mcp-tools>
 Platforms <platforms>
 Crates <crates/index>
 ```
