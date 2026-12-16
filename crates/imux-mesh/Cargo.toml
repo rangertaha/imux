@@ -20,7 +20,9 @@ toml.workspace = true
 imux-kernel.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "net", "signal"] }
 # A door's socket (tokio's) joined to a stream between nodes (futures').
-tokio-util = { version = "0.7", features = ["compat"] }
+tokio-util = { version = "0.7", features = ["compat", "codec"] }
+# UDP's datagrams framed on a stream (`imux forward`).
+bytes = "1"
 # Asked to end (SIGTERM, its session stopping it): it leaves its peers,
 # keeps what it holds and takes its door away first.
 signal-hook.workspace = true

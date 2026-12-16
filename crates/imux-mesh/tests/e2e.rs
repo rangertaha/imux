@@ -1414,6 +1414,23 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     let (a_port, b_port) = (tcp(), tcp());
     // Where b listens for a (-R).
     let back_port = tcp();
+    // A UDP echo, and where b listens on a UDP port for a.
+    let udp_echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp_port = udp_echo.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 2048];
+        while let Ok((len, from)) = udp_echo.recv_from(&mut buffer) {
+            let _ = udp_echo.send_to(&buffer[..len], from);
+        }
+    });
+    let udp_free = || {
+        std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let back_udp = udp_free();
     // b's service on a Unix socket, an echo too, and where b listens on
     // one for a.
     let sockets = b.dir.join("sockets");
@@ -1448,7 +1465,7 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     std::fs::write(
         b.dir.join("config/imux/mesh.toml"),
         format!(
-            "listen = [\"{}\"]\n[forward]\nallow = [\"127.0.0.1:{service_port}\", \"unix:{}\"]\nlisten = [\"127.0.0.1:{back_port}\", \"unix:{}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
+            "listen = [\"{}\"]\n[forward]\nallow = [\"127.0.0.1:{service_port}\", \"unix:{}\", \"udp:127.0.0.1:{udp_port}\"]\nlisten = [\"127.0.0.1:{back_port}\", \"unix:{}\", \"udp:127.0.0.1:{back_udp}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
             addr(b_port),
             echo_sock.display(),
             back_sock.display(),
@@ -1675,6 +1692,50 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
         }
         assert!(gone, "b's socket outlived the forward");
     }
+    // UDP, both ways: each datagram whole, its answer back.
+    let exchange = |port: u16, datagram: &[u8]| {
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        client.connect(("127.0.0.1", port)).unwrap();
+        let mut back = [0; 2048];
+        // Sent again until the forward is up: UDP says nothing of a
+        // port no one listens on yet.
+        for _ in 0..50 {
+            let _ = client.send(datagram);
+            if let Ok(len) = client.recv(&mut back) {
+                return Some(back[..len].to_vec());
+            }
+            // Refused at once while nothing listens: a moment first.
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    };
+    // What the forward said, when it fails.
+    let answered = |port: u16, datagram: &[u8], running: &mut std::process::Child| {
+        exchange(port, datagram).unwrap_or_else(|| {
+            let _ = running.kill();
+            let mut said = String::new();
+            if let Some(stderr) = running.stderr.as_mut() {
+                let _ = stderr.read_to_string(&mut said);
+            }
+            panic!("127.0.0.1:{port}: no answer over UDP: {said}");
+        })
+    };
+    let local_udp = udp_free();
+    let mut open = forward(format!("b:udp:127.0.0.1:{udp_port}"), local_udp);
+    assert_eq!(answered(local_udp, b"over udp", &mut open), b"over udp");
+    assert_eq!(answered(local_udp, &[9; 1400], &mut open), vec![9; 1400]);
+    let _ = open.kill();
+    let _ = open.wait();
+    let mut back = forward_with(&["-R"], format!("b:udp:127.0.0.1:{back_udp}"), udp_port);
+    assert_eq!(
+        answered(back_udp, b"back over udp", &mut back),
+        b"back over udp"
+    );
+    let _ = back.kill();
+    let _ = back.wait();
     // Where b does not listen: refused, said why.
     let not_listed = tcp();
     let refused = forward_with(&["-R"], format!("b:127.0.0.1:{not_listed}"), service_port)
