@@ -15,7 +15,7 @@ program of its own, `imux-store`, for its tests. Its only public item is
 `cli::main(args)`, which `imux store` calls.
 
 What the store keeps and why, for a person using it, is in [history:
-imux store](../services.md#history-imux-store). This page is the
+imux store](../store.md#history-imux-store). This page is the
 reference.
 
 ![What the store hears, keeps and answers](../diagrams/crate-imux-store-flow.svg)
@@ -206,7 +206,7 @@ $ imux call perf.compare '{"window":"10m","before":"1h"}'
 
 ### The mesh's records
 
-`store.mesh.*` keeps the records of [the mesh](../mesh.md#where-its-records-are-kept).
+`store.mesh.*` keeps the records of [the mesh](../mesh-records.md#where-its-records-are-kept).
 Reading what grants access takes an operator, changing it an admin (the
 mesh's node is one). A change through `store.mesh.configure` or
 `store.mesh.trusted` is published on `store.mesh.changed` (`{"what":
@@ -236,7 +236,7 @@ $ imux call store.mesh.doors '{"id":"12D3KooWme"}'
 ```
 
 How private keys are sealed before they come here is in
-[the mesh](../services.md#mesh-imux-mesh).
+[the mesh](../mesh-service.md#mesh-imux-mesh).
 
 ## Inside
 

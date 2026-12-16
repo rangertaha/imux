@@ -49,7 +49,7 @@ nodes of a mesh.
   alone (`:msg`), posts a notice: the bar's ⚑ chip, and the desktop when
   no client has the focus.
 - **Over the mesh.** Messages are published as `chat.say` and
-  presence as `chat.presence`; with [imux mesh](../services.md#mesh-imux-mesh)
+  presence as `chat.presence`; with [imux mesh](../mesh-service.md#mesh-imux-mesh)
   in the session, share them and take them from your peers:
 
   ```toml

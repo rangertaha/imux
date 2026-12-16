@@ -77,6 +77,8 @@ ui-tutorial
 usage
 use-cases/index
 mesh
+mesh-network
+mesh-records
 table
 charts
 streams
@@ -96,7 +98,13 @@ keys
 reference/commands
 reference/settings
 rune
+rune-actions
 services
+dag
+fleet
+mesh-service
+agents
+store
 mcp
 reference/mcp-tools
 platforms

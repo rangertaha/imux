@@ -26,4 +26,4 @@ filter = "label=env=dev"
 command = ["~/bin/ec2-nodes"]
 ```
 
-Read more: [Fleet](../services.md#fleet-imux-fleet).
+Read more: [Fleet](../fleet.md#fleet-imux-fleet).

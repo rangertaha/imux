@@ -27,4 +27,4 @@ approve = "Deploy to production?"
 until `y`.
 
 Read more: `examples/dag/approve.toml`,
-[DAG orchestration](../services.md#dag-orchestration-imux-dag).
+[DAG orchestration](../dag.md#dag-orchestration-imux-dag).

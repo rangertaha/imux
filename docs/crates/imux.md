@@ -256,7 +256,7 @@ $ imux trigger deploy env=prod
 ```
 
 In depth: [sessions from the shell](../guide/sessions.md),
-[actions](../rune.md#actions-messages-with-parameters).
+[actions](../rune-actions.md#actions-messages-with-parameters).
 
 ### The session
 

@@ -14,7 +14,7 @@ the patched `libp2p-swarm` and `libp2p-stream` in `vendor/`.
 
 The design and threat model are in [the mesh](../mesh.md); the
 certificates in [the fleet's PKI](../pki.md); a walk through it in
-[imux's own extensions](../services.md#mesh-imux-mesh). This page is
+[imux's own extensions](../mesh-service.md#mesh-imux-mesh). This page is
 the crate's map: every module, command, setting and method.
 
 ![A node is an extension of one session; shell commands reach it at its door; peers reach it over libp2p](../diagrams/crate-imux-mesh-place.svg)
@@ -166,7 +166,7 @@ configuration names those files, and no answer repeats them. With no
 private key, QUIC without. `leave` takes the addresses, key and CA out
 (`--forget-peers`: its peers too) and deletes those files. Both restart
 the node and wait up to 30 seconds for it. More in
-[joining a network](../mesh.md#joining-a-network-and-leaving-it).
+[joining a network](../mesh-network.md#joining-a-network-and-leaving-it).
 
 ### invite, accept
 
@@ -241,14 +241,14 @@ imux mesh key rotate                 # a new key, handed over to its peers
 | `key list` | | the store's keys, the YubiKey they are sealed to, and whether the state folder holds `key.sealed` or `key` |
 | `key export FILE` | `FILE`, made new | the node's key, open (mode 0600): to move it, or keep it safe |
 | `key import FILE` | `FILE` | that key made this node's, sealed when a YubiKey is set up; its peer ID changes |
-| `key rotate` | `--status` for how far it has got | a new key made, handed over to every peer by the running node, then put in place; peers follow it with what they let it do ([rotating](../mesh.md#rotating-a-nodes-key)) |
+| `key rotate` | `--status` for how far it has got | a new key made, handed over to every peer by the running node, then put in place; peers follow it with what they let it do ([rotating](../mesh-records.md#rotating-a-nodes-key)) |
 | `unlock` | | the PIN from `IMUX_PKCS11_PIN` or asked; given to the session's node (`mesh.unlock`), which opens its key and starts |
 
 `seal` opens the sealed key again (a touch) before it removes the open
 file, so a key that would not open is never the only one left. After
 `import`, restart the node (`imux mesh stop; imux mesh start`). How the
 sealing works is under [vault](#vault-token-piv-slotcert), and in
-[where its records are kept](../mesh.md#where-its-records-are-kept).
+[where its records are kept](../mesh-records.md#where-its-records-are-kept).
 
 ![The node's key sealed to a YubiKey: kept sealed in the store and the state folder; opened with the PIN and a touch](../diagrams/crate-imux-mesh-sealed.svg)
 
@@ -365,7 +365,7 @@ role. See [enroll](#enroll-invite).
 
 `~/.config/imux/mesh.toml` (under `$XDG_CONFIG_HOME` when set). While
 imux store runs, the store keeps the same fields as JSON, and the file
-is the fallback ([where its records are kept](../mesh.md#where-its-records-are-kept)).
+is the fallback ([where its records are kept](../mesh-records.md#where-its-records-are-kept)).
 Unknown keys are refused, in every table.
 
 ```toml

@@ -102,9 +102,9 @@ The docs are on **[the site](https://rangertaha.github.io/imux/)**, on
 | [Using imux](docs/usage.md) | sessions, views, keys, layouts, the bar and menu, modes, config |
 | [Keys](docs/keys.md) | every key, mode by mode |
 | [Why the keys are as they are](docs/key-design.md) | the pattern, and the conflicts it avoids |
-| [Scripting in Rune](docs/rune.md) | config, commands, hooks, panes, services, actions, timers, programs |
+| [Scripting in Rune](docs/rune.md) | config, commands, hooks, panes, services, [actions](docs/rune-actions.md), timers, programs |
 | [Streams](docs/streams.md) and [extending](docs/extending.md) | programs reading and writing panes; the kernel's protocol and API |
-| [The extensions](docs/services.md) | imux dag, imux fleet, imux mesh, imux agents, history, search |
+| [The extensions](docs/services.md) | [imux dag](docs/dag.md), [fleet](docs/fleet.md), [mesh](docs/mesh-service.md), [agents](docs/agents.md), [history and search](docs/store.md) |
 | [AI agents (MCP)](docs/mcp.md) | `imux mcp` and its tools |
 | [Nushell](docs/nushell.md) | `nu_plugin_imux`: sessions and panes as nu tables, messages as a stream |
 | [Systems and terminals](docs/platforms.md) | Linux, macOS, BSDs, Windows; colours and symbols; each system's keys; systemd |

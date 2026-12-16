@@ -13,7 +13,7 @@ It is one of imux's own extensions, compiled into the `imux` program as
 provides the `agent.*` methods. You watch the agents in their panes;
 another agent drives them through `imux mcp`
 ([use case U4](../use-cases/u4-agents.md), [U9](../use-cases/u9-agents-across-machines.md)).
-[extensions.md](../services.md#agents-imux-agents) has the short
+[extensions.md](../agents.md#agents-imux-agents) has the short
 version of this page.
 
 ![Callers reach the agents extension; it opens each agent in a pane and a worktree](../diagrams/crate-imux-agents-flow.svg)

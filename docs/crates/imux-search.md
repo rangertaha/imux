@@ -12,7 +12,7 @@ its own, `imux-search`, for its tests. Its only public item is
 `cli::main(args)`, which `imux search` calls.
 
 For a person using it, see [search by meaning: imux
-search](../services.md#search-by-meaning-imux-search). This page is
+search](../store.md#search-by-meaning-imux-search). This page is
 the reference.
 
 ![From a pane's text to ranked hits](../diagrams/crate-imux-search-pipeline.svg)
