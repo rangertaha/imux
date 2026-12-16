@@ -36,5 +36,5 @@ of its own, and `:forward NODE:PORT` one that lasts as long as its pane;
 forward with its bytes so far. An agent does the same with `mesh_copy`,
 `mesh_forward` and `mesh_transfers`.
 
-Read more: [files and port forwarding](../mesh-network.md#files),
+Read more: [files](../mesh-files.md), [port forwarding](../mesh-ports.md),
 [the mesh](../mesh.md), [joining a network](../mesh-network.md).

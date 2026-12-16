@@ -1,7 +1,8 @@
 # The fleet's PKI: design
 
 Status: built, steps 1 to 5 of the build order below; keys on a
-YubiKey are tested against SoftHSM (in CI), not yet a YubiKey. Today each node lists the peers it allows
+YubiKey are tested against SoftHSM in CI, and were tried on a real
+YubiKey 5C. Today each node lists the peers it allows
 in `mesh.toml`, by peer ID ([the mesh](mesh.md)). That stays, for
 development and small fleets. For hundreds of nodes and many people it
 does not scale, and a node's key is a file that can be copied. The PKI
