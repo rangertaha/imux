@@ -47,10 +47,11 @@ pane in front and its neighbours behind.
 
 ## The book
 
-It starts from nothing and goes deeper a part at a time: **First steps**
-gets you working in a few minutes; the parts after it are the full
-guide, scripting and extending, the mesh, whole workflows, and how imux
-is built. The pages read on GitHub too.
+Four parts. **First steps** gets you working in a few minutes and
+teaches as it goes. **Use cases** shows how to do a task: the guide, a
+topic a page, then whole workflows. **Reference** lists what there is:
+keys, Rune, the services, MCP, the crates. **Background** is how imux
+is built and why. The pages read on GitHub too.
 
 ```{toctree}
 :caption: First steps
@@ -64,68 +65,49 @@ start/finding-your-way
 start/scrolling
 start/config
 start/next
-```
-
-```{toctree}
-:caption: Using imux
-:maxdepth: 2
-
 install
-usage
-keys
-platforms
-table
-charts
-nu
-streams
-fdc3
-```
-
-```{toctree}
-:caption: Scripting and extending
-:maxdepth: 2
-
-plugins
-scripting
-extending
-extensions
-mcp
-nushell
+rune-tutorial
 ui-tutorial
-```
-
-```{toctree}
-:caption: Across machines
-:maxdepth: 2
-
-mesh
-pki
-```
-
-A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
-turn and zoom.
-
-```{toctree}
-:caption: The crates
-:maxdepth: 2
-
-crates/index
 ```
 
 ```{toctree}
 :caption: Use cases
 :maxdepth: 2
 
+usage
 use-cases/index
+mesh
+table
+charts
+streams
+fdc3
+nushell
+extending
+```
+
+A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
+turn and zoom.
+
+```{toctree}
+:caption: Reference
+:maxdepth: 2
+
+keys
+rune
+services
+mcp
+platforms
+crates/index
 ```
 
 ```{toctree}
-:caption: Under the hood
+:caption: Background
 :maxdepth: 2
 
 architecture
-tui-patterns
+pki
 performance
+tui-patterns
 development
 comparison
 video

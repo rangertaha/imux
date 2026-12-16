@@ -13,7 +13,7 @@ what it prints into nu values. The plugin holds no connection of its
 own, so it works with whatever imux it finds.
 [nushell.md](../nushell.md) is the guide; this page lists everything
 in the crate. The other way round, nu running inside an imux pane, is
-[the nushell pane](../nu.md).
+[the nushell pane](../nushell.md#the-nushell-pane).
 
 ![nu runs nu_plugin_imux; each command runs the imux program, its JSON made nu values](../diagrams/crate-imux-nu-flow.svg)
 

@@ -14,7 +14,7 @@ the patched `libp2p-swarm` and `libp2p-stream` in `vendor/`.
 
 The design and threat model are in [the mesh](../mesh.md); the
 certificates in [the fleet's PKI](../pki.md); a walk through it in
-[imux's own extensions](../extensions.md#mesh-imux-mesh). This page is
+[imux's own extensions](../services.md#mesh-imux-mesh). This page is
 the crate's map: every module, command, setting and method.
 
 ![A node is an extension of one session; shell commands reach it at its door; peers reach it over libp2p](../diagrams/crate-imux-mesh-place.svg)

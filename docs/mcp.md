@@ -191,7 +191,7 @@ session's overview.
 | `search_notes`, `read_note`, `save_note` | the person's notes: found by every word, read whole, written (a new one without an `id`; its first line is its title) |
 | `chat_send`, `chat_read`, `chat_who` | the operators' chat: say something as an agent (`name`, `to` for one person; `@name` tells them), its newest messages, who is in it |
 | `input_history` | what the person typed and pasted, the commands their shells ran (with how each ended), their snippets: `text`, `kind`, `limit` |
-| `list_actions`  | the actions the session's [Rune scripts](scripting.md#actions-messages-with-parameters) registered: each one's name, description, parameters and their types, and the script's name |
+| `list_actions`  | the actions the session's [Rune scripts](rune.md#actions-messages-with-parameters) registered: each one's name, description, parameters and their types, and the script's name |
 | `trigger_action` | one of them triggered (`name`, `params`): its parameters checked as the script declared them, its listeners run; it acts, so it needs an operator's session |
 | `list_channels` | [FDC3](fdc3.md)'s user channels: each one's id, name, colour, the panes on it and the type of its last context (`fdc3.channels`) |
 | `broadcast_context` | an FDC3 `context` broadcast on a `channel` (the focused pane's when left out), told to every pane on it (`fdc3.broadcast`) |
@@ -237,7 +237,7 @@ and leaving restart the node, since where it listens, its key and its CA
 are taken only at a start; this node's own key stays. Both need an
 admin's session, as `mesh.configure` does.
 
-With [imux agents](extensions.md#agents-imux-agents) in the session, an
+With [imux agents](services.md#agents-imux-agents) in the session, an
 agent can run other agents, each in a pane (and a git worktree) of its
 own:
 

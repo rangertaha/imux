@@ -9,7 +9,20 @@ project = "imux"
 author = "Rangertaha"
 copyright = "2026, Rangertaha"
 
-extensions = ["myst_parser", "sphinxcontrib.mermaid", "sphinx_copybutton"]
+extensions = [
+    "myst_parser",
+    "sphinxcontrib.mermaid",
+    "sphinx_copybutton",
+    "sphinx_reredirects",
+]
+
+# Pages renamed or merged: their old addresses still land.
+redirects = {
+    "plugins": "rune-tutorial.html",
+    "scripting": "rune.html",
+    "extensions": "services.html",
+    "nu": "nushell.html#the-nushell-pane",
+}
 source_suffix = {".rst": "restructuredtext", ".md": "markdown"}
 root_doc = "index"
 exclude_patterns = [

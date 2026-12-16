@@ -10,7 +10,7 @@ is, it changes nothing; uncomment a line and change it to change that
 setting. A file there already, even an empty one, is never written
 over. imux also writes to it when you `:set` a setting (below).
 A session reads it again when it
-changes, or on `:reload` (which runs the [Rune scripts](../scripting.md)
+changes, or on `:reload` (which runs the [Rune scripts](../rune.md)
 again too; a changed file or `:set` reads the config alone, the scripts'
 programs, timers and progress going on): everything in it applies at once, but
 `$scrollback`, which terminals opened from then on keep, and workspace

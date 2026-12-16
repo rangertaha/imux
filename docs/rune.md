@@ -1,4 +1,4 @@
-# Scripting in Rune
+# Rune reference
 
 A session runs `~/.config/imux/init.rn`, then `~/.config/imux/plugins/*.rn`
 by name, as it starts: each script's `pub fn main()`. Scripts are

@@ -145,7 +145,7 @@ in the iterm's box; each result is a block above it, a table shown as
 ctm-widgets' table. It takes part in FDC3: a context told to it is
 `$env.CONTEXT` for the next line. It needs `nu` on the `PATH`.
 
-In depth: [the nushell pane](../nu.md).
+In depth: [the nushell pane](../nushell.md#the-nushell-pane).
 
 ### chat
 
@@ -193,7 +193,7 @@ ladder](../charts.md), [feed panes](../extending.md#feed-panes).
 a kind of pane; `:open NAME` opens one. Its functions draw it, text or
 widgets.
 
-In depth: [scripting](../scripting.md), [plugins, step 7](../plugins.md#7-a-pane-of-text).
+In depth: [scripting](../rune.md), [plugins, step 7](../rune-tutorial.md#7-a-pane-of-text).
 
 ### Notes, finders and lists
 
@@ -209,7 +209,7 @@ Not kinds of pane, but parts of the session drawn over it:
 
 In depth: [notes](../guide/notes-and-chat.md),
 [input history](../guide/input-history.md#input-history-what-you-typed-and-pasted),
-[the extensions](../extensions.md).
+[the extensions](../services.md).
 
 ## The command line
 
@@ -256,7 +256,7 @@ $ imux trigger deploy env=prod
 ```
 
 In depth: [sessions from the shell](../guide/sessions.md),
-[actions](../scripting.md#actions-messages-with-parameters).
+[actions](../rune.md#actions-messages-with-parameters).
 
 ### The session
 
@@ -320,7 +320,7 @@ $ imux call --list
 $ imux ext enable builds
 ```
 
-In depth: [the kernel and the extensions](../extensions.md),
+In depth: [the kernel and the extensions](../services.md),
 [extending imux](../extending.md).
 
 ### imux's own extensions
@@ -343,7 +343,7 @@ true`. A session runs them with the very binary it runs, so one started
 after an upgrade still speaks the session's protocol. `mesh` and `store`
 are cargo features (on by default); a build without one says so.
 
-In depth: [imux's own extensions](../extensions.md), [the
+In depth: [imux's own extensions](../services.md), [the
 mesh](../mesh.md), and the crates' pages: [imux-mesh](imux-mesh.md),
 [imux-store](imux-store.md), [imux-fleet](imux-fleet.md),
 [imux-dag](imux-dag.md), [imux-agents](imux-agents.md),
@@ -411,8 +411,8 @@ pub fn main() {
 }
 ```
 
-In depth: [scripting in Rune](../scripting.md), [writing
-plugins](../plugins.md).
+In depth: [scripting in Rune](../rune.md), [writing
+plugins](../rune-tutorial.md).
 
 ## What imux binds over ctm's keys
 
