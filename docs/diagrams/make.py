@@ -151,7 +151,7 @@ def modes():
     s.arrow([(318, 162), (222, 162)], color=TEAL)
     s.chip(270, 152, "i")
     s.arrow([(222, 190), (318, 190)])
-    s.text(270, 210, "Alt+Esc", size=11, fill=DIM, mono=True)
+    s.text(270, 210, "$mod+Esc", size=11, fill=DIM, mono=True)
     s.arrow([(502, 162), (598, 162)], color=TEAL)
     s.chip(550, 152, "v")
     s.arrow([(598, 190), (502, 190)])
@@ -160,8 +160,8 @@ def modes():
     s.chip(368, 250, "r")
     s.arrow([(430, 278), (430, 212)])
     s.text(452, 250, "Esc", size=11, fill=DIM, mono=True, anchor="start")
-    s.box(40, 280, 220, 60, "Alt+… keys", "i3's $mod: work in every mode", size=14, dash=True)
-    s.box(560, 280, 220, 60, "Alt+h j k l", "moves the focus, even in INPUT", size=14, dash=True)
+    s.box(40, 280, 220, 60, "$mod+… keys", "i3's keys: work in every mode", size=14, dash=True)
+    s.box(560, 280, 220, 60, "$mod+h j k l", "moves the focus, even in INPUT", size=14, dash=True)
     s.text(410, 372, "Teal: into a mode. Grey: back to COMMAND.", size=12, fill=DIM)
     s.write("modes")
 
@@ -203,7 +203,7 @@ def focus():
     rows = (
         ("h j k l", "move the focus (arrows too)"),
         ("H J K L", "move the pane that way"),
-        ("Alt+h j k l", "the same, from any mode"),
+        ("$mod+h j k l", "the same, from any mode"),
         ("f", "fullscreen, and back"),
         ("Q   u", "close; undo the close"),
     )
@@ -296,9 +296,9 @@ def key_layers():
     s = Svg(820, 300, "Three layers of keys: $mod from any mode, COMMAND's own, and the leader")
     s.text(410, 34, "Three layers of keys", size=17, weight=650)
     layers = (
-        ("$mod (Alt)", "i3's keys, in every mode", ("Alt+h", "Alt+1", "Alt+Return", "Alt+Esc"), TEAL),
-        ("COMMAND", "the same keys without Alt", ("h j k l", "1…0", "Return", "w S e"), BLUE),
-        ("leader", "Space, or Alt+o from any mode", ("Space l", "Space t e", "Space e n", "pause: shows"), AMBER),
+        ("$mod (Alt)", "i3's keys, in every mode", ("$mod+h", "$mod+1", "$mod+Return", "$mod+Esc"), TEAL),
+        ("COMMAND", "the same keys without $mod", ("h j k l", "1…0", "Return", "w S e"), BLUE),
+        ("leader", "Space, or $mod+o from any mode", ("Space l", "Space t e", "Space e n", "pause: shows"), AMBER),
     )
     for i, (name, words, keys, color) in enumerate(layers):
         y = 64 + i * 74
