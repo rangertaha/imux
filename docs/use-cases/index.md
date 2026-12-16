@@ -15,6 +15,7 @@ the core keeps.
 | U7 | [Rollouts with a person's approval](u7-approval.md) | `imux dag` |
 | U8 | [Pods, hosts and cloud inventories as panes](u8-sources.md) | `imux fleet` sources |
 | U9 | [Agents orchestrating agents across machines](u9-agents-across-machines.md) | agents + fleet + mesh |
+| U10 | [A remote machine's files and services, here](u10-remote-dev.md) | `imux cp`, `imux forward` |
 
 What people already use multiplexers for (sessions that outlive the
 terminal, restoring layouts, parallel AI agents, pairing, scripting),
@@ -33,5 +34,6 @@ u6-logs-and-messages
 u7-approval
 u8-sources
 u9-agents-across-machines
+u10-remote-dev
 in-the-wild
 ```
