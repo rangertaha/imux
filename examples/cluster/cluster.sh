@@ -23,7 +23,9 @@ set -eu
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 CLUSTER=${CLUSTER:-$ROOT/target/cluster}
-BIN=$ROOT/target/debug
+# CLUSTER_BIN: a folder holding an imux already built (a recording's copy);
+# without it, this checkout's debug build, made first.
+BIN=${CLUSTER_BIN:-$ROOT/target/debug}
 DOCKER=${DOCKER:-docker}
 PORT=47001
 NET=172.31.250
@@ -34,7 +36,7 @@ id_of() { "$BIN/imux" mesh --key "$1/key" id; }
 
 up() {
     nodes=${1:-3}
-    cargo build -q -p imux
+    [ -n "${CLUSTER_BIN:-}" ] || cargo build -q -p imux
     rm -rf "$CLUSTER" && mkdir -p "$CLUSTER/host/config/imux/extensions"
     if [ -n "${TOKEN_FILE:-}" ]; then
         # Into compose's environment only: never printed, never a file here.

@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 COLS, ROWS = 100, 28
 # A scenario that needs more room than that: its own size.
-SIZES = {"markets": (130, 34)}
+SIZES = {"markets": (130, 34), "cluster": (130, 34)}
 TMUX = ["tmux", "-L", "imux-cast"]
 
 
@@ -477,17 +477,62 @@ def markets_ready(env, work):
     return source.terminate
 
 
+def cluster():
+    """Three imux sessions in containers, joined over the mesh to the
+    session here: the tree of nodes and their panes, what they publish
+    heard here, a command run in each, a node stopped and started again."""
+    # Top left: what the nodes publish on crew.*, as it comes.
+    type_line("imux sub --topic 'crew.*'", 1.0)
+    # Right: the mesh's tree, the nodes and the panes in one of them.
+    command("mesh", 2.5)
+    keys("i", pause=0.4)
+    keys("j", pause=0.6)                 # down to node1
+    keys("Enter", pause=2.5)             # opened: its panes, asked of it
+    keys("M-i", pause=0.5)
+    # Below the subscriber: a shell.
+    keys("M-h", pause=0.5)
+    keys("s", pause=0.4)                 # the next pane opens below
+    keys("M-Enter", pause=1.2)
+    type_line("docker compose ps --format '{{.Name}}  {{.Status}}'", 2.0)
+    # Each node says something; the host hears it over its channel.
+    type_line("for n in 1 2 3; do docker compose exec node$n imux pub -t node$n crew.hello \"node$n here\"; done", 4.0)
+    # A command in each node, run from here over the mesh.
+    type_line("for n in 1 2 3; do examples/cluster/cluster.sh run node$n uname -n; done", 4.0)
+    # A node stopped: the tree shows it gone; started: back.
+    type_line("docker compose stop node2", 5.0)
+    type_line("docker compose start node2", 13.0)
+
+
+def cluster_setup(env, work):
+    """The cluster up (examples/cluster/cluster.sh, three nodes, this
+    recording's imux), its host session the one recorded."""
+    cluster = os.path.join(work, "cluster")
+    env.update(CLUSTER=cluster, CLUSTER_BIN=BIN, COMPOSE_PROJECT_NAME="imux-cluster",
+               COMPOSE_FILE=os.path.join(cluster, "compose.yaml"))
+    script = os.path.join(work, "imux/examples/cluster/cluster.sh")
+    up = subprocess.run([script, "up", "3"], env=env, cwd=os.path.join(work, "imux"),
+                        capture_output=True, text=True)
+    if up.returncode != 0:
+        subprocess.run([script, "down"], env=env, capture_output=True)
+        sys.exit(f"cluster.sh up: {up.stdout}{up.stderr}")
+    return lambda: subprocess.run([script, "down"], env=env, capture_output=True)
+
+
 # Scenarios that start at a shell, outside imux, to attach themselves.
 FROM_A_SHELL = {"sessions"}
 
 SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
              "pki": pki, "extending": extending, "fleet": fleet, "agents": agents,
              "services": services, "join": join, "mcp": mcp,
-             "actions": actions, "markets": markets, "tour": tour}
+             "actions": actions, "markets": markets, "tour": tour, "cluster": cluster}
 # Set up in the running session, before the recording starts; what they
 # return is called when it ends.
 READY = {"markets": markets_ready}
-SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup, "services": services_setup,
+# Recorded only when named: containers to start, too much for `make casts`.
+NAMED_ONLY = {"cluster"}
+# The session a scenario's client attaches to, when not `demo`.
+ATTACH = {"cluster": "cluster"}
+SETUPS = {"cluster": cluster_setup, "mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup, "services": services_setup,
           "actions": actions_setup}
 
 
@@ -523,7 +568,7 @@ def record(name):
         subprocess.run([f"{BIN}/imux", "new", "-s", "demo", "-d"], env=env, check=True, cwd=project)
         subprocess.run([*TMUX, "new-session", "-d", "-s", "cast", "-x", str(SIZES.get(name, (COLS, ROWS))[0]),
                         "-y", str(SIZES.get(name, (COLS, ROWS))[1]),
-                        shell if name in FROM_A_SHELL else f"{BIN}/imux attach -t demo"],
+                        shell if name in FROM_A_SHELL else f"{BIN}/imux attach -t {ATTACH.get(name, 'demo')}"],
                        env=dict(env, SHELL="/bin/sh"), check=True, cwd=env["HOME"])
         time.sleep(1.5)
         if name in READY:
@@ -543,5 +588,5 @@ def record(name):
         shutil.rmtree(work, ignore_errors=True)
 
 
-for name in sys.argv[2:] or SCENARIOS:
+for name in sys.argv[2:] or [name for name in SCENARIOS if name not in NAMED_ONLY]:
     record(name)

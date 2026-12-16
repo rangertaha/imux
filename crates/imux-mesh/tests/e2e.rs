@@ -551,6 +551,61 @@ fn a_node_asked_to_end_leaves_and_takes_its_door_away_at_once() {
     assert!(!door.exists(), "its door taken away");
 }
 
+/// A session ended (`imux kill`, a container stopped) ends its node
+/// properly whichever it notices first, the signal or its session gone:
+/// its peers are told it went and see it gone at once, not when the
+/// connection times out. On one machine a port closed is said at once
+/// anyway; a container stopped, its network gone with it, says nothing,
+/// and only the node's own close tells its peers (examples/cluster shows
+/// it: a node stopped leaves the host's tree at once).
+#[test]
+fn a_node_whose_session_ends_is_seen_gone_by_its_peers_at_once() {
+    let (a, b) = (Node::new("meshgonea"), Node::new("meshgoneb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let (a_port, b_port) = (port(), port());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/udp/{port}/quic-v1");
+    for (node, port, peer, id, peer_port) in [
+        (&a, a_port, "b", &b_id, b_port),
+        (&b, b_port, "a", &a_id, a_port),
+    ] {
+        std::fs::write(
+            node.dir.join("config/imux/mesh.toml"),
+            format!(
+                "listen = [\"{}\"]\n[peer.{peer}]\nid = \"{id}\"\naddr = [\"{}\"]\n",
+                addr(port),
+                addr(peer_port)
+            ),
+        )
+        .unwrap();
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+    }
+    let connected = |answer: &Result<Value, String>, up: bool| {
+        answer
+            .as_ref()
+            .is_ok_and(|peers| peers["peers"][0]["connected"] == up)
+    };
+    // A call made: the two connected.
+    let _ = a.until(
+        "mesh.call",
+        r#"{"node":"b","method":"pane.list"}"#,
+        Result::is_ok,
+    );
+    let _ = a.until("mesh.peers", "{}", |answer| connected(answer, true));
+    assert!(b.imux(&["kill", "-t", b.name]).status.success());
+    // Well inside QUIC's idle timeout (10 s and more): told, not timed out.
+    let since = std::time::Instant::now();
+    let _ = a.until("mesh.peers", "{}", |answer| connected(answer, false));
+    assert!(
+        since.elapsed() < Duration::from_secs(4),
+        "seen gone after {:?}",
+        since.elapsed()
+    );
+}
+
 /// The process of `node`'s session's mesh node: a process of imux's
 /// (`imux mesh`, run by its session) whose environment names its folder.
 fn node_pid(node: &Node) -> u32 {

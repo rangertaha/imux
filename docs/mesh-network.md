@@ -78,6 +78,13 @@ each node, a command run in each node over the mesh. `make
 cluster-down` stops it. The crew runs across it too
 ([crews](agent-crews.md#across-a-cluster)).
 
+![Three nodes in containers joined to the session here: the mesh's tree, crew.hello from each, a command in each, a node stopped and back](casts/cluster.svg)
+
+The tree on the right is `:mesh`: a node stopped leaves it at once (its
+node closes its connections as it ends) and comes back when started.
+`make cluster-cast` records it again, with a cluster of its own; `make
+casts` leaves it out, as it starts containers.
+
 Each step is reviewed against this document before it merges; a change
 to a default is a change to this document first.
 

@@ -1918,7 +1918,14 @@ impl Extension {
             },
             Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
             Local::Trust(trust) => self.keep_trust(&trust),
-            Local::Peer(state) => self.session.publish("mesh.peer", state)?,
+            Local::Peer(state) => {
+                self.session.publish("mesh.peer", state)?;
+                // A node come or gone: an open tree shows it at once,
+                // no `r` needed. No tree, no work.
+                if self.tree.is_some() {
+                    self.draw_tree()?;
+                }
+            }
             Local::Notice(text) => {
                 let _ = self.session.call("notice", json!({ "text": text }));
             }
@@ -2028,7 +2035,16 @@ impl Extension {
         }
     }
 
+    /// Serves the session until it is asked to end, the session ends or
+    /// serving fails: however it stops, it ends as [`Self::end`] says (its
+    /// node stopped, its peers told it is going, what it holds kept).
     fn serve(&mut self, mut local: mpsc::Receiver<Local>) -> Result<(), String> {
+        let served = self.serving(&mut local);
+        self.end(&mut local);
+        served
+    }
+
+    fn serving(&mut self, local: &mut mpsc::Receiver<Local>) -> Result<(), String> {
         self.session.send(&ToKernel::Provide {
             methods: METHODS.iter().map(|(name, _)| (*name).to_owned()).collect(),
             roles: METHODS
@@ -2050,7 +2066,6 @@ impl Extension {
         )?;
         loop {
             if self.asked_to_end.load(std::sync::atomic::Ordering::Relaxed) {
-                self.end(&mut local);
                 return Ok(());
             }
             // Peers' calls, made of the session with their roles.

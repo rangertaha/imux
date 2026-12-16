@@ -207,6 +207,10 @@ const OPEN_TRIES: u64 = 4;
 /// How long [`Ask::Leave`] waits for its connections to close.
 pub const LEAVE_WAIT: Duration = Duration::from_secs(1);
 
+/// The most a node stopping waits for its connections' closes to go out
+/// (SIGTERM: its session gives it 2 seconds in all).
+const CLOSE_WAIT: Duration = Duration::from_millis(300);
+
 /// Each peer to keep a channel open to, by name: its channels' topics,
 /// and what it may publish here.
 pub type Bridged = BTreeMap<String, (Vec<String>, Vec<String>)>;
@@ -1347,6 +1351,21 @@ impl Node {
                         let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
                         for peer in peers {
                             let _ = self.swarm.disconnect_peer_id(peer);
+                        }
+                        // The swarm driven a moment more, so each close is
+                        // sent: its peers see it go at once, not when the
+                        // connection times out (a node stopped shows gone
+                        // in their trees). What comes meanwhile is dropped.
+                        let deadline = Instant::now() + CLOSE_WAIT;
+                        while self.swarm.connected_peers().next().is_some() {
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            if left.is_zero()
+                                || tokio::time::timeout(left, self.swarm.select_next_some())
+                                    .await
+                                    .is_err()
+                            {
+                                break;
+                            }
                         }
                         // Told once its swarm (its listeners) is gone, so
                         // a node started after it may take its addresses.
