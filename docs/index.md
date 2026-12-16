@@ -47,14 +47,16 @@ pane in front and its neighbours behind.
 
 ## The book
 
-Nine parts. **First steps** gets you working in a few minutes and
+Ten parts. **First steps** gets you working in a few minutes and
 teaches as it goes. **Guide** shows how to do a task: a topic a page,
-then whole workflows. **UI Components** is every part of the screen and
+then whole workflows. **Orchestration** runs tasks in order, in
+parallel and across machines. **UI Components** is every part of the screen and
 every widget, a page each. **FDC3** is how panes share what they show
 and ask each other for work. **Networking** is everything across the network: sessions on other
 machines, files and ports between them, and the fleet.
 **AI Agents** is agents driving imux, and imux running agents.
-**Security** is who may reach a session and what each may do.
+**Security** is who may reach a session and what each may do, the
+PKI and the threat model.
 **Reference** lists what there is: keys, Rune, the services, the
 crates. **Background** is how imux is built and why. The pages read on GitHub too.
 
@@ -83,9 +85,17 @@ Using imux <usage>
 Use cases <use-cases/index>
 Tables <table>
 Charts <charts>
-Streams <streams>
 Nushell <nushell>
 Extensions <extending>
+```
+
+```{toctree}
+:caption: Orchestration
+:maxdepth: 2
+
+Overview <orchestration>
+DAG <dag>
+Streams <streams>
 ```
 
 ```{toctree}
@@ -124,9 +134,7 @@ Networks <mesh-network>
 Files <mesh-files>
 Ports <mesh-ports>
 Fleet <fleet>
-PKI <pki>
 Records <mesh-records>
-Design <mesh>
 ```
 
 A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
@@ -152,6 +160,8 @@ Authentication <security/authentication>
 Authorization <security/authorization>
 Roles <security/roles>
 Permissions <security/permissions>
+PKI <pki>
+Threat model <mesh>
 ```
 
 ```{toctree}
@@ -164,7 +174,6 @@ Settings <reference/settings>
 Rune <rune>
 Actions <rune-actions>
 Services <services>
-DAG <dag>
 Store <store>
 Platforms <platforms>
 Crates <crates/index>
