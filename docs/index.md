@@ -47,17 +47,18 @@ pane in front and its neighbours behind.
 
 ## The book
 
-Ten parts. **First steps** gets you working in a few minutes and
+Eleven parts. **First steps** gets you working in a few minutes and
 teaches as it goes. **Guide** shows how to do a task: a topic a page,
 then whole workflows. **Orchestration** runs tasks in order, in
 parallel and across machines. **UI Components** is every part of the screen and
 every widget, a page each. **FDC3** is how panes share what they show
 and ask each other for work. **Networking** is everything across the network: sessions on other
 machines, files and ports between them, and the fleet.
+**Extensions** is Rune, scripts, plugins and services of your own.
 **AI Agents** is agents driving imux, and imux running agents.
 **Security** is who may reach a session and what each may do, the
 PKI and the threat model.
-**Reference** lists what there is: keys, Rune, the services, the
+**Reference** lists what there is: keys, commands, settings, the
 crates. **Background** is how imux is built and why. The pages read on GitHub too.
 
 ```{toctree}
@@ -73,7 +74,6 @@ Scrolling <start/scrolling>
 Your config <start/config>
 Next steps <start/next>
 Install <install>
-Rune tutorial <rune-tutorial>
 UI tutorial <ui-tutorial>
 ```
 
@@ -86,7 +86,6 @@ Use cases <use-cases/index>
 Tables <table>
 Charts <charts>
 Nushell <nushell>
-Extensions <extending>
 ```
 
 ```{toctree}
@@ -141,6 +140,20 @@ A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
 turn and zoom.
 
 ```{toctree}
+:caption: Extensions
+:maxdepth: 2
+
+Overview <extensions>
+Tutorial <rune-tutorial>
+Rune <rune>
+Scripts <scripts>
+Plugins <plugins>
+Actions <rune-actions>
+Services <services>
+Any language <extending>
+```
+
+```{toctree}
 :caption: AI Agents
 :maxdepth: 2
 
@@ -171,9 +184,6 @@ Threat model <mesh>
 Keys <keys>
 Commands <reference/commands>
 Settings <reference/settings>
-Rune <rune>
-Actions <rune-actions>
-Services <services>
 Store <store>
 Platforms <platforms>
 Crates <crates/index>
