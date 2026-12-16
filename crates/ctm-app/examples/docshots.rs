@@ -82,7 +82,9 @@ struct Shot {
     height: u16,
     commands: Vec<String>,
     keys: Vec<KeyEvent>,
-    /// The parts alone: no bar, no mode letter.
+    /// The component alone: drawn in a pane, then cut out of the
+    /// screen (no bar, no line under it, no blank edges) and shown with
+    /// no window around it.
     alone: bool,
 }
 
@@ -290,7 +292,68 @@ fn draw(shot: &Shot) -> Buffer {
         let _ = manager.update(Event::Key(*key));
     }
     let _ = terminal.draw(|frame| manager.view(frame));
-    terminal.backend().buffer().clone()
+    let screen = terminal.backend().buffer().clone();
+    if shot.alone {
+        component_only(&screen)
+    } else {
+        screen
+    }
+}
+
+/// The component in `screen`, a pane filling it under the bar: the rows
+/// between the bar and the line under the pane, less the blank rows and
+/// columns at its edges (blank: no glyph, on the pane's own ground).
+fn component_only(screen: &Buffer) -> Buffer {
+    let (cols, rows) = (screen.area.width, screen.area.height);
+    if rows < 3 {
+        return screen.clone();
+    }
+    let (top, bottom) = (1, rows - 1);
+    // The pane's ground: its most common background.
+    let mut grounds: Vec<(Option<String>, usize)> = Vec::new();
+    for y in top..bottom {
+        for x in 0..cols {
+            let bg = look(&screen[(x, y)]).bg;
+            match grounds.iter_mut().find(|(seen, _)| *seen == bg) {
+                Some((_, count)) => *count += 1,
+                None => grounds.push((bg, 1)),
+            }
+        }
+    }
+    let ground = grounds
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .and_then(|(bg, _)| bg);
+    let blank = |x: u16, y: u16| {
+        let cell = &screen[(x, y)];
+        matches!(cell.symbol(), " " | "") && look(cell).bg == ground
+    };
+    let row_blank = |y: u16| (0..cols).all(|x| blank(x, y));
+    let col_blank = |x: u16, from: u16, to: u16| (from..to).all(|y| blank(x, y));
+    let mut first = top;
+    let mut last = bottom;
+    while first < last && row_blank(first) {
+        first += 1;
+    }
+    while last > first && row_blank(last - 1) {
+        last -= 1;
+    }
+    let mut left = 0;
+    let mut right = cols;
+    while left < right && col_blank(left, first, last) {
+        left += 1;
+    }
+    while right > left && col_blank(right - 1, first, last) {
+        right -= 1;
+    }
+    let area = ratatui::layout::Rect::new(0, 0, right - left, last - first);
+    let mut out = Buffer::empty(area);
+    for y in 0..area.height {
+        for x in 0..area.width {
+            out[(x, y)] = screen[(left + x, first + y)].clone();
+        }
+    }
+    out
 }
 
 fn xterm256(n: u8) -> String {
@@ -373,7 +436,10 @@ fn look(cell: &ratatui::buffer::Cell) -> Look {
 /// `buffer` as an SVG: a terminal window's frame, its title `title`, the
 /// cells on a grid (each run of one look a `<text>` whose glyphs sit at
 /// their cells' columns).
-fn svg(buffer: &Buffer, title: &str) -> String {
+fn svg(buffer: &Buffer, title: &str, alone: bool) -> String {
+    if alone {
+        return bare_svg(buffer, title);
+    }
     let (cols, rows) = (buffer.area.width, buffer.area.height);
     let width = f64::from(cols).mul_add(CELL_W, PAD * 2.0);
     let height = f64::from(rows).mul_add(CELL_H, PAD.mul_add(2.0, BAR));
@@ -404,7 +470,35 @@ fn svg(buffer: &Buffer, title: &str) -> String {
         out,
         r#"<g font-family="'JetBrains Mono','SF Mono',ui-monospace,Menlo,Consolas,monospace" font-size="{FONT}" xml:space="preserve">"#
     );
-    let top = BAR + PAD;
+    cells(&mut out, buffer, PAD, BAR + PAD);
+    out.push_str("</g></svg>\n");
+    out
+}
+
+/// `buffer`, a component alone, as an SVG: its cells on the ground with
+/// a small margin, nothing around them.
+fn bare_svg(buffer: &Buffer, title: &str) -> String {
+    const MARGIN: f64 = 10.0;
+    let (cols, rows) = (buffer.area.width, buffer.area.height);
+    let width = f64::from(cols).mul_add(CELL_W, MARGIN * 2.0);
+    let height = f64::from(rows).mul_add(CELL_H, MARGIN * 2.0);
+    let mut out = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0} {height:.0}" width="{width:.0}" height="{height:.0}" role="img" aria-label="{title}"><rect width="{width:.0}" height="{height:.0}" rx="8" fill="{GROUND}"/>"#,
+        title = escape(title),
+    );
+    let _ = write!(
+        out,
+        r#"<g font-family="'JetBrains Mono','SF Mono',ui-monospace,Menlo,Consolas,monospace" font-size="{FONT}" xml:space="preserve">"#
+    );
+    cells(&mut out, buffer, MARGIN, MARGIN);
+    out.push_str("</g></svg>\n");
+    out
+}
+
+/// `buffer`'s cells into `out`, its first column at `left` and its
+/// first row at `top`.
+fn cells(out: &mut String, buffer: &Buffer, left: f64, top: f64) {
+    let (cols, rows) = (buffer.area.width, buffer.area.height);
     for y in 0..rows {
         let base = f64::from(y).mul_add(CELL_H, top);
         // Backgrounds: runs of one colour.
@@ -417,9 +511,9 @@ fn svg(buffer: &Buffer, title: &str) -> String {
             }
             if let Some(bg) = bg {
                 let _ = write!(
-                    out,
+                    *out,
                     r#"<rect x="{:.1}" y="{base:.1}" width="{:.1}" height="{CELL_H}" fill="{bg}"/>"#,
-                    f64::from(start).mul_add(CELL_W, PAD),
+                    f64::from(start).mul_add(CELL_W, left),
                     f64::from(x - start) * CELL_W,
                 );
             }
@@ -461,9 +555,9 @@ fn svg(buffer: &Buffer, title: &str) -> String {
                     at += 1;
                 }
                 let _ = write!(
-                    out,
+                    *out,
                     r#"<text x="{:.1}" y="{:.1}" fill="{}" textLength="{:.1}" lengthAdjust="spacing"{style}>{}</text>"#,
-                    f64::from(begin).mul_add(CELL_W, PAD),
+                    f64::from(begin).mul_add(CELL_W, left),
                     base + CELL_H - 5.0,
                     first.fg,
                     f64::from(at - begin) * CELL_W,
@@ -472,8 +566,6 @@ fn svg(buffer: &Buffer, title: &str) -> String {
             }
         }
     }
-    out.push_str("</g></svg>\n");
-    out
 }
 
 /// Part `name`'s keys as a Markdown table, read from its keymaps: a
@@ -548,7 +640,7 @@ fn main() {
             continue;
         }
         let path = root.join(format!("{}.svg", shot.name));
-        let drawn = svg(&draw(&shot), &shot.title);
+        let drawn = svg(&draw(&shot), &shot.title, shot.alone);
         match std::fs::write(&path, drawn) {
             Ok(()) => println!("docs/img/ctm/{}.svg", shot.name),
             Err(why) => eprintln!("{}: {why}", path.display()),
