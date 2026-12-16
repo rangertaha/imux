@@ -190,15 +190,21 @@ enum Command {
     /// Forward a port here to a service on another node, as `ssh -L`
     /// does: `db1:5432` (the node's own localhost), `db1:10.0.0.5:5432`.
     /// Each connection made here goes to the node, which connects to the
-    /// service where its `[forward]` lets it; until Ctrl+C
+    /// service where its `[forward]` lets it; until Ctrl+C. With -R, the
+    /// other way, as `ssh -R`: the node listens on the port, where its
+    /// `[forward] listen` lets it, and each connection to it reaches
+    /// localhost:LOCAL here
     Forward {
-        /// NODE:PORT or NODE:HOST:PORT
+        /// NODE:PORT or NODE:HOST:PORT (with -R: where the node listens)
         to: String,
-        /// The port here [default: the service's]
+        /// The port here [default: the service's, with -R the node's]
         local: Option<u16>,
-        /// The address to listen on here
-        #[arg(long, default_value = "127.0.0.1")]
-        bind: String,
+        /// The address to listen on here [default: 127.0.0.1]
+        #[arg(long)]
+        bind: Option<String>,
+        /// A port on the node reaching a service here (`ssh -R`)
+        #[arg(short = 'R', long)]
+        reverse: bool,
     },
     /// Copy files to or from another node, as scp does: one side
     /// `NODE:PATH` (a peer's name in mesh.toml), the other here. Only the
@@ -2377,7 +2383,13 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     // Found now, before a rebuild can replace the binary.
     let _ = imux_kernel::process::program_path();
     let cli = Cli::parse_from(args);
-    if let Some(Command::Forward { to, local, bind }) = &cli.command {
+    if let Some(Command::Forward {
+        to,
+        local,
+        bind,
+        reverse,
+    }) = &cli.command
+    {
         let forwarded = crate::forward::Asked::parse(to).and_then(|asked| {
             let key = node_key(&cli)?;
             let path = cli
@@ -2386,7 +2398,19 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
                 .or_else(config::default_path)
                 .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
             let local = local.unwrap_or(asked.port);
-            remote::forward(reach(&cli, key, path), &asked, local, bind)
+            match (reverse, bind) {
+                (true, Some(_)) => Err(
+                    "--bind is where to listen here; with -R the node listens, where NODE:HOST:PORT says"
+                        .to_owned(),
+                ),
+                (true, None) => remote::forward_back(reach(&cli, key, path), &asked, local),
+                (false, bind) => remote::forward(
+                    reach(&cli, key, path),
+                    &asked,
+                    local,
+                    bind.as_deref().unwrap_or("127.0.0.1"),
+                ),
+            }
         });
         return match forwarded {
             Ok(()) => ExitCode::SUCCESS,

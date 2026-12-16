@@ -42,7 +42,9 @@ the crate's map: every module, command, setting and method.
 | `trust` | the peers revoked and the CA's lists taken: only ever added to |
 | `join` | what `mesh.join` and `mesh.leave` do to the configuration |
 | `edit` | `imux mesh config`, `peer`, `join` on the command line |
-| `remote` | `imux mesh run`, `stream`, `channel` from a shell |
+| `remote` | `imux mesh run`, `stream`, `channel`, `cp`, `forward` from a shell |
+| `files` | `imux cp`: content-defined chunks named by BLAKE3, shares, what lands and how |
+| `forward` | `imux forward`: where a node forwards to and listens at, its listeners for `-R`, bytes piped |
 | `door` | a socket beside the session's, where shell commands reach its node (Unix) |
 | `tree` | `:mesh`, the mesh as a tree in a pane |
 

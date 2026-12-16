@@ -1412,6 +1412,8 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     let hidden_port = hidden.local_addr().unwrap().port();
     hidden.set_nonblocking(true).unwrap();
     let (a_port, b_port) = (tcp(), tcp());
+    // Where b listens for a (-R).
+    let back_port = tcp();
     let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
     std::fs::write(
         a.dir.join("config/imux/mesh.toml"),
@@ -1425,7 +1427,7 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     std::fs::write(
         b.dir.join("config/imux/mesh.toml"),
         format!(
-            "listen = [\"{}\"]\n[forward]\nallow = [\"127.0.0.1:{service_port}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
+            "listen = [\"{}\"]\n[forward]\nallow = [\"127.0.0.1:{service_port}\"]\nlisten = [\"127.0.0.1:{back_port}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
             addr(b_port),
             addr(a_port)
         ),
@@ -1444,16 +1446,19 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
         })
         .unwrap();
     }
-    let forward = |target: String, local: u16| {
+    let forward_with = |flags: &[&str], target: String, local: u16| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
         command
-            .args(["-t", a.name, "forward", &target, &local.to_string()])
+            .args(["-t", a.name, "forward"])
+            .args(flags)
+            .args([&target, &local.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
         a.env(&mut command);
         command.spawn().unwrap()
     };
+    let forward = |target: String, local: u16| forward_with(&[], target, local);
     let connect = |port: u16| {
         for _ in 0..100 {
             if let Ok(conn) = std::net::TcpStream::connect(("127.0.0.1", port)) {
@@ -1581,6 +1586,39 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     conn.read_exact(&mut back).unwrap();
     assert_eq!(&back, b"back");
     drop(conn);
+    // The other way (-R): b listens where it says, and each connection
+    // there reaches the service here.
+    let mut back = forward_with(&["-R"], format!("b:127.0.0.1:{back_port}"), service_port);
+    let mut conn = connect(back_port);
+    conn.write_all(b"from b").unwrap();
+    let mut echoed = [0; 6];
+    conn.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"from b");
+    let going = b.until("mesh.transfers", "{}", |going| {
+        going.as_ref().is_ok_and(|going| {
+            going["transfers"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["op"] == "listen"))
+        })
+    });
+    assert!(going.is_ok(), "{going:?}");
+    drop(conn);
+    let _ = back.kill();
+    let _ = back.wait();
+    // Where b does not listen: refused, said why.
+    let not_listed = tcp();
+    let refused = forward_with(&["-R"], format!("b:127.0.0.1:{not_listed}"), service_port)
+        .wait_with_output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not where this node listens"),
+        "{refused:?}"
+    );
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", not_listed)).is_err(),
+        "never listened"
+    );
     // Where b does not: refused, the service never reached.
     let local = tcp();
     let mut refused = forward(format!("b:127.0.0.1:{hidden_port}"), local);

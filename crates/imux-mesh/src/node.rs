@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::config::Config;
 use crate::gate::{Gate, Gated};
-use crate::guard::Guard;
+use crate::guard::{Guard, Let};
 use crate::wire::{self, Codec, Request, Response};
 
 /// An answer: the method's, or why there is none.
@@ -650,11 +650,15 @@ impl Drop for Row {
     }
 }
 
-/// A connection forwarded for a peer: the service connected (or the
-/// peer told why not), then bytes both ways until either side ends, the
-/// row told how many.
-async fn forwarded(mut stream: libp2p::Stream, host: &str, port: u16, row: &Row) {
-    let tcp = match crate::forward::connect(host, port).await {
+/// A connection forwarded for a peer: the peer told it is made (or why
+/// not), then bytes both ways until either side ends, the row told how
+/// many.
+async fn forwarded(
+    mut stream: libp2p::Stream,
+    tcp: Result<tokio::net::TcpStream, String>,
+    row: &Row,
+) {
+    let tcp = match tcp {
         Ok(tcp) => tcp,
         Err(why) => {
             let _ = wire::send(
@@ -1117,8 +1121,8 @@ pub struct Node {
     files: Counts,
     /// Those transfers, and how far each is (`mesh.transfers`).
     going: Going,
-    /// The connections each peer has forwarded through this node.
-    forwards: Counts,
+    /// Its forwards for peers (`imux forward`).
+    forwarding: Forwarding,
     /// Records for the session its full queue had no room for, in order:
     /// sent as room comes, never dropped ([`Node::keep`]).
     unsent: std::collections::VecDeque<Local>,
@@ -1220,7 +1224,7 @@ impl Node {
             runs: Counts::new("runs"),
             files: Counts::new("transfers"),
             going: Going::default(),
-            forwards: Counts::new("forwards"),
+            forwarding: Forwarding::new(),
             unsent: std::collections::VecDeque::new(),
             dropped: 0,
             dropped_said: None,
@@ -1740,7 +1744,7 @@ impl Node {
                     "channel" => wire::CHANNEL,
                     "run" => wire::RUN,
                     "file" => wire::FILE,
-                    "forward" => wire::FORWARD,
+                    "forward" | "forward.listen" | "forward.take" => wire::FORWARD,
                     kind => wire::stream_protocol(kind).unwrap_or(wire::STREAM),
                 };
                 // Watching a pane is a look: among the peer's reads
@@ -3451,15 +3455,11 @@ impl Node {
         }
     }
 
-    /// A peer asked to send files here or take files from here
-    /// ([`wire::FILE`], `imux cp`): checked as a call is (`file.get`,
-    /// `file.put`), then for the least role `[files]` asks (admin unless
-    /// said) and a path inside a folder it shares; every one in the audit
-    /// log. Then done on a task of its own, the receiving side driving.
-    /// A peer asked for a connection to a service here (`imux forward`):
-    /// checked as a call is (`forward.connect`), then against
-    /// `[forward]` and its role; audited; connected, then its bytes
-    /// copied both ways until either side ends.
+    /// A stream on the forward protocol from a peer: a connection to a
+    /// service here (`forward`, checked as `forward.connect`), a port
+    /// listened on here for it (`forward.listen`, `-R`), or a connection
+    /// that came to that port, taken (`forward.take`). Each is checked as
+    /// a call is, then against `[forward]` and its role, and audited.
     fn forward_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         let host = params["host"].as_str().unwrap_or_default().to_owned();
@@ -3467,72 +3467,143 @@ impl Node {
             .as_u64()
             .and_then(|port| u16::try_from(port).ok())
             .unwrap_or(0);
-        let method = "forward.connect";
+        let listener = params["listener"].as_u64().unwrap_or(0);
+        let method = match request.method.as_str() {
+            "forward" => "forward.connect",
+            "forward.listen" => "forward.listen",
+            "forward.take" => "forward.take",
+            other => {
+                refuse(stream, format!("{other}: not a forward"));
+                return;
+            }
+        };
         let mut entry = json!({
             "at_ms": now_ms(),
             "peer": self.guard.name(&peer).unwrap_or("?"),
             "id": peer.to_string(),
             "method": method,
-            "host": host,
-            "port": port,
         });
-        let forwards = &self.config.forward;
-        let checked = if request.method == "forward" {
-            self.guard
-                .check(
-                    &peer,
-                    &Request {
-                        method: method.to_owned(),
-                        ..request.clone()
-                    },
-                    &params,
-                    now_ms(),
-                )
-                .and_then(|lets| {
-                    if lets.role < forwards.role {
-                        Err(format!(
-                            "{method} needs the {} role here",
-                            forwards.role.name()
-                        ))
-                    } else if forwards.allow.is_empty() {
-                        Err("this node forwards nowhere ([forward] allow in mesh.toml)".to_owned())
-                    } else if !forwards.allows(&host, port) {
-                        Err(format!("{host}:{port}: not where this node forwards"))
-                    } else {
-                        Ok(lets)
-                    }
-                })
-                .and_then(|lets| {
-                    self.forwards
-                        .take(peer, crate::forward::MOST)
-                        .map(|going| (lets, going))
-                })
+        if method == "forward.take" {
+            entry["listener"] = listener.into();
         } else {
-            Err(format!("{}: not a forward", request.method))
-        };
-        match checked {
+            entry["host"] = host.clone().into();
+            entry["port"] = port.into();
+        }
+        let checked = self.forward_checked(peer, request, method, &params);
+        let (lets, going, taken) = match checked {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
                 self.audited_refusal(peer, entry);
                 refuse(stream, why);
+                return;
             }
-            Ok((lets, going)) => {
-                entry["status"] = "ok".into();
-                entry["role"] = lets.role.name().into();
-                self.audited(entry);
-                let row = self.going.start(json!({
-                    "peer": self.guard.name(&peer).unwrap_or("?"),
-                    "id": peer.to_string(),
-                    "op": "forward",
-                    "path": format!("{host}:{port}"),
-                    "at_ms": now_ms(),
-                }));
-                tokio::spawn(async move {
-                    let _going = going;
-                    forwarded(stream, &host, port, &row).await;
-                });
+            Ok(checked) => checked,
+        };
+        entry["status"] = "ok".into();
+        entry["role"] = lets.role.name().into();
+        self.audited(entry);
+        let (op, path) = match (&taken, method) {
+            (Some((_, at)), _) => ("forward", format!("{at} (-R)")),
+            (None, "forward.listen") => ("listen", format!("{host}:{port}")),
+            (None, _) => ("forward", format!("{host}:{port}")),
+        };
+        let row = self.going.start(json!({
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "op": op,
+            "path": path,
+            "at_ms": now_ms(),
+        }));
+        let ports = self.forwarding.ports.clone();
+        let peer = peer.to_string();
+        tokio::spawn(async move {
+            let _going = going;
+            match (taken, method) {
+                (Some((tcp, _)), _) => forwarded(stream, Ok(tcp), &row).await,
+                (None, "forward.listen") => {
+                    ports.serve(&peer, &host, port, stream).await;
+                }
+                (None, _) => {
+                    let tcp = crate::forward::connect(&host, port).await;
+                    forwarded(stream, tcp, &row).await;
+                }
             }
-        }
+        });
+    }
+
+    /// A forward's stream checked: as a call is (`method`), then against
+    /// `[forward]` and its role, then counted against the peer's most;
+    /// for `forward.take`, the connection taken from the peer's port.
+    fn forward_checked(
+        &mut self,
+        peer: PeerId,
+        request: &Request,
+        method: &str,
+        params: &Value,
+    ) -> Result<(Let, Counted, Option<crate::forward::Taken>), String> {
+        let host = params["host"].as_str().unwrap_or_default();
+        let port = params["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or(0);
+        let listener = params["listener"].as_u64().unwrap_or(0);
+        let forwards = &self.config.forward;
+        self.guard
+            .check(
+                &peer,
+                &Request {
+                    method: method.to_owned(),
+                    ..request.clone()
+                },
+                params,
+                now_ms(),
+            )
+            .and_then(|lets| {
+                if lets.role < forwards.role {
+                    return Err(format!(
+                        "{method} needs the {} role here",
+                        forwards.role.name()
+                    ));
+                }
+                match method {
+                    "forward.connect" if forwards.allow.is_empty() => {
+                        Err("this node forwards nowhere ([forward] allow in mesh.toml)".to_owned())
+                    }
+                    "forward.connect" if !forwards.allows(host, port) => {
+                        Err(format!("{host}:{port}: not where this node forwards"))
+                    }
+                    "forward.listen" if forwards.listen.is_empty() => Err(
+                        "this node listens for no one ([forward] listen in mesh.toml)".to_owned(),
+                    ),
+                    "forward.listen" if !forwards.listens(host, port) => {
+                        Err(format!("{host}:{port}: not where this node listens"))
+                    }
+                    _ => Ok(lets),
+                }
+            })
+            .and_then(|lets| {
+                let most = if method == "forward.listen" {
+                    crate::forward::LISTENERS
+                } else {
+                    crate::forward::MOST
+                };
+                let counts = if method == "forward.listen" {
+                    &self.forwarding.listens
+                } else {
+                    &self.forwarding.connections
+                };
+                counts.take(peer, most).map(|going| (lets, going))
+            })
+            .and_then(|(lets, going)| {
+                // A connection that came to this peer's port, its oldest
+                // waiting: none, or another's, refused.
+                let taken = if method == "forward.take" {
+                    Some(self.forwarding.ports.take(&peer.to_string(), listener)?)
+                } else {
+                    None
+                };
+                Ok((lets, going, taken))
+            })
     }
 
     /// The store's index of chunks, through the session's imux.
@@ -3924,6 +3995,25 @@ impl Channels {
                 slots.remove(&key);
             }
         });
+    }
+}
+
+/// A node's forwards for its peers: the connections each has forwarded
+/// through it, the ports each has it listen on (`-R`), and those ports
+/// with the connections waiting there.
+struct Forwarding {
+    connections: Counts,
+    listens: Counts,
+    ports: crate::forward::Listeners,
+}
+
+impl Forwarding {
+    fn new() -> Self {
+        Self {
+            connections: Counts::new("forwards"),
+            listens: Counts::new("listeners"),
+            ports: crate::forward::Listeners::default(),
+        }
     }
 }
 
