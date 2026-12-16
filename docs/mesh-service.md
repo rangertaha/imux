@@ -152,7 +152,9 @@ before; one that comes up later takes them over. On a machine with a
 YubiKey, the node's own key is kept there sealed to it, opened with a
 touch and its PIN (`imux mesh key seal|list|export|import`, `imux mesh unlock`,
 [where its records are kept](mesh-records.md)); without one it
-stays in its file. The CA's and people's keys stay in files, or on a
+stays in its file. Or the key can stay on the YubiKey itself, vouching a
+day at a time for a key the node runs with (`imux mesh key token`,
+[PKI](pki.md#a-node-s-own-key-on-a-yubikey)). The CA's and people's keys stay in files, or on a
 YubiKey.
 
 ```sh

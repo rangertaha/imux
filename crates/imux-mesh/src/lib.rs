@@ -32,6 +32,7 @@ mod remote;
 pub mod slotcert;
 pub mod stored;
 pub mod token;
+pub mod tokenkey;
 mod tree;
 pub mod trust;
 pub mod vault;

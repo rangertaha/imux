@@ -45,6 +45,7 @@ async fn node(config: &str, key: Keypair) -> Started {
         session: "main".into(),
         imux: None,
         trust: imux_mesh::trust::Trust::default(),
+        token: None,
     };
     Node::start(
         Config::parse(config).unwrap(),

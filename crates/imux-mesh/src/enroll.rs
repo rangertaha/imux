@@ -177,12 +177,23 @@ pub fn renew(
     revoked: &dyn Fn(&[u8], &PeerId) -> bool,
 ) -> Result<String, String> {
     let (ca, ca_body, ca_cert) = issuing(dir, now)?;
-    let chain = cert::chain_from_text(text)?;
-    if !due(&chain, now) {
+    let whole = cert::chain_from_text(text)?;
+    cert::check(&whole, root, peer, now, revoked)
+        .map_err(|err| format!("mesh.renew: the chain: {err}"))?;
+    // A node whose key is on a token leads with its day's session: its
+    // node certificate, behind it, is what is renewed.
+    let chain = match whole.as_slice() {
+        [session, node, ..]
+            if session.body()?.kind == Kind::Session as i32
+                && node.body()?.kind == Kind::Node as i32 =>
+        {
+            &whole[1..]
+        }
+        chain => chain,
+    };
+    if !due(chain, now) {
         return Err("mesh.renew: not due yet (a third of its time left)".to_owned());
     }
-    cert::check(&chain, root, peer, now, revoked)
-        .map_err(|err| format!("mesh.renew: the chain: {err}"))?;
     let old = chain.first().ok_or("mesh.renew: an empty chain")?.body()?;
     let signer = chain
         .get(1)
@@ -318,6 +329,25 @@ mod tests {
         assert_eq!(body.not_after, now + 21 * DAY + 90 * DAY);
         // Past the CA's end, the chain no longer holds: too late.
         assert!(renew(&next, &root, &id, &text, now + 31 * DAY, &kept).is_err());
+
+        // A node whose key is on a token: its day's session leads the
+        // chain, and its node certificate behind it is what is renewed.
+        let running = Keypair::generate_ed25519();
+        let at = now + 21 * DAY;
+        let mut session = cert::body(Kind::Session, "web-1", &running.public(), "admin", at, 1);
+        session.not_after = at + DAY;
+        let led = format!(
+            "{}\n{text}",
+            cert::Cert::sign(&session, &node).unwrap().to_text()
+        );
+        let running_id = running.public().to_peer_id();
+        let renewed = renew(&next, &root, &running_id, &led, at, &kept).unwrap();
+        let body = cert::chain_from_text(&renewed).unwrap()[0].body().unwrap();
+        assert_eq!(body.kind, Kind::Node as i32);
+        assert_eq!(body.key, node.public().encode_protobuf());
+        assert_eq!(body.serial, first.serial);
+        // Its session's key is never taken for the node's.
+        assert!(renew(&next, &root, &id, &led, at, &kept).is_err());
 
         // Another peer's chain, one revoked, or one the fleet's CA signed
         // by hand: refused. A fleet CA's folder issues nothing.

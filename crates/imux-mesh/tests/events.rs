@@ -34,7 +34,7 @@ async fn node(config: &str, key: Keypair) -> (Started, Heard) {
                     .lock()
                     .unwrap()
                     .push(("trust".into(), trust.to_value())),
-                Local::Typed { .. } | Local::Peer(_) | Local::Invited(_) => {}
+                Local::Typed { .. } | Local::Peer(_) | Local::Invited(_) | Local::Notice(_) => {}
             }
         }
     });
@@ -42,6 +42,7 @@ async fn node(config: &str, key: Keypair) -> (Started, Heard) {
         session: "main".into(),
         imux: None,
         trust: imux_mesh::trust::Trust::default(),
+        token: None,
     };
     let started = Node::start(
         Config::parse(config).unwrap(),

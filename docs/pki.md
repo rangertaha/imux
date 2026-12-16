@@ -50,8 +50,13 @@ signature by the issuer's key
   not with their laptop's node key.
 - A **node** certificate binds a node's libp2p key: its name, its tags
   and the role it has on other nodes (usually `none` or `viewer`).
+- A node whose own key is on a YubiKey signs a **session** certificate
+  too, a day at a time, for the key it runs with
+  ([below](#a-node-s-own-key-on-a-yubikey)). It never gives more than the
+  node's own certificate.
 
-A chain is presented, leaf first: `[session, user, ca]` or `[node, ca]`.
+A chain is presented, leaf first: `[session, user, ca]`,
+`[session, node, ca]` or `[node, ca]`.
 A node holds the root's public key and checks each chain up to it:
 
 - every signature;
@@ -252,6 +257,43 @@ Reading it back (`login`, `key chain show --pkcs11 …`) goes through
 PKCS#11 and needs no PIN.
 
 ![imux: pki, recorded](casts/pki.svg)
+
+## A node's own key on a YubiKey
+
+A node's key in a file can be copied off its machine (T5). With
+`imux mesh key token`, the key stays on a YubiKey instead. libp2p signs
+with the key it runs with on every connection and every gossiped
+message, which a YubiKey could not keep up with. So the key on the
+YubiKey is the node's identity, and the node runs with another:
+
+- At each start, the node makes a key in memory. Its key on the YubiKey
+  signs a **session** certificate for that key, for a day. That takes
+  the PIN and a touch (`imux mesh unlock`).
+- It presents `[session, node, ca]`. A peer under `[ca]` checks it as
+  any other chain; the session gets the node's name, tags and limits,
+  and never more than the node's role.
+- With a third of the day left (8 hours), the node asks for a touch (a
+  notice) and signs a new session for the same key. Untouched, it asks
+  again every 10 minutes, and its peers refuse it once the day is out.
+- Nothing usable is ever on disk. A key read out of memory is good until
+  its session runs out; revoking the node's certificate ends every
+  session it signed.
+
+```sh
+ykman piv keys generate --touch-policy CACHED --pin-policy ONCE 9e 9e.pub
+imux mesh key token --pkcs11 /usr/lib/libykcs11.so      # slot 9e unless --slot; prints its key
+imux mesh ca sign node db1 --key ecdsa:… > db1.chain    # [ca] chain = "db1.chain"
+imux mesh unlock                                        # the PIN, a touch: the node starts
+imux mesh key token --off                               # back to a key in the state folder
+```
+
+Touch policy `CACHED` asks a touch at start and at each renewal. A node
+nobody is near therefore stops a day after its last touch; that's the
+point of keeping its key on a YubiKey. The node's peer ID changes at
+each start, so it joins by certificate (`[ca]`). Peers that list it by
+ID in `mesh.toml`, invitations, and `imux mesh enroll` don't apply.
+Shell commands such as `imux forward` and `imux cp` go through the
+session's node as before.
 
 ## Build order
 

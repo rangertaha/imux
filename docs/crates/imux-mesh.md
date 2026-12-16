@@ -36,6 +36,7 @@ the crate's map: every module, command, setting and method.
 | `handover` | a node's key changed, signed over to the new one by both keys, for its peers to follow |
 | `vault` | the node's key sealed to a YubiKey, in the store and the state folder |
 | `token` | keys on a token over PKCS#11: signing, ECDH, a chain read from a slot |
+| `tokenkey` | the node's own key on a token: a key made at each start, a day's session certificate signed for it |
 | `piv` | a YubiKey's PIV applet over PC/SC: keys made with policies, chains written (the `piv` feature) |
 | `slotcert` | a chain kept in a PIV slot's X.509 certificate |
 | `stored` | the mesh's records in imux store's database, the files as fallback |
@@ -235,6 +236,7 @@ imux mesh key list                   # the store's keys, the YubiKey, the state 
 imux mesh key export ~/web1.key      # open, to a new file (0600)
 imux mesh key import ~/web1.key      # this node's from its next start
 imux mesh key rotate                 # a new key, handed over to its peers
+imux mesh key token --pkcs11 /usr/lib/libykcs11.so   # or: the key stays on the YubiKey (9e)
 ```
 
 | command | argument | what it does |
@@ -244,7 +246,8 @@ imux mesh key rotate                 # a new key, handed over to its peers
 | `key export FILE` | `FILE`, made new | the node's key, open (mode 0600): to move it, or keep it safe |
 | `key import FILE` | `FILE` | that key made this node's, sealed when a YubiKey is set up; its peer ID changes |
 | `key rotate` | `--status` for how far it has got | a new key made, handed over to every peer by the running node, then put in place; peers follow it with what they let it do ([rotating](../mesh-records.md#rotating-a-nodes-key)) |
-| `unlock` | | the PIN from `IMUX_PKCS11_PIN` or asked; given to the session's node (`mesh.unlock`), which opens its key and starts |
+| `key token` | `--pkcs11 MODULE` needed, `--slot` (default `9e`); `--off` to stop | the node's own key kept on the token: it never leaves it, and signs a day's session certificate for a key the node makes at each start; prints the key for `ca sign node` ([PKI](../pki.md#a-node-s-own-key-on-a-yubikey)) |
+| `unlock` | | the PIN from `IMUX_PKCS11_PIN` or asked; given to the session's node (`mesh.unlock`), which opens its key and starts; with `key token`, makes its key for this run and has the token sign its session (a touch) |
 
 `seal` opens the sealed key again (a touch) before it removes the open
 file, so a key that would not open is never the only one left. After

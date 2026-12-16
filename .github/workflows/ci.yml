@@ -109,6 +109,8 @@ jobs:
           pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 02 --label ca
           # P-256 with ID 03 (PIV slot 9d) that may derive: the mesh's keys sealed to it.
           pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 03 --label unlock --usage-derive
+          # P-256 with ID 04 (PIV slot 9e): a node's own key.
+          pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 04 --label node
       - uses: Swatinem/rust-cache@v2
       # The stored tests run imux itself, which this package's tests do not build.
       - run: cargo build -p imux

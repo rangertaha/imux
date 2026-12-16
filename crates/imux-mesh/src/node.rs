@@ -275,6 +275,8 @@ pub enum Local {
         /// The pane.
         pane: Value,
     },
+    /// Something for the person at the session to see (a notice).
+    Notice(String),
     /// An event from the mesh, its author allowed to publish it here:
     /// `{from, id, data}`.
     Event {
@@ -752,6 +754,32 @@ pub struct Here {
     /// folder's): what it revokes or takes after is told as
     /// [`Local::Trust`], for the extension to keep.
     pub trust: crate::trust::Trust,
+    /// Its own key on a token, when it is: the token, and the session
+    /// certificate it signed for the key the node runs with.
+    pub token: Option<(crate::tokenkey::NodeToken, crate::cert::Cert)>,
+}
+
+/// A node whose own key is on a token: the session certificate presented
+/// before its chain, renewed from the token ([`Node::renew_session`]).
+struct Own {
+    token: crate::tokenkey::NodeToken,
+    session: crate::cert::Cert,
+    /// A renewal under way, signed on a thread that may wait for a touch.
+    signing: Option<oneshot::Receiver<Result<crate::cert::Cert, String>>>,
+    /// When one was last begun: one that failed is tried again
+    /// [`crate::tokenkey::RETRY`] on.
+    tried: Option<Instant>,
+}
+
+impl Own {
+    fn new((token, session): (crate::tokenkey::NodeToken, crate::cert::Cert)) -> Self {
+        Self {
+            token,
+            session,
+            signing: None,
+            tried: None,
+        }
+    }
 }
 
 /// Each protocol's streams taken by a task that does nothing else, each
@@ -1103,6 +1131,8 @@ pub struct Node {
     /// This node's chain's renewal asked of its issuer: the answer to
     /// come, and when it was asked (asked again an hour on, not before).
     renewing: (Option<oneshot::Receiver<Answer>>, Option<Instant>),
+    /// Its own key on a token: the session certificate it runs with.
+    own: Option<Own>,
     /// Who is let in ([`admitted`]): every protocol that talks to a peer
     /// by itself holds a stranger's connection shut ([`Gated`]). It holds
     /// the peers barred too ([`Gate::bars`]: revoked here, or by the CA's
@@ -1205,6 +1235,7 @@ impl Node {
         let node = Self {
             swarm,
             guard: Guard::new(&config, &here.session),
+            own: here.token.clone().map(Own::new),
             here,
             control,
             headers,
@@ -1280,6 +1311,7 @@ impl Node {
                     self.drop_unproven();
                     self.forget_old_invites();
                     self.renew_own();
+                    self.renew_session();
                     self.expire();
                     self.left();
                 }
@@ -1921,14 +1953,15 @@ impl Node {
     /// Does `then` once this node's chain was presented to `peer` (at
     /// once when it has none, or did already).
     fn present(&mut self, peer: PeerId, then: Pending) {
-        let Some(ca) = self.config.ca.as_ref().filter(|ca| !ca.chain.is_empty()) else {
+        let chain = self.own_chain();
+        if chain.is_empty() {
             return then(self);
-        };
+        }
         match self.presented.get_mut(&peer) {
             Some(None) => then(self),
             Some(Some(waiting)) => waiting.push(then),
             None => {
-                let text: String = ca.chain.iter().map(|cert| cert.to_text() + "\n").collect();
+                let text: String = chain.iter().map(|cert| cert.to_text() + "\n").collect();
                 let id = self
                     .swarm
                     .behaviour_mut()
@@ -3139,7 +3172,11 @@ impl Node {
         if asked_lately || !crate::enroll::due(&ca.chain, now_ms() / 1000) {
             return;
         }
-        let text: String = ca.chain.iter().map(|cert| cert.to_text() + "\n").collect();
+        let text: String = self
+            .own_chain()
+            .iter()
+            .map(|cert| cert.to_text() + "\n")
+            .collect();
         let (reply, answer) = oneshot::channel();
         self.renewing = (Some(answer), Some(Instant::now()));
         self.reach(
@@ -3155,15 +3192,102 @@ impl Node {
         );
     }
 
+    /// The chain this node presents: its session certificate first when
+    /// its own key is on a token, then `[ca] chain`'s.
+    fn own_chain(&self) -> Vec<crate::cert::Cert> {
+        let chain = self
+            .config
+            .ca
+            .iter()
+            .flat_map(|ca| ca.chain.iter().cloned());
+        match &self.own {
+            Some(own)
+                if self
+                    .config
+                    .ca
+                    .as_ref()
+                    .is_some_and(|ca| !ca.chain.is_empty()) =>
+            {
+                std::iter::once(own.session.clone()).chain(chain).collect()
+            }
+            _ => chain.collect(),
+        }
+    }
+
+    /// Its own key on a token: the session certificate renewed with a
+    /// third of its day left, signed on a thread of its own (it waits for
+    /// a touch, the person asked for one), tried again
+    /// [`crate::tokenkey::RETRY`] on when it failed. Presented afresh to
+    /// every peer once renewed.
+    fn renew_session(&mut self) {
+        let Some(own) = self.own.as_mut() else {
+            return;
+        };
+        // A renewal under way: its answer, when it came.
+        let came = match own.signing.as_mut().map(oneshot::Receiver::try_recv) {
+            None => None,
+            Some(Err(oneshot::error::TryRecvError::Empty)) => return,
+            Some(Err(oneshot::error::TryRecvError::Closed)) => {
+                Some(Err("the signing ended".to_owned()))
+            }
+            Some(Ok(answer)) => Some(answer),
+        };
+        let said = match came {
+            Some(Ok(session)) => {
+                own.signing = None;
+                own.session = session;
+                self.presented.clear();
+                self.tell(Local::Notice(
+                    "mesh: this node's session certificate renewed, for a day".to_owned(),
+                ));
+                return;
+            }
+            Some(Err(why)) => {
+                own.signing = None;
+                Some(format!(
+                    "mesh: this node's session certificate not renewed: {why}"
+                ))
+            }
+            None => None,
+        };
+        let now = now_ms() / 1000;
+        let tried_lately = own
+            .tried
+            .is_some_and(|tried| tried.elapsed() < crate::tokenkey::RETRY);
+        let begun = if tried_lately || !crate::tokenkey::due(&own.session, now) {
+            None
+        } else {
+            crate::cert::key_of(self.swarm.local_peer_id()).map(|public| {
+                own.tried = Some(Instant::now());
+                let (reply, signing) = oneshot::channel();
+                own.signing = Some(signing);
+                let token = own.token.clone();
+                let slot = token.at.slot.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = reply.send(token.sign(&public, now));
+                });
+                format!(
+                    "mesh: touch the YubiKey (slot {slot}) to renew this node's session certificate"
+                )
+            })
+        };
+        for text in said.into_iter().chain(begun) {
+            self.tell(Local::Notice(text));
+        }
+    }
+
     /// A renewed chain `answer` (its text, as JSON): checked to hold for
     /// this node, kept in the chain's file, and presented from now on.
     fn take_renewed(&mut self, answer: &Value) -> Result<(), String> {
         let text = answer.as_str().ok_or("the answer is no chain")?;
         let me = *self.swarm.local_peer_id();
+        let session = self.own.as_ref().map(|own| own.session.clone());
         let ca = self.config.ca.as_mut().ok_or("no [ca]")?;
         let path = ca.chain_path.clone().ok_or("no chain file")?;
         let chain = crate::cert::chain_from_text(text)?;
-        crate::cert::check(&chain, &ca.root, &me, now_ms() / 1000, &|_, _| false)?;
+        // Checked as it is presented: behind the session, on a token.
+        let presented: Vec<_> = session.into_iter().chain(chain.iter().cloned()).collect();
+        crate::cert::check(&presented, &ca.root, &me, now_ms() / 1000, &|_, _| false)?;
         let mut kept = text.trim().to_owned();
         kept.push('\n');
         imux_kernel::dirs::write_whole(&path, kept.as_bytes())
@@ -3233,10 +3357,8 @@ impl Node {
         match admitted {
             Ok(_) => {
                 let ours: String = self
-                    .config
-                    .ca
+                    .own_chain()
                     .iter()
-                    .flat_map(|ca| &ca.chain)
                     .map(|cert| cert.to_text() + "\n")
                     .collect();
                 Response {
