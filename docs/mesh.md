@@ -408,7 +408,43 @@ imux mesh unlock                 # the session's node, locked at its start: PIN,
 imux mesh key list               # the store's keys, the YubiKey, what the state folder holds
 imux mesh key export ~/web1.key  # the node's key, open, to a new file (0600)
 imux mesh key import ~/web1.key  # made this node's; its peer ID changes
+imux mesh key rotate             # a new key, its peers following it
+imux mesh key rotate --status    # who has taken it so far
 ```
+
+### Rotating a node's key
+
+`imux mesh key import` changes a node's peer ID, and every peer that
+knew the old one has to be told by hand. `imux mesh key rotate` changes
+it without that:
+
+1. It makes a new key and a *handover*: both keys' public halves, the
+   time, and each key's signature over both IDs.
+2. The session's node, still running on the old key, gives the handover
+   to every peer in its configuration, and again to each one as it
+   connects (`mesh.handover`).
+3. The new key is put in place, sealed to the YubiKey when one is set up,
+   as `key import` would. The node goes on with the old key until it
+   restarts.
+
+A peer takes a handover only from the old key itself, and only while it
+knows a peer by that key. It keeps the handover with its revocations (the
+trust record, in the store and the state folder) and from then on knows
+that peer by the new key, under the same name, with the same role,
+sessions, tags and limits. A handover never gives a peer more than it
+had. The old key is let in beside the new one (named `NAME@` and the end
+of its ID in `mesh.peers`) until the new one first connects, for a week
+at most.
+
+Restart the node once its peers have the handover (`imux mesh stop;
+imux mesh start`). A peer that never took it doesn't know the new key and
+has to be invited again. A second `key rotate` is refused while a
+handover is under way.
+
+Revoking the old key revokes the key it handed over to as well: a stolen
+key can't hand itself over to a new key out of reach. Peers admitted by
+certificate (`[ca]`) aren't handed over; they enroll again with the new
+key.
 
 `imux mesh key seal` seals the key and opens it again (the touch)
 before it removes the open file, so a key that would not open is never

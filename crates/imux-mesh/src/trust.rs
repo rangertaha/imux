@@ -1,7 +1,9 @@
 //! What a node holds beyond its configuration: the peers revoked here
-//! (`mesh.revoke`), and the revocation lists taken (each the list and the
-//! CA's certificate, two lines). Kept in the state folder's files
-//! (`revoked`, a peer ID a line; `revocations`) always, and in imux
+//! (`mesh.revoke`), the revocation lists taken (each the list and the
+//! CA's certificate, two lines), and the handovers peers gave it (their
+//! keys changed: [`crate::handover`]). Kept in the state folder's files
+//! (`revoked`, a peer ID a line; `revocations`; `handovers`, one a line)
+//! always, and in imux
 //! store's database too while it runs (`store.mesh.trust`): the files are
 //! never older than the store, so a node that finds no store (stopped,
 //! not up yet, another session's) never lets a revoked peer back in.
@@ -26,6 +28,8 @@ pub struct Trust {
     /// The revocation lists taken, each its list and the CA's
     /// certificate, as text.
     pub revocations: Vec<String>,
+    /// The handovers taken, each as text, in the order taken.
+    pub handovers: Vec<String>,
 }
 
 impl Trust {
@@ -56,9 +60,16 @@ impl Trust {
             .lines()
             .filter(|line| !line.trim().is_empty())
             .collect();
+        let (_, text) = read("handovers")?;
         Ok(Self {
             revoked,
             revocations: lines.chunks(2).map(|pair| pair.join("\n") + "\n").collect(),
+            handovers: text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
         })
     }
 
@@ -96,14 +107,24 @@ impl Trust {
             &dir.join("revocations"),
             self.revocations.concat().as_bytes(),
         )
-        .map_err(|err| format!("{}: {err}", dir.join("revocations").display()))
+        .map_err(|err| format!("{}: {err}", dir.join("revocations").display()))?;
+        let mut text = self.handovers.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        imux_kernel::dirs::write_whole(&dir.join("handovers"), text.as_bytes())
+            .map_err(|err| format!("{}: {err}", dir.join("handovers").display()))
     }
 
     /// As the store keeps it.
     #[must_use]
     pub fn to_value(&self) -> Value {
         let revoked: Vec<String> = self.revoked.iter().map(ToString::to_string).collect();
-        json!({ "revoked": revoked, "revocations": self.revocations })
+        json!({
+            "revoked": revoked,
+            "revocations": self.revocations,
+            "handovers": self.handovers,
+        })
     }
 
     /// As the store keeps it, read strictly.
@@ -132,16 +153,23 @@ impl Trust {
         Ok(Self {
             revoked,
             revocations: list("revocations")?,
+            handovers: list("handovers")?,
         })
     }
 
-    /// `other`'s revocations joined to these.
+    /// `other`'s revocations and handovers joined to these.
     pub fn join(&mut self, other: Self) {
         self.revoked.extend(other.revoked);
         for list in other.revocations {
             let list = kept_form(&list);
             if !self.revocations.contains(&list) {
                 self.revocations.push(list);
+            }
+        }
+        for handover in other.handovers {
+            let handover = handover.trim().to_owned();
+            if !self.handovers.contains(&handover) {
+                self.handovers.push(handover);
             }
         }
     }
@@ -186,6 +214,7 @@ mod tests {
         let trust = Trust {
             revoked: BTreeSet::from([id(), id()]),
             revocations: vec!["list\ncert\n".to_owned()],
+            handovers: vec!["imux-handover-1:a".to_owned()],
         };
         assert_eq!(trust.keep_in(&dir).unwrap(), trust);
         assert_eq!(Trust::read(Some(&dir)).unwrap(), trust);
@@ -193,11 +222,13 @@ mod tests {
         let other = Trust {
             revoked: BTreeSet::from([id()]),
             revocations: Vec::new(),
+            handovers: vec!["imux-handover-1:b".to_owned()],
         };
         let both = other.keep_in(&dir).unwrap();
         assert_eq!(both.revoked.len(), 3);
         assert_eq!(Trust::read(Some(&dir)).unwrap(), both);
         assert_eq!(both.revocations, trust.revocations);
+        assert_eq!(both.handovers, ["imux-handover-1:a", "imux-handover-1:b"]);
         assert_eq!(Trust::from_value(&trust.to_value()).unwrap(), trust);
         // A line no peer ID refuses it, never taken for fewer.
         std::fs::write(dir.join("revoked"), "nope\n").unwrap();
@@ -219,6 +250,7 @@ mod tests {
                     let mine = Trust {
                         revoked: BTreeSet::from([*one]),
                         revocations: Vec::new(),
+                        handovers: Vec::new(),
                     };
                     mine.keep_in(dir).unwrap();
                 });
@@ -238,6 +270,7 @@ mod tests {
         let given = |text: &str| Trust {
             revoked: BTreeSet::new(),
             revocations: vec![text.to_owned()],
+            handovers: Vec::new(),
         };
         given("A\nB").keep_in(&dir).unwrap();
         let size = std::fs::metadata(dir.join("revocations")).unwrap().len();
@@ -256,10 +289,12 @@ mod tests {
         let mut known = Trust {
             revoked: BTreeSet::from([one]),
             revocations: vec!["a\n".to_owned()],
+            handovers: Vec::new(),
         };
         known.join(Trust {
             revoked: BTreeSet::from([two]),
             revocations: vec!["a\n".to_owned(), "b\n".to_owned()],
+            handovers: Vec::new(),
         });
         assert_eq!(known.revoked, BTreeSet::from([one, two]));
         assert_eq!(known.revocations, ["a\n", "b\n"]);

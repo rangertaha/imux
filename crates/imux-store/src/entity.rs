@@ -425,6 +425,8 @@ pub(crate) mod mesh_trust {
         pub(crate) id: String,
         pub(crate) revoked: Json,
         pub(crate) revocations: Json,
+        /// Added after: NULL in a row kept before it.
+        pub(crate) handovers: Option<Json>,
         pub(crate) at: DateTimeUtc,
     }
 

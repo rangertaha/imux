@@ -129,6 +129,16 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Value>,
     },
+    /// This node's key handed over (`imux mesh key rotate`): `text`, a
+    /// handover from its own key, given to every peer from now on until
+    /// the node restarts; without, only how far it has got.
+    Rotate {
+        /// The handover.
+        text: Option<String>,
+        /// Where the answer goes: who took it, who refused and why, who
+        /// has yet to.
+        reply: oneshot::Sender<Answer>,
+    },
     /// The transfers of files peers have going here, and how far each is.
     Transfers {
         /// Where the answer goes.
@@ -1049,6 +1059,15 @@ pub struct Node {
     audit: Audit,
     waiting: HashMap<OutboundRequestId, oneshot::Sender<Answer>>,
     answering: FuturesUnordered<Answering>,
+    /// The handovers peers gave, checked, as taken: [`handed_over`].
+    handed: Vec<crate::handover::Handover>,
+    /// The new keys of handovers seen connected: the old key let in
+    /// beside each no more.
+    handed_seen: HashSet<PeerId>,
+    /// This node's own key handed over, while it runs the old one.
+    handing: Option<Handing>,
+    /// The peers' answers to it.
+    handing_answers: FuturesUnordered<HandingAnswer>,
     /// Leaving ([`Ask::Leave`]): who to tell once every connection is
     /// closed, and since when.
     leaving: Option<(oneshot::Sender<()>, Instant)>,
@@ -1216,6 +1235,10 @@ impl Node {
             audit,
             waiting: HashMap::new(),
             answering: FuturesUnordered::new(),
+            handed: Vec::new(),
+            handed_seen: HashSet::new(),
+            handing: None,
+            handing_answers: FuturesUnordered::new(),
             leaving: None,
         };
         let mut node = node;
@@ -1234,6 +1257,8 @@ impl Node {
         for text in kept {
             node.take_revocations_told(&text, "one kept", Keep::No);
         }
+        // The handovers taken before: peers known by their new keys.
+        node.take_handovers(&node.here.trust.handovers.clone());
         tokio::spawn(node.run(asked));
         Ok(Started {
             asks,
@@ -1296,6 +1321,8 @@ impl Node {
                     Some(ask) => self.ask(ask),
                     None => return,
                 },
+                Some((name, answer)) = self.handing_answers.next(),
+                    if !self.handing_answers.is_empty() => self.handed_to(name, answer),
                 Some((answer, channel, asked)) = self.answering.next(),
                     if !self.answering.is_empty() =>
                 {
@@ -1367,6 +1394,210 @@ impl Node {
             if !self.here.trust.revocations.contains(&text) {
                 self.here.trust.revocations.push(text.clone());
                 self.take_revocations_told(&text, "one kept", Keep::No);
+            }
+        }
+        self.take_handovers(&trust.handovers);
+    }
+
+    /// `mesh.revoke`: `peer` (a name or an ID) revoked here, and told to
+    /// the mesh.
+    fn revoke_asked(&mut self, peer: &str, why: &str) -> Answer {
+        let Some(id) = self
+            .config
+            .peer(peer)
+            .map(|(_, known)| known.id)
+            .or_else(|| peer.parse().ok())
+        else {
+            return Err(format!("{peer}: no such peer"));
+        };
+        self.revoke(id, &format!("revoked here: {why}"));
+        // Told to the mesh: each node that lets this one publish
+        // `revoke` revokes it too.
+        let told = self.publish("revoke", &json!({ "id": id.to_string(), "why": why }));
+        Ok(json!({
+            "revoked": id.to_string(),
+            "told": told.is_ok(),
+            "why_not": told.err(),
+        }))
+    }
+
+    /// Handovers `texts` (the trust record's), each not held yet checked
+    /// and held: its peer known by its new key from now on.
+    fn take_handovers(&mut self, texts: &[String]) {
+        let mut taken = false;
+        for text in texts {
+            let text = text.trim();
+            match crate::handover::check(text) {
+                Ok(handover) => {
+                    if !self.here.trust.handovers.iter().any(|held| held == text) {
+                        self.here.trust.handovers.push(text.to_owned());
+                    }
+                    if !self.handed.contains(&handover) {
+                        self.handed.push(handover);
+                        taken = true;
+                    }
+                }
+                Err(err) => eprintln!("imux mesh: a handover kept: {err}"),
+            }
+        }
+        if taken {
+            let _ = self.rebuild();
+        }
+    }
+
+    /// `mesh.handover`: a peer's key handed over, given by that key.
+    /// Taken only from a peer known here, about its own key, to a key
+    /// neither revoked here nor another peer's; kept with the
+    /// revocations, its peer known by the new key from now on.
+    fn handover_asked(&mut self, peer: PeerId, request: &Request) -> Response {
+        let refused = |why: String| Response {
+            ok: false,
+            result: why,
+        };
+        let Some(name) = self.config.name_of(&peer).map(str::to_owned) else {
+            return refused("mesh.handover: only from a peer known here".to_owned());
+        };
+        let text = crate::guard::fresh(request.at_ms, now_ms())
+            .map_err(str::to_owned)
+            .and_then(|()| {
+                serde_json::from_str::<Value>(&request.params).map_err(|err| err.to_string())
+            })
+            .and_then(|params| {
+                params["text"]
+                    .as_str()
+                    .map(|text| text.trim().to_owned())
+                    .ok_or_else(|| "mesh.handover takes {text}".to_owned())
+            });
+        let checked = text.and_then(|text| {
+            let handover = crate::handover::check(&text)?;
+            if handover.old != peer {
+                return Err("a handover of another key than the one asking".to_owned());
+            }
+            if self.barred(&handover.new) {
+                return Err(format!("{}: revoked here", handover.new));
+            }
+            let held = self.handed.contains(&handover);
+            if !held && self.config.name_of(&handover.new).is_some() {
+                return Err(format!("{}: another peer's key here", handover.new));
+            }
+            Ok((text, handover, held))
+        });
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": name,
+            "id": peer.to_string(),
+            "method": "mesh.handover",
+            "pane": null,
+        });
+        match checked {
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited(entry);
+                refused(why)
+            }
+            Ok((text, handover, held)) => {
+                if !held {
+                    self.here.trust.handovers.push(text);
+                    self.keep_trust();
+                    self.handed.push(handover.clone());
+                    let _ = self.rebuild();
+                }
+                entry["status"] = format!("handed over to {}", handover.new).into();
+                self.audited(entry);
+                Response {
+                    ok: true,
+                    result: json!({ "name": name, "new": handover.new.to_string() }).to_string(),
+                }
+            }
+        }
+    }
+
+    /// This node's own key handed over ([`Ask::Rotate`]): with `text`, from
+    /// now on (to every peer now, and each as it connects); either way,
+    /// how far it has got.
+    fn rotate(&mut self, text: Option<String>) -> Answer {
+        if let Some(text) = text {
+            let handover = crate::handover::check(&text)?;
+            let me = *self.swarm.local_peer_id();
+            if handover.old != me {
+                return Err(format!(
+                    "a handover from {}, and this node runs {me}: restarted on the new key already?",
+                    handover.old
+                ));
+            }
+            if self
+                .handing
+                .as_ref()
+                .is_none_or(|was| was.new != handover.new)
+            {
+                self.handing = Some(Handing {
+                    text: text.trim().to_owned(),
+                    new: handover.new,
+                    took: std::collections::BTreeSet::new(),
+                    refused: BTreeMap::new(),
+                    asking: HashSet::new(),
+                });
+            }
+            let names: Vec<String> = self.config.peers.keys().cloned().collect();
+            for name in names {
+                self.hand_to(&name);
+            }
+        }
+        let handing = self
+            .handing
+            .as_ref()
+            .ok_or("no handover under way: imux mesh key rotate")?;
+        let waiting: Vec<&String> = self
+            .config
+            .peers
+            .keys()
+            .filter(|name| !handing.took.contains(*name) && !handing.refused.contains_key(*name))
+            .collect();
+        Ok(json!({
+            "new": handing.new.to_string(),
+            "took": handing.took,
+            "refused": handing.refused,
+            "waiting": waiting,
+        }))
+    }
+
+    /// The handover under way given to peer `name`, unless it took it or
+    /// is being asked.
+    fn hand_to(&mut self, name: &str) {
+        let Some(handing) = self.handing.as_mut() else {
+            return;
+        };
+        if handing.took.contains(name) || !handing.asking.insert(name.to_owned()) {
+            return;
+        }
+        let params = json!({ "text": handing.text });
+        let (reply, answer) = oneshot::channel();
+        self.send(name, request("mesh.handover", &params, None), reply);
+        let name = name.to_owned();
+        self.handing_answers.push(Box::pin(async move {
+            let answer = match tokio::time::timeout(PEER_WAIT, answer).await {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(_)) => Err("no answer".to_owned()),
+                Err(_) => Err("not reached".to_owned()),
+            };
+            (name, answer)
+        }));
+    }
+
+    /// Peer `name`'s answer to the handover: took it, or why not (asked
+    /// again when it next connects).
+    fn handed_to(&mut self, name: String, answer: Answer) {
+        let Some(handing) = self.handing.as_mut() else {
+            return;
+        };
+        handing.asking.remove(&name);
+        match answer {
+            Ok(_) => {
+                handing.refused.remove(&name);
+                handing.took.insert(name);
+            }
+            Err(why) => {
+                handing.refused.insert(name, why);
             }
         }
     }
@@ -1522,24 +1753,7 @@ impl Node {
                 let _ = reply.send(self.publish(&topic, &data));
             }
             Ask::Revoke { peer, why, reply } => {
-                let Some(id) = self
-                    .config
-                    .peer(&peer)
-                    .map(|(_, known)| known.id)
-                    .or_else(|| peer.parse().ok())
-                else {
-                    let _ = reply.send(Err(format!("{peer}: no such peer")));
-                    return;
-                };
-                self.revoke(id, &format!("revoked here: {why}"));
-                // Told to the mesh: each node that lets this one publish
-                // `revoke` revokes it too.
-                let told = self.publish("revoke", &json!({ "id": id.to_string(), "why": why }));
-                let _ = reply.send(Ok(json!({
-                    "revoked": id.to_string(),
-                    "told": told.is_ok(),
-                    "why_not": told.err(),
-                })));
+                let _ = reply.send(self.revoke_asked(&peer, &why));
             }
             Ask::Trust { trust } => self.take_trust(trust),
             Ask::Revocations { text, reply } => {
@@ -1575,6 +1789,9 @@ impl Node {
             }
             Ask::Transfers { reply } => {
                 let _ = reply.send(self.going.said());
+            }
+            Ask::Rotate { text, reply } => {
+                let _ = reply.send(self.rotate(text));
             }
         }
     }
@@ -2415,6 +2632,17 @@ impl Node {
             } else if !self.gate.lets_in(&peer) {
                 self.unproven.entry(peer).or_insert_with(Instant::now);
             }
+            // A handed-over key in use: the old one let in no more.
+            if self.handed.iter().any(|handover| handover.new == peer)
+                && self.handed_seen.insert(peer)
+            {
+                let _ = self.rebuild();
+            }
+            // This node's handover given to a peer that has yet to take it.
+            if let Some(name) = self.handing.as_ref().and(self.config.name_of(&peer)) {
+                let name = name.to_owned();
+                self.hand_to(&name);
+            }
         } else {
             // What belongs to the peer's connections goes with the last
             // of them, all of it here: its time to prove itself (the
@@ -2468,6 +2696,12 @@ impl Node {
             .collect();
         self.config = config;
         self.guard.reload(&self.config);
+        // The swarm's allow list in step with the peers, as the gate is:
+        // a peer they gain (a key handed over to) let through both.
+        let ids: Vec<PeerId> = self.config.peers.values().map(|peer| peer.id).collect();
+        for id in ids {
+            allow(&mut self.swarm, id);
+        }
         // Who is let in, from the peers as they are now: a peer added
         // (by a reload, a certificate) while connected is let in on its
         // connection as it is, no longer given a time to prove itself.
@@ -2495,7 +2729,10 @@ impl Node {
     /// what bars a peer here and the time.
     fn effective(&self, file: &Config) -> Config {
         let gate = &self.gate;
-        effective(file, &self.admitted, &|id| gate.bars(id), now_ms() / 1000)
+        let bars = |id: &PeerId| gate.bars(id);
+        let now_s = now_ms() / 1000;
+        let file = handed_over(file.clone(), &self.handed, &self.handed_seen, &bars, now_s);
+        effective(&file, &self.admitted, &bars, now_s)
     }
 
     /// A certificate's time up: the peers made again, those it admitted
@@ -3516,10 +3753,11 @@ impl Node {
         // itself (a chain, a code's throwaway key), never by the guard.
         if matches!(
             request.method.as_str(),
-            "mesh.cert" | "mesh.invited" | "mesh.enroll" | "mesh.renew"
+            "mesh.cert" | "mesh.invited" | "mesh.enroll" | "mesh.renew" | "mesh.handover"
         ) {
             let response = match request.method.as_str() {
                 "mesh.cert" => self.cert_asked(peer, request),
+                "mesh.handover" => self.handover_asked(peer, request),
                 "mesh.invited" => self.invited(peer, request),
                 "mesh.enroll" => self.enrolled(peer, request),
                 _ => self.renewed(peer, request),
@@ -4407,6 +4645,69 @@ fn effective(
     }
     config
 }
+
+/// `file` with its peers' keys handed over: a peer known by a key that
+/// handed over (`handed`, in the order taken, so one handed over again
+/// is followed) is known by the new key, under its name, with all it
+/// was let do; the old key let in beside it, named apart, while the
+/// handover lasts and the new key has not been `seen` connected.
+/// A handover from or to a key barred here is no handover: revoking a
+/// key revokes what it handed over to (a stolen key cannot move itself
+/// out of reach), and a peer whose old key is barred goes with it.
+fn handed_over(
+    mut file: Config,
+    handed: &[crate::handover::Handover],
+    seen: &HashSet<PeerId>,
+    bars: &dyn Fn(&PeerId) -> bool,
+    now_s: u64,
+) -> Config {
+    for handover in handed {
+        if bars(&handover.old) || bars(&handover.new) {
+            continue;
+        }
+        let Some(name) = file
+            .peers
+            .iter()
+            .find(|(_, peer)| peer.id == handover.old)
+            .map(|(name, _)| name.clone())
+        else {
+            continue;
+        };
+        if file.peers.values().any(|peer| peer.id == handover.new) {
+            continue;
+        }
+        let Some(peer) = file.peers.get_mut(&name) else {
+            continue;
+        };
+        let old = peer.clone();
+        peer.id = handover.new;
+        if handover.lasting(now_s) && !seen.contains(&handover.new) {
+            let key = handover.old.to_string();
+            file.peers.insert(
+                format!("{name}@{}", &key[key.len().saturating_sub(6)..]),
+                old,
+            );
+        }
+    }
+    file
+}
+
+/// This node's own key handed over, while it runs the old one.
+struct Handing {
+    /// The handover.
+    text: String,
+    /// Its new key.
+    new: PeerId,
+    /// The peers that took it, by name.
+    took: std::collections::BTreeSet<String>,
+    /// The peers that did not, and why: asked again as each connects.
+    refused: BTreeMap<String, String>,
+    /// The peers being asked.
+    asking: HashSet<String>,
+}
+
+/// A peer's answer to the handover: its name, the answer.
+type HandingAnswer = std::pin::Pin<Box<dyn std::future::Future<Output = (String, Answer)> + Send>>;
 
 /// `known` narrowed to what `granted` allows too.
 fn narrow(known: &mut crate::config::Peer, granted: &crate::config::Peer) {

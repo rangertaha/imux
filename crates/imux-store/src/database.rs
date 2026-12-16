@@ -1524,13 +1524,14 @@ impl Database {
         })
     }
 
-    /// `revoked` and `revocations` added to what is kept, never in place
-    /// of it: what another write knew stays. Read and written in one
-    /// transaction.
+    /// `revoked`, `revocations` and `handovers` added to what is kept,
+    /// never in place of it: what another write knew stays. Read and
+    /// written in one transaction.
     pub(crate) fn add_trust(
         &self,
         revoked: Vec<String>,
         revocations: Vec<String>,
+        handovers: Vec<String>,
     ) -> Result<(), String> {
         self.run(None, |conn| async move {
             let txn = conn.db.begin().await?;
@@ -1555,6 +1556,10 @@ impl Database {
                     kept.as_ref().map(|kept| &kept.revocations),
                     revocations,
                 )),
+                handovers: Set(Some(union(
+                    kept.as_ref().and_then(|kept| kept.handovers.as_ref()),
+                    handovers,
+                ))),
                 at: Set(Utc::now()),
             };
             mesh_trust::Entity::insert(row)
@@ -1563,6 +1568,7 @@ impl Database {
                         .update_columns([
                             mesh_trust::Column::Revoked,
                             mesh_trust::Column::Revocations,
+                            mesh_trust::Column::Handovers,
                             mesh_trust::Column::At,
                         ])
                         .to_owned(),

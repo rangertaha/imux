@@ -110,13 +110,15 @@ pub(crate) fn call(
             json!({
                 "revoked": list(row.as_ref().map(|row| &row.revoked)),
                 "revocations": list(row.as_ref().map(|row| &row.revocations)),
+                "handovers": list(row.as_ref().and_then(|row| row.handovers.as_ref())),
             })
         }),
         "store.mesh.trusted" => (|| {
             let revoked = texts(params, "revoked")?;
             let revocations = texts(params, "revocations")?;
+            let handovers = texts(params, "handovers")?;
             // Added to, never replaced: what another write knew stays.
-            db.add_trust(revoked, revocations)?;
+            db.add_trust(revoked, revocations, handovers)?;
             Ok(json!({}))
         })(),
         "store.mesh.peers" => db.mesh_peers(text_of(params, "session")).map(|peers| {
@@ -246,10 +248,20 @@ mod tests {
             "store.mesh.trusted",
             json!({ "revoked": ["a"], "revocations": ["l1\n"] }),
         )?;
-        ask("store.mesh.trusted", json!({ "revoked": ["b"] }))?;
+        assert_eq!(
+            ask("store.mesh.trust", json!({}))?["handovers"],
+            json!([]),
+            "a row with no handovers (as one kept before them) reads as none"
+        );
+        ask(
+            "store.mesh.trusted",
+            json!({ "revoked": ["b"], "handovers": ["h1"] }),
+        )?;
+        ask("store.mesh.trusted", json!({ "handovers": ["h2", "h1"] }))?;
         let trust = ask("store.mesh.trust", json!({}))?;
         assert_eq!(trust["revoked"], json!(["a", "b"]));
         assert_eq!(trust["revocations"], json!(["l1\n"]));
+        assert_eq!(trust["handovers"], json!(["h1", "h2"]));
         assert!(ask("store.mesh.trusted", json!({ "revoked": [1] })).is_err());
 
         // A door, and gone.

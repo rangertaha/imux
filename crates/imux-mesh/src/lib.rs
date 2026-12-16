@@ -21,6 +21,7 @@ pub mod files;
 pub mod forward;
 mod gate;
 pub mod guard;
+pub mod handover;
 pub mod invite;
 pub mod join;
 pub mod node;

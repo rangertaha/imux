@@ -529,28 +529,7 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
         }
         pki::Keys::Import { file } => {
             let key = config::existing_key(file)?;
-            // The key it had, read as it is (never made, no PIN asked): the
-            // open file's, else the one the store keeps sealed (its ID is
-            // kept beside it).
-            let open = place.dir.join(vault::NODE_PLAIN);
-            let was = config::existing_key(&open)
-                .ok()
-                .map(|was| was.public().to_peer_id().to_string())
-                .or_else(|| place.sealed_id());
-            // The new key kept first; the old one goes only as it is
-            // replaced (take_in removes the open file once the sealed copy
-            // opens; keep_open writes over it whole), so a failure on the
-            // way (a PIN, a touch, a disk full) leaves the old key there.
-            match place.unlock()? {
-                Some(unlock) => place.take_in(&unlock, &key)?,
-                None if place.dir.join(vault::NODE_SEALED).exists() => {
-                    return Err(format!(
-                        "{}: a key sealed to a YubiKey is here, and no YubiKey is set up for it: remove it, or set the YubiKey up again (key seal)",
-                        place.dir.join(vault::NODE_SEALED).display()
-                    ));
-                }
-                None => place.keep_open(&key)?,
-            }
+            let was = put_key(&place, &key)?;
             Ok(json!({
                 "id": key.public().to_peer_id().to_string(),
                 "was": was,
@@ -558,6 +537,7 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
             })
             .to_string())
         }
+        pki::Keys::Rotate { status } => rotate(cli, &place, *status).map(|said| said.to_string()),
         pki::Keys::Seal { slot } => {
             let module = token
                 .pkcs11
@@ -577,6 +557,89 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
         }
         _ => Ok(String::new()),
     }
+}
+
+/// `key` made this node's, in place of the one it had (sealed to the
+/// `YubiKey` when one is set up): the ID it had, when there was one.
+fn put_key(
+    place: &vault::Place,
+    key: &libp2p::identity::Keypair,
+) -> Result<Option<String>, String> {
+    // The key it had, read as it is (never made, no PIN asked): the
+    // open file's, else the one the store keeps sealed (its ID is
+    // kept beside it).
+    let open = place.dir.join(vault::NODE_PLAIN);
+    let was = config::existing_key(&open)
+        .ok()
+        .map(|was| was.public().to_peer_id().to_string())
+        .or_else(|| place.sealed_id());
+    // The new key kept first; the old one goes only as it is
+    // replaced (take_in removes the open file once the sealed copy
+    // opens; keep_open writes over it whole), so a failure on the
+    // way (a PIN, a touch, a disk full) leaves the old key there.
+    match place.unlock()? {
+        Some(unlock) => place.take_in(&unlock, key)?,
+        None if place.dir.join(vault::NODE_SEALED).exists() => {
+            return Err(format!(
+                "{}: a key sealed to a YubiKey is here, and no YubiKey is set up for it: remove it, or set the YubiKey up again (key seal)",
+                place.dir.join(vault::NODE_SEALED).display()
+            ));
+        }
+        None => place.keep_open(key)?,
+    }
+    Ok(was)
+}
+
+/// How long `key rotate` waits for the peers' answers.
+const ROTATE_WAIT: Duration = Duration::from_secs(40);
+
+/// `imux mesh key rotate`: a new key made, handed over by the session's
+/// node (running) to its peers, then put in place; the node goes on
+/// with the old key until it restarts, handing over to each peer as it
+/// connects. Handed over first: a node that cannot (not running, on
+/// another key) leaves the key as it was. With `status`, only how far
+/// the handover under way has got.
+fn rotate(cli: &Cli, place: &vault::Place, status: bool) -> Result<Value, String> {
+    let imux = imux_program(cli.imux.clone());
+    let session = cli.session.as_deref();
+    let under_way = stored::call(&imux, session, "mesh.rotate", &json!({}));
+    if status {
+        return under_way;
+    }
+    match under_way {
+        Ok(said) => {
+            return Err(format!(
+                "a handover to {} is under way: restart the node to finish it (imux mesh stop; imux mesh start), --status for who has it",
+                said["new"].as_str().unwrap_or("?")
+            ));
+        }
+        Err(err) if err.contains("no handover under way") => {}
+        Err(err) => return Err(format!("the session's node: {err}")),
+    }
+    let old = node_key(cli)?;
+    let new = libp2p::identity::Keypair::generate_ed25519();
+    let at_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let text = crate::handover::make(&old, &new, at_s)?;
+    stored::call(&imux, session, "mesh.rotate", &json!({ "text": text }))?;
+    put_key(place, &new)?;
+    // The peers' answers, a while: those not reached have it as they
+    // connect, until the node restarts.
+    let deadline = Instant::now() + ROTATE_WAIT;
+    let mut said = stored::call(&imux, session, "mesh.rotate", &json!({}))?;
+    while Instant::now() < deadline
+        && said["waiting"]
+            .as_array()
+            .is_some_and(|waiting| !waiting.is_empty())
+    {
+        std::thread::sleep(Duration::from_millis(500));
+        said = stored::call(&imux, session, "mesh.rotate", &json!({}))?;
+    }
+    said["was"] = old.public().to_peer_id().to_string().into();
+    said["restart"] =
+        "the node runs the old key until it restarts (imux mesh stop; imux mesh start): restart it once its peers took the handover (--status); a peer that did not knows it no more".into();
+    Ok(said)
 }
 
 /// A `mesh.call` answered: its number, the answer.
@@ -704,7 +767,7 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 18] = [
+const METHODS: [(&str, Role); 19] = [
     ("mesh.unlock", Role::Admin),
     ("mesh.invite", Role::Admin),
     ("mesh.enrollment", Role::Admin),
@@ -722,6 +785,7 @@ const METHODS: [(&str, Role); 18] = [
     ("mesh.publish", Role::Operator),
     ("mesh.say", Role::Operator),
     ("mesh.revoke", Role::Admin),
+    ("mesh.rotate", Role::Admin),
     ("mesh.reload", Role::Admin),
 ];
 
@@ -1647,6 +1711,11 @@ impl Extension {
                     self.ask(|reply| Ask::Revoke { peer, why, reply })
                 })
                 .and_then(|revoked| revoked),
+            "mesh.rotate" => {
+                let text = imux_kernel::params::text(params, "text")?;
+                self.ask(|reply| Ask::Rotate { text, reply })
+                    .and_then(|said| said)
+            }
             "mesh.unlock" => self.unlock(params),
             "mesh.invite" => self.invite(params),
             "mesh.enrollment" => self.enrollment(params),
@@ -2013,6 +2082,7 @@ fn run(cli: &Cli) -> Result<(), String> {
                 what @ (pki::Keys::List
                 | pki::Keys::Export { .. }
                 | pki::Keys::Import { .. }
+                | pki::Keys::Rotate { .. }
                 | pki::Keys::Seal { .. }),
             token,
         }) => {
