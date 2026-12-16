@@ -68,7 +68,7 @@ cli-reference: ## Write docs/reference/cli.md from imux's own help
 	$(CARGO) build -q -p imux
 	python3 docs/reference/cli.py target/debug/imux
 
-images: ## Check the docs hold no image but SVG, and no Mermaid (make diagrams draws them)
+images: ## Check the docs hold only SVG images, no Mermaid (make diagrams)
 	@found=$$(git ls-files docs README.md | grep -iE '\.($(IMAGES))$$' || true); \
 	linked=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -noiE '(\]\(|src=")[^)"]+\.($(IMAGES))[)"]' || true); \
 	mermaid=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -nE '^(```|:::)\{?mermaid' || true); \
@@ -77,7 +77,7 @@ images: ## Check the docs hold no image but SVG, and no Mermaid (make diagrams d
 book: ## Build the book into target/book (needs docs/requirements.txt)
 	python3 -m sphinx -W --keep-going -b html docs target/book
 
-book-links: ## Check the book's links to other sites (over the network; not in CI)
+book-links: ## Check the book's outside links (network; not in CI)
 	python3 -m sphinx -q -b linkcheck docs target/book-links
 	@echo "open target/book/index.html"
 

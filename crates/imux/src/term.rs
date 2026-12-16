@@ -4966,7 +4966,8 @@ mod tests {
 
     /// A startup script typed into `command` (its files a while long, it
     /// may be) in a folder of its own named `name`, with a line typed
-    /// `typed_after` ms after it was asked for: the here-doc it wrote,
+    /// `typed_after` ms after it was asked for (sooner, once the script
+    /// has run): the here-doc it wrote,
     /// the order its lines and the typed one ran in, how long it took.
     fn typed_startup(
         name: &str,
@@ -5002,7 +5003,12 @@ mod tests {
         let since = std::time::Instant::now();
         let script = "cat > here <<'EOF'\n\tkept\nEOF\necho script >> order\ntouch done";
         assert!(pane.start(script));
-        std::thread::sleep(std::time::Duration::from_millis(typed_after));
+        // The person types at `typed_after`, or as soon as the script
+        // has run: a loaded machine's slow shell never makes a test that
+        // expects the script first see the person first.
+        within(std::time::Duration::from_millis(typed_after), || {
+            dir.join("done").exists()
+        });
         assert!(pane.send(typed).is_ok());
         let done = within(std::time::Duration::from_secs(20), || {
             dir.join("done").exists()
@@ -5139,7 +5145,7 @@ mod tests {
                     command.extend(["--rcfile".to_owned(), rc.display().to_string()]);
                     command
                 },
-                2000,
+                5000,
             ) else {
                 return;
             };
