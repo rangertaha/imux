@@ -181,7 +181,7 @@ def store_flow():
 
 
 def pane_kinds():
-    s = Svg(820, 230, "Six kinds of pane, each a small window: a terminal, the iterm, nushell, a table, a chart and the channels pane")
+    s = Svg(820, 230, "The kinds of pane you see most, each a small window: a terminal, the iterm, nushell, a table, a chart and the channels pane")
     s.text(410, 34, "Kinds of pane", size=17, weight=650)
     kinds = (("terminal", "$ make"), ("iterm", "blocks"), ("nu", "tables"), ("table", "rows"), ("candles", "OHLC"), ("channels", "links"))
     for i, (name, what) in enumerate(kinds):

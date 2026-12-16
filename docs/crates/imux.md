@@ -423,7 +423,7 @@ ctm's defaults come first; imux reads its own over them (`DEFAULTS` in
 |---|---|---|---|
 | `$mod+Shift+c` | any | `host reload` | reads the config again |
 | `$mod+Shift+e` | any | `host detach` | detaches; the session runs on |
-| `$mod+Prior` | any | `pane scroll` | the terminal's scrollback |
+| `$mod+PageUp` | any | `pane scroll` | the terminal's scrollback |
 | `$mod+Shift+i` | any | `pane iterm` | the focused terminal shown as an iterm, or back |
 | `$mod+m` | any | `split v; open terminal` | a terminal below |
 | `$mod+n` | any | `split h; open terminal` | a terminal beside |

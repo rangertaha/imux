@@ -5,7 +5,8 @@
 - every `imux::NAME` a page or an example uses is a function the Rune
   module registers;
 - every leader sequence a page names (`Space f i`) is bound by the
-  default configs;
+  default configs, and every `$mod+KEY` too;
+- every kind of pane imux opens is on the pane-kinds page;
 - every link from the README and the other files outside the book to a
   page of it, and to a heading there, leads somewhere;
 - a page's "Next:" is a link;
@@ -173,6 +174,42 @@ def blocks(lang_ok):
                 yield f"{Path(f).relative_to(ROOT)}:{text[: m.start()].count(chr(10)) + 1}", m.group(3)
 
 
+def check_mod():
+    """Every `$mod+KEY` the book names is bound by the default config.
+    key-design.md and ctm-core's page name other programs' keys and the
+    notation itself, so they are left out."""
+    def norm(key):
+        return {"Esc": "Escape", "Prior": "PageUp", "Next": "PageDown", "Enter": "Return"}.get(key, key)
+    shown = subprocess.run([IMUX, "keys"], capture_output=True, text=True).stdout
+    bound = {"+".join(map(norm, k.split("+"))) for k in re.findall(r"^\s+Alt\+(\S+)", shown, re.M)}
+    source = "".join((ROOT / f).read_text() for f in (
+        "crates/ctm-core/src/default.config", "crates/ctm-core/src/modes.config", "crates/imux/src/main.rs"))
+    bound |= {"+".join(map(norm, k.split("+"))) for k in re.findall(r"\$mod\+([^\s\"\\]+)", source)}
+    for f in pages():
+        if f.endswith(("key-design.md", "crates/ctm-core.md")) or "/crates/keys/" in f:
+            continue
+        for n, line in enumerate(open(f), 1):
+            for m in re.finditer(r"`\$mod\+([^`\s]+)", line):
+                key = m.group(1)
+                if "…" in key or "/" in key or "arrows" in key:
+                    continue
+                if "+".join(map(norm, key.split("+"))) not in bound:
+                    bad.append(f"{Path(f).relative_to(ROOT)}:{n}: $mod+{key} is bound to nothing")
+
+
+def check_kinds(run):
+    """Every kind of pane imux opens is on the pane-kinds page."""
+    said = run("call", "-t", "check", "pane.open", '{"kind": "no-such-kind"}')
+    found = re.search(r"no kind of pane no-such-kind: ([^\n\"]+)", said.stdout + said.stderr)
+    if not found:
+        bad.append(f"docs/pane-kinds.md: could not ask imux its kinds of pane: {(said.stdout + said.stderr).strip()[:120]}")
+        return
+    page = (ROOT / "docs/pane-kinds.md").read_text()
+    for kind in [k.strip() for k in found.group(1).split(",")] + ["iterm"]:
+        if f"`{kind}`" not in page:
+            bad.append(f"docs/pane-kinds.md: kind of pane {kind} is not listed")
+
+
 def check_examples():
     import os
     import tempfile
@@ -196,6 +233,9 @@ def check_examples():
             run("kill", "-t", "check")
             if done.returncode:
                 bad.append(f"{where}: config example: {done.stderr.strip().splitlines()[-1]}")
+        run("new", "-s", "check", "-d")
+        check_kinds(run)
+        run("kill", "-t", "check")
         init = Path(f"{work}/cfg/imux/init.rn")
         log = Path(f"{work}/run/check.log")
         for where, body in blocks(lambda lang: lang == "rust"):
@@ -217,6 +257,7 @@ check_next()
 check_examples()
 check_rune()
 check_leader()
+check_mod()
 check_outside_links()
 for line in sorted(set(bad)):
     print(line)
