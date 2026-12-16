@@ -53,6 +53,7 @@ what each part is for, is in [MCP](../mcp.md).
 | `mesh_call` | Calls a method on another node of the mesh (pane.list, pane.read, a service's), as the role that node gives this one | `session?`, `node`, `method`, `params?` |
 | `mesh_run` | Runs a shell command on another node of the mesh, in a pane there that closes when it ends: its output, errors and exit code | `session?`, `node`, `command`, `timeout_ms?`, `max_lines?` |
 | `mesh_copy` | Copies files or a folder to or from another node of the mesh, as `imux cp` does: one side NODE:PATH (a folder there shared under [files]), the other a path here from /. Only the chunks the receiving side lacks are sent; a file there with other content is refused unless force | `session?`, `from`, `to`, `force?`, `also?`, `timeout_ms?` |
+| `mesh_forward` | Makes a port here reach a TCP service on another node of the mesh, as `imux forward` does (ssh -L): it runs in a pane of its own for as long as that pane is open; close_pane stops it. The node forwards only to what it lists under [forward] | `session?`, `to`, `port?`, `bind?` |
 | `mesh_transfers` | The transfers of files peers have going on this node: each one's peer, get or put, path, and bytes done of the total | `session?` |
 
 ## Agents

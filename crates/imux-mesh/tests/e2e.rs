@@ -1497,6 +1497,48 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     .unwrap();
     let _ = open.kill();
     let _ = open.wait();
+    // From the command line: a forward in a pane of its own, as long as
+    // the pane is open.
+    let local = tcp();
+    let ran = a.imux(&[
+        "run",
+        "-t",
+        a.name,
+        &format!("forward b:127.0.0.1:{service_port} {local}"),
+    ]);
+    assert!(ran.status.success(), "{ran:?}");
+    let mut conn = connect(local);
+    conn.write_all(b"ping").unwrap();
+    let mut pong = [0; 4];
+    conn.read_exact(&mut pong).unwrap();
+    assert_eq!(&pong, b"ping");
+    drop(conn);
+    let panes = a.call("pane.list", "{}").unwrap();
+    let pane = panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pane| {
+            pane["title"]
+                .as_str()
+                .is_some_and(|title| title.starts_with("forward "))
+        })
+        .unwrap_or_else(|| panic!("no forward pane: {panes}"))["pane"]
+        .clone();
+    a.call(
+        "pane.close",
+        &serde_json::json!({ "pane": pane }).to_string(),
+    )
+    .unwrap();
+    let mut stopped = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", local)).is_err() {
+            stopped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(stopped, "the forward outlived its pane");
     // Where b does not: refused, the service never reached.
     let local = tcp();
     let mut refused = forward(format!("b:127.0.0.1:{hidden_port}"), local);

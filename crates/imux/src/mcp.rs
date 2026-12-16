@@ -83,7 +83,7 @@ with what the kernel measured (messages, bytes, calls, latency).
 
 The mesh joins sessions on other machines: mesh_status, mesh_join (a network's addresses, \
 its private key, its CA's root and this node's chain: secrets are kept in files of their \
-own, never repeated), mesh_leave, mesh_call (a method on a node), mesh_copy and mesh_transfers (files between nodes) and mesh_run (a command on \
+own, never repeated), mesh_leave, mesh_call (a method on a node), mesh_copy and mesh_transfers (files between nodes), mesh_forward (a port here reaching a service there) and mesh_run (a command on \
 a node: its output and exit code).
 
 Sub-agents (the agents service): spawn_agent starts an agent CLI on a prompt in a pane and \
@@ -743,6 +743,17 @@ fn mesh_tools(session: &Value) -> Vec<Value> {
             &["from", "to"],
         ),
         tool(
+            "mesh_forward",
+            "Makes a port here reach a TCP service on another node of the mesh, as `imux forward` does (ssh -L): it runs in a pane of its own for as long as that pane is open; close_pane stops it. The node forwards only to what it lists under [forward]",
+            &json!({
+                "session": session,
+                "to": { "type": "string", "description": "NODE:PORT (the node's own localhost) or NODE:HOST:PORT (a service the node reaches)" },
+                "port": { "type": "integer", "description": "The port here (default: the service's)" },
+                "bind": { "type": "string", "description": "The address to listen on here (default 127.0.0.1)" },
+            }),
+            &["to"],
+        ),
+        tool(
             "mesh_transfers",
             "The transfers of files peers have going on this node: each one's peer, get or put, path, and bytes done of the total",
             &json!({ "session": session }),
@@ -1118,6 +1129,7 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "mesh_run" => mesh::run(dir, args),
         "mesh_copy" => mesh::copy(dir, args),
         "mesh_transfers" => mesh::transfers(dir, args),
+        "mesh_forward" => mesh::forward(dir, args),
         "input_history" | "search_notes" | "read_note" | "save_note" | "chat_send"
         | "chat_read" | "chat_who" | "list_actions" | "trigger_action" | "list_channels"
         | "broadcast_context" | "raise_intent" | "intent_result" => {

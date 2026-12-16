@@ -43,9 +43,10 @@ imux cp ./build db1:/srv/app/       # again after a small change: only the chang
 Copies are content addressed, so copying a build again sends only what
 changed, and a copy cut short continues where it stopped. A copy run in
 a pane fills the pane's progress bar; `:cp FROM TO` runs one in a pane
-of its own, and `imux call mesh.transfers` on the node lists every copy
-and open forward with its bytes so far. An agent does the same with
-`mesh_copy` and `mesh_transfers`.
+of its own, and `:forward NODE:PORT` one that lasts as long as its pane;
+`imux call mesh.transfers` on the node lists every copy and open
+forward with its bytes so far. An agent does the same with `mesh_copy`,
+`mesh_forward` and `mesh_transfers`.
 
 Read more: [files and port forwarding](../mesh-network.md#files),
 [the mesh](../mesh.md), [joining a network](../mesh-network.md).
