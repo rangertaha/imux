@@ -95,7 +95,7 @@ session's server process so a rename never lifts it, holding the
 claiming `imux mcp`'s process id, removed when let go, let go if that
 process dies) while it waits, and a second asking for that pane is refused
 (this agent's own command still running there, or another's), as is a
-pane already running a command: `new_pane` gives one of its own. While
+pane already running a command: `new_pane: true` gives one of its own. While
 it is claimed, another agent's writing to it is refused too, by any
 tool: `type_text`, `press_keys`, `close_pane`, `call_method` (`pane.type`,
 `pane.keys`, `pane.run` of `send`, `key`, `paste`, `buffers` or `clear`,

@@ -43,7 +43,8 @@ same table, on every request:
 - Each request is fresh: one older than 30 seconds, or seen before, is
   refused.
 - Rates: each peer is held to its calls, reads and typing a second.
-- A node's own `mesh.*` methods (reload, revoke, peers) are never a
-  peer's to call.
+- A node's own methods (`mesh.*`: reload, revoke, peers) and the
+  store's record of its grants (`store.mesh.*`) are never a peer's to
+  call, whatever its role.
 
 What else a feature asks for is in [permissions](permissions.md).

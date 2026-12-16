@@ -25,8 +25,10 @@ Four roles, each allowed everything the one before it is, and more.
 ## What only an admin reads from afar
 
 What is a person's own: what they typed and pasted, passwords at a
-prompt too (`input.history`, `input.read`, `store.typed`), their notes,
-and their own actions (`operator.read`). On the same machine these stay
+prompt too (`input.history`, `input.read`, `input.replay`,
+`store.typed`), their notes (`note.list`, `note.read`, `store.notes`),
+and their own actions (`operator.read`), and the events they are told
+on (`input.*`, `note.*`, `operator.*`). On the same machine these stay
 a viewer's, for your own agents; from a mesh peer, only an admin's.
 
 ## Narrowing an operator
