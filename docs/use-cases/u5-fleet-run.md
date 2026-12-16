@@ -1,10 +1,6 @@
 # U5: one command across tagged servers, as cards
 
-```mermaid
-flowchart LR
-  cmd[":fleet run tag:web uptime"] --> w1[web1: uptime] & w2[web2: uptime] & w3[web3: uptime]
-  w1 & w2 & w3 --> sum["bar: fleet run: 3/3 ok"]
-```
+![One command on every web node; the bar sums them up](../diagrams/use-case-u5-fleet-run.svg)
 
 A command across a selection of nodes (by name, by tag, `all`, tags
 joined with `+`) runs as a deck of held panes, one a node, each keeping

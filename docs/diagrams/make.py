@@ -384,10 +384,14 @@ if __name__ == "__main__":
     import sys
 
     sys.modules.setdefault("make", sys.modules[__name__])
-    for path in sorted((OUT / "crates").glob("*.py")):
-        spec = importlib.util.spec_from_file_location(f"crates_{path.stem}", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        for draw in module.DIAGRAMS:
-            draw()
+    # The pages' own (docs/diagrams/pages/NAME.py) the same way, with
+    # the shapes they share (pages/shapes.py) importable.
+    sys.path.insert(0, str(OUT / "pages"))
+    for folder in ("crates", "pages"):
+        for path in sorted((OUT / folder).glob("*.py")):
+            spec = importlib.util.spec_from_file_location(f"{folder}_{path.stem}", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            for draw in getattr(module, "DIAGRAMS", ()):
+                draw()
     print(f"drew {len(list(OUT.glob('*.svg')))} diagrams in {OUT}")

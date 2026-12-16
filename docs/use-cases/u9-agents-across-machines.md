@@ -1,13 +1,6 @@
 # U9: agents orchestrating agents across machines
 
-```mermaid
-flowchart TB
-  orch[an orchestrating agent: imux mcp] --> local[imux agents here]
-  local -->|"agent.spawn {node: web1}"| r1[an agent CLI on web1, in a pane]
-  local -->|"agent.spawn {node: laptop}"| r2[an agent CLI on laptop, over the mesh]
-  plan[imux dag plan: tasks with node =] --> r3[tasks on build servers]
-  r1 & r2 & r3 -.->|every one a pane you watch| you[you]
-```
+![Agents on many machines, all in panes](../diagrams/use-case-u9-agents-across-machines.svg)
 
 An agent or a plan reaches other machines the way the fleet does: a
 task with `node = "web1"` runs there, and `agent.spawn` with

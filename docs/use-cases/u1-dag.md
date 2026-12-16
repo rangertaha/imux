@@ -1,14 +1,6 @@
 # U1: a DAG of tasks, each in a pane
 
-```mermaid
-flowchart LR
-  fetch[fetch: git pull] --> build[build: cargo build]
-  build --> test[test: cargo test]
-  build --> lint[lint: cargo clippy]
-  test & lint --> package[package]
-  classDef running fill:#fde68a
-  class build running
-```
+![A plan: fetch, then build, then test and lint at once, then package](../diagrams/use-case-u1-dag.svg)
 
 A plan names tasks and what each needs; `imux dag` starts each in a pane
 of its own as soon as what it needs has succeeded, as many at once as

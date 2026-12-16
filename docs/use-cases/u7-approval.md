@@ -1,13 +1,6 @@
 # U7: rollouts with a person's approval
 
-```mermaid
-flowchart LR
-  build --> canary[deploy canary]
-  canary --> check[smoke test]
-  check --> gate{{"Deploy to production? y/n"}}
-  gate -- y --> prod[deploy production]
-  gate -- n --> stop([stopped: what needs it skipped])
-```
+![A deploy plan waiting at a gate for a person](../diagrams/use-case-u7-approval.svg)
 
 A task with `approve` asks in a pane of its own and waits for a person:
 `y` runs it, `n` fails it (and what needs it is skipped). The question is
