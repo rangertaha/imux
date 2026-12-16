@@ -25,3 +25,14 @@ sure of both. The whole of it rests on a few rules:
 
 The mesh's design and threat model is [its own page](../mesh.md), and
 its certificates and YubiKeys are in [PKI](../pki.md).
+
+```{toctree}
+:hidden:
+
+Roles <roles>
+Permissions <permissions>
+Authentication <authentication>
+Authorization <authorization>
+PKI <../pki>
+Threat model <../mesh>
+```

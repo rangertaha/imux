@@ -50,3 +50,10 @@ own command line, its outcome on the bar.
 - [Streams between tasks](use-cases/u2-streams.md)
 - [One command across tagged servers](use-cases/u5-fleet-run.md)
 - [Rollouts with a person's approval](use-cases/u7-approval.md)
+
+```{toctree}
+:hidden:
+
+DAG <dag>
+Streams <streams>
+```

@@ -210,3 +210,13 @@ and for good (kept in the store, else in `$XDG_STATE_HOME/imux/mesh/revoked`), h
 every node that lets the revoker publish `revoke`. Nothing heard runs a
 command by itself: a session reacts to `mesh.event.*` only as its own
 config or extensions say.
+
+```{toctree}
+:hidden:
+
+Fleet <fleet>
+Networks <mesh-network>
+Files <mesh-files>
+Ports <mesh-ports>
+Records <mesh-records>
+```

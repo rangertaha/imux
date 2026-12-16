@@ -86,3 +86,12 @@ $ imux fdc3 listen          # what this pane is told, a JSON line each
 The rest of this section: [channels](fdc3-channels.md),
 [intents](fdc3-intents.md), [how a pane takes part](fdc3-panes.md), and
 [every method and limit](fdc3-reference.md).
+
+```{toctree}
+:hidden:
+
+Channels <fdc3-channels>
+Intents <fdc3-intents>
+In panes <fdc3-panes>
+Reference <fdc3-reference>
+```

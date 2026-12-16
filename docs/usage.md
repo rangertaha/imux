@@ -13,16 +13,14 @@ Sessions <guide/sessions>
 Panes <guide/panes>
 Layouts <guide/layouts>
 Scrollback <guide/scrollback>
-The iterm <guide/iterm>
-Errors <guide/errors>
+The bar <guide/bar>
+Config <guide/config>
 Notices <guide/notices>
+Errors <guide/errors>
 Input history <guide/input-history>
 Notes & chat <guide/notes-and-chat>
-Tables & charts <guide/tables-and-charts>
-Ranking <guide/ranking>
-The bar <guide/bar>
 Modes <guide/modes>
-Config <guide/config>
+Ranking <guide/ranking>
 ```
 
 - [Sessions and views](guide/sessions.md)

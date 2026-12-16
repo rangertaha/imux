@@ -78,3 +78,16 @@ imux services           # what the kernel runs, and what it measured of each
 - [Actions](rune-actions.md): messages with parameters, from keys, menus and scripts.
 - [Services](services.md): the kernel and imux's own extensions.
 - [Any language](extending.md): the contract a service is written to.
+
+```{toctree}
+:hidden:
+
+Tutorial <rune-tutorial>
+Scripts <scripts>
+Plugins <plugins>
+Rune <rune>
+Actions <rune-actions>
+Services <services>
+Store <store>
+Any language <extending>
+```

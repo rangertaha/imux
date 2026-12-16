@@ -47,134 +47,36 @@ pane in front and its neighbours behind.
 
 ## The book
 
-Eleven parts. **First steps** gets you working in a few minutes and
-teaches as it goes. **Guide** shows how to do a task: a topic a page,
-then whole workflows. **Orchestration** runs tasks in order, in
-parallel and across machines. **UI Components** is every part of the screen and
-every widget, a page each. **Context Links** (FDC3) is how panes share what they show
-and ask each other for work. **Networking** is everything across the network: sessions on other
-machines, files and ports between them, and the fleet.
-**Extensions** is Rune, scripts, plugins and services of your own.
-**AI Agents** is agents driving imux, and imux running agents.
-**Security** is who may reach a session and what each may do, the
-PKI and the threat model.
-**Reference** lists what there is: keys, commands, settings, the
-crates. **Background** is how imux is built and why. The pages read on GitHub too.
+Seven scopes, the simplest first, each a few sections that open in the
+menu:
+
+| scope | for | sections |
+|---|---|---|
+| **Learn** | getting going | [Get started](start/index.md), [Install](install.md), [Use cases](use-cases/index.md) |
+| **Use** | everyday work | [Using imux](usage.md), [Pane kinds](pane-kinds.md) |
+| **Reference** | looking things up | [Keys](keys.md), [Commands](reference/commands.md), [Settings](reference/settings.md) |
+| **Automate** | making imux do the work | [Orchestration](orchestration.md), [AI Agents](ai-agents.md), [Extensions](extensions.md), [Context Links](fdc3.md) |
+| **Operate** | machines, networks, safety | [Platforms](platforms.md), [Networking](mesh-service.md), [Security](security/index.md) |
+| **Build** | programs with imux's UI | [UI tutorial](ui-tutorial.rst), [UI Components](components/index.md), [Crates](crates/index.md) |
+| **Background** | how it is built and why | [Architecture](architecture.md), [Performance](performance.md) and more |
+
+The pages read on GitHub too.
 
 ```{toctree}
-:caption: First steps
-:maxdepth: 1
+:caption: Learn
+:maxdepth: 2
 
-First session <start/first-session>
-Panes <start/panes>
-Layouts <start/layouts>
-Workspaces <start/workspaces>
-Finding things <start/finding-your-way>
-Scrolling <start/scrolling>
-Your config <start/config>
-Next steps <start/next>
+Get started <start/index>
 Install <install>
-UI tutorial <ui-tutorial>
+Use cases <use-cases/index>
 ```
 
 ```{toctree}
-:caption: Guide
+:caption: Use
 :maxdepth: 2
 
 Using imux <usage>
-Use cases <use-cases/index>
-Tables <table>
-Charts <charts>
-Nushell <nushell>
-```
-
-```{toctree}
-:caption: Orchestration
-:maxdepth: 2
-
-Overview <orchestration>
-DAG <dag>
-Streams <streams>
-```
-
-```{toctree}
-:caption: UI Components
-:maxdepth: 2
-
-Overview <components/index>
-Screen <components/screen-parts>
-Overlays <components/overlays>
-Lists <components/lists>
-Inputs <components/inputs-group>
-Trees & text <components/trees-and-text>
-Charts <components/charts>
-Activity <components/activity>
-Dialogs <components/dialogs>
-Media <components/media>
-```
-
-```{toctree}
-:caption: Context Links
-:maxdepth: 2
-
-Overview <fdc3>
-Channels <fdc3-channels>
-Intents <fdc3-intents>
-In panes <fdc3-panes>
-Reference <fdc3-reference>
-```
-
-```{toctree}
-:caption: Networking
-:maxdepth: 2
-
-Overview <mesh-service>
-Networks <mesh-network>
-Files <mesh-files>
-Ports <mesh-ports>
-Fleet <fleet>
-Records <mesh-records>
-```
-
-A [fleet in 3D](fleet-3d.html): nodes, panes, streams and events, to
-turn and zoom.
-
-```{toctree}
-:caption: Extensions
-:maxdepth: 2
-
-Overview <extensions>
-Tutorial <rune-tutorial>
-Rune <rune>
-Scripts <scripts>
-Plugins <plugins>
-Actions <rune-actions>
-Services <services>
-Any language <extending>
-```
-
-```{toctree}
-:caption: AI Agents
-:maxdepth: 2
-
-Overview <ai-agents>
-MCP server <mcp>
-Agents <agents>
-Crews <agent-crews>
-MCP tools <reference/mcp-tools>
-```
-
-```{toctree}
-:caption: Security
-:maxdepth: 2
-
-Overview <security/index>
-Authentication <security/authentication>
-Authorization <security/authorization>
-Roles <security/roles>
-Permissions <security/permissions>
-PKI <pki>
-Threat model <mesh>
+Pane kinds <pane-kinds>
 ```
 
 ```{toctree}
@@ -184,8 +86,33 @@ Threat model <mesh>
 Keys <keys>
 Commands <reference/commands>
 Settings <reference/settings>
-Store <store>
+```
+
+```{toctree}
+:caption: Automate
+:maxdepth: 2
+
+Orchestration <orchestration>
+AI Agents <ai-agents>
+Extensions <extensions>
+Context Links <fdc3>
+```
+
+```{toctree}
+:caption: Operate
+:maxdepth: 2
+
 Platforms <platforms>
+Networking <mesh-service>
+Security <security/index>
+```
+
+```{toctree}
+:caption: Build
+:maxdepth: 2
+
+UI tutorial <ui-tutorial>
+UI Components <components/index>
 Crates <crates/index>
 ```
 

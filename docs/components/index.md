@@ -24,3 +24,17 @@ The components, by kind; each kind opens in the menu to its components.
 | [Activity](activity.md) | work going on, and notices | [Tasks](tasks.md), [Progress](progress.md), [Spinner](spinner.md), [Clock](clock.md), [Toasts](toasts.md) |
 | [Dialogs](dialogs.md) | questions and login screens | [Dialog](dialog.md), [Login](login.md) |
 | [Media](media.md) | pictures, and panes described as JSON | [Image](image.md), [Spec](spec.md) |
+
+```{toctree}
+:hidden:
+
+Screen <screen-parts>
+Overlays <overlays>
+Lists <lists>
+Inputs <inputs-group>
+Trees & text <trees-and-text>
+Charts <charts>
+Activity <activity>
+Dialogs <dialogs>
+Media <media>
+```
