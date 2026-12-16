@@ -33,6 +33,7 @@ the crate's map: every module, command, setting and method.
 | `pki` | `imux mesh ca`, `key`, `login`, `cert` |
 | `enroll` | enrollment codes, issuing and renewing node certificates |
 | `invite` | invitations: two nodes made peers by a code |
+| `handover` | a node's key changed, signed over to the new one by both keys, for its peers to follow |
 | `vault` | the node's key sealed to a YubiKey, in the store and the state folder |
 | `token` | keys on a token over PKCS#11: signing, ECDH, a chain read from a slot |
 | `piv` | a YubiKey's PIV applet over PC/SC: keys made with policies, chains written (the `piv` feature) |
@@ -231,6 +232,7 @@ imux mesh unlock                     # the PIN asked (not shown), then a touch
 imux mesh key list                   # the store's keys, the YubiKey, the state folder
 imux mesh key export ~/web1.key      # open, to a new file (0600)
 imux mesh key import ~/web1.key      # this node's from its next start
+imux mesh key rotate                 # a new key, handed over to its peers
 ```
 
 | command | argument | what it does |
@@ -239,6 +241,7 @@ imux mesh key import ~/web1.key      # this node's from its next start
 | `key list` | | the store's keys, the YubiKey they are sealed to, and whether the state folder holds `key.sealed` or `key` |
 | `key export FILE` | `FILE`, made new | the node's key, open (mode 0600): to move it, or keep it safe |
 | `key import FILE` | `FILE` | that key made this node's, sealed when a YubiKey is set up; its peer ID changes |
+| `key rotate` | `--status` for how far it has got | a new key made, handed over to every peer by the running node, then put in place; peers follow it with what they let it do ([rotating](../mesh.md#rotating-a-nodes-key)) |
 | `unlock` | | the PIN from `IMUX_PKCS11_PIN` or asked; given to the session's node (`mesh.unlock`), which opens its key and starts |
 
 `seal` opens the sealed key again (a touch) before it removes the open

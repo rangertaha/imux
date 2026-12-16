@@ -166,6 +166,14 @@ pub(crate) enum Keys {
         /// The file, made new
         file: PathBuf,
     },
+    /// Give this node a new key its peers follow it to: each is handed
+    /// it over, signed by both keys, now and as it connects; the node runs
+    /// the old key until it restarts (imux mesh stop; imux mesh start)
+    Rotate {
+        /// Only how far the handover under way has got
+        #[arg(long)]
+        status: bool,
+    },
     /// Make the key in a file this node's (sealed to the `YubiKey` when
     /// one is set up). Its peer ID changes: peers know it by the old one
     Import {
@@ -573,7 +581,11 @@ pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
             let file = file.clone().unwrap_or_default();
             Ok(cert::key_to_text(&signer(token, None, &file)?.public()))
         }
-        Keys::List | Keys::Export { .. } | Keys::Import { .. } | Keys::Seal { .. } => {
+        Keys::List
+        | Keys::Export { .. }
+        | Keys::Import { .. }
+        | Keys::Rotate { .. }
+        | Keys::Seal { .. } => {
             Err("the node's keys are its session's: imux mesh key list|export|import".to_owned())
         }
     }

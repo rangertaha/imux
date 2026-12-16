@@ -1015,6 +1015,7 @@ mod tests {
         let trust = crate::trust::Trust {
             revoked: std::collections::BTreeSet::from([bob]),
             revocations: Vec::new(),
+            handovers: Vec::new(),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

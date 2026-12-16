@@ -1513,3 +1513,148 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     let log = std::fs::read_to_string(b.dir.join("state/imux/mesh/audit.log")).unwrap();
     assert!(log.contains("\"forward.connect\""), "{log}");
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one story: rotated, followed, restarted, revoked"
+)]
+fn a_node_s_key_rotated_is_followed_by_its_peer_with_its_role_until_the_old_key_is_revoked() {
+    let (a, b) = (Node::new("rotatea"), Node::new("rotateb"));
+    let (old, b_id) = (a.id(), b.id());
+    let (a_port, b_port) = (port(), port());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/udp/{port}/quic-v1");
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.b]\nid = \"{b_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
+            addr(a_port),
+            addr(b_port)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        b.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.a]\nid = \"{old}\"\nrole = \"operator\"\ntags = [\"build\"]\naddr = [\"{}\"]\n",
+            addr(b_port),
+            addr(a_port)
+        ),
+    )
+    .unwrap();
+    let start = |node: &Node| {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+    };
+    let peer_of = |peers: &Value, name: &str| {
+        peers["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|peer| peer["peer"] == name)
+            .cloned()
+    };
+    let listening = |node: &Node| {
+        node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        })
+        .unwrap();
+    };
+    start(&a);
+    start(&b);
+    listening(&a);
+    listening(&b);
+    // Nothing under way yet.
+    let none = a.mesh(&["key", "rotate", "--status"]);
+    assert!(!none.status.success(), "{none:?}");
+
+    // Rotated: b took it, and knows a by its new key, the old beside it.
+    let rotated = a.mesh(&["key", "rotate"]);
+    assert!(rotated.status.success(), "{rotated:?}");
+    let said: Value = serde_json::from_slice(&rotated.stdout).unwrap();
+    let new = said["new"].as_str().unwrap().to_owned();
+    assert_eq!(said["took"], serde_json::json!(["b"]), "{said}");
+    assert_eq!(said["was"], old.as_str());
+    assert_eq!(a.id(), new, "the new key in place");
+    let peers = b.call("mesh.peers", "{}").unwrap();
+    let followed = peer_of(&peers, "a").unwrap();
+    assert_eq!(followed["id"], new.as_str());
+    assert_eq!(followed["role"], "operator", "its role, never more");
+    assert_eq!(followed["tags"], serde_json::json!(["build"]));
+    let beside = peers["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|peer| peer["id"] == old.as_str())
+        .cloned()
+        .unwrap();
+    assert!(
+        beside["peer"].as_str().unwrap().starts_with("a@"),
+        "{beside}"
+    );
+    // A second rotation while one is under way: refused.
+    let again = a.mesh(&["key", "rotate"]);
+    assert!(!again.status.success(), "{again:?}");
+    assert!(String::from_utf8_lossy(&again.stderr).contains("under way"));
+    // The audit says so.
+    let audit =
+        std::fs::read_to_string(b.dir.join("state/imux/mesh/audit.log")).unwrap_or_default();
+    assert!(audit.contains("handed over to"), "{audit}");
+
+    // a restarted on its new key: b lets it in as a, the old key no more.
+    assert!(a.imux(&["kill", "-t", a.name]).status.success());
+    // b's connection to the old one gone first: a restarted on the same
+    // port is not taken for it.
+    b.until("mesh.peers", "{}", |peers| {
+        peers.as_ref().is_ok_and(|peers| {
+            !peers["peers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|peer| peer["connected"] == true)
+        })
+    })
+    .unwrap();
+    start(&a);
+    listening(&a);
+    a.until(
+        "mesh.call",
+        r#"{"node":"b","method":"pane.list"}"#,
+        Result::is_ok,
+    )
+    .unwrap();
+    b.until("mesh.peers", "{}", |peers| {
+        peers.as_ref().is_ok_and(|peers| {
+            peer_of(peers, "a").is_some_and(|a| a["connected"] == true && a["id"] == new.as_str())
+                && !peers["peers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|peer| peer["id"] == old.as_str())
+        })
+    })
+    .unwrap();
+    // b restarted: the handover was kept.
+    assert!(b.imux(&["kill", "-t", b.name]).status.success());
+    start(&b);
+    b.until("mesh.peers", "{}", |peers| {
+        peers
+            .as_ref()
+            .is_ok_and(|peers| peer_of(peers, "a").is_some_and(|a| a["id"] == new.as_str()))
+    })
+    .unwrap();
+
+    // The old key revoked: what it handed over to goes with it.
+    b.call(
+        "mesh.revoke",
+        &serde_json::json!({ "peer": old, "why": "lost" }).to_string(),
+    )
+    .unwrap();
+    let peers = b.call("mesh.peers", "{}").unwrap();
+    assert!(peer_of(&peers, "a").is_none(), "{peers}");
+}
