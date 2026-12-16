@@ -45,3 +45,12 @@ every one.
 - `imux mcp` reaches the session through its socket, so an agent there
   acts as you; across machines it is held to its node's role
   ([Security](security/index.md)).
+
+```{toctree}
+:hidden:
+
+MCP server <mcp>
+Agents <agents>
+MCP tools <reference/mcp-tools>
+Crews <agent-crews>
+```
