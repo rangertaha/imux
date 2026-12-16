@@ -5,6 +5,8 @@ TCP with Noise and Yamux), encrypted and authenticated by each node's key.
 The design and threat model come first: [docs/mesh.md](mesh.md).
 This is its first step: static peers, calls both ways.
 
+![imux: mesh, recorded](casts/mesh.svg)
+
 ```sh
 imux mesh id          # this machine's peer ID (its key made, mode 0600)
 ```

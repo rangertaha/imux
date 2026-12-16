@@ -47,6 +47,8 @@ imux fleet enable      # with every session from now (imux fleet start: this one
 $ imux call fleet.result '{"run":"run-1765432100000"}'   # the name fleet.run answered
 ```
 
+![imux: fleet, recorded](casts/fleet.svg)
+
 A run is named by when it began (`run-` and the milliseconds), so a name
 never comes twice, the extension restarted or not. Every node's pane
 opens first, its command waiting at a gate; only once all are open does
