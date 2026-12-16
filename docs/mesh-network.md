@@ -179,7 +179,9 @@ imux forward --bind 0.0.0.0 web1:3000 # listened on every address here
 
 It runs until Ctrl+C. On the command line, `:forward NODE:[HOST:]PORT
 [LOCAL]` runs one in a pane of its own, named for it: it lasts as long
-as the pane, and closing the pane stops it. An agent does the same with
+as the pane, and closing the pane stops it; the pane is in the session's
+layout, so a session brought back (after a crash, or `imux kill --keep`)
+forwards again. An agent does the same with
 `mesh_forward`, and stops it with `close_pane` ([MCP](mcp.md)).
 
 Each connection made to the port here is a

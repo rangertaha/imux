@@ -1539,6 +1539,48 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(stopped, "the forward outlived its pane");
+    // Kept with the session: killed with its layout kept and started
+    // again, its pane and the forward in it are back.
+    let local = tcp();
+    let ran = a.imux(&[
+        "run",
+        "-t",
+        a.name,
+        &format!("forward b:127.0.0.1:{service_port} {local}"),
+    ]);
+    assert!(ran.status.success(), "{ran:?}");
+    drop(connect(local));
+    assert!(a.imux(&["kill", "-t", a.name, "--keep"]).status.success());
+    assert!(a.imux(&["new", "-s", a.name, "-d"]).status.success());
+    let mut listening = false;
+    for _ in 0..150 {
+        if std::net::TcpStream::connect(("127.0.0.1", local)).is_ok() {
+            listening = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !listening {
+        let panes = a.call("pane.list", "{}").unwrap_or_default();
+        let read: Vec<String> = panes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|pane| {
+                format!(
+                    "{pane}: {:?}",
+                    a.call("pane.read", &format!("{{\"pane\": {}}}", pane["pane"]))
+                )
+            })
+            .collect();
+        panic!("the forward did not come back:\n{}", read.join("\n"));
+    }
+    let mut conn = connect(local);
+    conn.write_all(b"back").unwrap();
+    let mut back = [0; 4];
+    conn.read_exact(&mut back).unwrap();
+    assert_eq!(&back, b"back");
+    drop(conn);
     // Where b does not: refused, the service never reached.
     let local = tcp();
     let mut refused = forward(format!("b:127.0.0.1:{hidden_port}"), local);
