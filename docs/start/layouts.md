@@ -41,5 +41,5 @@ panes are grouped. Press it again to put it back.
 ![The tree, exploded](../img/explode.svg)
 
 `Space` is the **leader**: it opens a short menu of imux's own keys, and
-`l` in it holds the layouts. Next: more room, with workspaces and
-sessions.
+`l` in it holds the layouts. Next: [more room, with workspaces and
+sessions](workspaces.md).

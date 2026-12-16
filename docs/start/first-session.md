@@ -54,4 +54,4 @@ you were:
 
 ![imux: sessions, recorded](../casts/sessions.svg)
 
-Next: more terminals, side by side.
+Next: [more terminals, side by side](panes.md).

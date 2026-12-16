@@ -1,6 +1,6 @@
 # Using imux
 
-The guide, a topic a page. [First steps](start/first-session.md) is the
+The guide, a topic a page. [Get started](start/index.md) is the
 short way in; this is the whole of it. Every key is in [keys](keys.md).
 
 ![Four terminals tiled, each named](img/hero.svg)

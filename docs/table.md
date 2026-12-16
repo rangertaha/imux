@@ -35,7 +35,8 @@ How to use them is in [tables and charts](guide/tables-and-charts.md).
 
 Each line is one JSON object. The first is the **schema**; no row is
 taken before it. A later schema replaces the columns and actions and
-keeps the rows.
+keeps the rows. (The schema below is spread over lines to read; a
+source writes it on one, as the examples further down are.)
 
 ```json
 {"schema": {
@@ -167,15 +168,8 @@ coloured text stays. A flashing cell stays flashing there.
 A quote board, an order book and a blotter:
 
 ```json
-{"schema": {"title": "Equities", "columns": [
-  {"key": "symbol", "name": "Symbol"},
-  {"key": "bid", "name": "Bid", "type": "number", "trend": true, "tone": "bid"},
-  {"key": "ask", "name": "Ask", "type": "number", "trend": true, "tone": "ask"},
-  {"key": "last", "name": "Last", "type": "number", "trend": true},
-  {"key": "change", "name": "Chg %", "type": "number", "sign": true}
-]}}
-{"rows": [{"key": "AAPL", "symbol": "AAPL", "bid": 190.48, "ask": 190.52, "last": 190.5, "change": 1.2},
-          {"key": "TSLA", "symbol": "TSLA", "bid": 171.1, "ask": 171.2, "last": 171.15, "change": -4.1, "highlight": "warn"}]}
+{"schema": {"title": "Equities", "columns": [{"key": "symbol", "name": "Symbol"}, {"key": "bid", "name": "Bid", "type": "number", "trend": true, "tone": "bid"}, {"key": "ask", "name": "Ask", "type": "number", "trend": true, "tone": "ask"}, {"key": "last", "name": "Last", "type": "number", "trend": true}, {"key": "change", "name": "Chg %", "type": "number", "sign": true}]}}
+{"rows": [{"key": "AAPL", "symbol": "AAPL", "bid": 190.48, "ask": 190.52, "last": 190.5, "change": 1.2}, {"key": "TSLA", "symbol": "TSLA", "bid": 171.1, "ask": 171.2, "last": 171.15, "change": -4.1, "highlight": "warn"}]}
 {"upsert": [{"key": "AAPL", "last": 190.61, "bid": 190.59, "ask": 190.63}]}
 ```
 
@@ -183,20 +177,12 @@ The last line makes AAPL's Last, Bid and Ask show ▲ and flash green.
 TSLA's row stays amber, because it moved more than a desk's limit.
 
 ```json
-{"schema": {"title": "Order book", "columns": [
-  {"key": "bids", "name": "Bid size", "type": "number", "tone": "bid"},
-  {"key": "bid", "name": "Bid", "type": "number", "tone": "bid"},
-  {"key": "ask", "name": "Ask", "type": "number", "tone": "ask"},
-  {"key": "asks", "name": "Ask size", "type": "number", "tone": "ask"}
-]}}
-{"rows": [{"key": "1", "bids": 300, "bid": 190.48, "ask": 190.52, "asks": 500, "highlight": "info"},
-          {"key": "2", "bids": 800, "bid": 190.47, "ask": 190.53, "asks": 1200}]}
+{"schema": {"title": "Order book", "columns": [{"key": "bids", "name": "Bid size", "type": "number", "tone": "bid"}, {"key": "bid", "name": "Bid", "type": "number", "tone": "bid"}, {"key": "ask", "name": "Ask", "type": "number", "tone": "ask"}, {"key": "asks", "name": "Ask size", "type": "number", "tone": "ask"}]}}
+{"rows": [{"key": "1", "bids": 300, "bid": 190.48, "ask": 190.52, "asks": 500, "highlight": "info"}, {"key": "2", "bids": 800, "bid": 190.47, "ask": 190.53, "asks": 1200}]}
 ```
 
 ```json
-{"upsert": [{"key": "17", "side": "Buy", "symbol": "AAPL", "qty": 100, "price": 190.52, "highlight": "buy"},
-            {"key": "18", "side": "Sell", "symbol": "MSFT", "qty": 50, "price": 410.1, "highlight": "sell"},
-            {"key": "19", "side": "Buy", "symbol": "NVDA", "qty": 10, "price": 120.3, "highlight": "info"}]}
+{"upsert": [{"key": "17", "side": "Buy", "symbol": "AAPL", "qty": 100, "price": 190.52, "highlight": "buy"}, {"key": "18", "side": "Sell", "symbol": "MSFT", "qty": 50, "price": 410.1, "highlight": "sell"}, {"key": "19", "side": "Buy", "symbol": "NVDA", "qty": 10, "price": 120.3, "highlight": "info"}]}
 ```
 
 `examples/market/market.py` uses every part of the code:
