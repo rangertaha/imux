@@ -4,6 +4,8 @@
 reach a service on a node, as `ssh -L` does: a database, a dev server,
 anything on TCP the node can connect to.
 
+![A port here reaches a service on a node over the mesh](diagrams/mesh-ports.svg)
+
 ```sh
 imux forward db1:5432                 # 127.0.0.1:5432 here is db1's own localhost:5432
 imux forward db1:10.0.0.5:5432 15432  # a service db1 reaches, on 15432 here

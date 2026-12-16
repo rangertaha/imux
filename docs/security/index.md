@@ -3,6 +3,8 @@
 Who may reach a session, what each may do there, and how imux makes
 sure of both. The whole of it rests on a few rules:
 
+![Every call passes four checks: who, role, the kernel, the feature](../diagrams/security-layers.svg)
+
 - **One place decides.** Every call, from any caller, goes through the
   session's kernel, which checks the caller's role against what the
   call needs. There is no second way in.

@@ -4,6 +4,8 @@ Most panes hold a terminal. Some hold something else, made for one kind
 of work, and each is opened by name (`:open NAME`, or
 `pane.open {"kind": "NAME"}`):
 
+![Six kinds of pane](diagrams/pane-kinds.svg)
+
 | kind | what it is | page |
 |---|---|---|
 | `terminal` | a shell or any program, the default | [Panes](guide/panes.md) |

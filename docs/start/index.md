@@ -5,6 +5,8 @@ finding your way, scrolling and copying, then your own config. Each
 page teaches by doing; the [guide](../usage.md) has the whole of each
 topic.
 
+![Get started in order, a few minutes each](../diagrams/learn-path.svg)
+
 - [Your first session](first-session.md): start, detach, attach again.
 - [Panes](panes.md): open, move, close.
 - [Layouts](layouts.md): splits, tabs, stacks, the carousel.
