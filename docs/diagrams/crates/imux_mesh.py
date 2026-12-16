@@ -1,17 +1,17 @@
 """imux-mesh's diagrams: where a node sits, how a request is checked, the
 trust chain, enrollment, invitations, and a key sealed to a YubiKey."""
 
-from make import Svg, screen, EDGE, TEAL, DIM, BLUE, AMBER, GREEN
+from make import Svg, screen, EDGE, TEAL, DIM, BLUE, AMBER, GREEN, BOX, TEXT, GROUP
 
 
 def place():
     s = Svg(820, 380, "A node is an extension of one session; shell commands reach it at its door; peers reach it over libp2p")
     s.text(410, 34, "Where a mesh node sits", size=17, weight=650)
     # This machine.
-    s.box(20, 60, 500, 300, edge=EDGE, fill="#171a20", rx=12)
+    s.box(20, 60, 500, 300, edge=EDGE, fill=GROUP, rx=12)
     s.text(40, 84, "this machine", size=12, fill=DIM, anchor="start")
     s.box(40, 100, 170, 70, "session", "imux server", size=15)
-    s.box(280, 100, 220, 110, edge=TEAL, fill="#1d2128")
+    s.box(280, 100, 220, 110, edge=TEAL, fill=BOX)
     s.text(390, 126, "imux mesh", size=15, weight=650, fill=TEAL)
     s.text(390, 146, "extension (admin)", size=11, fill=DIM)
     s.text(390, 168, "cli.rs: mesh.* methods", size=11, fill=DIM, mono=True)
@@ -49,7 +49,7 @@ def request():
     for i, (name, a, b) in enumerate(steps):
         x = 30 + i * 196
         s.box(x, 80, 170, 100, edge=TEAL if i < 3 else EDGE)
-        s.text(x + 85, 108, name, size=15, weight=650, fill=TEAL if i < 3 else "#e0e2ea")
+        s.text(x + 85, 108, name, size=15, weight=650, fill=TEAL if i < 3 else TEXT)
         s.text(x + 85, 134, a, size=11, fill=DIM)
         s.text(x + 85, 152, b, size=11, fill=DIM)
         if i < 3:
@@ -86,14 +86,14 @@ def chain():
 def enrollment():
     s = Svg(820, 390, "Enrollment: codes from the issuing node, one used on each server, a certificate back, renewed from the issuer")
     s.text(410, 34, "Enrollment by one-time code", size=17, weight=650)
-    s.box(30, 70, 250, 270, edge=TEAL, fill="#171a20", rx=12)
+    s.box(30, 70, 250, 270, edge=TEAL, fill=GROUP, rx=12)
     s.text(155, 96, "issuing machine", size=14, weight=650, fill=TEAL)
     s.text(155, 116, "[ca] issue = \"/srv/issuing\"", size=11, fill=DIM, mono=True)
     s.box(50, 136, 210, 52, "imux mesh ca enroll", "web --count 20 --tags web", size=13)
     s.box(50, 206, 210, 52, "codes", "web-1 … web-20 · once · 1 h", size=13)
     s.arrow([(155, 190), (155, 204)], color=TEAL)
     s.box(50, 276, 210, 50, "signs node certs", "ca.key · ca.cert", size=13)
-    s.box(540, 70, 250, 270, edge=BLUE, fill="#171a20", rx=12)
+    s.box(540, 70, 250, 270, edge=BLUE, fill=GROUP, rx=12)
     s.text(665, 96, "a server", size=14, weight=650, fill=BLUE)
     s.box(560, 136, 210, 52, "imux mesh enroll CODE", "as the code's throwaway key", size=13)
     s.box(560, 206, 210, 52, "mesh.join", "root · chain · issuer · bootstrap", size=13)
@@ -112,11 +112,11 @@ def enrollment():
 def invitation():
     s = Svg(820, 330, "An invitation: invite prints a code; accept adds the inviter there and tells it this node, signed")
     s.text(410, 34, "Two nodes made peers by an invitation", size=17, weight=650)
-    s.box(30, 70, 230, 220, edge=TEAL, fill="#171a20", rx=12)
+    s.box(30, 70, 230, 220, edge=TEAL, fill=GROUP, rx=12)
     s.text(145, 96, "machine A", size=14, weight=650, fill=TEAL)
     s.box(50, 116, 190, 50, "imux mesh invite web1", "--role operator", size=12)
     s.box(50, 222, 190, 50, "adds peer web1", "with the role it gave", size=12)
-    s.box(560, 70, 230, 220, edge=BLUE, fill="#171a20", rx=12)
+    s.box(560, 70, 230, 220, edge=BLUE, fill=GROUP, rx=12)
     s.text(675, 96, "machine B", size=14, weight=650, fill=BLUE)
     s.box(580, 116, 190, 50, "imux mesh accept CODE", "--name laptop", size=12)
     s.box(580, 222, 190, 50, "adds peer laptop", "a viewer unless --role", size=12)

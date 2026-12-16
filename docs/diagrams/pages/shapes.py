@@ -1,13 +1,13 @@
 """What the pages' diagrams share beyond make.py: a group drawn around
 boxes, a line with no tip, and a label set on an arrow."""
 
-from make import BG, DIM, EDGE, TEAL
+from make import BG, DIM, EDGE, TEAL, GROUP
 
 
 def group(s, x, y, w, h, title, edge=EDGE):
     """A dashed frame around boxes that belong together, its title in its
     top-left corner."""
-    s.box(x, y, w, h, edge=edge, fill="#171a20", rx=12, dash=True)
+    s.box(x, y, w, h, edge=edge, fill=GROUP, rx=12, dash=True)
     s.text(x + 14, y + 20, title, size=12, fill=TEAL if edge == TEAL else DIM, weight=600, anchor="start")
 
 

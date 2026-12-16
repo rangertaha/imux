@@ -1,7 +1,7 @@
 """imux-fleet's diagrams: where its nodes come from and how each is
 reached; a run across nodes."""
 
-from make import Svg, EDGE, TEAL, DIM, BLUE, AMBER, GREEN
+from make import Svg, EDGE, TEAL, DIM, BLUE, AMBER, GREEN, GROUP
 
 
 def reach():
@@ -19,7 +19,7 @@ def reach():
         s.box(20, y, 220, 44, name, sub, size=12, edge=BLUE)
         s.arrow([(242, y + 22), (318, 210)], color=BLUE)
     s.arrow([(242, 99), (318, 180)], color=TEAL)
-    s.box(320, 140, 180, 110, edge=TEAL, fill="#171a20")
+    s.box(320, 140, 180, 110, edge=TEAL, fill=GROUP)
     s.text(410, 166, "the fleet", size=15, weight=650, fill=TEAL)
     s.text(410, 188, "names, each one way", size=11, fill=DIM)
     s.text(410, 206, "and its tags", size=11, fill=DIM)

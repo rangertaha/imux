@@ -1,10 +1,9 @@
 """docs/fdc3.md's drawings: a context broadcast on a channel, and an
 intent raised to the one pane that handles it."""
 
-from make import AMBER, DIM, EDGE, GREEN, TEAL, TEXT, Svg
+from make import AMBER, DIM, EDGE, GREEN, TEAL, TEXT, Svg, RED
 from shapes import group, label
 
-RED = "#ff5f57"
 
 
 def channels():

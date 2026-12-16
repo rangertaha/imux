@@ -1,6 +1,6 @@
 """The use cases' drawings (docs/use-cases/), one a page, U1 to U10."""
 
-from make import AMBER, DIM, EDGE, GREEN, TEAL, TEXT, Svg
+from make import AMBER, DIM, EDGE, GREEN, TEAL, TEXT, Svg, GROUP
 from shapes import group, label, line
 
 
@@ -87,7 +87,7 @@ def u4_agents():
         tip = -4 if xb > xa else 4
         s.arrow([(xa, y), (xb + tip, y)], color=DIM if answer else TEAL, dash=answer)
         s.text((xa + xb) / 2, y - 7, words, size=11, fill=DIM if answer else TEXT, mono=True)
-    s.box(40, bottom + 14, 740, 40, "", "", fill="#171a20", size=12)
+    s.box(40, bottom + 14, 740, 40, "", "", fill=GROUP, size=12)
     s.text(410, bottom + 39, "every agent is a pane you watch; some questions only you may answer", size=12, fill=DIM)
     s.write("use-case-u4-agents")
 

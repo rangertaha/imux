@@ -1,13 +1,13 @@
 """imux-store's diagrams: what it hears, what it keeps, what it answers."""
 
-from make import Svg, TEAL, DIM, BLUE, AMBER
+from make import Svg, TEAL, DIM, BLUE, AMBER, GROUP
 
 
 def flow():
     s = Svg(820, 420, "The store hears the session's events and panes' output, keeps them in SQLite, and answers calls")
     s.text(410, 34, "imux store: heard, kept, asked", size=17, weight=650)
     # What comes in.
-    s.box(20, 70, 200, 130, edge=BLUE, fill="#171a20")
+    s.box(20, 70, 200, 130, edge=BLUE, fill=GROUP)
     s.text(120, 94, "events it subscribes to", size=13, weight=600)
     for i, topic in enumerate(("dag.* · agent.* · fleet.*", "pane.* · client.*", "input.history · chat.say", "note.* · metrics.sample", "perf.spans · mesh.*")):
         s.text(120, 118 + i * 17, topic, size=11, fill=DIM, mono=True)
@@ -17,7 +17,7 @@ def flow():
     # The store.
     s.box(300, 140, 160, 100, "imux store", "a service: store", edge=TEAL, size=15)
     # The database.
-    s.box(540, 60, 260, 340, edge=TEAL, fill="#171a20", rx=12)
+    s.box(540, 60, 260, 340, edge=TEAL, fill=GROUP, rx=12)
     s.text(670, 84, "store.sqlite3", size=14, weight=650, fill=TEAL, mono=True)
     groups = (
         ("history", "event · metric · span"),
