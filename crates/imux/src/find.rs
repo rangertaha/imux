@@ -227,7 +227,11 @@ impl ChooserSource for Finder {
 pub(crate) struct PaneEntry {
     /// Its number.
     pub(crate) pane: u32,
-    /// Its title.
+    /// What it is called on the screen: the name it was given, else what
+    /// it holds and its number (`zsh 2`).
+    pub(crate) name: String,
+    /// The title its program set (a shell's `user@host:~/dir`): searched,
+    /// never shown.
     pub(crate) title: String,
     /// The workspace it is on.
     pub(crate) workspace: u16,
@@ -244,17 +248,18 @@ pub(crate) struct PaneEntry {
 
 impl PaneEntry {
     /// Its row's label, as Telescope's a file's path: the workspace and
-    /// the title.
+    /// the name.
     fn label(&self) -> String {
-        format!("{} › {}", self.workspace, self.title)
+        format!("{} › {}", self.workspace, self.name)
     }
 
-    /// Everything a search looks through: the label, the program, the
-    /// folder and the number.
+    /// Everything a search looks through: the label, the program's
+    /// title, the program, the folder and the number.
     fn searched(&self) -> String {
         format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             self.label(),
+            self.title,
             self.program,
             self.dir,
             self.pane
@@ -354,7 +359,7 @@ impl ChooserSource for PaneFinder {
             .map(|line| format!("  {line}"))
             .collect();
         if lines.is_empty() {
-            lines.push(format!("  ({} shows nothing yet)", pane.title));
+            lines.push(format!("  ({} shows nothing yet)", pane.name));
         }
         lines
     }
@@ -566,10 +571,11 @@ mod tests {
         ctm::fuzzy::Query::new(text)
     }
 
-    fn pane(pane: u32, title: &str, program: &str, screen: &[&str]) -> PaneEntry {
+    fn pane(pane: u32, name: &str, program: &str, screen: &[&str]) -> PaneEntry {
         PaneEntry {
             pane,
-            title: title.to_owned(),
+            name: name.to_owned(),
+            title: format!("user@host:~/{name}"),
             workspace: 1,
             program: program.to_owned(),
             dir: "~/src".to_owned(),
@@ -599,6 +605,17 @@ mod tests {
         assert!(
             matches!(finder.pick(vec!["1".to_owned()]), Outcome::Host(line) if line == "reveal 2")
         );
+    }
+
+    #[test]
+    fn the_pane_search_finds_a_pane_by_the_name_it_was_given_and_shows_that_name() {
+        let mut named = pane(1, "build logs", "zsh", &[]);
+        named.title = "me@box:~/src".to_owned();
+        let mut finder = PaneFinder::new(vec![named, pane(2, "zsh 2", "zsh", &[])]);
+        let rows = finder.rows("build");
+        assert_eq!(rows.len(), 1, "the name is searched");
+        assert_eq!(rows[0].label, "1 › build logs", "and shown, not the title");
+        assert_eq!(finder.rows("me@box").len(), 1, "the title is searched too");
     }
 
     #[test]
