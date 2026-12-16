@@ -161,9 +161,14 @@ class Table:
     def __init__(self, market, name, pane, kind="table"):
         self.market, self.name = market, name
         if pane is None:
+            # With no room beside the focused pane (a terminal and a table
+            # want 40 columns each), it opens as a tab there.
             opened = subprocess.run(
-                ["imux", "call", "pane.open", json.dumps({"kind": kind, "name": name})],
-                capture_output=True, text=True, check=True)
+                ["imux", "call", "pane.open",
+                 json.dumps({"kind": kind, "name": name, "room": "tabs"})],
+                capture_output=True, text=True)
+            if opened.returncode != 0:
+                sys.exit(f"market: no {name} pane: {opened.stderr.strip()}")
             pane = json.loads(opened.stdout)["pane"]
         self.pane = str(pane)
         self.feed = subprocess.Popen(["imux", "stream", "--send", "-p", self.pane, "feed"],

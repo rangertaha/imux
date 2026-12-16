@@ -21,6 +21,8 @@ and `ladder::Ladder`, so any program built on ctm can draw them too.
 `examples/market/market.py chart ladder` fills both for the order
 book's instrument; `make demo` shows them in its markets chapter.
 
+![A candlestick chart and a depth ladder for the order book's instrument](img/charts.svg)
+
 ## Candles
 
 The top line reads out the candle under the crosshair (else the newest):

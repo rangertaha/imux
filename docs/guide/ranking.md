@@ -70,6 +70,8 @@ From your actions:
   they land on (a pane, a tab, a workspace, the menu), and how far it
   travels between clicks.
 
+![:stats over a session: how often the next pane and workspace were guessed right, where time goes, the actions used most](../img/stats.svg)
+
 `:stats` shows it all as charts under the model's levels: the next
 action by the hidden Markov model and by the chain, each with its
 record, and where time goes. It is kept with the session. Every ten

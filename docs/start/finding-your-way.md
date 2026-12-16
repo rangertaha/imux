@@ -11,7 +11,11 @@ its key and its command, so the menu teaches the keys as you use it.
 
 ## Help: `?`
 
-Lists the keys of the mode you are in.
+Lists the keys of the mode you are in, one row for each thing a key
+does. Type to find one; Tab goes to the other tabs (the tree, the
+leader, the commands, all of them).
+
+![Help over a workspace: the keys found, the one picked described](../img/help.svg)
 
 ## The command line: `:`
 

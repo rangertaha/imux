@@ -23,6 +23,8 @@ KEYS, in three layers
 └── the leader          Space in COMMAND, $mod+o from every mode: one tree
 ```
 
+![Help: every key of the mode, a row for each thing it does](img/help.svg)
+
 `imux keys` lists every mode's keys as bound, and `?` shows them in
 imux. Help and a mode's panel give one row for each thing a key does,
 its keys joined, an arrow first: `←|h  focus left`, `Alt+←|Alt+h  focus

@@ -17,6 +17,8 @@ programs, timers and progress going on): everything in it applies at once, but
 names: a workspace renamed while the session runs keeps its name until
 its own `workspace N NAME` line changes.
 
+![:set's completions: every setting with its value now and what it takes](../img/settings.svg)
+
 `:set NAME VALUE` changes a setting at once and keeps it in that file:
 its own line at the top level (outside every `os`, `mode`, `bar`,
 `timer` and `pane` block, indented or not) changed in place, or one
