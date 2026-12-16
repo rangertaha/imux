@@ -18,6 +18,8 @@ voice and posts it, linking the repository.
 | 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed | `mesh` | 2:00 |
 | 9 | Trust (PKI) | `ca init`, `ca sign`, `login` | `pki` | 1:15 |
 | 10 | Extending it | `docs/extending.md`, a Python extension drawing a feed pane | `extending` | 0:45 |
+| 11 | A trading desk (FDC3) | six tables on two workspaces: a row picked in one, the others on it | `markets` (at 130×34) | 1:00 |
+| 12 | A cluster in containers | `:mesh` over three nodes, `crew.*` heard, a node stopped and back | `cluster` (at 130×34; `make cluster-cast`) | 1:15 |
 
 ## Narration
 
@@ -51,6 +53,14 @@ voice and posts it, linking the repository.
 10. **Extending.** "Everything after the core is an extension: a program
     in any language speaking a few JSON lines. The docs have the whole
     contract. imux is free software, GPL: come build on it."
+11. **A trading desk.** "Tables are panes a program fills with JSON lines.
+    On an FDC3 channel they follow each other: pick Microsoft in the
+    equities, and the order book, the trades, the positions, the
+    fundamentals and the news all go to it, on the other workspace too."
+12. **A cluster.** "Three imux sessions in containers join the one on
+    this machine over the mesh. Each says hello on a channel; a command
+    runs in each; stop one, and it leaves the tree at once, and comes back
+    when it starts."
 
 ## The README's tour
 
