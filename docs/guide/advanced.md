@@ -1,4 +1,4 @@
-# Mastery
+# Advanced
 
 Working at the speed of thought: modes of your own, timers and chained
 commands, imux learning how you work and putting what you use most

@@ -1,4 +1,4 @@
-# Fluency
+# Intermediate
 
 Making imux yours, and letting it keep track for you: your own config,
 notices and progress from what runs, failures marked where they
@@ -14,7 +14,7 @@ panes that are more than a terminal.
 | [Notes & chat](notes-and-chat.md) | notes beside your work, and chat |
 | [Pane kinds](../pane-kinds.md) | the iterm, nushell, tables and charts |
 
-Next: [Mastery](mastery.md).
+Next: [Advanced](advanced.md).
 
 ```{toctree}
 :hidden:

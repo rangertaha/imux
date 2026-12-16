@@ -53,7 +53,7 @@ menu:
 | scope | for | sections |
 |---|---|---|
 | **Learn** | getting going | [Get started](start/index.md), [Install](install.md), [Use cases](use-cases/index.md) |
-| **Use** | everyday work, in three levels | [Essentials](guide/essentials.md), [Fluency](guide/fluency.md), [Mastery](guide/mastery.md) |
+| **Use** | everyday work, in three levels | [Basic](guide/basic.md), [Intermediate](guide/intermediate.md), [Advanced](guide/advanced.md) |
 | **Reference** | looking things up | [Keys](keys.md), [Commands](reference/commands.md), [Settings](reference/settings.md) |
 | **Automate** | making imux do the work | [Orchestration](orchestration.md), [AI Agents](ai-agents.md), [Extensions](extensions.md), [Context Links](fdc3.md) |
 | **Operate** | machines, networks, safety | [Platforms](platforms.md), [Networking](mesh-service.md), [Security](security/index.md) |
@@ -76,9 +76,9 @@ Use cases <use-cases/index>
 :maxdepth: 2
 
 Overview <usage>
-Essentials <guide/essentials>
-Fluency <guide/fluency>
-Mastery <guide/mastery>
+Basic <guide/basic>
+Intermediate <guide/intermediate>
+Advanced <guide/advanced>
 ```
 
 ```{toctree}

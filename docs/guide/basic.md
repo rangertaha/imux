@@ -1,4 +1,4 @@
-# Essentials
+# Basic
 
 What you need on the first day: a session that outlives its terminal,
 panes, the layouts they make, scrolling back, and the bar that tells
@@ -13,7 +13,7 @@ for you.
 | [Scrollback](scrollback.md) | back through output, find, copy; the panes list |
 | [The bar](bar.md) | the bar, the command line and the menu |
 
-Next: [Fluency](fluency.md).
+Next: [Intermediate](intermediate.md).
 
 ```{toctree}
 :hidden:
