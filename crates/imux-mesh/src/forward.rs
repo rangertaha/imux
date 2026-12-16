@@ -15,7 +15,10 @@
 //! (`forward.take`), which the node joins to the connection.
 //!
 //! Either end, on either side, is a TCP port or a Unix socket
-//! (`unix:PATH`, Unix only).
+//! (`unix:PATH`, Unix only); or both are UDP ports (`udp:PORT`), each
+//! client's datagrams carried as a connection is ([`udp`]).
+
+pub mod udp;
 
 use std::time::Duration;
 
@@ -46,8 +49,8 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Duplex for 
 /// A connection forwarded.
 pub type Conn = Box<dyn Duplex>;
 
-/// Where a connection goes, or is listened for: a TCP port of a host, or
-/// a Unix socket by its path.
+/// Where a connection goes, or is listened for: a TCP or UDP port of a
+/// host, or a Unix socket by its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Service {
     /// `HOST:PORT`.
@@ -59,14 +62,27 @@ pub enum Service {
     },
     /// `unix:PATH`: an absolute path.
     Unix(String),
+    /// `udp:HOST:PORT`.
+    Udp {
+        /// The host, as asked.
+        host: String,
+        /// The port.
+        port: u16,
+    },
 }
 
 impl Service {
     /// `unix:PATH` (absolute), `HOST:PORT`, `[V6]:PORT`, or a port
-    /// alone (on `localhost`).
+    /// alone (on `localhost`); `udp:` before any of the last three.
     pub fn parse(text: &str) -> Result<Self, String> {
         if let Some(path) = text.strip_prefix("unix:") {
             return unix_path(path).map(Self::Unix);
+        }
+        if let Some(rest) = text.strip_prefix("udp:") {
+            return match Self::parse(rest)? {
+                Self::Tcp { host, port } => Ok(Self::Udp { host, port }),
+                _ => Err(format!("{text}: udp:HOST:PORT or udp:PORT")),
+            };
         }
         if !text.contains(':') {
             return Ok(Self::Tcp {
@@ -88,7 +104,21 @@ impl Service {
             Self::Tcp { host, port } if host.contains(':') => format!("[{host}]:{port}"),
             Self::Tcp { host, port } => format!("{host}:{port}"),
             Self::Unix(path) => format!("unix:{path}"),
+            Self::Udp { host, port } => format!(
+                "udp:{}",
+                Self::Tcp {
+                    host: host.clone(),
+                    port: *port
+                }
+                .said()
+            ),
         }
+    }
+
+    /// Whether it is UDP's: both ends are, or neither.
+    #[must_use]
+    pub const fn is_udp(&self) -> bool {
+        matches!(self, Self::Udp { .. })
     }
 
     /// As a request's parameters say it.
@@ -97,6 +127,7 @@ impl Service {
         match self {
             Self::Tcp { host, port } => json!({ "host": host, "port": port }),
             Self::Unix(path) => json!({ "unix": path }),
+            Self::Udp { host, port } => json!({ "host": host, "port": port, "udp": true }),
         }
     }
 
@@ -117,9 +148,11 @@ impl Service {
         if host.is_empty() {
             return Err("no host".to_owned());
         }
-        Ok(Self::Tcp {
-            host: host.to_owned(),
-            port,
+        let host = host.to_owned();
+        Ok(if params["udp"] == true {
+            Self::Udp { host, port }
+        } else {
+            Self::Tcp { host, port }
         })
     }
 
@@ -141,6 +174,7 @@ impl Service {
                 }
                 #[cfg(not(unix))]
                 Self::Unix(_) => Err(std::io::Error::other("no Unix sockets on this system")),
+                Self::Udp { host, port } => udp::connect(host, *port).await,
             }
         };
         match tokio::time::timeout(CONNECT_WAIT, connecting).await {
@@ -177,6 +211,10 @@ impl Service {
             }
             #[cfg(not(unix))]
             Self::Unix(_) => Err(format!("{}: no Unix sockets on this system", self.said())),
+            Self::Udp { host, port } => udp::Listen::bind(host, *port)
+                .await
+                .map(Listener::Udp)
+                .map_err(said),
         }
     }
 }
@@ -193,6 +231,8 @@ fn unix_path(path: &str) -> Result<String, String> {
 pub enum Listener {
     /// A TCP port.
     Tcp(tokio::net::TcpListener),
+    /// A UDP port: each client an association.
+    Udp(udp::Listen),
     /// A Unix socket, and its path.
     #[cfg(unix)]
     Unix(tokio::net::UnixListener, std::path::PathBuf),
@@ -212,6 +252,7 @@ impl Listener {
             }
             #[cfg(unix)]
             Self::Unix(listener, _) => Ok(Box::new(listener.accept().await?.0)),
+            Self::Udp(listen) => listen.accept().await,
         }
     }
 
@@ -224,6 +265,7 @@ impl Listener {
                 .map_or_else(|err| err.to_string(), |at| at.to_string()),
             #[cfg(unix)]
             Self::Unix(_, path) => format!("unix:{}", path.display()),
+            Self::Udp(listen) => listen.at(),
         }
     }
 }
@@ -271,13 +313,27 @@ pub enum Target {
     },
     /// `unix:PATH`: that path alone.
     Unix(String),
+    /// `udp:HOST:PORT`, `udp:HOST:*`.
+    Udp {
+        /// The host, as asked, in lower case.
+        host: String,
+        /// The port; none: any.
+        port: Option<u16>,
+    },
 }
 
 impl Target {
-    /// `HOST:PORT`, `HOST:*`, `[V6]:PORT`, `unix:PATH`.
+    /// `HOST:PORT`, `HOST:*`, `[V6]:PORT`, `unix:PATH`, and `udp:`
+    /// before a host's.
     pub fn parse(text: &str) -> Result<Self, String> {
         if let Some(path) = text.strip_prefix("unix:") {
             return unix_path(path).map(Self::Unix);
+        }
+        if let Some(rest) = text.strip_prefix("udp:") {
+            return match Self::parse(rest)? {
+                Self::Tcp { host, port } => Ok(Self::Udp { host, port }),
+                _ => Err(format!("{text}: udp:HOST:PORT")),
+            };
         }
         let (host, port) = host_port(text)?;
         let port = match port {
@@ -294,6 +350,14 @@ impl Target {
     #[must_use]
     pub fn said(&self) -> String {
         match self {
+            Self::Udp { host, port } => format!(
+                "udp:{}",
+                Self::Tcp {
+                    host: host.clone(),
+                    port: *port
+                }
+                .said()
+            ),
             Self::Tcp { host, port } => {
                 let host = if host.contains(':') {
                     format!("[{host}]")
@@ -316,6 +380,13 @@ impl Target {
             (
                 Self::Tcp { host, port },
                 Service::Tcp {
+                    host: asked,
+                    port: at,
+                },
+            ) => *host == asked.to_ascii_lowercase() && port.is_none_or(|only| only == *at),
+            (
+                Self::Udp { host, port },
+                Service::Udp {
                     host: asked,
                     port: at,
                 },
@@ -520,11 +591,23 @@ impl Asked {
 }
 
 /// The end here, as the command line says it: a port (on `host`), or a
-/// socket's path (made absolute, from the folder it is said in).
+/// socket's path (made absolute, from the folder it is said in); a UDP
+/// port when the other end is (`udp`), and only then.
 ///
 /// # Errors
-/// Neither, or a path whose folder is gone.
-pub fn here(text: &str, host: &str) -> Result<Service, String> {
+/// Neither, a path whose folder is gone, or UDP on one end alone.
+pub fn here(text: &str, host: &str, udp: bool) -> Result<Service, String> {
+    if udp {
+        let port = port_of(text.strip_prefix("udp:").unwrap_or(text))
+            .map_err(|why| format!("{why}: UDP there, a UDP port here"))?;
+        return Ok(Service::Udp {
+            host: host.to_owned(),
+            port,
+        });
+    }
+    if text.starts_with("udp:") {
+        return Err(format!("{text}: UDP here needs UDP there"));
+    }
     if let Ok(port) = port_of(text) {
         return Ok(Service::Tcp {
             host: host.to_owned(),
@@ -646,6 +729,8 @@ mod tests {
             "db.internal:*",
             "[::1]:8080",
             "unix:/run/docker.sock",
+            "udp:localhost:53",
+            "udp:10.0.0.5:*",
         ] {
             assert_eq!(
                 target(text).map(|target| target.said()),
@@ -677,6 +762,20 @@ mod tests {
             "a socket by its exact path only"
         );
         assert!(!forwards.allows(&Service::Unix("/run/other.sock".to_owned())));
+        let udp = |host: &str, port: u16| Service::Udp {
+            host: host.to_owned(),
+            port,
+        };
+        assert!(
+            !forwards.allows(&udp("localhost", 5432)),
+            "TCP's listing is not UDP's"
+        );
+        let with_udp = Forwards {
+            allow: vec![target("udp:localhost:53")],
+            ..Forwards::default()
+        };
+        assert!(with_udp.allows(&udp("localhost", 53)));
+        assert!(!with_udp.allows(&tcp("localhost", 53)), "nor UDP's TCP's");
         assert!(forwards.listens(&tcp("localhost", 8080)));
         assert!(forwards.listens(&Service::Unix("/tmp/back.sock".to_owned())));
         assert!(
@@ -713,6 +812,16 @@ mod tests {
             asked("db1:unix:/run/docker.sock"),
             at("db1", Service::Unix("/run/docker.sock".to_owned()))
         );
+        assert_eq!(
+            asked("db1:udp:53"),
+            at(
+                "db1",
+                Service::Udp {
+                    host: "localhost".to_owned(),
+                    port: 53
+                }
+            )
+        );
         for bad in [
             "db1",
             ":80",
@@ -731,6 +840,10 @@ mod tests {
             tcp("localhost", 5432),
             tcp("::1", 80),
             Service::Unix("/run/docker.sock".to_owned()),
+            Service::Udp {
+                host: "10.0.0.5".to_owned(),
+                port: 53,
+            },
         ] {
             assert_eq!(Service::from_params(&service.params()), Ok(service));
         }
@@ -746,14 +859,32 @@ mod tests {
 
     #[test]
     fn the_end_here_is_a_port_or_a_socket() {
-        assert_eq!(here("3000", "127.0.0.1"), Ok(tcp("127.0.0.1", 3000)));
-        assert!(here("0", "127.0.0.1").is_err());
-        assert!(here("99999", "127.0.0.1").is_err());
+        assert_eq!(here("3000", "127.0.0.1", false), Ok(tcp("127.0.0.1", 3000)));
+        assert!(here("0", "127.0.0.1", false).is_err());
+        assert!(here("99999", "127.0.0.1", false).is_err());
+        assert_eq!(
+            here("5353", "127.0.0.1", true),
+            Ok(Service::Udp {
+                host: "127.0.0.1".to_owned(),
+                port: 5353
+            })
+        );
+        assert!(
+            here("udp:5353", "127.0.0.1", false).is_err(),
+            "UDP on one end alone"
+        );
+        assert!(
+            here("pg.sock", "127.0.0.1", true).is_err(),
+            "UDP there, a port here"
+        );
         if cfg!(not(unix)) {
-            assert!(here("pg.sock", "127.0.0.1").is_err(), "no sockets here");
+            assert!(
+                here("pg.sock", "127.0.0.1", false).is_err(),
+                "no sockets here"
+            );
             return;
         }
-        let Ok(Service::Unix(path)) = here("pg.sock", "127.0.0.1") else {
+        let Ok(Service::Unix(path)) = here("pg.sock", "127.0.0.1", false) else {
             panic!("a socket here");
         };
         assert!(
@@ -761,7 +892,7 @@ mod tests {
             "{path}"
         );
         assert_eq!(
-            here("unix:/tmp/a.sock", "127.0.0.1"),
+            here("unix:/tmp/a.sock", "127.0.0.1", false),
             Ok(Service::Unix("/tmp/a.sock".to_owned()))
         );
     }

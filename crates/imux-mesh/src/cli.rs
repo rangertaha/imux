@@ -2401,11 +2401,14 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
                 .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
             // The end here: as said, else the service's port (a socket
             // there has none to borrow).
+            let udp = asked.service.is_udp();
             let here = |host: &str| match (local, &asked.service) {
-                (Some(local), _) => crate::forward::here(local, host),
-                (None, crate::forward::Service::Tcp { port, .. }) => {
-                    crate::forward::here(&port.to_string(), host)
-                }
+                (Some(local), _) => crate::forward::here(local, host, udp),
+                (
+                    None,
+                    crate::forward::Service::Tcp { port, .. }
+                    | crate::forward::Service::Udp { port, .. },
+                ) => crate::forward::here(&port.to_string(), host, udp),
                 (None, crate::forward::Service::Unix(_)) => {
                     Err("a socket there: say the port or socket here after it".to_owned())
                 }

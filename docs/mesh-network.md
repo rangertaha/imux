@@ -261,4 +261,26 @@ removed when the forward stops. Forwarding a socket gives whoever
 reaches the port all the socket gives (Docker's is root on that
 machine): list one only for a role you would trust with that.
 
-UDP is for later.
+## UDP
+
+`udp:` before the service forwards UDP; the end here is then a UDP port
+too, and the node lists it as `udp:HOST:PORT` (or `udp:HOST:*`):
+
+```sh
+imux forward db1:udp:53 5353            # 127.0.0.1:5353 here is db1's own DNS
+imux forward -R web1:udp:localhost:9000 9000
+```
+
+```toml
+[forward]
+allow = ["udp:localhost:53"]
+listen = ["udp:localhost:9000"]
+```
+
+Each client (its address and port) is an association of its own: a
+stream to the node, its datagrams kept whole, each answer sent back to
+it, and a socket of its own on the node, so the service sees one peer a
+client. An association quiet for a minute ends; a port listened on keeps
+at most 256 clients at once. A name with an IPv4 address and an IPv6
+one (`localhost`) is taken as its IPv4 one, as UDP has no handshake to
+try both by.
