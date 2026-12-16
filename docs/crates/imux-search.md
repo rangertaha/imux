@@ -12,7 +12,7 @@ its own, `imux-search`, for its tests. Its only public item is
 `cli::main(args)`, which `imux search` calls.
 
 For a person using it, see [search by meaning: imux
-search](../extensions.md#search-by-meaning-imux-search). This page is
+search](../services.md#search-by-meaning-imux-search). This page is
 the reference.
 
 ![From a pane's text to ranked hits](../diagrams/crate-imux-search-pipeline.svg)
@@ -20,7 +20,7 @@ the reference.
 ## Running it
 
 Off until switched on, like each of imux's own extensions
-([the verbs](../extensions.md#imuxs-own-extensions)):
+([the verbs](../services.md#imuxs-own-extensions)):
 
 ```sh
 imux search enable     # with every session from now

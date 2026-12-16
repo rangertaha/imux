@@ -38,4 +38,4 @@ guide/config
 - [Modes, timers and chained commands](guide/modes.md)
 - [Config](guide/config.md)
 
-**Next:** [keys](keys.md), [config](guide/config.md), or [scripting](scripting.md).
+**Next:** [keys](keys.md), [config](guide/config.md), or [scripting](rune.md).

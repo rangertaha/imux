@@ -1,4 +1,4 @@
-# The kernel and the extensions
+# The kernel and imux's own services
 
 ## Kernel and services
 
@@ -80,7 +80,7 @@ and so is one providing a method in an extension's namespace (`mesh.`,
 manifest written later with a plugin's service's name is left out when
 the config is read again; all said. A plugin's service is an operator:
 it publishes none of the session's topics (`mesh.event.*` included) and
-replaces none of its methods ([scripting](scripting.md)).
+replaces none of its methods ([scripting](rune.md)).
 
 Any other words are its own (`imux mesh run b -- uptime`, `imux dag
 plan.toml`; `imux mesh --help`). `enable` writes

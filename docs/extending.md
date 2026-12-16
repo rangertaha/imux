@@ -1,4 +1,4 @@
-# Extending imux
+# Writing an extension, in any language
 
 imux is a small core (the multiplexer and its kernel) that programs
 outside it extend. An **extension** is a program, in any language, that
@@ -376,7 +376,7 @@ doubles each time (from half a second to a minute), counting afresh once
 it has run steadily (30 s); one that ended twice in a row and has not
 run steadily since is `failing`. One stopped is sent `SIGTERM`, its
 whole process group, and stopped two seconds later
-([imux's own extensions](extensions.md#imuxs-own-extensions) has more).
+([imux's own extensions](services.md#imuxs-own-extensions) has more).
 
 ```console
 $ imux ext list                 # manifests, roles, which run

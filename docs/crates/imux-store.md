@@ -15,7 +15,7 @@ program of its own, `imux-store`, for its tests. Its only public item is
 `cli::main(args)`, which `imux store` calls.
 
 What the store keeps and why, for a person using it, is in [history:
-imux store](../extensions.md#history-imux-store). This page is the
+imux store](../services.md#history-imux-store). This page is the
 reference.
 
 ![What the store hears, keeps and answers](../diagrams/crate-imux-store-flow.svg)
@@ -35,7 +35,7 @@ imux store disable
 ```
 
 These verbs are imux's, the same for each extension
-([imux's own extensions](../extensions.md#imuxs-own-extensions)). Any
+([imux's own extensions](../services.md#imuxs-own-extensions)). Any
 other words are the store's own: what a session runs, with these
 options.
 
@@ -236,7 +236,7 @@ $ imux call store.mesh.doors '{"id":"12D3KooWme"}'
 ```
 
 How private keys are sealed before they come here is in
-[the mesh](../extensions.md#mesh-imux-mesh).
+[the mesh](../services.md#mesh-imux-mesh).
 
 ## Inside
 

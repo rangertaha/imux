@@ -29,4 +29,4 @@ $ imux call mesh.say '{"text":"deploying at 5"}'   # every node's bar
 $ imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
 ```
 
-Read more: [the mesh](../mesh.md), [Mesh](../extensions.md#mesh-imux-mesh).
+Read more: [the mesh](../mesh.md), [Mesh](../services.md#mesh-imux-mesh).

@@ -1,9 +1,9 @@
-# Writing plugins, scripts and services
+# Rune, step by step: plugins, scripts and services
 
 This page builds up from a one-line script to a plugin with its own
 pane, tasks, a service other programs call, and a helper program in
 Python. Each step is a whole file you can copy. The full reference is
-[Scripting in Rune](scripting.md). Ready-made examples are in
+[Scripting in Rune](rune.md). Ready-made examples are in
 `examples/rune/`.
 
 ![What a plugin plugs into: commands, panes, tasks, watches, services](diagrams/plugin.svg)
@@ -186,7 +186,7 @@ pub fn main() {
 
 Parts without a `size` take their own height (text its lines; a gauge,
 bar, sparkline or buttons one line), and the rest share what is left.
-All the parts are listed under [Widgets](scripting.md#widgets).
+All the parts are listed under [Widgets](rune.md#widgets).
 
 The script runs only when the pane is due: after a click, a key, a
 resize, or each `every`. Each frame just draws what it last returned.
@@ -376,4 +376,4 @@ A program in any language can drive imux without a script:
 * A script pane only runs its `render` when due, so heavy work there
   slows only that pane's redraws. Prefer `every` of a second or more.
 * The limits (memory, how many hooks and programs) are listed in
-  [Scripting in Rune](scripting.md).
+  [Scripting in Rune](rune.md).

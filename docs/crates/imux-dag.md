@@ -12,7 +12,7 @@ a session so `:dag PLAN` runs one from imux's command line. Either way
 it joins the session's kernel as the service `dag`, opens the tasks'
 panes, hears their programs end, and publishes each task's state. The
 crate's library is the plan's reader and a scheduler with no I/O.
-[extensions.md](../extensions.md#dag-orchestration-imux-dag) has the
+[extensions.md](../services.md#dag-orchestration-imux-dag) has the
 short version, and [use case U1](../use-cases/u1-dag.md) a walk
 through one.
 
@@ -336,7 +336,7 @@ only once the record names them. If the extension or the session is
 killed mid-run, the next dag extension of that session closes the panes
 the record names and publishes those tasks and the run `failed`, `why`
 "the dag extension ended mid-run". A plan run from a terminal keeps no
-record. [extensions.md](../extensions.md#dag-orchestration-imux-dag)
+record. [extensions.md](../services.md#dag-orchestration-imux-dag)
 has the details: kept panes, copies of a layout, when the folder goes.
 
 ## The library

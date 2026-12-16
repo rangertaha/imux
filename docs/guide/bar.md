@@ -97,7 +97,7 @@ joined (`├`, `┤`, `┬`, `┴`, `┼`); a program's own box drawing beside t
 is left as it drew it.
 
 A segment the config names that is none of these is a plugin's
-(`imux::segment`, [scripting](../scripting.md)).
+(`imux::segment`, [scripting](../rune.md)).
 
 `Shift+n` (VISUAL, the leader's `t N`, or `:numbers [on|off]`) shows the focused
 terminal's line numbers in a gutter on its left, as Neovim's `number`

@@ -26,4 +26,4 @@ runs `run1`; they are named by when they began now, `run-1765432100000`).
 From a plan, a task with `node = "web1"` runs there; from scripts,
 `imux call fleet.run '{"nodes":"tag:web","command":"uptime"}'`.
 
-Read more: [Fleet](../extensions.md#fleet-imux-fleet).
+Read more: [Fleet](../services.md#fleet-imux-fleet).

@@ -14,7 +14,7 @@ library is used by [imux-dag](imux-dag.md) and
 there through `Fleet::remote`.
 
 The walk through it, with a cloud inventory script, is in
-[imux's own extensions](../extensions.md#fleet-imux-fleet). This page is
+[imux's own extensions](../services.md#fleet-imux-fleet). This page is
 the crate's map: the inventory, the sources, the selectors, the
 commands and methods, and the library.
 

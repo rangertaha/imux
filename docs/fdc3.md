@@ -16,7 +16,7 @@ description). Without any, imux uses FDC3's eight. The session can add,
 edit and delete channels (the channels pane below, or
 `fdc3.channel.add`, `.edit` and `.remove`). From the first change on,
 the session's list is used and the config's is not. With the store
-running ([extensions](extensions.md)), that list is kept and given to
+running ([extensions](services.md)), that list is kept and given to
 every later session as its store starts; `fdc3.channel.reset` goes back
 to the config's and forgets it. A deleted channel
 loses its contexts, and its panes leave it. A pane is on one

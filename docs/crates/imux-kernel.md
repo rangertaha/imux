@@ -14,7 +14,7 @@ output as text, and method parameters. The `ctm` crates do not use it;
 `imux` and each of its extensions do. How the kernel fits into the
 program is in [the architecture](../architecture.md); what the session
 publishes and answers is in [the kernel and the
-extensions](../extensions.md#kernel-and-services).
+extensions](../services.md#kernel-and-services).
 
 ![The kernel between the host and its services](../diagrams/crate-imux-kernel-routing.svg)
 
@@ -227,7 +227,7 @@ operator, held to it as every service is.
 
 The kernel measures every service where its messages pass; no service
 measures itself. `About::meter` is a `Meter`, and `imux services` and
-`kernel.services` show it. See [the services list](../extensions.md#imuxs-own-extensions)
+`kernel.services` show it. See [the services list](../services.md#imuxs-own-extensions)
 and [performance](../performance.md).
 
 | field | what it counts |
@@ -280,7 +280,7 @@ messages are not lost with it.
 
 A service written in another language joins the same way, through
 `imux service NAME` or the socket; see
-[the kernel and services](../extensions.md#kernel-and-services) and
+[the kernel and services](../services.md#kernel-and-services) and
 [extending](../extending.md).
 
 ## wire: a JSON object a line
@@ -327,7 +327,7 @@ before a restart starts at 500 ms and doubles with each end in a row, to
 | `LOG_CAP` | 4 MiB: a log this big is moved to `NAME.log.1` |
 
 What the services list shows of these is in
-[imux's own extensions](../extensions.md#imuxs-own-extensions).
+[imux's own extensions](../services.md#imuxs-own-extensions).
 
 ## process: process groups and this program
 

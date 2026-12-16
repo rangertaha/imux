@@ -43,5 +43,5 @@ Who may do what on whose machine is the mesh's: allow lists or
 certificates, roles checked by the node that owns the panes, every
 request audited.
 
-Read more: [Fleet](../extensions.md#fleet-imux-fleet),
+Read more: [Fleet](../services.md#fleet-imux-fleet),
 [the mesh](../mesh.md), [the PKI](../pki.md).
