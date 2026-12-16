@@ -2,6 +2,8 @@
 
 Sessions started, attached and ended from the shell; each client's own view of one; and saving a session's layout to bring it back.
 
+![The session chooser over three running sessions](../img/sessions.svg)
+
 ```console
 $ imux                          # attach to session 0, starting it if needed
 $ imux new -s work              # a new session named work

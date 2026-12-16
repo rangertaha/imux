@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1068 682" width="1068" height="682" role="img" aria-label="imux · the chat: people on the session, their messages and status">
+<defs><filter id="shadow" x="-5%" y="-5%" width="110%" height="115%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-opacity="0.45"/></filter></defs>
+<rect x="4" y="4" width="1060" height="670" rx="12" fill="#0b0f14" filter="url(#shadow)"/>
+<path d="M4 16 a12 12 0 0 1 12 -12 h1036 a12 12 0 0 1 12 12 v22 h-1060 z" fill="#161b22"/>
+<circle cx="26" cy="21" r="6" fill="#ff5f57"/>
+<circle cx="46" cy="21" r="6" fill="#febc2e"/>
+<circle cx="66" cy="21" r="6" fill="#28c840"/>
+<text x="534" y="26" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8b949e">imux · the chat: people on the session, their messages and status</text>
+<g font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.2" xml:space="preserve">
+<rect x="35.2" y="52" width="26.4" height="18" fill="#39ff14"/>
+<rect x="1024.2" y="52" width="17.8" height="18" fill="#ff9a1f"/>
+<text x="18.0" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
+<text x="43.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="972.6" y="65" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">19:43</text>
+<text x="1032.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">I</text>
+<rect x="525.4" y="70" width="9.2" height="18" fill="#ff9a1f"/>
+<rect x="534.0" y="70" width="207.0" height="18" fill="#05070a"/>
+<text x="18.0" y="83" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" font-weight="bold">I</text>
+<text x="26.6" y="83" fill="#39c5cf" textLength="43.0" lengthAdjust="spacing" font-weight="bold">/imux</text>
+<text x="78.2" y="83" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
+<text x="525.4" y="83" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold" opacity="0.6">I</text>
+<text x="534.0" y="83" fill="#6e7681" textLength="43.0" lengthAdjust="spacing">19:42</text>
+<text x="585.6" y="83" fill="#3fb950" textLength="8.6" lengthAdjust="spacing" font-weight="bold">—</text>
+<text x="602.8" y="83" fill="#6e7681" textLength="34.4" lengthAdjust="spacing" font-style="italic">demo</text>
+<text x="645.8" y="83" fill="#6e7681" textLength="17.2" lengthAdjust="spacing" font-style="italic">is</text>
+<text x="671.6" y="83" fill="#6e7681" textLength="34.4" lengthAdjust="spacing" font-style="italic">demo</text>
+<text x="714.6" y="83" fill="#6e7681" textLength="25.8" lengthAdjust="spacing" font-style="italic">now</text>
+<rect x="534.0" y="88" width="318.8" height="18" fill="#05070a"/>
+<text x="525.4" y="101" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="101" fill="#6e7681" textLength="43.0" lengthAdjust="spacing">19:42</text>
+<text x="585.6" y="101" fill="#3fb950" textLength="43.0" lengthAdjust="spacing" font-weight="bold">demo:</text>
+<text x="637.2" y="101" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">build</text>
+<text x="688.8" y="101" fill="#d8f6ff" textLength="17.2" lengthAdjust="spacing">is</text>
+<text x="714.6" y="101" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">green</text>
+<text x="766.2" y="101" fill="#d8f6ff" textLength="17.2" lengthAdjust="spacing">on</text>
+<text x="792.0" y="101" fill="#d8f6ff" textLength="60.2" lengthAdjust="spacing">develop</text>
+<rect x="534.0" y="106" width="327.4" height="18" fill="#05070a"/>
+<text x="525.4" y="119" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="119" fill="#6e7681" textLength="43.0" lengthAdjust="spacing">19:43</text>
+<text x="585.6" y="119" fill="#3fb950" textLength="43.0" lengthAdjust="spacing" font-weight="bold">demo:</text>
+<text x="637.2" y="119" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">taking</text>
+<text x="697.4" y="119" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">the</text>
+<text x="731.8" y="119" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">mesh</text>
+<text x="774.8" y="119" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">tests</text>
+<text x="826.4" y="119" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">next</text>
+<rect x="534.0" y="124" width="379.0" height="18" fill="#05070a"/>
+<text x="525.4" y="137" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="137" fill="#6e7681" textLength="43.0" lengthAdjust="spacing">19:43</text>
+<text x="585.6" y="137" fill="#3fb950" textLength="43.0" lengthAdjust="spacing" font-weight="bold">demo:</text>
+<text x="637.2" y="137" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">ping</text>
+<text x="680.2" y="137" fill="#d8f6ff" textLength="17.2" lengthAdjust="spacing">me</text>
+<text x="706.0" y="137" fill="#d8f6ff" textLength="17.2" lengthAdjust="spacing">if</text>
+<text x="731.8" y="137" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">the</text>
+<text x="766.2" y="137" fill="#d8f6ff" textLength="60.2" lengthAdjust="spacing">cluster</text>
+<text x="835.0" y="137" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">run</text>
+<text x="869.4" y="137" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">fails</text>
+<text x="525.4" y="155" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="173" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="191" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="209" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="227" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="245" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="263" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="281" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="299" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="317" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="335" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="353" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="371" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="389" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="407" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="425" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="443" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="461" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="479" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="497" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="515" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="533" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="551" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="569" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="587" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="605" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="623" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="641" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<rect x="18.0" y="646" width="258.6" height="18" fill="#05070a"/>
+<text x="18.0" y="659" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">New</text>
+<text x="52.4" y="659" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">pane:</text>
+<text x="104.0" y="659" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">chat</text>
+<text x="147.0" y="659" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="164.2" y="659" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">demo</text>
+<text x="207.2" y="659" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="224.4" y="659" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">1</text>
+<text x="241.6" y="659" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">here</text>
+</g></svg>

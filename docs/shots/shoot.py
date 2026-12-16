@@ -239,17 +239,97 @@ def scrollback():
     return "imux · the scrollback: a search's matches marked, three lines selected"
 
 
+def typed(text, pause=0.3):
+    """Characters, nothing after (a finder's query, a prompt)."""
+    subprocess.run([*TMUX, "send-keys", "-t", "shot", "-l", text], check=True)
+    time.sleep(pause)
+
+
+def errors():
+    """Three panes, one whose last command failed: its edge and the
+    bar weighed by the error."""
+    type_line("clear; cargo --version >/dev/null 2>&1; echo build: ok", 0.6)
+    command_line("label build", 0.3)
+    keys("M-Enter", pause=0.8)
+    type_line("clear; echo 'running 12 tests'; echo 'test parse ... FAILED'; false", 0.8)
+    command_line("label test", 0.3)
+    keys("s", "Enter", pause=0.8)
+    type_line("clear; echo deploy waits for test", 0.6)
+    command_line("label deploy", 0.3)
+    keys("M-h", pause=1.0)
+    return "imux · a failed command weighs on its pane and the tree"
+
+
+def iterm():
+    """An iterm: commands typed in the box at its foot, each one's
+    output a block above, its folder, status and time on the line."""
+    command_line("open iterm", 1.2)
+    for line in ("ls examples", "git log --oneline -5", "grep -c run examples/dag/demo.toml"):
+        keys("i", pause=0.1)
+        typed(line, 0.2)
+        keys("Enter", pause=1.0)
+        keys("M-i", pause=0.4)
+    return "imux · the iterm: a box below, each command's output a block above"
+
+
+def sessions():
+    """The session chooser over three running sessions."""
+    type_line("clear; imux new -s web -d; imux new -s db -d; imux ls", 1.2)
+    command_line("host sessions", 1.2)
+    return "imux · the session chooser: every running session, one key away"
+
+
+def history():
+    """The input-history finder: lines typed earlier, found again by a
+    few letters, the one picked previewed."""
+    for line in ("git status --short", "cargo test -p imux-mesh", "git log --oneline -3",
+                 "cargo build --release", "grep -rn todo examples | head"):
+        type_line(line, 0.4)
+    type_line("clear", 0.4)
+    command_line("input", 1.0)
+    typed("cargo", 1.2)
+    return "imux · the input-history finder: what you typed, found again"
+
+
+def chat():
+    """The chat's pane, a few messages said in it."""
+    command_line("uname demo", 0.3)
+    command_line("status busy", 0.3)
+    for line in ("build is green on develop", "taking the mesh tests next",
+                 "ping me if the cluster run fails"):
+        command_line(f"chat {line}", 0.3)
+    command_line("chat", 1.2)
+    return "imux · the chat: people on the session, their messages and status"
+
+
+def notes():
+    """Notes: a few written, the finder over their titles."""
+    for title, line in (("release checklist", "tag, then watch the release run"),
+                        ("mesh: key rotation", "peers follow a handover by themselves"),
+                        ("ideas for the bar", "a chip for transfers")):
+        command_line(f"note {title}", 1.0)
+        typed(f"Go{line}", 0.2)       # the note opens in an editor: a line, saved
+        keys("Escape", pause=0.2)
+        typed(":wq", 0.1)
+        keys("Enter", pause=1.0)
+    command_line("notes", 1.2)
+    return "imux · notes: kept with the session, found by their titles"
+
+
 SCENES = {"hero": hero, "scrollback": scrollback, "tabbed": tabbed, "stacked": stacked, "floating": floating,
           "explode": explode, "menu": menu, "carousel": carousel, "command": command, "dag": dag,
           "places": places, "compact": compact,
-          "monitor": monitor}
+          "monitor": monitor, "errors": errors, "iterm": iterm, "sessions": sessions,
+          "history": history, "chat": chat, "notes": notes}
 
 
 def shoot(name):
     work = tempfile.mkdtemp(prefix="imux-shot-")
-    shell = os.path.join(work, "shell")
+    # Named bash: imux hooks a shell by its name (errors, the iterm's blocks).
+    os.makedirs(os.path.join(work, "sh"))
+    shell = os.path.join(work, "sh", "bash")
     with open(shell, "w") as script:
-        script.write("#!/bin/sh\nPS1='\\[\\033[1;36m\\]~/imux\\[\\033[0m\\] $ ' exec bash --norc --noprofile -i\n")
+        script.write("#!/bin/bash\nPS1='\\[\\033[1;36m\\]~/imux\\[\\033[0m\\] $ ' exec bash --norc --noprofile -i\n")
     os.chmod(shell, 0o755)
     env = dict(os.environ, IMUX_DIR=f"{work}/run", XDG_STATE_HOME=f"{work}/state",
                XDG_CONFIG_HOME=f"{work}/cfg", PATH=f"{BIN}:{os.environ['PATH']}",
