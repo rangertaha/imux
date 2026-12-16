@@ -27,4 +27,4 @@ layout is saved, and `imux new -s work` brings it back.
 Two windows can attach to the same session at once, each with its own
 view.
 
-Next: finding your way when you forget a key.
+Next: [finding your way when you forget a key](finding-your-way.md).

@@ -3,14 +3,20 @@
 You now know enough to use imux every day. The rest of this book goes
 deeper, a part at a time:
 
-- **Using imux**: the full guide to sessions, layouts, keys, the
-  scrollback, notices, the config, and the special panes (tables,
-  charts, nushell).
-- **Scripting and extending**: Rune scripts and plugins, panes of your
-  own, extensions in any language, and AI agents driving imux over MCP.
-- **Across machines**: the mesh, and the trust it runs on.
-- **Use cases**: whole workflows, step by step.
-- **Under the hood**: how imux is built, and why it is fast.
+- **Use**: the guide in three levels, [Basic](../guide/basic.md),
+  [Intermediate](../guide/intermediate.md) and
+  [Advanced](../guide/advanced.md).
+- **Reference**: every [key](../keys.md), the
+  [program's commands](../reference/cli.md), the
+  [`:` commands](../reference/commands.md) and the
+  [settings](../reference/settings.md).
+- **Automate**: [plans of tasks](../orchestration.md),
+  [AI agents](../ai-agents.md), [scripts and plugins](../extensions.md)
+  and [context links](../fdc3.md) between panes.
+- **Operate**: [other machines](../mesh-service.md) and the
+  [security](../security/index.md) they run on.
+- **Build**: programs with imux's [UI components](../components/index.md).
+- **[Use cases](../use-cases/index.md)**: whole workflows, step by step.
 
 The fastest next step is the full [Config](../guide/config.md#config)
 reference: every setting the commented example at

@@ -31,4 +31,4 @@ without leaving INPUT.
 
 ![imux: tiling, recorded](../casts/tiling.svg)
 
-Next: other ways to arrange them.
+Next: [other ways to arrange them](layouts.md).

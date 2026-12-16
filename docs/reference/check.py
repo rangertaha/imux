@@ -7,7 +7,12 @@
 - every leader sequence a page names (`Space f i`) is bound by the
   default configs;
 - every link from the README and the other files outside the book to a
-  page of it, and to a heading there, leads somewhere.
+  page of it, and to a heading there, leads somewhere;
+- a page's "Next:" is a link;
+- every config example (a block with `bindsym`, `leader`, `set $mod`...)
+  starts a session, and every Rune example with a `pub fn main` loads
+  as a session's init.rn without an error: each in a throwaway session
+  of its own, in a temporary folder.
 
     python3 docs/reference/check.py [path/to/imux]     (make docs-check)
 """
@@ -149,6 +154,67 @@ def check_outside_links():
                     bad.append(f"{where}: no heading {m.group(1)}{m.group(2)}")
 
 
+def check_next():
+    for f in pages():
+        text = open(f).read()
+        for m in re.finditer(r"(?:^|\. )Next: ([^\n]+(?:\n[^\n]+)?)", text, re.M):
+            if "](" not in m.group(1):
+                n = text[: m.start()].count("\n") + 1
+                bad.append(f"{Path(f).relative_to(ROOT)}:{n}: a Next: that is no link")
+
+
+def blocks(lang_ok):
+    for f in pages():
+        if "/crates/keys/" in f or f.endswith("reference/cli.md"):
+            continue
+        text = open(f).read()
+        for m in re.finditer(r"^( *)```([a-z]*)[^\n]*\n(.*?)^\1```", text, re.M | re.S):
+            if lang_ok(m.group(2)):
+                yield f"{Path(f).relative_to(ROOT)}:{text[: m.start()].count(chr(10)) + 1}", m.group(3)
+
+
+def check_examples():
+    import os
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as work:
+        env = dict(os.environ, SHELL="/bin/bash", IMUX_DIR=f"{work}/run",
+                   XDG_STATE_HOME=f"{work}/state", XDG_CONFIG_HOME=f"{work}/cfg")
+        os.makedirs(f"{work}/run", mode=0o700)
+        os.makedirs(f"{work}/cfg/imux")
+
+        def run(*words):
+            return subprocess.run([IMUX, *words], env=env, capture_output=True, text=True)
+
+        config = re.compile(r"^\s*(bindsym|leader |set \$mod|mode \"|passthrough|for_window)", re.M)
+        for where, body in blocks(lambda lang: lang in ("", "text", "config")):
+            if not config.search(body) or "…" in body:
+                continue
+            Path(f"{work}/ex.conf").write_text(body)
+            done = run("new", "-s", "check", "-d", "--config", f"{work}/ex.conf")
+            run("kill", "-t", "check")
+            if done.returncode:
+                bad.append(f"{where}: config example: {done.stderr.strip().splitlines()[-1]}")
+        init = Path(f"{work}/cfg/imux/init.rn")
+        log = Path(f"{work}/run/check.log")
+        for where, body in blocks(lambda lang: lang == "rust"):
+            if "imux::" not in body or "pub fn main" not in body:
+                continue
+            init.write_text(body)
+            log.unlink(missing_ok=True)
+            run("new", "-s", "check", "-d")
+            time.sleep(1.5)
+            run("kill", "-t", "check")
+            said = log.read_text() if log.exists() else ""
+            errors = [line for line in said.splitlines() if "script: error" in line]
+            if errors:
+                bad.append(f"{where}: Rune example: {errors[0]}")
+        init.unlink(missing_ok=True)
+
+
+check_next()
+check_examples()
 check_rune()
 check_leader()
 check_outside_links()
