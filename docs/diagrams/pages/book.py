@@ -227,5 +227,29 @@ def learn_path():
     s.write("learn-path")
 
 
+
+
+def levels():
+    s = Svg(820, 320, "Three levels of using imux as rising steps: Essentials, then Fluency, then Mastery, each with what it covers")
+    s.text(410, 34, "Using imux: three levels", size=17, weight=650)
+    steps = (
+        ("Essentials", "the first day", ("sessions, panes, layouts", "scrollback, the bar"), TEAL),
+        ("Fluency", "making it yours", ("config, notices, errors", "input history, pane kinds"), BLUE),
+        ("Mastery", "the speed of thought", ("modes, timers, chains", "ranking, the key design"), AMBER),
+    )
+    for i, (name, when, what, colour) in enumerate(steps):
+        x = 20 + i * 265
+        top = 166 - i * 50
+        s.box(x, top, 250, 284 - top, "", "", edge=colour)
+        s.text(x + 18, top + 28, name, size=17, weight=650, fill=colour, anchor="start")
+        s.text(x + 18, top + 48, when, size=12, fill=DIM, anchor="start")
+        for j, line in enumerate(what):
+            s.text(x + 18, top + 76 + j * 18, line, size=12, fill=TEXT, anchor="start")
+        if i:
+            s.arrow([(x - 14, top + 70), (x - 2, top + 70)], color=TEAL)
+    s.text(410, 308, "Each level builds on the one before; any page can be read on its own.", size=12, fill=DIM)
+    s.write("levels")
+
+
 DIAGRAMS = (security_layers, roles_ladder, authentication_ways, file_chunks, port_forward,
-            crew, extension_start, store_flow, pane_kinds, learn_path)
+            crew, extension_start, store_flow, pane_kinds, learn_path, levels)
