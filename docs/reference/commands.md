@@ -63,7 +63,7 @@ their own, listed by `:` and Tab. How the command line works is in
 | `notify [info\|warn\|error] <text>` | A notice posted, counted on the bar for every client, its level weighing the focused pane. |
 | `notices`, `notices clear`, `notices go <n>` | The notices listed (the newest first), every one marked seen, or notice `n` seen with the focus on its pane. |
 | `matches next\|previous` | To the next pane with matches of the watch not yet seen, or the one before (`]m`, `[m`). |
-| `rank more\|less [session]` | To the pane used next more (or less) than the focused one, by frecency: on this workspace, or in the whole session (`Space n l`, `h`; `k`, `j`). |
+| `rank more\|less [session]` | To the pane used next more (or less) than the focused one, by frecency: on this workspace, or in the whole session (`$mod+Ctrl+l`, `h`; `k`, `j`). |
 | `bind <key> <command>` | A key of the focused pane's own, before COMMAND's (a `$mod` key from any mode), while it has the focus. |
 | `unbind <key>` | The focused pane's own key let go. |
 | `define <name> <command>` | A command of the focused pane's own, `:name` while it has the focus. |

@@ -59,8 +59,8 @@ pub(crate) const METHODS: &[Method] = &[
         "pane.list",
         Viewer,
         "{}",
-        r#"[{"pane", "workspace", "title", "description", "kind", "focused", "shown", "views", "status"}]"#,
-        "every pane of the session's pool, its description (describe, never shown), the views showing it, its status (a terminal's program, whether it runs a command, exit code)",
+        r#"[{"pane", "workspace", "title", "name", "description", "kind", "focused", "shown", "views", "status"}]"#,
+        "every pane of the session's pool, the title its program set and the name it is shown by (the one given, else `zsh 2`), its description (describe, never shown), the views showing it, its status (a terminal's program, whether it runs a command, exit code)",
     ),
     method(
         "pane.read",
