@@ -171,32 +171,7 @@ session's overview.
 
 <div class="cast" data-src="casts/mcp.cast"></div>
 
-| tool            | what it does                                                     |
-|-----------------|------------------------------------------------------------------|
-| `session_overview` | a session at once: panes and what runs in them, failures, unseen notices, services, agents |
-| `run_shell_command` | a command line run in a pane (`new_pane` for one of its own, `cwd`): its output, exit code and time |
-| `list_methods`, `call_method` | every method there is, the session's and each service's, and any of them called (`method`, `params`) |
-| `list_services`, `start_service`, `stop_service` | the services (imux's own, extensions, Rune plugins', the session's own: `chat`, `scripts`, of `kind` `session` and `switchable` false, as they run as long as the session), each with its state and measurements; started or stopped in this session (`start_service` answers once the service gives its methods, or it is `failing` or stopped, or after 5 seconds, `ready` saying which) |
-| `list_sessions` | the running sessions                                             |
-| `start_session` | start one in the background (`session`, `command`, `cwd`, `fresh`) |
-| `kill_session`  | end one, its saved layout kept or forgotten (`layout`, required) |
-| `list_panes`    | a session's panes: number, workspace, title, focus               |
-| `read_pane`     | what a pane shows, as text (`scrollback` lines before it)        |
-| `type_text`     | type into a pane's program (`enter` presses Return after)        |
-| `press_keys`    | keys by name: `Return`, `Ctrl+c`, `Up`, `F5`, `Alt+b`            |
-| `wait_for`      | until a pane shows `text`, or its output settles; then its text (`fresh`: only text new since it began, below where the cursor was) |
-| `open_pane`     | a terminal beside the focused pane (`command`, `cwd`)            |
-| `focus_pane`, `close_pane` | as named                                              |
-| `run_command`   | a `line` of the command line: `split v`, `layout tabbed`, `workspace 2` |
-| `search_notes`, `read_note`, `save_note` | the person's notes: found by every word, read whole, written (a new one without an `id`; its first line is its title) |
-| `chat_send`, `chat_read`, `chat_who` | the operators' chat: say something as an agent (`name`, `to` for one person; `@name` tells them), its newest messages, who is in it |
-| `input_history` | what the person typed and pasted, the commands their shells ran (with how each ended), their snippets: `text`, `kind`, `limit` |
-| `list_actions`  | the actions the session's [Rune scripts](rune.md#actions-messages-with-parameters) registered: each one's name, description, parameters and their types, and the script's name |
-| `trigger_action` | one of them triggered (`name`, `params`): its parameters checked as the script declared them, its listeners run; it acts, so it needs an operator's session |
-| `list_channels` | [FDC3](fdc3.md)'s user channels: each one's id, name, colour, the panes on it and the type of its last context (`fdc3.channels`) |
-| `broadcast_context` | an FDC3 `context` broadcast on a `channel` (the focused pane's when left out), told to every pane on it (`fdc3.broadcast`) |
-| `raise_intent` | an FDC3 `intent` raised with a `context`, told to its one handler or the `target_pane`/`target_app` named; answers the raise's `id` (`fdc3.raise`) |
-| `intent_result` | a raise by its `id`: its handler, and its result once it came (`fdc3.raised`) |
+Each tool, with its parameters, is in [MCP tools](reference/mcp-tools.md#the-session), made from the code.
 
 `wait_for` looks for text in a terminal's main screen by its rows, so
 `fresh` finds new text however much scrolls away meanwhile. In a hooked
@@ -219,15 +194,7 @@ and `close_pane` need one). A session left out is the only one running
 With the [mesh](mesh.md) running in the session, an agent reaches
 sessions on other machines, and can join and leave a network itself:
 
-| tool            | what it does                                                     |
-|-----------------|------------------------------------------------------------------|
-| `mesh_status`   | this node: its ID, where it listens, its peers and whether each is connected, its configuration |
-| `mesh_join`     | a network joined: `bootstrap`, `relays`, `listen`, `mdns`, `pnet_key` (its private key), `ca_root`, `ca_most` and `chain` (its CA, this node's certificates), `peers` by name |
-| `mesh_leave`    | the network left: its addresses, key and CA taken out, its secrets' files deleted (`forget_peers` for its peers too) |
-| `mesh_call`     | a method called on a node (`node`, `method`, `params`), as the role that node gives this one |
-| `mesh_run`      | a command run on a node, in a pane there that closes as it ends: its output and exit code; cancelled or out of time (`timeout_ms`), its pane there is closed too |
-| `mesh_copy`     | files copied to or from a node, as `imux cp` (`from`, `to`, one of them `NODE:PATH`, the other a path here from /; `force`, `also` for other nodes to take chunks from): what it copied, or why not |
-| `mesh_transfers` | the transfers peers have going on this node: each one's peer, `get` or `put`, path, bytes done of the total |
+The mesh's tools are in [MCP tools](reference/mcp-tools.md#across-machines).
 
 A secret given to `mesh_join` (the private key, the chain) is written to
 a file of its own in the mesh's state folder, mode 0600, and the
@@ -241,23 +208,13 @@ With [imux agents](services.md#agents-imux-agents) in the session, an
 agent can run other agents, each in a pane (and a git worktree) of its
 own:
 
-| tool            | what it does                                                     |
-|-----------------|------------------------------------------------------------------|
-| `spawn_agent`   | an agent CLI on a task (`prompt`, `cli`: claude, codex, aider, gemini, or `command` with the `waiting` text it shows when it asks; `cwd`, `worktree`, `node` for a fleet node) |
-| `list_agents`   | the agents and their state: working, waiting for an answer, done |
-| `read_agent`    | what an agent's pane shows                                       |
-| `answer_agent`  | answers what it asks (`text`, Return after)                      |
-| `agent_result`, `stop_agent`, `remove_agent` | its outcome; stop it; remove it (its worktree too with `delete_worktree`) |
+The agents' tools are in [MCP tools](reference/mcp-tools.md#agents).
 
 With `imux store` running and `:instrument on`, an agent can read the
 architecture's instrumentation, to find what to make faster and to check
 that a change did ([performance](performance.md#instrumentation-the-architecture-as-a-graph)):
 
-| tool            | what it does                                                     |
-|-----------------|------------------------------------------------------------------|
-| `perf_graph`    | each node's calls and time (total, p50, p95, max µs) and each edge's, over `since` |
-| `perf_hot`      | the slowest spans, each with its node, detail and path           |
-| `perf_compare`  | each node's median now against a `window` ending `before` ago, the most changed first |
+The performance tools are in [MCP tools](reference/mcp-tools.md#performance).
 
 ## Orchestrating a crew
 

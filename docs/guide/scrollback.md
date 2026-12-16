@@ -20,7 +20,8 @@ says so) and a new paste buffer, kept whole; the selection is dropped when
 the program switches screens (a full-screen program starts or ends); `s`
 keeps the selection (several lines and all) in the input history as a
 snippet, copied too, for `:input` to paste again; `p` pastes the last; `E` opens the whole scrollback in your editor (the config's `editor`, else `$VISUAL`, `$EDITOR`); `q` or
-Escape goes back up to VISUAL (or to the mode it was entered from). A session keeps 50 paste buffers (`:pane buffers`).
+Escape goes back up to VISUAL (or to the mode it was entered from). A session keeps 50 paste buffers (`:pane buffers`). Every key of
+the scrollback is in [keys](../keys.md#the-scrollback).
 
 `$mod+o f a` lists every pane with its status: active (focused, shown,
 or written to in the last 10 s) or inactive; running a command (the

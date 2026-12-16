@@ -65,7 +65,8 @@ ended and how long it took (`✓`, `✗ 2`, `… running 3s`). Click a header
 to fold its block. `Ctrl+Up` in the box (or `Space b`) walks the
 blocks from the last: `j` and `k` (`]` and `[`) move, `Enter` folds,
 `y` copies the block's output, `Y` its command, `r` runs it again, `o`
-opens its output in a pager pane, `Esc` goes back to the box.
+opens its output in a pager pane, `Esc` goes back to the box. Every
+key of the box and the blocks is in [keys](../keys.md#the-iterm).
 
 **Copying.** Drag over the output, headers and all, to choose it as the
 iterm shows it: it is highlighted, and copied as you let go (`copied 3

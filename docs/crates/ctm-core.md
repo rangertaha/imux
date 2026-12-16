@@ -583,25 +583,8 @@ is not one.
 The settings, each a line of its own and each changed by `:set` while
 you work (`settings()` lists them with their values now):
 
-| setting | values | default |
-|---|---|---|
-| `theme` | `tron`, `amber`, `mono`, `light` | `tron` |
-| `statusbars` | `all`, `focused`, `off` | `off` |
-| `lines` | `rounded`, `middle`, `edge` | `rounded` |
-| `os` | `nix`, `win`, `mac` (`linux`, `windows`, `macos` … read too) | `nix` |
-| `glyphs` | `unicode`, `basic`, `ascii` | the system's: `basic` on `win` |
-| `option_as_alt` | `on`, `off` | `off` |
-| `focus_wrapping` | `yes`, `no` (`on`, `off` read too) | `no` |
-| `focus_border` | `box`, `lines` | `lines` |
-| `focus_lines` | `heavy`, `thin`, `double` | `heavy` |
-| `name_chip`, `mode_chip`, `compact` | `on`, `off` | `on` |
-| `numbers`, `node_numbers`, `hints` | `on`, `off` | `off` |
-| `operator`, `speculate`, `desktop-notices`, `input-history` | `on`, `off` | `on` |
-| `default_pane` | a component's name: `terminal`, `iterm` | the application's default |
-| `iterm_editor` | `imux`, `shell` | `imux` |
-| `timeoutlen` | milliseconds, or a time (`400ms`, `1s`) | 400 |
-| `min_width`, `min_height` | 1 to 500 | 1 |
-| `editor` | a command, or `none` | none: `$VISUAL`, `$EDITOR`, then the first of nvim, vim, vi, nano |
+They are listed, with what each does, its values and its default, in
+[settings](../reference/settings.md), made from `settings()`.
 
 `client.ROLE` names one of: `focused`, `selected`, `unfocused`,
 `indicator`, `scope`, `bar`, `ground`, `tabs`, `heading`, `column`,
@@ -651,7 +634,8 @@ os mac {
 The whole default config, with every built-in key commented, is
 `crates/ctm-core/src/default.config` and `modes.config`. For using a
 config rather than reading one in code: [Your config](../start/config.md),
-[Using imux: Config](../guide/config.md#config), and [Keys](../keys.md) for how
+[Using imux: Config](../guide/config.md#config), and [Keys](../keys.md) for every key, and
+[why the keys are as they are](../key-design.md#the-pattern) for how
 the key layers fit together.
 
 The parts of `Config` the settings fill are public fields with public

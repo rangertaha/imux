@@ -93,9 +93,12 @@ turn and zoom.
 :maxdepth: 2
 
 keys
+reference/commands
+reference/settings
 rune
 services
 mcp
+reference/mcp-tools
 platforms
 crates/index
 ```
@@ -105,6 +108,7 @@ crates/index
 :maxdepth: 2
 
 architecture
+key-design
 pki
 performance
 tui-patterns

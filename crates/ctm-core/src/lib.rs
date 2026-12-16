@@ -59,6 +59,8 @@ pub mod moves;
 pub mod note;
 pub mod operator;
 pub mod ops;
+#[cfg(test)]
+mod reference;
 pub mod scope;
 pub mod trace;
 pub mod tree;

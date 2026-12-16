@@ -867,10 +867,134 @@ pub struct Setting {
     pub value: String,
     /// The values it takes, when they are few.
     pub choices: &'static [&'static str],
+    /// What it does, a line.
+    pub about: &'static str,
 }
 
 /// The words for on and off.
 const ON_OFF: &[&str] = &["on", "off"];
+
+/// The settings: each one's name (its config line's first word), the
+/// values it takes (none listed: any), and what it does.
+const SETTINGS: [(&str, &[&str], &str); 25] = [
+    (
+        "theme",
+        &THEMES,
+        "the colours: a built-in palette, or a theme file's",
+    ),
+    (
+        "statusbars",
+        &["all", "focused", "off"],
+        "which panes show a status bar: every pane's, the focused one's, or none",
+    ),
+    (
+        "lines",
+        &["rounded", "middle", "edge"],
+        "how borders are drawn: rounded corners, square ones (middle), or at the screen's edge",
+    ),
+    (
+        "os",
+        &["nix", "win", "mac"],
+        "the system you type on, for its keys (a client over SSH; IMUX_OS wins)",
+    ),
+    (
+        "glyphs",
+        &["unicode", "basic", "ascii"],
+        "the symbols drawn: Unicode, the Windows console fonts' (basic), or ASCII (IMUX_GLYPHS wins)",
+    ),
+    (
+        "option_as_alt",
+        ON_OFF,
+        "on a Mac, Option's characters read as the Alt keys bound",
+    ),
+    (
+        "focus_wrapping",
+        &["yes", "no"],
+        "a focus key past the edge stays (no) or goes round (yes)",
+    ),
+    (
+        "focus_border",
+        &["box", "lines"],
+        "the focused pane marked by its lines, or closed on all four sides (box)",
+    ),
+    (
+        "focus_lines",
+        &["heavy", "thin", "double"],
+        "the focused pane's lines: heavy, thin or double",
+    ),
+    ("name_chip", ON_OFF, "a pane's name on its top line"),
+    (
+        "mode_chip",
+        ON_OFF,
+        "the mode's letter in a pane's top left corner",
+    ),
+    (
+        "compact",
+        ON_OFF,
+        "a pane too small to use drawn compact, not whole",
+    ),
+    ("numbers", ON_OFF, "a terminal's line numbers"),
+    (
+        "node_numbers",
+        ON_OFF,
+        "a node's place on its title, tab and corner",
+    ),
+    (
+        "hints",
+        ON_OFF,
+        "the start hint and tips on the command line",
+    ),
+    (
+        "operator",
+        ON_OFF,
+        "the operator: what you do, learned, to rank and suggest",
+    ),
+    (
+        "speculate",
+        ON_OFF,
+        "your likely next action's work done early",
+    ),
+    (
+        "desktop-notices",
+        ON_OFF,
+        "notices shown on the desktop too",
+    ),
+    (
+        "input-history",
+        ON_OFF,
+        "everything typed and pasted into terminals kept, to find again",
+    ),
+    (
+        "default_pane",
+        &["terminal", "iterm"],
+        "what a new pane is: a terminal, or an iterm",
+    ),
+    (
+        "iterm_editor",
+        &["imux", "shell"],
+        "whose line editor an iterm's box is: imux's, or the shell's",
+    ),
+    (
+        "timeoutlen",
+        &[],
+        "how long a key waits for the next of a sequence: milliseconds, or a time (400ms, 1s)",
+    ),
+    (
+        "min_width",
+        &[],
+        "the fewest cells across every pane's inside, 1 to 500",
+    ),
+    (
+        "min_height",
+        &[],
+        "the fewest lines down every pane's inside, 1 to 500",
+    ),
+    (
+        "editor",
+        &[],
+        "the editor notes and scripts open in: a command, or none for $VISUAL, $EDITOR, then nvim, vim, vi, nano",
+    ),
+];
 
 impl Config {
     /// The symbols sent a terminal that does not say: `glyphs`, else its
@@ -881,86 +1005,57 @@ impl Config {
     }
 
     /// The settings `:set` changes, each with its value now: one config
-    /// line each, at the top level.
+    /// line each, at the top level ([`SETTINGS`]).
     #[must_use]
     pub fn settings(&self) -> Vec<Setting> {
+        SETTINGS
+            .iter()
+            .map(|&(name, choices, about)| Setting {
+                name,
+                value: self.setting_value(name),
+                choices,
+                about,
+            })
+            .collect()
+    }
+
+    /// Setting `name`'s value now, as the config writes it.
+    fn setting_value(&self, name: &str) -> String {
         let on = |on: bool| if on { "on" } else { "off" }.to_owned();
-        let setting = |name, value, choices| Setting {
-            name,
-            value,
-            choices,
-        };
-        vec![
-            setting(
-                "theme",
-                self.theme.clone().unwrap_or_else(|| THEMES[0].to_owned()),
-                &THEMES,
-            ),
-            setting(
-                "statusbars",
-                self.statusbars.name().to_owned(),
-                &["all", "focused", "off"],
-            ),
-            setting(
-                "lines",
-                self.lines.name().to_owned(),
-                &["rounded", "middle", "edge"],
-            ),
-            setting("os", self.os.name().to_owned(), &["nix", "win", "mac"]),
-            setting(
-                "glyphs",
-                self.glyphs().name().to_owned(),
-                &["unicode", "basic", "ascii"],
-            ),
-            setting("option_as_alt", on(self.option_as_alt), ON_OFF),
-            setting(
-                "focus_wrapping",
-                if self.focus_wrapping { "yes" } else { "no" }.to_owned(),
-                &["yes", "no"],
-            ),
-            setting(
-                "focus_border",
-                if self.focus_box { "box" } else { "lines" }.to_owned(),
-                &["box", "lines"],
-            ),
-            setting(
-                "focus_lines",
-                self.focus_lines.name().to_owned(),
-                &["heavy", "thin", "double"],
-            ),
-            setting("name_chip", on(self.name_chip), ON_OFF),
-            setting("mode_chip", on(self.mode_chip), ON_OFF),
-            setting("compact", on(self.compact), ON_OFF),
-            setting("numbers", on(self.numbers), ON_OFF),
-            setting("node_numbers", on(self.node_numbers), ON_OFF),
-            setting("hints", on(self.hints), ON_OFF),
-            setting("operator", on(self.operator), ON_OFF),
-            setting("speculate", on(self.speculate), ON_OFF),
-            setting("desktop-notices", on(self.desktop_notices), ON_OFF),
-            setting("input-history", on(self.input_history), ON_OFF),
-            setting(
-                "default_pane",
-                self.default_pane
-                    .clone()
-                    .unwrap_or_else(|| "terminal".to_owned()),
-                &["terminal", "iterm"],
-            ),
-            setting(
-                "iterm_editor",
-                self.iterm_editor
-                    .clone()
-                    .unwrap_or_else(|| "imux".to_owned()),
-                &["imux", "shell"],
-            ),
-            setting("timeoutlen", self.timeoutlen.to_string(), &[]),
-            setting("min_width", self.min_width.to_string(), &[]),
-            setting("min_height", self.min_height.to_string(), &[]),
-            setting(
-                "editor",
-                self.editor.clone().unwrap_or_else(|| "none".to_owned()),
-                &[],
-            ),
-        ]
+        match name {
+            "theme" => self.theme.clone().unwrap_or_else(|| THEMES[0].to_owned()),
+            "statusbars" => self.statusbars.name().to_owned(),
+            "lines" => self.lines.name().to_owned(),
+            "os" => self.os.name().to_owned(),
+            "glyphs" => self.glyphs().name().to_owned(),
+            "option_as_alt" => on(self.option_as_alt),
+            "focus_wrapping" => if self.focus_wrapping { "yes" } else { "no" }.to_owned(),
+            "focus_border" => if self.focus_box { "box" } else { "lines" }.to_owned(),
+            "focus_lines" => self.focus_lines.name().to_owned(),
+            "name_chip" => on(self.name_chip),
+            "mode_chip" => on(self.mode_chip),
+            "compact" => on(self.compact),
+            "numbers" => on(self.numbers),
+            "node_numbers" => on(self.node_numbers),
+            "hints" => on(self.hints),
+            "operator" => on(self.operator),
+            "speculate" => on(self.speculate),
+            "desktop-notices" => on(self.desktop_notices),
+            "input-history" => on(self.input_history),
+            "default_pane" => self
+                .default_pane
+                .clone()
+                .unwrap_or_else(|| "terminal".to_owned()),
+            "iterm_editor" => self
+                .iterm_editor
+                .clone()
+                .unwrap_or_else(|| "imux".to_owned()),
+            "timeoutlen" => self.timeoutlen.to_string(),
+            "min_width" => self.min_width.to_string(),
+            "min_height" => self.min_height.to_string(),
+            "editor" => self.editor.clone().unwrap_or_else(|| "none".to_owned()),
+            _ => String::new(),
+        }
     }
 
     /// This config with setting `name` set to `value`, as the config line
