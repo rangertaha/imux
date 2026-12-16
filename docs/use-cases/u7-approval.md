@@ -8,6 +8,9 @@ a pane like any other, so it is seen where the person is: attached here,
 or through the fleet.
 
 ```toml
+[task.smoke]
+run = "./smoke.sh staging"
+
 [task.deploy]
 run = "./deploy.sh production"
 needs = ["smoke"]
