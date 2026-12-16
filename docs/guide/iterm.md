@@ -6,6 +6,8 @@ shell writes shows above it, one block a command. It is a shell like
 any other pane's (the same program, its history, its scrollback), only
 shown another way.
 
+![An iterm: three commands typed in its box, each one's output a block with its folder, status and time](../img/iterm.svg)
+
 ```console
 ❯ cargo test                                  ~/src/imux  ✓ 4.2s
 running 412 tests

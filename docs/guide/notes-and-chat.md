@@ -2,6 +2,8 @@
 
 Notes you write in your editor, kept and found again.
 
+![The notes finder: three notes by their titles, the one picked shown](../img/notes.svg)
+
 - **Writing one.** `:note TITLE` (or Space t n) makes a note and opens
   it in your editor in a pane of its own: the config's `editor` (a line
   the shell reads: `editor code --wait`, a path with spaces quoted), else
@@ -30,6 +32,8 @@ Notes you write in your editor, kept and found again.
 
 Operators talking to each other, and agents with them, across the
 nodes of a mesh.
+
+![The chat's pane: a name taken and three messages said](../img/chat.svg)
 
 - **The pane.** `:chat` (or Space t c) opens the chat's pane, or goes to
   it, in INPUT: the messages over a line to type on, Enter says it,

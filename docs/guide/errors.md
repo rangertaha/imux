@@ -3,6 +3,8 @@
 A command that fails in a pane weighs on the tree until you clear it, so
 you can see it from any workspace and follow it down to the pane.
 
+![A test pane whose last command failed: its title and the workspace's chip carry the error](../img/errors.svg)
+
 - **What counts.** A command the pane's shell ran that exited non-zero,
   and the program a pane was opened on (`exec`, `popup`, a task of
   imux dag) exiting non-zero. A terminal joins stdin, stdout and stderr

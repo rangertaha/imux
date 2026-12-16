@@ -4,6 +4,8 @@ Everything you type or paste into a terminal is kept, so you can find
 it again, paste it again, and see how you type. On by default;
 `input-history off` in the config keeps nothing.
 
+![The input-history finder: two lines typed earlier found by cargo, the one picked previewed](../img/history.svg)
+
 - **What is kept.** The lines you enter (what you typed up to Enter,
   your backspaces and Ctrl+U applied), your pastes whole (their line
   ends kept as `\n`, however your terminal sent them; what you type
