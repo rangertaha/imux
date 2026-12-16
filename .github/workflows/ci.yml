@@ -129,7 +129,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: casts
-          path: docs/casts/*.cast
+          path: |
+            docs/casts/*.cast
+            docs/casts/*.svg
 
   perf:
     name: Performance gates
