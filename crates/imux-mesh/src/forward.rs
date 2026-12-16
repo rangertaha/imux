@@ -1,5 +1,5 @@
-//! Port forwarding (`imux forward`, `imux mesh forward`): a TCP port
-//! here that reaches a service on another node, as `ssh -L` does. Each
+//! Port forwarding (`imux forward`, `imux mesh forward`): a port here
+//! that reaches a service on another node, as `ssh -L` does. Each
 //! connection made here is a stream of its own to the node
 //! ([`crate::wire::FORWARD`]), which connects to the service and copies
 //! bytes both ways. A node forwards only where its `[forward]` lets it
@@ -13,10 +13,14 @@
 //! it) and lasts as long as the listener; the node says on it, a byte
 //! each, that a connection came; each is taken by a stream of its own
 //! (`forward.take`), which the node joins to the connection.
+//!
+//! Either end, on either side, is a TCP port or a Unix socket
+//! (`unix:PATH`, Unix only).
 
 use std::time::Duration;
 
 use imux_kernel::Role;
+use serde_json::{Value, json};
 
 /// How long a node waits for the service to take its connection.
 pub const CONNECT_WAIT: Duration = Duration::from_secs(10);
@@ -33,6 +37,205 @@ pub const TAKE_WAIT: Duration = Duration::from_secs(10);
 
 /// The most ports a peer has a node listen on for it at once.
 pub const LISTENERS: usize = 16;
+
+/// A connection forwarded, over TCP or a Unix socket alike.
+pub trait Duplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Duplex for T {}
+
+/// A connection forwarded.
+pub type Conn = Box<dyn Duplex>;
+
+/// Where a connection goes, or is listened for: a TCP port of a host, or
+/// a Unix socket by its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Service {
+    /// `HOST:PORT`.
+    Tcp {
+        /// The host, as asked (`localhost`, `10.0.0.5`, `::1`, `db.internal`).
+        host: String,
+        /// The port.
+        port: u16,
+    },
+    /// `unix:PATH`: an absolute path.
+    Unix(String),
+}
+
+impl Service {
+    /// `unix:PATH` (absolute), `HOST:PORT`, `[V6]:PORT`, or a port
+    /// alone (on `localhost`).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if let Some(path) = text.strip_prefix("unix:") {
+            return unix_path(path).map(Self::Unix);
+        }
+        if !text.contains(':') {
+            return Ok(Self::Tcp {
+                host: "localhost".to_owned(),
+                port: port_of(text)?,
+            });
+        }
+        let (host, port) = host_port(text)?;
+        Ok(Self::Tcp {
+            host: host.to_owned(),
+            port: port_of(port)?,
+        })
+    }
+
+    /// In the command line's words.
+    #[must_use]
+    pub fn said(&self) -> String {
+        match self {
+            Self::Tcp { host, port } if host.contains(':') => format!("[{host}]:{port}"),
+            Self::Tcp { host, port } => format!("{host}:{port}"),
+            Self::Unix(path) => format!("unix:{path}"),
+        }
+    }
+
+    /// As a request's parameters say it.
+    #[must_use]
+    pub fn params(&self) -> Value {
+        match self {
+            Self::Tcp { host, port } => json!({ "host": host, "port": port }),
+            Self::Unix(path) => json!({ "unix": path }),
+        }
+    }
+
+    /// Read from a request's parameters.
+    ///
+    /// # Errors
+    /// Neither a host and port nor a socket's absolute path.
+    pub fn from_params(params: &Value) -> Result<Self, String> {
+        if let Some(path) = params["unix"].as_str() {
+            return unix_path(path).map(Self::Unix);
+        }
+        let host = params["host"].as_str().unwrap_or_default();
+        let port = params["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port > 0)
+            .ok_or("a port, 1 to 65535")?;
+        if host.is_empty() {
+            return Err("no host".to_owned());
+        }
+        Ok(Self::Tcp {
+            host: host.to_owned(),
+            port,
+        })
+    }
+
+    /// Connected to, within [`CONNECT_WAIT`].
+    ///
+    /// # Errors
+    /// Refused, no answer, or a socket where this system has none.
+    pub async fn connect(&self) -> Result<Conn, String> {
+        let connecting = async {
+            match self {
+                Self::Tcp { host, port } => {
+                    let tcp = tokio::net::TcpStream::connect((host.as_str(), *port)).await?;
+                    let _ = tcp.set_nodelay(true);
+                    Ok::<Conn, std::io::Error>(Box::new(tcp))
+                }
+                #[cfg(unix)]
+                Self::Unix(path) => {
+                    Ok(Box::new(tokio::net::UnixStream::connect(path).await?) as Conn)
+                }
+                #[cfg(not(unix))]
+                Self::Unix(_) => Err(std::io::Error::other("no Unix sockets on this system")),
+            }
+        };
+        match tokio::time::timeout(CONNECT_WAIT, connecting).await {
+            Ok(Ok(conn)) => Ok(conn),
+            Ok(Err(err)) => Err(format!("{}: {err}", self.said())),
+            Err(_) => Err(format!(
+                "{}: no answer in {}s",
+                self.said(),
+                CONNECT_WAIT.as_secs()
+            )),
+        }
+    }
+
+    /// Listened on. A socket's path must be free: a file there already
+    /// is never replaced.
+    ///
+    /// # Errors
+    /// Taken, not allowed, or a socket where this system has none.
+    pub async fn listen(&self) -> Result<Listener, String> {
+        let said = |err: std::io::Error| format!("{}: {err}", self.said());
+        match self {
+            Self::Tcp { host, port } => tokio::net::TcpListener::bind((host.as_str(), *port))
+                .await
+                .map(Listener::Tcp)
+                .map_err(said),
+            #[cfg(unix)]
+            Self::Unix(path) => {
+                if std::fs::symlink_metadata(path).is_ok() {
+                    return Err(format!("{}: there is a file there already", self.said()));
+                }
+                tokio::net::UnixListener::bind(path)
+                    .map(|listener| Listener::Unix(listener, path.into()))
+                    .map_err(said)
+            }
+            #[cfg(not(unix))]
+            Self::Unix(_) => Err(format!("{}: no Unix sockets on this system", self.said())),
+        }
+    }
+}
+
+/// A socket's path: absolute, and nothing a path cannot hold.
+fn unix_path(path: &str) -> Result<String, String> {
+    if !path.starts_with('/') || path.contains('\0') {
+        return Err(format!("unix:{path}: a socket's absolute path"));
+    }
+    Ok(path.to_owned())
+}
+
+/// A port or socket listened on. A socket's file is removed as it ends.
+pub enum Listener {
+    /// A TCP port.
+    Tcp(tokio::net::TcpListener),
+    /// A Unix socket, and its path.
+    #[cfg(unix)]
+    Unix(tokio::net::UnixListener, std::path::PathBuf),
+}
+
+impl Listener {
+    /// The next connection made to it.
+    ///
+    /// # Errors
+    /// As the system's accept fails.
+    pub async fn accept(&self) -> std::io::Result<Conn> {
+        match self {
+            Self::Tcp(listener) => {
+                let (tcp, _) = listener.accept().await?;
+                let _ = tcp.set_nodelay(true);
+                Ok(Box::new(tcp))
+            }
+            #[cfg(unix)]
+            Self::Unix(listener, _) => Ok(Box::new(listener.accept().await?.0)),
+        }
+    }
+
+    /// Where it listens, as said: the port the system chose too.
+    #[must_use]
+    pub fn at(&self) -> String {
+        match self {
+            Self::Tcp(listener) => listener
+                .local_addr()
+                .map_or_else(|err| err.to_string(), |at| at.to_string()),
+            #[cfg(unix)]
+            Self::Unix(_, path) => format!("unix:{}", path.display()),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if let Self::Unix(_, path) = self {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 /// Where a node forwards to (`[forward]` in mesh.toml).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,24 +258,33 @@ impl Default for Forwards {
     }
 }
 
-/// A service a node may forward to: a host as named, and a port or any.
+/// A service a node may forward to or listen on: a host as named and a
+/// port or any, or a socket by its exact path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
-    /// The host, as asked (`localhost`, `10.0.0.5`, `::1`, `db.internal`).
-    pub host: String,
-    /// The port; none: any.
-    pub port: Option<u16>,
+pub enum Target {
+    /// `HOST:PORT`, `HOST:*`.
+    Tcp {
+        /// The host, as asked, in lower case.
+        host: String,
+        /// The port; none: any.
+        port: Option<u16>,
+    },
+    /// `unix:PATH`: that path alone.
+    Unix(String),
 }
 
 impl Target {
-    /// `HOST:PORT`, `HOST:*`, `[V6]:PORT`.
+    /// `HOST:PORT`, `HOST:*`, `[V6]:PORT`, `unix:PATH`.
     pub fn parse(text: &str) -> Result<Self, String> {
+        if let Some(path) = text.strip_prefix("unix:") {
+            return unix_path(path).map(Self::Unix);
+        }
         let (host, port) = host_port(text)?;
         let port = match port {
             "*" => None,
             port => Some(port_of(port)?),
         };
-        Ok(Self {
+        Ok(Self::Tcp {
             host: host.to_ascii_lowercase(),
             port,
         })
@@ -81,42 +293,55 @@ impl Target {
     /// In the configuration's words.
     #[must_use]
     pub fn said(&self) -> String {
-        let host = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        match self.port {
-            Some(port) => format!("{host}:{port}"),
-            None => format!("{host}:*"),
+        match self {
+            Self::Tcp { host, port } => {
+                let host = if host.contains(':') {
+                    format!("[{host}]")
+                } else {
+                    host.clone()
+                };
+                match port {
+                    Some(port) => format!("{host}:{port}"),
+                    None => format!("{host}:*"),
+                }
+            }
+            Self::Unix(path) => format!("unix:{path}"),
+        }
+    }
+
+    /// Whether it lets `service`.
+    #[must_use]
+    pub fn lets(&self, service: &Service) -> bool {
+        match (self, service) {
+            (
+                Self::Tcp { host, port },
+                Service::Tcp {
+                    host: asked,
+                    port: at,
+                },
+            ) => *host == asked.to_ascii_lowercase() && port.is_none_or(|only| only == *at),
+            (Self::Unix(path), Service::Unix(asked)) => path == asked,
+            _ => false,
         }
     }
 }
 
 impl Forwards {
-    /// Whether `host` (as asked) port `port` is one it forwards to.
+    /// Whether `service` is one it forwards to.
     #[must_use]
-    pub fn allows(&self, host: &str, port: u16) -> bool {
-        listed(&self.allow, host, port)
+    pub fn allows(&self, service: &Service) -> bool {
+        self.allow.iter().any(|target| target.lets(service))
     }
 
-    /// Whether `host` (as asked) port `port` is one it listens on for a
-    /// peer.
+    /// Whether `service` is one it listens on for a peer.
     #[must_use]
-    pub fn listens(&self, host: &str, port: u16) -> bool {
-        listed(&self.listen, host, port)
+    pub fn listens(&self, service: &Service) -> bool {
+        self.listen.iter().any(|target| target.lets(service))
     }
-}
-
-fn listed(targets: &[Target], host: &str, port: u16) -> bool {
-    let host = host.to_ascii_lowercase();
-    targets
-        .iter()
-        .any(|target| target.host == host && target.port.is_none_or(|only| only == port))
 }
 
 /// A connection that came to a peer's port, taken: it, and where it came.
-pub type Taken = (tokio::net::TcpStream, String);
+pub type Taken = (Conn, String);
 
 /// The ports a node listens on for its peers (`-R`), by id, each with
 /// the connections that came to it waiting to be taken: shared by the
@@ -137,7 +362,7 @@ struct Listening {
     /// Where, as said in mesh.transfers.
     at: String,
     /// The connections that came, oldest first, each with when.
-    waiting: std::collections::VecDeque<(std::time::Instant, tokio::net::TcpStream)>,
+    waiting: std::collections::VecDeque<(std::time::Instant, Conn)>,
 }
 
 impl Listeners {
@@ -159,35 +384,33 @@ impl Listeners {
             .get_mut(&id)
             .filter(|listening| listening.peer == peer)
             .ok_or_else(|| format!("listener {id}: not one of yours here"))?;
-        while let Some((came, tcp)) = listening.waiting.pop_front() {
+        while let Some((came, conn)) = listening.waiting.pop_front() {
             if came.elapsed() <= TAKE_WAIT {
-                return Ok((tcp, listening.at.clone()));
+                return Ok((conn, listening.at.clone()));
             }
         }
         Err(format!("listener {id}: no connection waiting"))
     }
 
-    /// Listens on `host` port `port` for `peer`, until `stream` (theirs,
-    /// asked on) ends: told the listener's id (8 bytes) once listening,
-    /// then a byte for each connection that came, which waits to be
-    /// taken (at most [`WAITING`]; one past them closed).
-    pub async fn serve(&self, peer: &str, host: &str, port: u16, mut stream: libp2p::Stream) {
+    /// Listens on `service` for `peer`, until `stream` (theirs, asked
+    /// on) ends: told the listener's id (8 bytes) once listening, then a
+    /// byte for each connection that came, which waits to be taken (at
+    /// most [`WAITING`]; one past them closed).
+    pub async fn serve(&self, peer: &str, service: &Service, mut stream: libp2p::Stream) {
         use futures::{AsyncReadExt as _, AsyncWriteExt as _};
-        let tcp = match tokio::net::TcpListener::bind((host, port)).await {
-            Ok(tcp) => tcp,
-            Err(err) => {
+        let listener = match service.listen().await {
+            Ok(listener) => listener,
+            Err(why) => {
                 let why = crate::wire::Response {
                     ok: false,
-                    result: format!("{host}:{port}: {err}"),
+                    result: why,
                 };
                 let _ = crate::wire::send(&mut stream, &why).await;
                 let _ = stream.close().await;
                 return;
             }
         };
-        let at = tcp
-            .local_addr()
-            .map_or_else(|_| format!("{host}:{port}"), |at| at.to_string());
+        let at = listener.at();
         let id = {
             let mut open = self.open();
             open.next += 1;
@@ -204,7 +427,7 @@ impl Listeners {
         };
         let answer = crate::wire::Response {
             ok: true,
-            result: serde_json::json!({ "at": at }).to_string(),
+            result: json!({ "at": at }).to_string(),
         };
         let told = async {
             crate::wire::send(&mut stream, &answer).await?;
@@ -215,9 +438,8 @@ impl Listeners {
             let mut ended = [0; 1];
             loop {
                 tokio::select! {
-                    came = tcp.accept() => {
-                        let Ok((conn, _)) = came else { continue };
-                        let _ = conn.set_nodelay(true);
+                    came = listener.accept() => {
+                        let Ok(conn) = came else { continue };
                         let kept = {
                             let mut open = self.open();
                             open.by_id.get_mut(&id).is_some_and(|listening| {
@@ -272,15 +494,13 @@ fn port_of(text: &str) -> Result<u16, String> {
 }
 
 /// What `imux forward` is asked: `NODE:PORT` (the node's own
-/// `localhost`), `NODE:HOST:PORT`, `NODE:[V6]:PORT`.
+/// `localhost`), `NODE:HOST:PORT`, `NODE:[V6]:PORT`, `NODE:unix:PATH`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
     /// The node.
     pub node: String,
-    /// The service's host, as the node reaches it.
-    pub host: String,
-    /// Its port.
-    pub port: u16,
+    /// The service there (with -R: where the node listens).
+    pub service: Service,
 }
 
 impl Asked {
@@ -288,58 +508,62 @@ impl Asked {
     pub fn parse(text: &str) -> Result<Self, String> {
         let (node, rest) = text
             .split_once(':')
-            .ok_or_else(|| format!("{text}: NODE:PORT or NODE:HOST:PORT"))?;
+            .ok_or_else(|| format!("{text}: NODE:PORT, NODE:HOST:PORT or NODE:unix:PATH"))?;
         if node.is_empty() {
             return Err(format!("{text}: no node"));
         }
-        let (host, port) = if rest.contains(':') {
-            let (host, port) = host_port(rest)?;
-            (host.to_owned(), port_of(port)?)
-        } else {
-            ("localhost".to_owned(), port_of(rest)?)
-        };
         Ok(Self {
             node: node.to_owned(),
-            host,
-            port,
+            service: Service::parse(rest)?,
         })
     }
 }
 
-/// Connects to `host` port `port` for a peer, within [`CONNECT_WAIT`].
-pub async fn connect(host: &str, port: u16) -> Result<tokio::net::TcpStream, String> {
-    match tokio::time::timeout(CONNECT_WAIT, tokio::net::TcpStream::connect((host, port))).await {
-        Ok(Ok(stream)) => {
-            let _ = stream.set_nodelay(true);
-            Ok(stream)
-        }
-        Ok(Err(err)) => Err(format!("{host}:{port}: {err}")),
-        Err(_) => Err(format!(
-            "{host}:{port}: no answer in {}s",
-            CONNECT_WAIT.as_secs()
-        )),
+/// The end here, as the command line says it: a port (on `host`), or a
+/// socket's path (made absolute, from the folder it is said in).
+///
+/// # Errors
+/// Neither, or a path whose folder is gone.
+pub fn here(text: &str, host: &str) -> Result<Service, String> {
+    if let Ok(port) = port_of(text) {
+        return Ok(Service::Tcp {
+            host: host.to_owned(),
+            port,
+        });
     }
+    if text.chars().all(|char| char.is_ascii_digit()) {
+        return Err(format!("{text}: a port, 1 to 65535"));
+    }
+    if cfg!(not(unix)) {
+        return Err(format!("{text}: a port (no Unix sockets on this system)"));
+    }
+    let path = text.strip_prefix("unix:").unwrap_or(text);
+    let path = std::path::absolute(path).map_err(|err| format!("{text}: {err}"))?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| format!("{text}: not a path in UTF-8"))?;
+    unix_path(path).map(Service::Unix)
 }
 
-/// Copies bytes both ways between `stream` (the mesh's) and `tcp` until
+/// Copies bytes both ways between `stream` (the mesh's) and `conn` until
 /// both ways are done (each side's end passed on to the other), `counted`
 /// told the bytes so far, both ways, as they go.
 pub async fn pipe<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
     stream: S,
-    tcp: tokio::net::TcpStream,
+    conn: Conn,
     counted: impl Fn(u64),
 ) {
     use tokio_util::compat::FuturesAsyncReadCompatExt as _;
     let (from_mesh, to_mesh) = tokio::io::split(stream.compat());
-    let (from_tcp, to_tcp) = tcp.into_split();
+    let (from_conn, to_conn) = tokio::io::split(conn);
     let both = std::sync::atomic::AtomicU64::new(0);
     let tell = |bytes: u64| {
         let so_far = both.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed) + bytes;
         counted(so_far);
     };
     futures::future::join(
-        copy_counted(from_mesh, to_tcp, &tell),
-        copy_counted(from_tcp, to_mesh, &tell),
+        copy_counted(from_mesh, to_conn, &tell),
+        copy_counted(from_conn, to_mesh, &tell),
     )
     .await;
 }
@@ -370,29 +594,40 @@ async fn copy_counted(
 mod tests {
     use super::*;
 
+    fn tcp(host: &str, port: u16) -> Service {
+        Service::Tcp {
+            host: host.to_owned(),
+            port,
+        }
+    }
+
     #[test]
     fn targets_read_as_mesh_toml_writes_them() {
         let target = |text: &str| Target::parse(text);
         assert_eq!(
             target("localhost:5432"),
-            Ok(Target {
+            Ok(Target::Tcp {
                 host: "localhost".to_owned(),
                 port: Some(5432)
             })
         );
         assert_eq!(
             target("DB.internal:*"),
-            Ok(Target {
+            Ok(Target::Tcp {
                 host: "db.internal".to_owned(),
                 port: None
             })
         );
         assert_eq!(
             target("[::1]:8080"),
-            Ok(Target {
+            Ok(Target::Tcp {
                 host: "::1".to_owned(),
                 port: Some(8080)
             })
+        );
+        assert_eq!(
+            target("unix:/run/docker.sock"),
+            Ok(Target::Unix("/run/docker.sock".to_owned()))
         );
         for bad in [
             "localhost",
@@ -401,10 +636,17 @@ mod tests {
             ":80",
             "[::1]8080",
             "a b:1",
+            "unix:run/docker.sock",
+            "unix:",
         ] {
             assert!(target(bad).is_err(), "{bad}");
         }
-        for text in ["localhost:5432", "db.internal:*", "[::1]:8080"] {
+        for text in [
+            "localhost:5432",
+            "db.internal:*",
+            "[::1]:8080",
+            "unix:/run/docker.sock",
+        ] {
             assert_eq!(
                 target(text).map(|target| target.said()),
                 Ok(text.to_owned())
@@ -413,32 +655,44 @@ mod tests {
     }
 
     #[test]
-    fn a_node_forwards_only_where_it_is_let() {
+    fn a_node_forwards_and_listens_only_where_it_is_let() {
+        let target = |text: &str| Target::parse(text).unwrap_or_else(|err| panic!("{err}"));
         let forwards = Forwards {
             allow: vec![
-                Target::parse("localhost:5432").unwrap_or_else(|err| panic!("{err}")),
-                Target::parse("127.0.0.1:*").unwrap_or_else(|err| panic!("{err}")),
+                target("localhost:5432"),
+                target("127.0.0.1:*"),
+                target("unix:/run/app.sock"),
             ],
-            listen: vec![Target::parse("localhost:8080").unwrap_or_else(|err| panic!("{err}"))],
+            listen: vec![target("localhost:8080"), target("unix:/tmp/back.sock")],
             role: Role::Admin,
         };
-        assert!(forwards.listens("localhost", 8080));
+        assert!(forwards.allows(&tcp("localhost", 5432)));
+        assert!(forwards.allows(&tcp("LOCALHOST", 5432)));
+        assert!(!forwards.allows(&tcp("localhost", 22)));
+        assert!(forwards.allows(&tcp("127.0.0.1", 22)));
+        assert!(!forwards.allows(&tcp("10.0.0.5", 5432)));
+        assert!(forwards.allows(&Service::Unix("/run/app.sock".to_owned())));
         assert!(
-            !forwards.listens("0.0.0.0", 8080),
+            !forwards.allows(&Service::Unix("/run/../run/app.sock".to_owned())),
+            "a socket by its exact path only"
+        );
+        assert!(!forwards.allows(&Service::Unix("/run/other.sock".to_owned())));
+        assert!(forwards.listens(&tcp("localhost", 8080)));
+        assert!(forwards.listens(&Service::Unix("/tmp/back.sock".to_owned())));
+        assert!(
+            !forwards.listens(&tcp("0.0.0.0", 8080)),
             "listened only where said"
         );
-        assert!(!forwards.listens("localhost", 5432), "allow is not listen");
-        assert!(forwards.allows("localhost", 5432));
-        assert!(forwards.allows("LOCALHOST", 5432));
-        assert!(!forwards.allows("localhost", 22));
-        assert!(forwards.allows("127.0.0.1", 22));
-        assert!(!forwards.allows("10.0.0.5", 5432));
         assert!(
-            !Forwards::default().allows("localhost", 80),
+            !forwards.listens(&tcp("localhost", 5432)),
+            "allow is not listen"
+        );
+        assert!(
+            !Forwards::default().allows(&tcp("localhost", 80)),
             "none until listed"
         );
         assert!(
-            !Forwards::default().listens("localhost", 80),
+            !Forwards::default().listens(&tcp("localhost", 80)),
             "none until listed"
         );
     }
@@ -446,32 +700,98 @@ mod tests {
     #[test]
     fn what_is_asked_names_a_node_and_a_service_there() {
         let asked = |text: &str| Asked::parse(text);
-        assert_eq!(
-            asked("db1:5432"),
+        let at = |node: &str, service: Service| {
             Ok(Asked {
-                node: "db1".to_owned(),
-                host: "localhost".to_owned(),
-                port: 5432
+                node: node.to_owned(),
+                service,
             })
-        );
+        };
+        assert_eq!(asked("db1:5432"), at("db1", tcp("localhost", 5432)));
+        assert_eq!(asked("db1:10.0.0.5:5432"), at("db1", tcp("10.0.0.5", 5432)));
+        assert_eq!(asked("db1:[::1]:80"), at("db1", tcp("::1", 80)));
         assert_eq!(
-            asked("db1:10.0.0.5:5432"),
-            Ok(Asked {
-                node: "db1".to_owned(),
-                host: "10.0.0.5".to_owned(),
-                port: 5432
-            })
+            asked("db1:unix:/run/docker.sock"),
+            at("db1", Service::Unix("/run/docker.sock".to_owned()))
         );
-        assert_eq!(
-            asked("db1:[::1]:80"),
-            Ok(Asked {
-                node: "db1".to_owned(),
-                host: "::1".to_owned(),
-                port: 80
-            })
-        );
-        for bad in ["db1", ":80", "db1:", "db1:x", "db1:host:"] {
+        for bad in [
+            "db1",
+            ":80",
+            "db1:",
+            "db1:x",
+            "db1:host:",
+            "db1:unix:docker.sock",
+        ] {
             assert!(asked(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_service_travels_as_its_parameters() {
+        for service in [
+            tcp("localhost", 5432),
+            tcp("::1", 80),
+            Service::Unix("/run/docker.sock".to_owned()),
+        ] {
+            assert_eq!(Service::from_params(&service.params()), Ok(service));
+        }
+        for bad in [
+            json!({}),
+            json!({ "host": "localhost" }),
+            json!({ "host": "localhost", "port": 0 }),
+            json!({ "unix": "relative.sock" }),
+        ] {
+            assert!(Service::from_params(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_end_here_is_a_port_or_a_socket() {
+        assert_eq!(here("3000", "127.0.0.1"), Ok(tcp("127.0.0.1", 3000)));
+        assert!(here("0", "127.0.0.1").is_err());
+        assert!(here("99999", "127.0.0.1").is_err());
+        if cfg!(not(unix)) {
+            assert!(here("pg.sock", "127.0.0.1").is_err(), "no sockets here");
+            return;
+        }
+        let Ok(Service::Unix(path)) = here("pg.sock", "127.0.0.1") else {
+            panic!("a socket here");
+        };
+        assert!(
+            path.starts_with('/') && path.ends_with("/pg.sock"),
+            "{path}"
+        );
+        assert_eq!(
+            here("unix:/tmp/a.sock", "127.0.0.1"),
+            Ok(Service::Unix("/tmp/a.sock".to_owned()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_socket_listened_on_never_replaces_a_file_and_goes_as_it_ends() {
+        let dir = std::env::temp_dir().join(format!("imux-forward-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("{err}"));
+        let path = dir.join("there");
+        std::fs::write(&path, "kept").unwrap_or_else(|err| panic!("{err}"));
+        let there = Service::Unix(path.to_str().unwrap_or_default().to_owned());
+        assert!(
+            there.listen().await.is_err(),
+            "a file there is never replaced"
+        );
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("kept"));
+        let free = dir.join("free.sock");
+        let socket = Service::Unix(free.to_str().unwrap_or_default().to_owned());
+        let listener = socket.listen().await.unwrap_or_else(|err| panic!("{err}"));
+        assert!(free.exists());
+        let accepted = tokio::spawn(async move {
+            let conn = listener.accept().await;
+            (conn.is_ok(), listener)
+        });
+        let _conn = socket.connect().await.unwrap_or_else(|err| panic!("{err}"));
+        let (ok, listener) = accepted.await.unwrap_or_else(|err| panic!("{err}"));
+        assert!(ok);
+        drop(listener);
+        assert!(!free.exists(), "its file goes with it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -195,10 +195,12 @@ enum Command {
     /// `[forward] listen` lets it, and each connection to it reaches
     /// localhost:LOCAL here
     Forward {
-        /// NODE:PORT or NODE:HOST:PORT (with -R: where the node listens)
+        /// NODE:PORT, NODE:HOST:PORT or NODE:unix:PATH (with -R: where
+        /// the node listens)
         to: String,
-        /// The port here [default: the service's, with -R the node's]
-        local: Option<u16>,
+        /// The port or socket here [default: the service's port, with -R
+        /// the node's]
+        local: Option<String>,
         /// The address to listen on here [default: 127.0.0.1]
         #[arg(long)]
         bind: Option<String>,
@@ -2397,18 +2399,27 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
                 .clone()
                 .or_else(config::default_path)
                 .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
-            let local = local.unwrap_or(asked.port);
+            // The end here: as said, else the service's port (a socket
+            // there has none to borrow).
+            let here = |host: &str| match (local, &asked.service) {
+                (Some(local), _) => crate::forward::here(local, host),
+                (None, crate::forward::Service::Tcp { port, .. }) => {
+                    crate::forward::here(&port.to_string(), host)
+                }
+                (None, crate::forward::Service::Unix(_)) => {
+                    Err("a socket there: say the port or socket here after it".to_owned())
+                }
+            };
             match (reverse, bind) {
                 (true, Some(_)) => Err(
                     "--bind is where to listen here; with -R the node listens, where NODE:HOST:PORT says"
                         .to_owned(),
                 ),
-                (true, None) => remote::forward_back(reach(&cli, key, path), &asked, local),
+                (true, None) => remote::forward_back(reach(&cli, key, path), &asked, &here("localhost")?),
                 (false, bind) => remote::forward(
                     reach(&cli, key, path),
                     &asked,
-                    local,
-                    bind.as_deref().unwrap_or("127.0.0.1"),
+                    &here(bind.as_deref().unwrap_or("127.0.0.1"))?,
                 ),
             }
         });

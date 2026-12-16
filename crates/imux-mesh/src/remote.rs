@@ -399,24 +399,22 @@ pub(crate) fn copy(
     copied
 }
 
-/// `imux forward`: port `local` on `bind` here reaching `asked`'s
+/// `imux forward`: `here` (a port or a socket) reaching `asked`'s
 /// service through its node, each connection a stream of its own, until
 /// Ctrl+C.
 pub(crate) fn forward(
     reach: Reach,
     asked: &crate::forward::Asked,
-    local: u16,
-    bind: &str,
+    here: &crate::forward::Service,
 ) -> Result<(), String> {
     use futures::StreamExt as _;
     linked(reach, |link| async move {
-        let listener = tokio::net::TcpListener::bind((bind, local))
-            .await
-            .map_err(|err| format!("{bind}:{local}: {err}"))?;
-        let at = listener.local_addr().map_err(|err| err.to_string())?;
+        let listener = here.listen().await?;
         eprintln!(
-            "{at} reaches {}:{}:{} (Ctrl+C to stop)",
-            asked.node, asked.host, asked.port
+            "{} reaches {}:{} (Ctrl+C to stop)",
+            listener.at(),
+            asked.node,
+            asked.service.said()
         );
         let mut going = futures::stream::FuturesUnordered::new();
         let stop = tokio::signal::ctrl_c();
@@ -424,10 +422,7 @@ pub(crate) fn forward(
         loop {
             tokio::select! {
                 accepted = listener.accept() => match accepted {
-                    Ok((tcp, _)) => {
-                        let _ = tcp.set_nodelay(true);
-                        going.push(forward_one(&link, asked, tcp));
-                    }
+                    Ok(conn) => going.push(forward_one(&link, asked, conn)),
                     Err(err) => eprintln!("imux forward: {err}"),
                 },
                 Some(()) = going.next(), if !going.is_empty() => {}
@@ -437,19 +432,19 @@ pub(crate) fn forward(
     })
 }
 
-/// `imux forward -R`: `asked`'s port on its node reaching `localhost`
-/// port `local` here, until Ctrl+C or the node stops listening. One
+/// `imux forward -R`: where `asked` says on its node reaching `here` (a
+/// port or a socket), until Ctrl+C or the node stops listening. One
 /// stream asks the node to listen and stays open while it does: it says
 /// the listener's id, then a byte for each connection that came there,
 /// each taken by a stream of its own.
 pub(crate) fn forward_back(
     reach: Reach,
     asked: &crate::forward::Asked,
-    local: u16,
+    here: &crate::forward::Service,
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, StreamExt as _};
     linked(reach, |link| async move {
-        let params = json!({ "host": asked.host, "port": asked.port });
+        let params = asked.service.params();
         let mut listening = link.open(&asked.node, "forward.listen", params).await?;
         let mut id = [0; 8];
         listening
@@ -458,8 +453,10 @@ pub(crate) fn forward_back(
             .map_err(|err| format!("{}: {err}", asked.node))?;
         let id = u64::from_be_bytes(id);
         eprintln!(
-            "{}:{}:{} reaches localhost:{local} here (Ctrl+C to stop)",
-            asked.node, asked.host, asked.port
+            "{}:{} reaches {} here (Ctrl+C to stop)",
+            asked.node,
+            asked.service.said(),
+            here.said()
         );
         let mut going = futures::stream::FuturesUnordered::new();
         let stop = tokio::signal::ctrl_c();
@@ -468,7 +465,7 @@ pub(crate) fn forward_back(
         loop {
             tokio::select! {
                 read = listening.read(&mut came) => match read {
-                    Ok(1) => going.push(take_one(&link, &asked.node, id, local)),
+                    Ok(1) => going.push(take_one(&link, &asked.node, id, here)),
                     _ => return Err(format!("{}: stopped listening", asked.node)),
                 },
                 Some(()) = going.next(), if !going.is_empty() => {}
@@ -481,7 +478,7 @@ pub(crate) fn forward_back(
 /// A connection that came to the node's port, taken: its stream, then
 /// the service here connected, then bytes both ways. Taken first, so one
 /// the service here refuses is closed there, not left waiting.
-async fn take_one(link: &Link, node: &str, id: u64, local: u16) {
+async fn take_one(link: &Link, node: &str, id: u64, here: &crate::forward::Service) {
     let pipe = match link
         .open(node, "forward.take", json!({ "listener": id }))
         .await
@@ -492,18 +489,20 @@ async fn take_one(link: &Link, node: &str, id: u64, local: u16) {
             return;
         }
     };
-    match crate::forward::connect("localhost", local).await {
-        Ok(tcp) => crate::forward::pipe(pipe, tcp, |_| {}).await,
+    match here.connect().await {
+        Ok(conn) => crate::forward::pipe(pipe, conn, |_| {}).await,
         Err(why) => eprintln!("imux forward: {why}"),
     }
 }
 
 /// One connection made here, forwarded: its stream opened on the node,
 /// then bytes both ways until either side ends.
-async fn forward_one(link: &Link, asked: &crate::forward::Asked, tcp: tokio::net::TcpStream) {
-    let params = json!({ "host": asked.host, "port": asked.port });
-    match link.open(&asked.node, "forward", params).await {
-        Ok(pipe) => crate::forward::pipe(pipe, tcp, |_| {}).await,
+async fn forward_one(link: &Link, asked: &crate::forward::Asked, conn: crate::forward::Conn) {
+    match link
+        .open(&asked.node, "forward", asked.service.params())
+        .await
+    {
+        Ok(pipe) => crate::forward::pipe(pipe, conn, |_| {}).await,
         Err(why) => eprintln!("imux forward: {}: {why}", asked.node),
     }
 }
