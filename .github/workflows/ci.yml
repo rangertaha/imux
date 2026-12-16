@@ -1,9 +1,9 @@
 name: CI
 
+# Run by a release (its tag's run calls it, and publishes nothing unless
+# it passes), or by hand: gh workflow run CI --ref BRANCH.
 on:
-  push:
-    branches: [main, develop]
-  pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
