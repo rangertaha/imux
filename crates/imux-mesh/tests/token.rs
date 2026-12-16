@@ -1,8 +1,10 @@
 //! A CA whose key is on a token, over PKCS#11 (`docs/pki.md`, step 4):
 //! it signs nodes' certificates and a revocation list, and they check
-//! out up to the root. Runs where a token is given: `IMUX_TEST_PKCS11`
-//! (the module, `SoftHSM`'s in CI), `IMUX_TEST_PKCS11_PIN`, and a P-256 key
-//! with ID 02 on it (as `libykcs11` gives PIV slot 9c).
+//! out up to the root; and a node whose own key is on one, admitted by
+//! the session certificate it signs for the key it runs with. Runs where
+//! a token is given: `IMUX_TEST_PKCS11` (the module, `SoftHSM`'s in CI),
+//! `IMUX_TEST_PKCS11_PIN`, and P-256 keys with IDs 02 and 04 on it (as
+//! `libykcs11` gives PIV slots 9c and 9e).
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"
@@ -223,4 +225,136 @@ fn a_ca_on_a_token_signs_what_checks_out() {
     );
     // A wrong PIN is refused.
     assert!(Token::open(module.as_ref(), "9c", Some("000000")).is_err());
+}
+
+/// A node of `config` (with `token`, its own key on one): its session
+/// answers each call with the caller's role and name.
+async fn node(
+    config: &str,
+    key: Keypair,
+    token: Option<(imux_mesh::tokenkey::NodeToken, Cert)>,
+) -> imux_mesh::Started {
+    let (local, mut asked) = tokio::sync::mpsc::channel(64);
+    tokio::spawn(async move {
+        while let Some(asked) = asked.recv().await {
+            if let imux_mesh::Local::Call { role, reply, .. } = asked {
+                let _ = reply.send(Ok(serde_json::json!({ "role": role.name() })));
+            }
+        }
+    });
+    let here = imux_mesh::Here {
+        session: "main".into(),
+        imux: None,
+        trust: imux_mesh::trust::Trust::default(),
+        token,
+    };
+    imux_mesh::Node::start(
+        imux_mesh::Config::parse(config).unwrap(),
+        key,
+        here,
+        local,
+        imux_mesh::Audit::open(None).unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+/// `pane.list` asked of node home from `from`.
+async fn call(from: &imux_mesh::Started) -> Result<serde_json::Value, String> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let ask = imux_mesh::Ask::Call {
+        node: "home".into(),
+        method: "pane.list".into(),
+        params: serde_json::json!({}),
+        role: None,
+        reply,
+    };
+    from.asks.send(ask).await.unwrap();
+    answer.await.unwrap()
+}
+
+#[test]
+fn a_node_whose_key_is_on_the_token_is_admitted_by_its_days_session() {
+    let _turn = TOKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(module) = std::env::var("IMUX_TEST_PKCS11") else {
+        eprintln!("no IMUX_TEST_PKCS11: no token to test with");
+        return;
+    };
+    let pin = std::env::var("IMUX_TEST_PKCS11_PIN").unwrap_or_else(|_| "123456".to_owned());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let dir = std::env::temp_dir().join(format!("imux-mesh-tokenkey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // The fleet; the node's own key read off the token (no PIN), and its
+    // certificate: db1, an operator.
+    let (root, ca) = (Keypair::generate_ecdsa(), Keypair::generate_ecdsa());
+    let ca_cert = Cert::sign(
+        &cert::body(Kind::Ca, "fleet", &ca.public(), "admin", now, 365),
+        &root,
+    )
+    .unwrap();
+    let at = imux_mesh::tokenkey::Where {
+        pkcs11: module.into(),
+        slot: imux_mesh::tokenkey::SLOT.to_owned(),
+    };
+    let on_token = at.public().unwrap();
+    let node_cert = Cert::sign(
+        &cert::body(Kind::Node, "db1", &on_token, "operator", now, 90),
+        &ca,
+    )
+    .unwrap();
+    let chain = dir.join("db1.chain");
+    std::fs::write(
+        &chain,
+        format!("{}\n{}\n", node_cert.to_text(), ca_cert.to_text()),
+    )
+    .unwrap();
+    // Its day's session, for the key it runs with, signed on the token.
+    let running = Keypair::generate_ed25519();
+    let token = imux_mesh::tokenkey::NodeToken::new(at, pin);
+    let session = token.sign(&running.public(), now).unwrap();
+    let body = session.body().unwrap();
+    assert_eq!(body.not_after - now, imux_mesh::tokenkey::DAY);
+
+    let ca_section = |chain: Option<&std::path::Path>| {
+        format!(
+            "[ca]\nroot = \"{}\"\nmost = \"admin\"\nwait = 1\n{}",
+            cert::key_to_text(&root.public()),
+            chain
+                .map(|chain| format!("chain = '{}'\n", chain.display()))
+                .unwrap_or_default()
+        )
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let home = node(
+            &format!(
+                "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n{}",
+                ca_section(None)
+            ),
+            Keypair::generate_ed25519(),
+            None,
+        )
+        .await;
+        let to_home = format!(
+            "{}[peer.home]\nid = \"{}\"\naddr = [\"{}\"]\nrole = \"none\"\n",
+            ca_section(Some(&chain)),
+            home.id,
+            home.listening[0]
+        );
+        // In, as db1's certificate says: its session asked admin.
+        let db1 = node(&to_home, running, Some((token, session))).await;
+        assert_eq!(call(&db1).await.unwrap()["role"], "operator");
+        // The same chain without a session: for the token's key, not this
+        // one's, so refused.
+        let bare = node(&to_home, Keypair::generate_ed25519(), None).await;
+        assert!(call(&bare).await.is_err());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }

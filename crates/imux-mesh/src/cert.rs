@@ -1,7 +1,8 @@
 //! The fleet's certificates (`docs/pki.md`): imux's own, Protobuf, each
 //! signed by its issuer. A root signs a CA; a CA signs nodes and people;
 //! a person signs short-lived session certificates for the keys they
-//! work from. A chain, leaf first, is checked up to the root's key.
+//! work from, and so does a node whose own key is on a token, for the
+//! key it runs with. A chain, leaf first, is checked up to the root's key.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -20,7 +21,8 @@ pub enum Kind {
     Node = 1,
     /// A person: their PIV key.
     User = 2,
-    /// A person's key for a while: a node's or a command's libp2p key.
+    /// A person's key for a while (a node's or a command's libp2p key), or
+    /// a node's: the key it runs with, its own on a token.
     Session = 3,
 }
 
@@ -36,13 +38,14 @@ impl Kind {
         }
     }
 
-    /// The kind that issues this kind: none, the root.
-    const fn issued_by(self) -> Option<Self> {
-        match self {
-            Self::Ca => None,
-            Self::Node | Self::User => Some(Self::Ca),
-            Self::Session => Some(Self::User),
-        }
+    /// Whether `issuer` issues this kind: none, the root.
+    const fn issued_by(self, issuer: Option<Self>) -> bool {
+        matches!(
+            (self, issuer),
+            (Self::Ca, None)
+                | (Self::Node | Self::User, Some(Self::Ca))
+                | (Self::Session, Some(Self::User | Self::Node))
+        )
     }
 }
 
@@ -274,7 +277,7 @@ pub fn check(
             ),
             None => (root.clone(), None),
         };
-        if kind.issued_by() != issuer_kind {
+        if !kind.issued_by(issuer_kind) {
             return Err(format!("{what}: issued by the wrong kind of certificate"));
         }
         if body.issuer != issuer.to_peer_id().to_bytes()
@@ -282,11 +285,12 @@ pub fn check(
         {
             return Err(format!("{what}: not signed by its issuer"));
         }
-        if matches!(kind, Kind::User) {
+        // A session never gives more than its person's or node's role.
+        if matches!(kind, Kind::User | Kind::Node) {
             lowest = lowest.min(role(&body.role)?);
         }
     }
-    // A session's limits are its person's; a node's its own.
+    // A session's limits are its person's or node's; a node's its own.
     let holder = if leaf_kind == Kind::Session {
         bodies
             .get(1)
@@ -524,6 +528,59 @@ mod tests {
         // As text, and back.
         let text: String = chain.iter().map(|cert| cert.to_text() + "\n").collect();
         assert_eq!(chain_from_text(&text).unwrap(), chain);
+    }
+
+    #[test]
+    fn a_node_on_a_token_vouches_for_the_key_it_runs_with_never_past_its_own() {
+        let fleet = fleet();
+        // The node's own key, P-256 as on a YubiKey; the one it runs with,
+        // made at its start.
+        let (on_token, running) = (Keypair::generate_ecdsa(), Keypair::generate_ed25519());
+        let mut node_body = body(Kind::Node, "db1", &on_token.public(), "operator", NOW, 90);
+        node_body.tags = vec!["db".into()];
+        node_body.publish = vec!["db.*".into()];
+        let node_cert = Cert::sign(&node_body, &fleet.ca).unwrap();
+        let mut session = body(Kind::Session, "db1", &running.public(), "admin", NOW, 1);
+        session.not_after = NOW + 24 * 3600;
+        let session_cert = Cert::sign(&session, &on_token).unwrap();
+        let chain = [session_cert, node_cert.clone(), fleet.ca_cert.clone()];
+        let peer = running.public().to_peer_id();
+        let grant = check(&chain, &fleet.root.public(), &peer, NOW, &never).unwrap();
+        // The node's name, tags and limits; asking admin gets the node's
+        // operator; it ends with the session.
+        assert_eq!(
+            (grant.name.as_str(), grant.role, grant.tags.as_slice()),
+            ("db1", Some(Role::Operator), ["db".to_owned()].as_slice())
+        );
+        assert_eq!(grant.publish, ["db.*"]);
+        assert_eq!(grant.until, NOW + 24 * 3600);
+        // Past its day, refused; and with the node revoked, at once.
+        assert!(check(&chain, &fleet.root.public(), &peer, NOW + 25 * 3600, &never).is_err());
+        let node_serial = node_cert.body().unwrap().serial;
+        let revoked = |serial: &[u8], _: &PeerId| serial == node_serial.as_slice();
+        assert!(
+            check(&chain, &fleet.root.public(), &peer, NOW, &revoked)
+                .unwrap_err()
+                .contains("revoked")
+        );
+        // A session signs no session.
+        let other = Keypair::generate_ed25519();
+        let mut second = body(Kind::Session, "db1", &other.public(), "admin", NOW, 1);
+        second.not_after = NOW + 3600;
+        let second = Cert::sign(&second, &running).unwrap();
+        let mut longer = vec![second];
+        longer.extend(chain);
+        assert!(
+            check(
+                &longer,
+                &fleet.root.public(),
+                &other.public().to_peer_id(),
+                NOW,
+                &never
+            )
+            .unwrap_err()
+            .contains("wrong kind")
+        );
     }
 
     #[test]

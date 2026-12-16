@@ -49,6 +49,7 @@ async fn node_told(
         session: session.into(),
         imux: None,
         trust: imux_mesh::trust::Trust::default(),
+        token: None,
     };
     let started = Node::start(
         Config::parse(config).unwrap(),
@@ -790,6 +791,7 @@ async fn a_peer_revoked_while_connected_is_told_gone() {
             session: "a".into(),
             imux: None,
             trust: imux_mesh::trust::Trust::default(),
+            token: None,
         },
         local,
         Audit::open(None).unwrap(),

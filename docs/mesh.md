@@ -115,8 +115,11 @@ opened read-only for viewers; an `input` stream needs an operator.
 removing a peer ID from allow lists ends its access at the next
 connection (and current connections are closed when the config
 reloads). A signed revocation can be gossiped (below), so a fleet hears
-of it at once. People's keys can be held in a YubiKey ([PKI](pki.md)); later
-(backlog): the node's own key too, so it cannot be copied off it.
+of it at once. People's keys can be held in a YubiKey ([PKI](pki.md)), and
+so can a node's own: it runs with a key made at each start, which its
+key on the YubiKey vouches for a day at a time, so nothing that can be
+copied off its machine lasts
+([PKI](pki.md#a-node-s-own-key-on-a-yubikey)).
 
 **T6. Flooding.** Answer: limits everywhere. Connection limits per peer
 and in total; request rate and size limits per peer; gossipsub peer
@@ -346,10 +349,3 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 
 - [Where the mesh keeps its records](mesh-records.md)
 - [On a mesh: joining, channels, files and ports](mesh-network.md)
-
-## Later
-
-- The node's own key held in a YubiKey, as people's are ([PKI](pki.md)),
-  so it cannot be copied off its machine (T5).
-- The tree showing fleet-wide events (the store keeps them:
-  `store.events {"topic":"mesh.event"}`).

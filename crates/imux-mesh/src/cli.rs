@@ -244,6 +244,17 @@ fn key_place(cli: &Cli) -> Result<vault::Place, String> {
 /// there is none, and said, so a path mistyped is seen); else the one
 /// kept sealed (`vault`).
 fn node_key(cli: &Cli) -> Result<libp2p::identity::Keypair, String> {
+    if cli.key.is_none()
+        && let Some(at) = crate::tokenkey::Where::read(&key_place(cli)?.dir)?
+    {
+        return Err(format!(
+            "{} ({}, slot {}): it runs with a key made at each start, {}: imux mesh unlock",
+            crate::tokenkey::ON_TOKEN,
+            at.pkcs11.display(),
+            at.slot,
+            vault::LOCKED
+        ));
+    }
     match &cli.key {
         Some(file) => {
             let made = !file.exists();
@@ -567,6 +578,54 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
     }
 }
 
+/// `imux mesh key …`: the node's own keys here; a person's in `pki`.
+fn key_command(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<String, String> {
+    match what {
+        pki::Keys::Token { off } => key_on_token(cli, *off, &token.slot_for(crate::tokenkey::SLOT)),
+        pki::Keys::List
+        | pki::Keys::Export { .. }
+        | pki::Keys::Import { .. }
+        | pki::Keys::Rotate { .. }
+        | pki::Keys::Seal { .. } => node_keys(cli, what, &token.slot_for(pki::PERSON_SLOT)),
+        _ => pki::keys(what, &token.slot_for(pki::PERSON_SLOT)),
+    }
+}
+
+/// `imux mesh key token`: the node's own key kept on the token `token`
+/// names (its mark in the state folder), its key printed for the CA to
+/// sign; with `off`, the mark taken away.
+fn key_on_token(cli: &Cli, off: bool, token: &pki::TokenArgs) -> Result<String, String> {
+    let dir = key_place(cli)?.dir;
+    if off {
+        let path = dir.join(crate::tokenkey::MARK);
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(
+                json!({ "token": false, "restart": "imux mesh stop; imux mesh start" }).to_string(),
+            ),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(json!({ "token": false }).to_string())
+            }
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        };
+    }
+    let at = crate::tokenkey::Where {
+        pkcs11: token
+            .pkcs11
+            .clone()
+            .ok_or("the YubiKey's module: --pkcs11 (libykcs11.so)")?,
+        slot: token.slot.clone(),
+    };
+    // Read before it is marked: a slot with no key never is.
+    let public = at.public()?;
+    at.write(&dir)?;
+    Ok(json!({
+        "key": crate::cert::key_to_text(&public),
+        "slot": at.slot,
+        "next": "imux mesh ca sign node NAME --key KEY, the chain in [ca] chain; then imux mesh unlock",
+    })
+    .to_string())
+}
+
 /// `key` made this node's, in place of the one it had (sealed to the
 /// `YubiKey` when one is set up): the ID it had, when there was one.
 fn put_key(
@@ -694,6 +753,9 @@ struct Extension {
     /// Where that key is kept sealed (none: a file `--key` named, as it
     /// is): sealed into the store as the store comes up.
     keys: Option<vault::Place>,
+    /// Its own key on a token (`tokenkey`): the token, and the session
+    /// certificate signed at unlocking for the key it runs with.
+    token: Option<(crate::tokenkey::NodeToken, crate::cert::Cert)>,
     /// What the node tells the session goes here.
     to_session: mpsc::Sender<Local>,
     /// Whether imux store keeps the mesh's records: its configuration,
@@ -978,7 +1040,11 @@ impl Extension {
     /// with it; off, saying why, when there is none.
     fn begin(&mut self) -> Result<(), String> {
         if self.key.is_none() {
-            "locked: its key is sealed to a YubiKey; imux mesh unlock (its PIN, a touch)"
+            let on_token = self.keys.as_ref().is_some_and(|place| {
+                matches!(crate::tokenkey::Where::read(&place.dir), Ok(Some(_)))
+            });
+            let what = if on_token { "on" } else { "sealed to" };
+            format!("locked: its key is {what} a YubiKey; imux mesh unlock (its PIN, a touch)")
                 .clone_into(&mut self.off);
             return Ok(());
         }
@@ -1262,6 +1328,7 @@ impl Extension {
             session: self.session.name.clone(),
             imux: Some(self.imux.clone()),
             trust,
+            token: self.token.clone(),
         };
         let started = self.runtime.block_on(Node::start(
             config,
@@ -1608,6 +1675,18 @@ impl Extension {
             .keys
             .clone()
             .ok_or("its key is a file (--key): nothing to unlock")?;
+        if let Some(at) = crate::tokenkey::Where::read(&place.dir)? {
+            // Its own key on the token: a key made now, for this run, and
+            // its day's session certificate signed there (the PIN, a touch).
+            let key = libp2p::identity::Keypair::generate_ed25519();
+            let token = crate::tokenkey::NodeToken::new(at, pin);
+            let session = token.sign(&key.public(), crate::node::now_ms() / 1000)?;
+            self.id = key.public().to_peer_id().to_string();
+            self.key = Some(key);
+            self.token = Some((token, session));
+            self.begin()?;
+            return Ok(json!({ "id": self.id, "unlocked": true, "off": self.off }));
+        }
         place.pin = Some(pin);
         place.ask = false;
         let key = place.node_key()?;
@@ -1840,6 +1919,9 @@ impl Extension {
             Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
             Local::Trust(trust) => self.keep_trust(&trust),
             Local::Peer(state) => self.session.publish("mesh.peer", state)?,
+            Local::Notice(text) => {
+                let _ = self.session.call("notice", json!({ "text": text }));
+            }
             Local::Invited(peer) => {
                 let name = peer["name"].as_str().unwrap_or("?").to_owned();
                 match self.peer(&peer) {
@@ -2050,6 +2132,31 @@ impl Extension {
     }
 }
 
+/// The key a command runs with: the node's; none for the session's node
+/// while locked; on a token, one of its own for a command that reaches
+/// the mesh through the session's node.
+fn run_key(cli: &Cli) -> Result<Option<libp2p::identity::Keypair>, String> {
+    Ok(match node_key(cli) {
+        Ok(key) => Some(key),
+        // The session's node, its key sealed to a YubiKey and no PIN to
+        // open it with: it starts locked, for imux mesh unlock.
+        Err(err) if cli.command.is_none() && err.contains(vault::LOCKED) => None,
+        // On a token, a command reaches the mesh through the session's
+        // node (its door): a key of its own for the call alone. Not one
+        // that says who this node is.
+        Err(err)
+            if err.contains(crate::tokenkey::ON_TOKEN)
+                && !matches!(
+                    cli.command,
+                    Some(Command::Id | Command::Accept { .. } | Command::Enroll { .. })
+                ) =>
+        {
+            Some(libp2p::identity::Keypair::generate_ed25519())
+        }
+        Err(err) => return Err(err),
+    })
+}
+
 fn run(cli: &Cli) -> Result<(), String> {
     match &cli.command {
         Some(Command::PnetKey) => {
@@ -2097,23 +2204,8 @@ fn run(cli: &Cli) -> Result<(), String> {
             println!("{}", pki::certs(what)?);
             return Ok(());
         }
-        Some(Command::Key {
-            what:
-                what @ (pki::Keys::List
-                | pki::Keys::Export { .. }
-                | pki::Keys::Import { .. }
-                | pki::Keys::Rotate { .. }
-                | pki::Keys::Seal { .. }),
-            token,
-        }) => {
-            println!(
-                "{}",
-                node_keys(cli, what, &token.slot_for(pki::PERSON_SLOT))?
-            );
-            return Ok(());
-        }
         Some(Command::Key { what, token }) => {
-            println!("{}", pki::keys(what, &token.slot_for(pki::PERSON_SLOT))?);
+            println!("{}", key_command(cli, what, token)?);
             return Ok(());
         }
         Some(Command::Login { how, token }) => {
@@ -2123,13 +2215,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         _ => {}
     }
-    let key = match node_key(cli) {
-        Ok(key) => Some(key),
-        // The session's node, its key sealed to a YubiKey and no PIN to
-        // open it with: it starts locked, for imux mesh unlock.
-        Err(err) if cli.command.is_none() && err.contains(vault::LOCKED) => None,
-        Err(err) => return Err(err),
-    };
+    let key = run_key(cli)?;
     if cli.command.is_none() {
         let path = config_path(cli.config.clone())?;
         return extension(cli, key, path);
@@ -2232,6 +2318,7 @@ fn extension(
         } else {
             None
         },
+        token: None,
         to_session,
         stored: false,
         configured: None,

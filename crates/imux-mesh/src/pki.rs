@@ -180,6 +180,16 @@ pub(crate) enum Keys {
         /// The file (as `export` writes, or an old `key`)
         file: PathBuf,
     },
+    /// Keep this node's own key on a `YubiKey` (--pkcs11 MODULE, --slot,
+    /// 9e by default; ykman piv keys generate --touch-policy CACHED 9e):
+    /// it never leaves it, and signs a day's session certificate for a key
+    /// the node makes at each start (imux mesh unlock: its PIN, a touch).
+    /// Prints its key, for `ca sign node NAME --key`
+    Token {
+        /// Back to the node's key in the state folder
+        #[arg(long)]
+        off: bool,
+    },
     /// Seal this node's key to a `YubiKey` (--pkcs11 MODULE): kept in the
     /// store, opened with its PIN and a touch; the open key file removed
     Seal {
@@ -585,7 +595,8 @@ pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
         | Keys::Export { .. }
         | Keys::Import { .. }
         | Keys::Rotate { .. }
-        | Keys::Seal { .. } => {
+        | Keys::Seal { .. }
+        | Keys::Token { .. } => {
             Err("the node's keys are its session's: imux mesh key list|export|import".to_owned())
         }
     }

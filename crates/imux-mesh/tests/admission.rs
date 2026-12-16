@@ -136,6 +136,7 @@ async fn node_in(config: &str, key: Keypair) -> (Started, Heard) {
         session: "main".into(),
         imux: None,
         trust: imux_mesh::trust::Trust::default(),
+        token: None,
     };
     let started = Node::start(
         Config::parse(config).unwrap(),
