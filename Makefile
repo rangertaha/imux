@@ -17,7 +17,7 @@ PROGRAMS := imux
 FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
-.PHONY: docs-check cli-reference help casts cluster-cast shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
+.PHONY: docs-check cli-reference help casts cluster-cast video shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean dist cluster cluster-test cluster-measure cluster-down \
         book diagrams ctm-shots help-check perf-gate
 
@@ -169,6 +169,10 @@ cluster-down: ## Stop the cluster and its host session
 cluster-cast: ## Record docs/casts/cluster.svg (a cluster of its own, docker)
 	$(CARGO) build -p imux
 	python3 docs/casts/record.py target/debug cluster
+
+video: ## Record SCENE (agents, tour) with OBS into target/video
+	$(CARGO) build -p imux
+	python3 docs/video/record.py target/debug $(or $(SCENE),agents)
 
 ##@ Install
 

@@ -78,8 +78,14 @@ python3 docs/casts/record.py target/debug tour
 ## Making it
 
 - Every scene is a scenario of `record.py` (`make casts`); the agents'
-  uses a stand-in CLI, and is best recorded again by hand with a real
-  one (Claude) for the video.
+  uses a stand-in CLI there. With real Claude Code agents, the video's
+  is recorded with OBS by `docs/video/record.py` (`make video
+  SCENE=agents`): a terminal window on the display, OBS with a profile of
+  its own (the person's settings put back), cut to an MP4 in
+  `target/video` (the docs hold no video). It needs an unlocked X11
+  display, OBS, qterminal, tmux, xdotool and ffmpeg, and Claude Code
+  signed in; `NO_OBS=1` rehearses the scene in a detached tmux, nothing
+  shown or recorded.
 - Captures: each recording's SVG (`docs/casts/NAME.svg`), or record the
   screen while `record.py` runs.
 - Text on screen, in the scene's corner: the use case's number and name,
