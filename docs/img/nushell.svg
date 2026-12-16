@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1068 682" width="1068" height="682" role="img" aria-label="imux · the nushell pane: a box below, each line&#x27;s result above, tables as tables">
+<defs><filter id="shadow" x="-5%" y="-5%" width="110%" height="115%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-opacity="0.45"/></filter></defs>
+<rect x="4" y="4" width="1060" height="670" rx="12" fill="#0b0f14" filter="url(#shadow)"/>
+<path d="M4 16 a12 12 0 0 1 12 -12 h1036 a12 12 0 0 1 12 12 v22 h-1060 z" fill="#161b22"/>
+<circle cx="26" cy="21" r="6" fill="#ff5f57"/>
+<circle cx="46" cy="21" r="6" fill="#febc2e"/>
+<circle cx="66" cy="21" r="6" fill="#28c840"/>
+<text x="534" y="26" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8b949e">imux · the nushell pane: a box below, each line&#x27;s result above, tables as tables</text>
+<g font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.2" xml:space="preserve">
+<rect x="35.2" y="52" width="26.4" height="18" fill="#39ff14"/>
+<rect x="1024.2" y="52" width="17.8" height="18" fill="#39ff14"/>
+<text x="18.0" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
+<text x="43.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="972.6" y="65" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">00:16</text>
+<text x="1032.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">C</text>
+<rect x="525.4" y="70" width="9.2" height="18" fill="#39ff14"/>
+<text x="18.0" y="83" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" font-weight="bold">C</text>
+<text x="26.6" y="83" fill="#39c5cf" textLength="43.0" lengthAdjust="spacing" font-weight="bold">/imux</text>
+<text x="78.2" y="83" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
+<text x="525.4" y="83" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold" opacity="0.6">C</text>
+<text x="534.0" y="83" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">❯</text>
+<text x="551.2" y="83" fill="#39c5cf" textLength="17.2" lengthAdjust="spacing" font-weight="bold">ls</text>
+<text x="577.0" y="83" fill="#39c5cf" textLength="68.8" lengthAdjust="spacing" font-weight="bold">examples</text>
+<text x="654.4" y="83" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">|</text>
+<text x="671.6" y="83" fill="#39c5cf" textLength="43.0" lengthAdjust="spacing" font-weight="bold">where</text>
+<text x="723.2" y="83" fill="#39c5cf" textLength="34.4" lengthAdjust="spacing" font-weight="bold">type</text>
+<text x="766.2" y="83" fill="#39c5cf" textLength="17.2" lengthAdjust="spacing" font-weight="bold">==</text>
+<text x="792.0" y="83" fill="#39c5cf" textLength="25.8" lengthAdjust="spacing" font-weight="bold">dir</text>
+<text x="826.4" y="83" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">|</text>
+<text x="843.6" y="83" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">select</text>
+<text x="903.8" y="83" fill="#39c5cf" textLength="25.8" lengthAdjust="spacing" font-weight="bold">nam</text>
+<text x="929.6" y="83" fill="#6e7681" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
+<text x="989.8" y="83" fill="#6e7681" textLength="8.6" lengthAdjust="spacing" font-weight="bold">·</text>
+<text x="1007.0" y="83" fill="#6e7681" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="1015.6" y="83" fill="#6e7681" textLength="34.4" lengthAdjust="spacing">73ms</text>
+<rect x="534.0" y="88" width="164.0" height="18" fill="#e6edf3"/>
+<rect x="697.4" y="88" width="344.6" height="18" fill="#263240"/>
+<text x="525.4" y="101" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="101" fill="#263240" textLength="34.4" lengthAdjust="spacing" font-weight="bold">name</text>
+<text x="706.0" y="101" fill="#e6edf3" textLength="68.8" lengthAdjust="spacing" font-weight="bold">modified</text>
+<text x="525.4" y="119" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="119" fill="#d8f6ff" textLength="137.6" lengthAdjust="spacing">examples/cluster</text>
+<text x="706.0" y="119" fill="#d8f6ff" textLength="275.2" lengthAdjust="spacing">2026-12-15T18:07:39.104549142-05</text>
+<text x="525.4" y="137" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="137" fill="#d8f6ff" textLength="103.2" lengthAdjust="spacing">examples/dag</text>
+<text x="706.0" y="137" fill="#d8f6ff" textLength="275.2" lengthAdjust="spacing">2026-12-03T23:51:04.892814625-05</text>
+<text x="525.4" y="155" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="155" fill="#d8f6ff" textLength="163.4" lengthAdjust="spacing">examples/extensions</text>
+<text x="706.0" y="155" fill="#d8f6ff" textLength="275.2" lengthAdjust="spacing">2026-12-09T13:34:12.171653183-05</text>
+<text x="525.4" y="173" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="173" fill="#d8f6ff" textLength="129.0" lengthAdjust="spacing">examples/market</text>
+<text x="706.0" y="173" fill="#d8f6ff" textLength="275.2" lengthAdjust="spacing">2026-12-13T02:34:05.463943413-05</text>
+<text x="525.4" y="191" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="191" fill="#d8f6ff" textLength="103.2" lengthAdjust="spacing">examples/mcp</text>
+<text x="706.0" y="191" fill="#d8f6ff" textLength="275.2" lengthAdjust="spacing">2026-12-13T22:30:48.026952636-05</text>
+<text x="525.4" y="209" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="209" fill="#d8f6ff" textLength="111.8" lengthAdjust="spacing">examples/rune</text>
+<text x="706.0" y="209" fill="#d8f6ff" textLength="275.2" lengthAdjust="spacing">2026-12-03T13:33:30.305002347-05</text>
+<text x="525.4" y="227" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="245" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="245" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">❯</text>
+<text x="551.2" y="245" fill="#39c5cf" textLength="34.4" lengthAdjust="spacing" font-weight="bold">open</text>
+<text x="594.2" y="245" fill="#39c5cf" textLength="189.2" lengthAdjust="spacing" font-weight="bold">examples/dag/demo.toml</text>
+<text x="792.0" y="245" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">|</text>
+<text x="809.2" y="245" fill="#39c5cf" textLength="25.8" lengthAdjust="spacing" font-weight="bold">get</text>
+<text x="843.6" y="245" fill="#39c5cf" textLength="34.4" lengthAdjust="spacing" font-weight="bold">task</text>
+<text x="886.6" y="245" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">|</text>
+<text x="903.8" y="245" fill="#39c5cf" textLength="43.0" lengthAdjust="spacing" font-weight="bold">colum</text>
+<text x="946.8" y="245" fill="#6e7681" textLength="17.2" lengthAdjust="spacing" font-weight="bold">~/</text>
+<text x="964.0" y="245" fill="#6e7681" textLength="34.4" lengthAdjust="spacing">imux</text>
+<text x="1007.0" y="245" fill="#6e7681" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="1024.2" y="245" fill="#6e7681" textLength="25.8" lengthAdjust="spacing">6ms</text>
+<rect x="534.0" y="250" width="52.2" height="18" fill="#e6edf3"/>
+<rect x="585.6" y="250" width="456.4" height="18" fill="#263240"/>
+<text x="525.4" y="263" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="263" fill="#263240" textLength="43.0" lengthAdjust="spacing" font-weight="bold">value</text>
+<text x="525.4" y="281" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="281" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">fetch</text>
+<text x="525.4" y="299" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="299" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">lint</text>
+<text x="525.4" y="317" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="317" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">build</text>
+<text x="525.4" y="335" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="335" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">test</text>
+<text x="525.4" y="353" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="353" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">ship</text>
+<text x="525.4" y="371" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="389" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="389" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">❯</text>
+<text x="551.2" y="389" fill="#39c5cf" textLength="25.8" lengthAdjust="spacing" font-weight="bold">sys</text>
+<text x="585.6" y="389" fill="#39c5cf" textLength="34.4" lengthAdjust="spacing" font-weight="bold">host</text>
+<text x="628.6" y="389" fill="#39c5cf" textLength="8.6" lengthAdjust="spacing" font-weight="bold">|</text>
+<text x="645.8" y="389" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">select</text>
+<text x="706.0" y="389" fill="#39c5cf" textLength="34.4" lengthAdjust="spacing" font-weight="bold">name</text>
+<text x="749.0" y="389" fill="#39c5cf" textLength="120.4" lengthAdjust="spacing" font-weight="bold">kernel_version</text>
+<text x="946.8" y="389" fill="#6e7681" textLength="51.6" lengthAdjust="spacing">~/imux</text>
+<text x="1007.0" y="389" fill="#6e7681" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="1024.2" y="389" fill="#6e7681" textLength="25.8" lengthAdjust="spacing">5ms</text>
+<rect x="534.0" y="394" width="121.0" height="18" fill="#e6edf3"/>
+<rect x="654.4" y="394" width="387.6" height="18" fill="#263240"/>
+<text x="525.4" y="407" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="407" fill="#263240" textLength="34.4" lengthAdjust="spacing" font-weight="bold">name</text>
+<text x="663.0" y="407" fill="#e6edf3" textLength="43.0" lengthAdjust="spacing" font-weight="bold">value</text>
+<text x="525.4" y="425" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="425" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">name</text>
+<text x="663.0" y="425" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">Kali</text>
+<text x="706.0" y="425" fill="#d8f6ff" textLength="77.4" lengthAdjust="spacing">GNU/Linux</text>
+<text x="525.4" y="443" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="443" fill="#d8f6ff" textLength="120.4" lengthAdjust="spacing">kernel_version</text>
+<text x="663.0" y="443" fill="#d8f6ff" textLength="146.2" lengthAdjust="spacing">6.16.8+kali-amd64</text>
+<text x="525.4" y="461" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="479" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="497" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="515" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="533" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="551" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="569" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="587" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="605" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="623" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<rect x="534.0" y="628" width="516.6" height="18" fill="#05070a"/>
+<text x="525.4" y="641" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="641" fill="#6e7681" textLength="8.6" lengthAdjust="spacing">─</text>
+<text x="551.2" y="641" fill="#3fb950" textLength="17.2" lengthAdjust="spacing">nu</text>
+<text x="577.0" y="641" fill="#3fb950" textLength="51.6" lengthAdjust="spacing">~/imux</text>
+<text x="637.2" y="641" fill="#6e7681" textLength="189.2" lengthAdjust="spacing">──────────────────────</text>
+<text x="835.0" y="641" fill="#6e7681" textLength="51.6" lengthAdjust="spacing">Ctrl+↑</text>
+<text x="895.2" y="641" fill="#6e7681" textLength="51.6" lengthAdjust="spacing">blocks</text>
+<text x="955.4" y="641" fill="#6e7681" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="972.6" y="641" fill="#6e7681" textLength="60.2" lengthAdjust="spacing">:follow</text>
+<text x="1041.4" y="641" fill="#6e7681" textLength="8.6" lengthAdjust="spacing">─</text>
+<text x="525.4" y="659" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="659" fill="#3fb950" textLength="8.6" lengthAdjust="spacing" font-weight="bold">❯</text>
+</g></svg>

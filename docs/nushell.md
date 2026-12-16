@@ -14,6 +14,8 @@ record, a list) is shown as a [table](table.md): it scrolls and sorts.
 For now its menu and row actions are turned off: no `M`, no `A`. It
 never has a status bar. Any other value is shown as text.
 
+![Three lines run in the nushell pane, each result a table above the box](img/nushell.svg)
+
 Each pane has one `nu --mcp` of its own. Lines run in it one after
 another, so what a line does stays for the next: `cd`, `let`, `$env`.
 The pane needs `nu` on the `PATH`.

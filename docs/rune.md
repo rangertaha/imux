@@ -159,6 +159,8 @@ object of ctm-widgets' building blocks, laid out in rows and columns.
 line (its number), `id` the part's `id` (else `buttons`, `list`). The
 pane is drawn again after a click, a key, a resize, or `every`.
 
+![examples/rune/plugins/tasks.rn: a list, a table of runs, a gauge](img/tasks.svg)
+
 | part | draws |
 |------|-------|
 | `"text"`, `#{ text, tone }` | lines of text; `tone` `dim`, `bold`, `ok`, `warn`, `danger` or `info` |

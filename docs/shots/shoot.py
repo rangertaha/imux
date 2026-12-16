@@ -368,6 +368,39 @@ def settings():
     return "imux · :set: every setting, its value now, kept in the config"
 
 
+def tasks():
+    """A Rune plugin's pane drawn from widgets: examples/rune's tasks,
+    two of them run first."""
+    type_line("mkdir -p $XDG_CONFIG_HOME/imux/plugins && "
+              "cp examples/rune/plugins/tasks.rn $XDG_CONFIG_HOME/imux/plugins/ && clear", 0.6)
+    command_line("reload", 1.5)
+    command_line("task build", 0.3)
+    command_line("task test", 3.0)
+    command_line("open tasks", 1.5)
+    return "imux · a Rune script's pane, drawn from widgets: a list, a table, a gauge, buttons"
+
+
+def nushell():
+    """The nushell pane: lines typed in its box, tables above."""
+    command_line("open nu", 2.0)
+    for line in ("ls examples | where type == dir | select name modified",
+                 "open examples/dag/demo.toml | get task | columns",
+                 "sys host | select name kernel_version"):
+        keys("i", pause=0.1)
+        typed(line, 0.2)
+        keys("Enter", pause=2.5)
+        keys("M-i", pause=0.4)
+    return "imux · the nushell pane: a box below, each line's result above, tables as tables"
+
+
+def find():
+    """/: a pane found by a few letters of its name or output."""
+    dashboard()
+    keys("/", pause=0.5)
+    typed("hist", 1.5)
+    return "imux · / finds a pane by its name, program or output, the most used first"
+
+
 def help_keys():
     """`?`: every key of the mode, one row for each thing it does."""
     workspace()
@@ -381,7 +414,7 @@ SCENES = {"hero": hero, "scrollback": scrollback, "tabbed": tabbed, "stacked": s
           "monitor": monitor, "errors": errors, "iterm": iterm, "sessions": sessions,
           "history": history, "chat": chat, "notes": notes, "tables": tables,
           "charts": charts, "channels": channels, "stats": stats, "settings": settings,
-          "help": help_keys}
+          "help": help_keys, "tasks": tasks, "nushell": nushell, "find": find}
 
 
 def shoot(name):
