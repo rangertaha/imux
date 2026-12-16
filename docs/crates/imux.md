@@ -278,7 +278,7 @@ $ imux history -k command -n 20 cargo
 ![The monitor: every pane in progress, in any workspace](../img/monitor.svg)
 
 In depth: [notices and progress](../guide/notices.md#notices-progress-and-running-commands),
-[keys and conflicts](../keys.md).
+[keys and conflicts](../key-design.md#the-conflicts-today).
 
 ### Programs: streams, topics, FDC3
 

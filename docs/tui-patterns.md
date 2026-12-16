@@ -4,7 +4,7 @@ The patterns imux's screen is built from, each with the reason it is that
 way and where it lives in the code. They hold for every part of ctm (the
 TUI library imux is built on): a new part follows them, or this page says
 why it does not. The keys' own pattern, and the conflicts it avoids, are
-in [keys](keys.md).
+in [why the keys are as they are](key-design.md).
 
 ## Modes
 

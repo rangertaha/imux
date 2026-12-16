@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 mod context;
 mod mesh;
+#[cfg(test)]
+mod reference;
 mod shape;
 mod shell;
 

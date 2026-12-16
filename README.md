@@ -100,7 +100,8 @@ The docs are on **[the site](https://rangertaha.github.io/imux/)**, on
 |---|---|
 | [Install and build](docs/install.md) | releases, checksums, Cargo, `make` |
 | [Using imux](docs/usage.md) | sessions, views, keys, layouts, the bar and menu, modes, config |
-| [Keys](docs/keys.md) | the pattern, and the conflicts it avoids |
+| [Keys](docs/keys.md) | every key, mode by mode |
+| [Why the keys are as they are](docs/key-design.md) | the pattern, and the conflicts it avoids |
 | [Scripting in Rune](docs/rune.md) | config, commands, hooks, panes, services, actions, timers, programs |
 | [Streams](docs/streams.md) and [extending](docs/extending.md) | programs reading and writing panes; the kernel's protocol and API |
 | [The extensions](docs/services.md) | imux dag, imux fleet, imux mesh, imux agents, history, search |

@@ -264,31 +264,47 @@ pub enum TimerArg {
 /// A command.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Command {
-    /// `focus …`.
+    /// `focus left|right|up|down`, `focus parent|child`, `focus child N`,
+    /// `focus sibling next|prev|first|last`, `focus next|prev`, `focus pane
+    /// next|prev`, `focus mode_toggle|floating|tiling`, `focus back|forward`,
+    /// `focus predicted`: the focus moved that way, up or down the tree, to
+    /// a sibling, between the tiling and the floating layer, along the jump
+    /// list (vim's Ctrl+o, Ctrl+i), or to the pane likeliest next.
     Focus(FocusArg),
     /// `move left|right|up|down`: moves the focused node.
     Move(Direction),
-    /// `timer …`.
+    /// `timer [+|-TIME] [LINE]`, `timer cancel`: a timer over the whole
+    /// screen, taking every key until it is done, then `LINE` run where the
+    /// focused pane runs (what is left out, the config's); `cancel` stops
+    /// it, its line not run.
     Timer(TimerArg),
     /// `move container to workspace N`: sends the focused node there.
     MoveToWorkspace(u16),
-    /// `workspace …`.
+    /// `workspace N`, `workspace back_and_forth|predicted|next|prev|new`:
+    /// to workspace 1 to 10, the one shown before, the likeliest next, the
+    /// next or the one before round the numbers, or the first free one.
     Workspace(WorkspaceArg),
     /// `rename workspace to NAME`: names the workspace showing.
     RenameWorkspace(String),
-    /// `split h|v`.
+    /// `split h|v` (`horizontal`, `vertical`): where the next pane opens,
+    /// beside the focused one or below it.
     Split(Layout),
-    /// `layout …`.
+    /// `layout default|toggle split|splith|splitv|stacking|cards|carousel`,
+    /// `layout tabbed [top|left|bottom|right]`: the focused container's
+    /// layout, its tabs on the side named.
     Layout(LayoutArg),
     /// `kill`: closes the focused node.
     Kill,
-    /// `resize grow|shrink width|height`.
+    /// `resize grow|shrink width|height`: the focused node made bigger or
+    /// smaller that way.
     Resize(Dimension, bool),
-    /// `resize even`.
+    /// `resize even`: the focused container's children given the same size.
     ResizeEven,
-    /// `floating toggle`.
+    /// `floating toggle`: the focused pane floated over the tiling, or put
+    /// back in it.
     FloatingToggle,
-    /// `fullscreen toggle`.
+    /// `fullscreen toggle`: the focused node over the whole screen, no
+    /// border, or back.
     FullscreenToggle,
     /// `mode NAME`: enters a binding mode; `default` leaves it.
     Mode(String),
@@ -300,8 +316,8 @@ pub enum Command {
     /// was typed, a `$mod` key too (as vim's Ctrl+v takes the next key
     /// verbatim).
     Pass,
-    /// `open [COMPONENT]`: a new pane, of the default component when none
-    /// is named.
+    /// `open [COMPONENT]` (`term`, `terminal`: a terminal): a new pane, of
+    /// the default component when none is named.
     Open(Option<String>),
     /// `collapse`: folds the focused pane's split into tabs.
     Collapse,
@@ -411,7 +427,9 @@ pub enum Command {
         /// What it says.
         text: String,
     },
-    /// `notices`, `notices clear`, `notices go <n>`.
+    /// `notices`, `notices clear`, `notices go <n>`: the notices listed (the
+    /// newest first), every one marked seen, or notice `n` seen with the
+    /// focus on its pane.
     Notices(NoticesArg),
     /// `matches next|previous`: to the next pane with matches of the
     /// watch not yet seen, or the one before (`]m`, `[m`).
@@ -438,8 +456,10 @@ pub enum Command {
     /// a container moves and closes as one, its inside kept. In a locked
     /// group, unlocks the group.
     Lock,
-    /// `host <text>`: hands `text` to the host as its own command, as a
-    /// command line it does not know would (`host layouts`).
+    /// `host <text>`, `exec <line>`, `ls` (`buffers`, `files`): hands `text`
+    /// to the host as its own command, as a command line it does not know
+    /// would (`host layouts`); `exec` runs a shell line there, and `ls` is
+    /// `host panes`, the list of panes.
     Host(String),
     /// `pane-cmdline [text]`: starts typing one of the focused pane's
     /// commands in its own box, `text` typed already (a query to change);

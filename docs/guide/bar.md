@@ -123,18 +123,8 @@ otherwise.
 
 Every line typed in (the command line, each finder's query, the help
 and menu searches, the explorer's filter, a label, the chat, copy mode's
-search) edits as readline's does, with a cursor:
-
-| key                              | does                                   |
-|----------------------------------|----------------------------------------|
-| Left, Right                      | a character back, on                   |
-| `Ctrl+Left`, `Ctrl+Right`, `Alt+b`, `Alt+f` | a word back, on             |
-| Home, End, `Ctrl+a`, `Ctrl+e`    | the start, the end                     |
-| Backspace (`Ctrl+h`), Delete     | erase the character before, after      |
-| `Ctrl+w`                         | erase back to the space before         |
-| `Alt+Backspace`, `Alt+d`         | erase the word before, after           |
-| `Ctrl+u`                         | erase back to the start                |
-| `Ctrl+Up`, `Ctrl+Down`           | a finder's queries before (those beginning with what is typed), kept with the session |
+search) edits as readline's does, with a cursor: its keys are in
+[keys](../keys.md#lines-typed).
 
 Up and Down step through the lines typed before where there is no list
 to move: a pane's command box, and copy mode's search (one history for
@@ -155,7 +145,9 @@ search. Ctrl+c is Esc in every overlay (a finder, the menu, settings, the
 command line, a pane's command box) and in copy mode's search. In the
 menu Backspace goes back a level, as in the leader's panel; `q` closes
 settings, as it does the explorer and copy mode. In the launcher, Left at the start of the query
-and Right at its end turn the tab, as Tab does.
+and Right at its end turn the tab, as Tab does. Every key of the
+finders, the command line, the explorer and the menu is in
+[keys](../keys.md#finders).
 
 ## A pane's own keys and commands
 

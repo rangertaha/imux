@@ -6,7 +6,7 @@ The four modes, keys held for a time, and commands chained into one.
 
 COMMAND, INPUT and VISUAL are built in; RESIZE is the default config's
 own, and a config defines more. The default config shows the built-in
-modes' keys commented out, as ctm has them (imux binds COMMAND's `p`,
+modes' keys commented out, as ctm has them (imux binds COMMAND's `]`,
 `/` and `Shift+e`, which detaches, and VISUAL's `Enter` and `/` over
 them): copy a line, not a whole block, into your config, inside its
 `mode` block (`mode "command"`, `mode "input"`, `mode "visual"`), and
