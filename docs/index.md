@@ -51,7 +51,7 @@ Eleven parts. **First steps** gets you working in a few minutes and
 teaches as it goes. **Guide** shows how to do a task: a topic a page,
 then whole workflows. **Orchestration** runs tasks in order, in
 parallel and across machines. **UI Components** is every part of the screen and
-every widget, a page each. **FDC3** is how panes share what they show
+every widget, a page each. **Context Links** (FDC3) is how panes share what they show
 and ask each other for work. **Networking** is everything across the network: sessions on other
 machines, files and ports between them, and the fleet.
 **Extensions** is Rune, scripts, plugins and services of your own.
@@ -114,7 +114,7 @@ Media <components/media>
 ```
 
 ```{toctree}
-:caption: FDC3
+:caption: Context Links
 :maxdepth: 2
 
 Overview <fdc3>
