@@ -7,6 +7,8 @@ prints the topic (`imux sub -n N crew.done`). The lead waits on the board
 (`wait_for` with `fresh`), then reads only the panes of those that
 failed. You watch the whole crew live with `imux attach -t crew -r`.
 
+![A lead agent, its workers, and the board it waits on](diagrams/agent-crews.svg)
+
 [`examples/mcp/crew.py`](https://github.com/rangertaha/imux/blob/main/examples/mcp/crew.py)
 does it as a plain MCP client, so each step is a tool call an agent
 makes:

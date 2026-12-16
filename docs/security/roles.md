@@ -2,6 +2,8 @@
 
 Four roles, each allowed everything the one before it is, and more.
 
+![Four roles as steps, each allowing all below it](../diagrams/security-roles.svg)
+
 | role | may |
 |---|---|
 | `none` | connect, and call nothing (a mesh peer only) |

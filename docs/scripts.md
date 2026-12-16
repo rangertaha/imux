@@ -5,6 +5,8 @@ once. It is your own setup, in [Rune](rune.md): what the config file
 can say, and what it can't, such as keys bound to functions and
 commands that compute.
 
+![What runs as a session starts: config, init.rn, plugins, services](diagrams/extensions-start.svg)
+
 ```rust
 // ~/.config/imux/init.rn
 pub fn main() {

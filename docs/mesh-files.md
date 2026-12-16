@@ -3,6 +3,8 @@
 `imux cp` (the same as `imux mesh cp`) copies files and folders between
 this machine and a node, as `scp` does, one side `NODE:PATH`:
 
+![Only the chunks the receiver lacks travel](diagrams/mesh-files.svg)
+
 ```sh
 imux cp db1:~/logs/app.log .          # pulled here
 imux cp ./build db1:/srv/app/         # pushed into a folder there

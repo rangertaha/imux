@@ -31,6 +31,8 @@ The input history holds what was typed at a password prompt too: the
 database is the person's alone (`0700`), and `input-history off` in the
 config keeps nothing.
 
+![Events flow into the store; finders, search and MCP read it](diagrams/store-flow.svg)
+
 ```sh
 imux store enable      # with every session from now (imux store start: this one)
 ```

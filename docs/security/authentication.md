@@ -2,6 +2,8 @@
 
 imux knows each caller by how it reached the session.
 
+![Three ways in: the socket, a service, a mesh peer](../diagrams/security-authentication.svg)
+
 ## On this machine: the socket
 
 A session listens on a Unix socket in a folder only its owner can open
