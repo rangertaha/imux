@@ -1,0 +1,270 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1068 682" width="1068" height="682" role="img" aria-label="imux · table panes: quotes, an order book and positions, filled by a script">
+<defs><filter id="shadow" x="-5%" y="-5%" width="110%" height="115%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-opacity="0.45"/></filter></defs>
+<rect x="4" y="4" width="1060" height="670" rx="12" fill="#0b0f14" filter="url(#shadow)"/>
+<path d="M4 16 a12 12 0 0 1 12 -12 h1036 a12 12 0 0 1 12 12 v22 h-1060 z" fill="#161b22"/>
+<circle cx="26" cy="21" r="6" fill="#ff5f57"/>
+<circle cx="46" cy="21" r="6" fill="#febc2e"/>
+<circle cx="66" cy="21" r="6" fill="#28c840"/>
+<text x="534" y="26" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8b949e">imux · table panes: quotes, an order book and positions, filled by a script</text>
+<g font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.2" xml:space="preserve">
+<rect x="35.2" y="52" width="26.4" height="18" fill="#39ff14"/>
+<rect x="1024.2" y="52" width="17.8" height="18" fill="#39ff14"/>
+<text x="18.0" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
+<text x="43.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="69.6" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">9</text>
+<text x="972.6" y="65" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">23:22</text>
+<text x="1032.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">C</text>
+<rect x="18.0" y="70" width="9.2" height="18" fill="#2f8a99"/>
+<rect x="26.6" y="70" width="52.2" height="18" fill="#e6edf3"/>
+<rect x="78.2" y="70" width="963.8" height="18" fill="#263240"/>
+<text x="18.0" y="83" fill="#263240" textLength="8.6" lengthAdjust="spacing" font-weight="bold">C</text>
+<text x="26.6" y="83" fill="#263240" textLength="43.0" lengthAdjust="spacing" font-weight="bold">ymbol</text>
+<text x="86.8" y="83" fill="#e6edf3" textLength="34.4" lengthAdjust="spacing" font-weight="bold">Name</text>
+<text x="207.2" y="83" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Bid</text>
+<text x="276.0" y="83" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Ask</text>
+<text x="336.2" y="83" fill="#e6edf3" textLength="34.4" lengthAdjust="spacing" font-weight="bold">Last</text>
+<text x="387.8" y="83" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Chg</text>
+<text x="422.2" y="83" fill="#e6edf3" textLength="8.6" lengthAdjust="spacing" font-weight="bold">%</text>
+<text x="456.6" y="83" fill="#e6edf3" textLength="34.4" lengthAdjust="spacing" font-weight="bold">High</text>
+<text x="525.4" y="83" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Low</text>
+<text x="568.4" y="83" fill="#e6edf3" textLength="51.6" lengthAdjust="spacing" font-weight="bold">Volume</text>
+<text x="1041.4" y="83" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
+<text x="18.0" y="101" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">AAPL</text>
+<text x="86.8" y="101" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">Apple</text>
+<text x="172.8" y="101" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">188.76▼</text>
+<text x="241.6" y="101" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">188.78▼</text>
+<text x="310.4" y="101" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">188.77▼</text>
+<text x="387.8" y="101" fill="#ff4545" textLength="43.0" lengthAdjust="spacing">-0.91</text>
+<text x="448.0" y="101" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">190.5</text>
+<text x="499.6" y="101" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">188.01</text>
+<text x="577.0" y="101" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">37217</text>
+<text x="1041.4" y="101" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<rect x="172.8" y="106" width="60.8" height="18" fill="#8b1a1a"/>
+<rect x="241.6" y="106" width="60.8" height="18" fill="#8b1a1a"/>
+<rect x="310.4" y="106" width="60.8" height="18" fill="#8b1a1a"/>
+<text x="18.0" y="119" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">MSFT</text>
+<text x="86.8" y="119" fill="#d8f6ff" textLength="77.4" lengthAdjust="spacing">Microsoft</text>
+<text x="172.8" y="119" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">411.16▼</text>
+<text x="250.2" y="119" fill="#ffffff" textLength="51.6" lengthAdjust="spacing" font-weight="bold">411.2▼</text>
+<text x="310.4" y="119" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">411.18▼</text>
+<text x="396.4" y="119" fill="#00c853" textLength="34.4" lengthAdjust="spacing">0.29</text>
+<text x="439.4" y="119" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">411.81</text>
+<text x="499.6" y="119" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">409.91</text>
+<text x="577.0" y="119" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">16304</text>
+<text x="1041.4" y="119" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="137" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">NVDA</text>
+<text x="86.8" y="137" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">Nvidia</text>
+<text x="172.8" y="137" fill="#00c853" textLength="60.2" lengthAdjust="spacing">120.62▲</text>
+<text x="241.6" y="137" fill="#00c853" textLength="60.2" lengthAdjust="spacing">120.63▲</text>
+<text x="310.4" y="137" fill="#00c853" textLength="60.2" lengthAdjust="spacing">120.63▲</text>
+<text x="396.4" y="137" fill="#00c853" textLength="34.4" lengthAdjust="spacing">0.27</text>
+<text x="439.4" y="137" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">120.88</text>
+<text x="499.6" y="137" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">120.18</text>
+<text x="577.0" y="137" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">13824</text>
+<text x="1041.4" y="137" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="155" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">AMZN</text>
+<text x="86.8" y="155" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">Amazon</text>
+<text x="172.8" y="155" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">179.33▼</text>
+<text x="241.6" y="155" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">179.35▼</text>
+<text x="310.4" y="155" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">179.34▼</text>
+<text x="387.8" y="155" fill="#ff4545" textLength="43.0" lengthAdjust="spacing">-0.48</text>
+<text x="439.4" y="155" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">180.59</text>
+<text x="499.6" y="155" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">179.34</text>
+<text x="585.6" y="155" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">7067</text>
+<text x="1041.4" y="155" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<rect x="172.8" y="160" width="60.8" height="18" fill="#8b1a1a"/>
+<rect x="241.6" y="160" width="60.8" height="18" fill="#8b1a1a"/>
+<rect x="310.4" y="160" width="60.8" height="18" fill="#8b1a1a"/>
+<text x="18.0" y="173" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">GOOG</text>
+<text x="86.8" y="173" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">Alphabet</text>
+<text x="172.8" y="173" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">164.55▼</text>
+<text x="241.6" y="173" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">164.56▼</text>
+<text x="310.4" y="173" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">164.56▼</text>
+<text x="387.8" y="173" fill="#ff4545" textLength="43.0" lengthAdjust="spacing">-0.75</text>
+<text x="439.4" y="173" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">165.88</text>
+<text x="499.6" y="173" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">164.56</text>
+<text x="577.0" y="173" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">10884</text>
+<text x="1041.4" y="173" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="191" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">META</text>
+<text x="86.8" y="191" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">Meta</text>
+<text x="172.8" y="191" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">502.43▼</text>
+<text x="241.6" y="191" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">502.48▼</text>
+<text x="310.4" y="191" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">502.45▼</text>
+<text x="396.4" y="191" fill="#00c853" textLength="34.4" lengthAdjust="spacing">0.47</text>
+<text x="448.0" y="191" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">503.2</text>
+<text x="499.6" y="191" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">499.55</text>
+<text x="577.0" y="191" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">18752</text>
+<text x="1041.4" y="191" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="209" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">TSLA</text>
+<text x="86.8" y="209" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">Tesla</text>
+<text x="172.8" y="209" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">237.64▼</text>
+<text x="241.6" y="209" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">237.66▼</text>
+<text x="310.4" y="209" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">237.65▼</text>
+<text x="387.8" y="209" fill="#ff4545" textLength="43.0" lengthAdjust="spacing">-1.23</text>
+<text x="439.4" y="209" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">240.76</text>
+<text x="499.6" y="209" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">235.16</text>
+<text x="577.0" y="209" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">15680</text>
+<text x="1041.4" y="209" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<rect x="172.8" y="214" width="60.8" height="18" fill="#006b2d"/>
+<rect x="241.6" y="214" width="60.8" height="18" fill="#006b2d"/>
+<rect x="310.4" y="214" width="60.8" height="18" fill="#006b2d"/>
+<text x="18.0" y="227" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">NFLX</text>
+<text x="86.8" y="227" fill="#d8f6ff" textLength="60.2" lengthAdjust="spacing">Netflix</text>
+<text x="172.8" y="227" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">599.81▲</text>
+<text x="241.6" y="227" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">599.87▲</text>
+<text x="310.4" y="227" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">599.84▲</text>
+<text x="387.8" y="227" fill="#ff4545" textLength="43.0" lengthAdjust="spacing">-1.67</text>
+<text x="448.0" y="227" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">610.0</text>
+<text x="499.6" y="227" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">597.35</text>
+<text x="577.0" y="227" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">21288</text>
+<text x="1041.4" y="227" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="245" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">ORCL</text>
+<text x="86.8" y="245" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">Oracle</text>
+<text x="172.8" y="245" fill="#00c853" textLength="60.2" lengthAdjust="spacing">139.53▲</text>
+<text x="241.6" y="245" fill="#00c853" textLength="60.2" lengthAdjust="spacing">139.55▲</text>
+<text x="310.4" y="245" fill="#00c853" textLength="60.2" lengthAdjust="spacing">139.54▲</text>
+<text x="387.8" y="245" fill="#ff4545" textLength="43.0" lengthAdjust="spacing">-0.47</text>
+<text x="448.0" y="245" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">140.2</text>
+<text x="499.6" y="245" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">139.36</text>
+<text x="585.6" y="245" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">8432</text>
+<text x="1041.4" y="245" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<rect x="172.8" y="250" width="60.8" height="18" fill="#006b2d"/>
+<rect x="241.6" y="250" width="60.8" height="18" fill="#006b2d"/>
+<rect x="310.4" y="250" width="60.8" height="18" fill="#006b2d"/>
+<text x="18.0" y="263" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">IBM</text>
+<text x="86.8" y="263" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">IBM</text>
+<text x="172.8" y="263" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">186.63▲</text>
+<text x="241.6" y="263" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">186.65▲</text>
+<text x="310.4" y="263" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">186.64▲</text>
+<text x="396.4" y="263" fill="#00c853" textLength="34.4" lengthAdjust="spacing">0.67</text>
+<text x="439.4" y="263" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">186.64</text>
+<text x="499.6" y="263" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">185.17</text>
+<text x="577.0" y="263" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">21611</text>
+<text x="1041.4" y="263" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="281" fill="#ff0000" textLength="1032.0" lengthAdjust="spacing">C───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<rect x="18.0" y="286" width="78.0" height="18" fill="#e6edf3"/>
+<rect x="95.4" y="286" width="946.6" height="18" fill="#263240"/>
+<text x="26.6" y="299" fill="#263240" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Bid</text>
+<text x="61.0" y="299" fill="#263240" textLength="34.4" lengthAdjust="spacing" font-weight="bold">size</text>
+<text x="129.8" y="299" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Bid</text>
+<text x="190.0" y="299" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Ask</text>
+<text x="233.0" y="299" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Ask</text>
+<text x="267.4" y="299" fill="#e6edf3" textLength="34.4" lengthAdjust="spacing" font-weight="bold">size</text>
+<text x="319.0" y="299" fill="#e6edf3" textLength="43.0" lengthAdjust="spacing" font-weight="bold">Level</text>
+<text x="1041.4" y="299" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
+<rect x="18.0" y="304" width="1024.0" height="18" fill="#0d2638"/>
+<text x="61.0" y="317" fill="#4ade80" textLength="34.4" lengthAdjust="spacing">3400</text>
+<text x="104.0" y="317" fill="#4ade80" textLength="51.6" lengthAdjust="spacing">189.22</text>
+<text x="164.2" y="317" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.23</text>
+<text x="267.4" y="317" fill="#f87171" textLength="34.4" lengthAdjust="spacing">1400</text>
+<text x="353.4" y="317" fill="#4fc3f7" textLength="8.6" lengthAdjust="spacing">1</text>
+<text x="61.0" y="335" fill="#4ade80" textLength="34.4" lengthAdjust="spacing">1600</text>
+<text x="112.6" y="335" fill="#4ade80" textLength="43.0" lengthAdjust="spacing">189.2</text>
+<text x="164.2" y="335" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.25</text>
+<text x="267.4" y="335" fill="#f87171" textLength="34.4" lengthAdjust="spacing">3200</text>
+<text x="353.4" y="335" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">2</text>
+<text x="61.0" y="353" fill="#4ade80" textLength="34.4" lengthAdjust="spacing">1200</text>
+<text x="104.0" y="353" fill="#4ade80" textLength="51.6" lengthAdjust="spacing">189.18</text>
+<text x="164.2" y="353" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.27</text>
+<text x="258.8" y="353" fill="#f87171" textLength="43.0" lengthAdjust="spacing">11700</text>
+<text x="353.4" y="353" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">3</text>
+<text x="61.0" y="371" fill="#4ade80" textLength="34.4" lengthAdjust="spacing">9200</text>
+<text x="104.0" y="371" fill="#4ade80" textLength="51.6" lengthAdjust="spacing">189.16</text>
+<text x="164.2" y="371" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.29</text>
+<text x="258.8" y="371" fill="#f87171" textLength="43.0" lengthAdjust="spacing">11600</text>
+<text x="353.4" y="371" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">4</text>
+<text x="61.0" y="389" fill="#4ade80" textLength="34.4" lengthAdjust="spacing">9500</text>
+<text x="104.0" y="389" fill="#4ade80" textLength="51.6" lengthAdjust="spacing">189.14</text>
+<text x="164.2" y="389" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.31</text>
+<text x="258.8" y="389" fill="#f87171" textLength="43.0" lengthAdjust="spacing">17500</text>
+<text x="353.4" y="389" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">5</text>
+<text x="52.4" y="407" fill="#4ade80" textLength="43.0" lengthAdjust="spacing">20400</text>
+<text x="104.0" y="407" fill="#4ade80" textLength="51.6" lengthAdjust="spacing">189.12</text>
+<text x="164.2" y="407" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.33</text>
+<text x="258.8" y="407" fill="#f87171" textLength="43.0" lengthAdjust="spacing">16200</text>
+<text x="353.4" y="407" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">6</text>
+<text x="61.0" y="425" fill="#4ade80" textLength="34.4" lengthAdjust="spacing">7000</text>
+<text x="112.6" y="425" fill="#4ade80" textLength="43.0" lengthAdjust="spacing">189.1</text>
+<text x="164.2" y="425" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.35</text>
+<text x="258.8" y="425" fill="#f87171" textLength="43.0" lengthAdjust="spacing">27300</text>
+<text x="353.4" y="425" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">7</text>
+<text x="52.4" y="443" fill="#4ade80" textLength="43.0" lengthAdjust="spacing">15200</text>
+<text x="104.0" y="443" fill="#4ade80" textLength="51.6" lengthAdjust="spacing">189.08</text>
+<text x="164.2" y="443" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.37</text>
+<text x="258.8" y="443" fill="#f87171" textLength="43.0" lengthAdjust="spacing">28800</text>
+<text x="353.4" y="443" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">8</text>
+<text x="52.4" y="461" fill="#4ade80" textLength="43.0" lengthAdjust="spacing">12600</text>
+<text x="104.0" y="461" fill="#4ade80" textLength="51.6" lengthAdjust="spacing">189.06</text>
+<text x="164.2" y="461" fill="#f87171" textLength="51.6" lengthAdjust="spacing">189.39</text>
+<text x="267.4" y="461" fill="#f87171" textLength="34.4" lengthAdjust="spacing">3600</text>
+<text x="353.4" y="461" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">9</text>
+<rect x="18.0" y="466" width="9.2" height="18" fill="#39ff14"/>
+<text x="18.0" y="479" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold" opacity="0.6">C</text>
+<text x="26.6" y="479" fill="#39ff14" textLength="1023.4" lengthAdjust="spacing" opacity="0.6">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<rect x="18.0" y="484" width="60.8" height="18" fill="#e6edf3"/>
+<rect x="78.2" y="484" width="963.8" height="18" fill="#263240"/>
+<text x="18.0" y="497" fill="#263240" textLength="51.6" lengthAdjust="spacing" font-weight="bold">Symbol</text>
+<text x="112.6" y="497" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Qty</text>
+<text x="155.6" y="497" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">Avg</text>
+<text x="190.0" y="497" fill="#e6edf3" textLength="34.4" lengthAdjust="spacing" font-weight="bold">cost</text>
+<text x="276.0" y="497" fill="#e6edf3" textLength="34.4" lengthAdjust="spacing" font-weight="bold">Last</text>
+<text x="344.8" y="497" fill="#e6edf3" textLength="43.0" lengthAdjust="spacing" font-weight="bold">Value</text>
+<text x="430.8" y="497" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">P&amp;L</text>
+<text x="473.8" y="497" fill="#e6edf3" textLength="25.8" lengthAdjust="spacing" font-weight="bold">P&amp;L</text>
+<text x="508.2" y="497" fill="#e6edf3" textLength="8.6" lengthAdjust="spacing" font-weight="bold">%</text>
+<text x="1041.4" y="497" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
+<rect x="233.0" y="502" width="78.0" height="18" fill="#8b1a1a"/>
+<text x="18.0" y="515" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">AAPL</text>
+<text x="112.6" y="515" fill="#00c853" textLength="25.8" lengthAdjust="spacing">300</text>
+<text x="181.4" y="515" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">182.1</text>
+<text x="250.2" y="515" fill="#ffffff" textLength="60.2" lengthAdjust="spacing" font-weight="bold">189.23▼</text>
+<text x="319.0" y="515" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">56767.62</text>
+<text x="396.4" y="515" fill="#00c853" textLength="60.2" lengthAdjust="spacing">2137.62</text>
+<text x="482.4" y="515" fill="#00c853" textLength="34.4" lengthAdjust="spacing">3.91</text>
+<text x="1041.4" y="515" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="533" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">MSFT</text>
+<text x="112.6" y="533" fill="#00c853" textLength="25.8" lengthAdjust="spacing">120</text>
+<text x="181.4" y="533" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">395.4</text>
+<text x="250.2" y="533" fill="#00c853" textLength="60.2" lengthAdjust="spacing">411.49▲</text>
+<text x="319.0" y="533" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">49379.16</text>
+<text x="396.4" y="533" fill="#00c853" textLength="60.2" lengthAdjust="spacing">1931.16</text>
+<text x="482.4" y="533" fill="#00c853" textLength="34.4" lengthAdjust="spacing">4.07</text>
+<text x="1041.4" y="533" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="551" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">NVDA</text>
+<text x="112.6" y="551" fill="#00c853" textLength="25.8" lengthAdjust="spacing">500</text>
+<text x="172.8" y="551" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">101.75</text>
+<text x="250.2" y="551" fill="#00c853" textLength="60.2" lengthAdjust="spacing">120.63▲</text>
+<text x="319.0" y="551" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">60314.34</text>
+<text x="396.4" y="551" fill="#00c853" textLength="60.2" lengthAdjust="spacing">9439.34</text>
+<text x="473.8" y="551" fill="#00c853" textLength="43.0" lengthAdjust="spacing">18.55</text>
+<text x="1041.4" y="551" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="569" fill="#d8f6ff" textLength="60.2" lengthAdjust="spacing">BTC-USD</text>
+<text x="112.6" y="569" fill="#00c853" textLength="25.8" lengthAdjust="spacing">0.5</text>
+<text x="164.2" y="569" fill="#d8f6ff" textLength="60.2" lengthAdjust="spacing">61200.0</text>
+<text x="233.0" y="569" fill="#00c853" textLength="77.4" lengthAdjust="spacing">66883.43▲</text>
+<text x="319.0" y="569" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">33441.71</text>
+<text x="396.4" y="569" fill="#00c853" textLength="60.2" lengthAdjust="spacing">2841.71</text>
+<text x="482.4" y="569" fill="#00c853" textLength="34.4" lengthAdjust="spacing">9.29</text>
+<text x="1041.4" y="569" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="18.0" y="587" fill="#d8f6ff" textLength="60.2" lengthAdjust="spacing">EUR/USD</text>
+<text x="86.8" y="587" fill="#00c853" textLength="51.6" lengthAdjust="spacing">100000</text>
+<text x="181.4" y="587" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">1.079</text>
+<text x="250.2" y="587" fill="#ff4545" textLength="60.2" lengthAdjust="spacing">1.0853▼</text>
+<text x="319.0" y="587" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">108529.4</text>
+<text x="413.6" y="587" fill="#00c853" textLength="43.0" lengthAdjust="spacing">629.4</text>
+<text x="482.4" y="587" fill="#00c853" textLength="34.4" lengthAdjust="spacing">0.58</text>
+<text x="1041.4" y="587" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing">A</text>
+<text x="26.6" y="659" fill="#7a9aa8" textLength="77.4" lengthAdjust="spacing" font-weight="bold">Positions</text>
+<text x="112.6" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing" font-weight="bold">·</text>
+<text x="129.8" y="659" fill="#7a9aa8" textLength="25.8" lengthAdjust="spacing" font-weight="bold">-/5</text>
+<text x="164.2" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing" font-weight="bold">·</text>
+<text x="181.4" y="659" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing" font-weight="bold">live</text>
+<text x="809.2" y="659" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">hjkl</text>
+<text x="852.2" y="659" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">move</text>
+<text x="895.2" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="912.4" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">s</text>
+<text x="929.6" y="659" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">sort</text>
+<text x="972.6" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="989.8" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">m</text>
+<text x="1007.0" y="659" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">menu</text>
+</g></svg>

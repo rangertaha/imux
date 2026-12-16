@@ -27,6 +27,10 @@ the positions, and picking a quote turns the order book to it. It also
 fills a [candlestick chart and a depth ladder](charts.md) for the order
 book's instrument. `make demo` shows it on its tenth workspace.
 
+![Quotes, an order book and positions: a table pane each, filled by market.py](img/tables.svg)
+
+How to use them is in [tables and charts](guide/tables-and-charts.md).
+
 ## What the source writes
 
 Each line is one JSON object. The first is the **schema**; no row is

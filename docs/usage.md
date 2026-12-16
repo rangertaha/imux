@@ -18,6 +18,7 @@ guide/errors
 guide/notices
 guide/input-history
 guide/notes-and-chat
+guide/tables-and-charts
 guide/ranking
 guide/bar
 guide/modes
@@ -33,6 +34,7 @@ guide/config
 - [Notices, progress and running commands](guide/notices.md)
 - [Input history: what you typed and pasted](guide/input-history.md)
 - [Notes and chat](guide/notes-and-chat.md)
+- [Tables and charts](guide/tables-and-charts.md)
 - [Ranking: use and the operator](guide/ranking.md)
 - [The bar, the command line and the menu](guide/bar.md)
 - [Modes, timers and chained commands](guide/modes.md)

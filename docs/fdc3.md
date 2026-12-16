@@ -134,6 +134,8 @@ it through the intent. `make demo` shows both.
 shows the agent in two tables. Tab switches between them, and `r` fills
 them again.
 
+![The channels pane between two of the market's tables, both on the Red channel](img/channels.svg)
+
 * **Channels**: each channel's name, its panes, the type of the last
   context broadcast on it, its description, colour and id. Enter goes
   to its first pane. Its actions (`a`): `e` edits its name, colour and

@@ -316,11 +316,72 @@ def notes():
     return "imux · notes: kept with the session, found by their titles"
 
 
+def market(what, layout):
+    """The made-up market's `what` filling panes that open below its
+    shell, the shell then sent to another workspace (the script runs on
+    there) and the panes left laid out `layout`."""
+    command_line("split v", 0.3)
+    type_line(f"clear; examples/market/market.py {what} >/dev/null &", 4.0)
+    for _ in what.split():
+        keys("M-k", pause=0.2)        # up to the shell
+    command_line("move container to workspace 9", 1.0)
+    command_line(f"layout {layout}", 1.5)
+
+
+def tables():
+    """Quotes, the order book and positions: a table pane each."""
+    market("quotes book positions", "splitv")
+    keys("M-k", "M-k", pause=0.3)     # the quotes
+    keys("j", "j", pause=1.5)
+    return "imux · table panes: quotes, an order book and positions, filled by a script"
+
+
+def charts():
+    """The order book's instrument as candles and a depth ladder."""
+    market("chart ladder", "splith")
+    time.sleep(3.0)
+    return "imux · a candlestick chart and a depth ladder, filled by a script"
+
+
+def channels():
+    """Two tables joined on an FDC3 channel, the channels pane open."""
+    market("quotes book", "splitv")
+    command_line("open channels", 1.5)
+    return "imux · FDC3: the channels pane, and the panes joined to each"
+
+
+def stats():
+    """:stats: how the session is used, as charts."""
+    for line in ("ls examples", "git log --oneline -3", "echo build ok",
+                 "ls examples/market", "clear"):
+        type_line(line, 0.3)
+    for line in ("panes", "layout tabbed", "layout default"):
+        command_line(line, 0.3)
+    command_line("stats", 2.5)
+    return "imux · :stats: panes, keys and commands as you use them"
+
+
+def settings():
+    """:set alone: every setting, its value and where it comes from."""
+    workspace()
+    command_line("set", 1.2)
+    return "imux · :set: every setting, its value now, kept in the config"
+
+
+def help_keys():
+    """`?`: every key of the mode, one row for each thing it does."""
+    workspace()
+    keys("?", pause=1.5)
+    return "imux · ? shows every key as bound, a row for each thing it does"
+
+
 SCENES = {"hero": hero, "scrollback": scrollback, "tabbed": tabbed, "stacked": stacked, "floating": floating,
           "explode": explode, "menu": menu, "carousel": carousel, "command": command, "dag": dag,
           "places": places, "compact": compact,
           "monitor": monitor, "errors": errors, "iterm": iterm, "sessions": sessions,
-          "history": history, "chat": chat, "notes": notes}
+          "history": history, "chat": chat, "notes": notes, "tables": tables,
+          "charts": charts, "channels": channels, "stats": stats, "settings": settings,
+          "help": help_keys}
 
 
 def shoot(name):
