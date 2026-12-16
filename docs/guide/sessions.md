@@ -98,14 +98,15 @@ and `imux kill` are answered with hundreds of them open.
 
 A session's layout is saved as it changes, in `$XDG_STATE_HOME/imux/`
 (each terminal's program and directory). A session that was *stopped*
-(a signal, the machine going down, a crash), *killed* (`imux kill`,
-`:kill-session`) or *quit* (`exit`, Space s q) keeps it: `imux ls` lists
-it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it;
+(a signal, the machine going down, a crash) keeps it, and so does one
+ended with `imux kill --keep`: `imux ls` lists it, and `imux new -s
+NAME` brings its panes back (`--fresh` forgets it;
 `imux forget NAME` deletes it without starting one, and what its
 extensions kept for it: dag's runs, agents' record, unless a live
 session or another saved layout, a copy of it, still has them).
-A session whose last pane closed forgets it: there is nothing to bring
-back. A layout that cannot be written (the folder not writable, a full
+One *killed* (`imux kill`, `:kill-session`) or *quit* (`exit`, Space s
+q) forgets it, as does one whose last pane closed: there is nothing to
+bring back. A layout that cannot be written (the folder not writable, a full
 disk) is said on the bar; `imux kill --keep` then leaves the session
 running, why on the bar, and fails rather than end it with its layout
 lost (`imux kill` alone ends it). A saved layout that does not read, or
