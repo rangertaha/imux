@@ -48,6 +48,14 @@ when = "kubectl apply"
 A prompt whose screen holds an `escalate` phrase anywhere waits for a
 person, and `agent.answer` weighs the screen again as it answers.
 
+An agent is read as asking once its screen's last lines have stood still
+for a second and a half: what it draws again the same, or blinks higher
+up, does not count (Claude Code does both as it waits). The words are
+matched whatever their capitals, an option run onto the next line in a
+narrow pane is still the prompt's, and an agent idle at its own prompt,
+its work done for now, is waiting too (the claude profile knows its
+footer, `? for shortcuts`).
+
 A prompt is one argument of the agent CLI's command, and the system
 takes one of 128 KiB at most: a longer one is refused as it is given
 (write it to a file and give a prompt naming it). Started again (`imux

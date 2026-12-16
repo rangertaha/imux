@@ -169,6 +169,13 @@ pub fn built_in(name: &str) -> Option<Profile> {
                     "(y/n)",
                     "Esc to cancel",
                     "Press Enter",
+                    // Its dialogs' hint now (trust, MCP servers, choices
+                    // without numbers): `enter to confirm · esc to reject`.
+                    "enter to confirm",
+                    // Idle at its own prompt, its work done (the footer,
+                    // shown once it is quiet): waiting for the next one.
+                    "? for shortcuts",
+                    "shift+tab to cycle",
                 ],
             )
         },
@@ -411,6 +418,37 @@ fn flag_letters(word: &str) -> Vec<char> {
     }
 }
 
+/// A screen's last lines that are not blank, the last first: what
+/// [`look`] reads, and so what has to be still for it to be quiet (a CLI
+/// may blink a line higher up as it waits: Claude Code's `●`).
+pub fn last_lines(screen: &str) -> impl Iterator<Item = &str> {
+    screen
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(8)
+}
+
+/// The column of an option's number (`  2. Yes`: 2), if `line` is one.
+fn option_column(line: &str) -> Option<usize> {
+    let bare = line.trim_start_matches(|c: char| c.is_whitespace() || "❯›>│┃|".contains(c));
+    let mut chars = bare.chars();
+    (chars.next().is_some_and(|c| c.is_ascii_digit())
+        && chars.next().is_some_and(|c| c == '.' || c == ')'))
+    .then(|| line.chars().count() - bare.chars().count())
+}
+
+/// Whether `tail[i]` (the screen's last lines, the last first) is a line
+/// of an option run onto the next in a narrow pane: indented past the
+/// number of the option above it, below the prompt at `at`, every line
+/// between so too.
+fn wrapped(tail: &[String], i: usize, at: usize) -> bool {
+    let indent = |line: &str| line.chars().take_while(|c| c.is_whitespace()).count();
+    (i + 1..at)
+        .find_map(|j| option_column(&tail[j]).map(|column| (j, column)))
+        .is_some_and(|(j, column)| (i..j).all(|k| indent(&tail[k]) > column))
+}
+
 /// What `screen` (an agent's screen as text), quiet for `quiet`, its
 /// program's end `exit` (when it ended), says of it.
 #[must_use]
@@ -433,12 +471,15 @@ pub fn look(
             because: None,
         };
     }
-    // The last lines say what it waits for; `tail[0]` is the last.
-    let tail: Vec<&str> = screen
-        .lines()
-        .rev()
-        .filter(|line| !line.trim().is_empty())
-        .take(8)
+    // The last lines say what it waits for; `tail[0]` is the last. Read
+    // without case, as the words looked for are: a CLI that changes a
+    // hint's capitals (`Esc to cancel`, now `esc to cancel`) is still
+    // seen asking.
+    let tail: Vec<String> = last_lines(screen).map(str::to_lowercase).collect();
+    let waiting: Vec<String> = profile
+        .waiting
+        .iter()
+        .map(|said| said.to_lowercase())
         .collect();
     let working = Look {
         state: State::Working,
@@ -452,25 +493,25 @@ pub fn look(
     // border, a hint the profile knows (`Esc to cancel`).
     let of_prompt = |line: &str| {
         let bare = line.trim_start_matches(|c: char| c.is_whitespace() || "❯›>│┃|".contains(c));
-        let mut chars = bare.chars();
-        let numbered = chars.next().is_some_and(|c| c.is_ascii_digit())
-            && chars.next().is_some_and(|c| c == '.' || c == ')');
-        numbered
+        option_column(line).is_some()
             || bare
                 .chars()
                 .all(|c| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c))
-            || profile
-                .waiting
-                .iter()
-                .any(|waiting| line.contains(waiting.as_str()))
+            || waiting.iter().any(|said| line.contains(said.as_str()))
     };
     // A prompt is the screen's still when at most one line below it (a
     // footer) is not its own: one the agent went on past is not asked.
-    let current = |at: usize| tail[..at].iter().filter(|line| !of_prompt(line)).count() <= 1;
+    let current = |at: usize| {
+        (0..at)
+            .filter(|&i| !of_prompt(&tail[i]) && !wrapped(&tail, i, at))
+            .count()
+            <= 1
+    };
     let found = |text: &str| {
+        let text = text.to_lowercase();
         (0..tail.len())
             .rev()
-            .find(|&at| tail[at].contains(text) && current(at))
+            .find(|&at| tail[at].contains(&text) && current(at))
     };
     let prompt = settings
         .auto
@@ -486,7 +527,12 @@ pub fn look(
         })
         .or_else(|| {
             // No profile word: a question or a prompt on the last line.
-            let last = tail.first().map_or("", |line| line.trim_end());
+            // As the screen has it: `because` is its own words.
+            let last = screen
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map_or("", str::trim_end);
             (last.ends_with('?')
                 || last.ends_with("(y/n)")
                 || last.ends_with("> ")
@@ -628,6 +674,127 @@ mod tests {
         assert_eq!(
             (ended(Some(0)), ended(Some(1)), ended(None)),
             (State::Done, State::Failed, State::Failed)
+        );
+    }
+
+    /// Claude Code's hints change their capitals between versions
+    /// (`Esc to cancel`, now `esc to cancel`): a prompt is seen whatever
+    /// the case, and what it says is said as the screen has it.
+    #[test]
+    fn a_prompt_is_seen_whatever_the_capitals_of_its_hint() {
+        let quiet = Duration::from_secs(3);
+        let trust = "Quick safety check: Is this a project you created or one you trust?\n\
+                     \n❯ No, exit\n  Yes, I trust this folder and its repository\n\
+                     \nenter to confirm · esc to cancel";
+        let seen = look(&Settings::default(), &claude(), trust, quiet, None);
+        assert_eq!(seen.state, State::Waiting, "{seen:?}");
+        let auto = Settings {
+            auto: vec![Auto {
+                when: "TRUST THIS FOLDER".to_owned(),
+                answer: "2".to_owned(),
+            }],
+            ..Settings::default()
+        };
+        assert_eq!(
+            look(&auto, &claude(), trust, quiet, None).answer.as_deref(),
+            Some("2")
+        );
+        let asked = look(
+            &Settings::default(),
+            &claude(),
+            "Proceed with the Plan?",
+            quiet,
+            None,
+        );
+        assert_eq!(asked.because.as_deref(), Some("Proceed with the Plan?"));
+        let mcp = "New MCP server found in this project: imux\n\
+                   \n  Use this MCP server\n❯ Continue without using this MCP server\n\
+                   \nenter to confirm · esc to reject";
+        assert_eq!(
+            look(&Settings::default(), &claude(), mcp, quiet, None).state,
+            State::Waiting,
+            "a choice without numbers"
+        );
+        let idle = "● I added one comment line.\n\n✻ Baked for 7s\n\
+                    ─────\n❯ \n─────\n  ? for shortcuts";
+        assert_eq!(
+            look(&Settings::default(), &claude(), idle, quiet, None).state,
+            State::Waiting,
+            "idle at its prompt, done for now"
+        );
+        let busy =
+            "● Reading files\n✻ Baking… (esc to interrupt)\n─────\n❯ \n─────\n  ? for shortcuts";
+        assert_eq!(
+            look(
+                &Settings::default(),
+                &claude(),
+                busy,
+                Duration::from_millis(200),
+                None
+            )
+            .state,
+            State::Working,
+            "its spinner moves: never quiet"
+        );
+    }
+
+    /// In a narrow pane an option runs onto lines of its own, indented
+    /// under its text: still the prompt's, never the agent gone on.
+    #[test]
+    fn a_prompt_whose_options_wrap_in_a_narrow_pane_is_still_asked() {
+        let quiet = Duration::from_secs(3);
+        let edit = "● Update(examples/dag/demo.toml)\n\
+                    ╌╌╌╌╌╌╌╌╌╌\n\
+                    \n Do you want to make this edit to demo.toml?\n\
+                    \x20❯ 1. Yes\n\
+                    \x20  2. Yes, and switch to accept edits (auto-approve\n\
+                    \x20     file edits and common file commands) for this\n\
+                    \x20     session (shift+tab)\n\
+                    \x20  3. No\n\
+                    \n tab to amend · esc to cancel";
+        // Its words without the footer's: the wrapped lines alone decide.
+        let words = Profile {
+            command: Vec::new(),
+            waiting: vec!["Do you want".to_owned()],
+            usage: None,
+        };
+        let seen = look(&Settings::default(), &words, edit, quiet, None);
+        assert_eq!(seen.state, State::Waiting, "{seen:?}");
+        let gone_on = "Do you want to make this edit?\n❯ 1. Yes\n  2. No\n\
+                       Edited demo.toml\n● Running the tests\n  all 12 passed";
+        assert_eq!(
+            look(&Settings::default(), &words, gone_on, quiet, None).state,
+            State::Working,
+            "lines after it not indented under an option: it went on"
+        );
+        let proceed = " Do you want to proceed?\n\
+                       \x20❯ 1. Yes\n\
+                       \x20  2. Yes, and switch to auto mode · auto mode\n\
+                       \x20     handles these prompts for you\n\
+                       \x20  3. No\n\
+                       \n tab to amend · esc to cancel";
+        let seen = look(&Settings::default(), &words, proceed, quiet, None);
+        assert_eq!(seen.state, State::Waiting, "{seen:?}");
+    }
+
+    /// What is looked at is what must be still: a blink above it is not
+    /// a change (Claude Code's `●` by a step it asks about).
+    #[test]
+    fn the_lines_a_look_reads_leave_out_a_blink_above_them() {
+        let question = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n";
+        let lit = format!("● Creating NOTES.md\n1\n2\n3\n4\n5{question}");
+        let dark = format!("  Creating NOTES.md\n1\n2\n3\n4\n5{question}");
+        assert!(last_lines(&lit).eq(last_lines(&dark)));
+        assert_eq!(
+            last_lines(&lit).next(),
+            Some(" esc to cancel"),
+            "the last first"
+        );
+        let spinning = "✻ Baking…\n─────\n❯ \n─────\n  ? for shortcuts";
+        let turned = "✽ Baking…\n─────\n❯ \n─────\n  ? for shortcuts";
+        assert!(
+            !last_lines(spinning).eq(last_lines(turned)),
+            "a spinner by the prompt moves"
         );
     }
 

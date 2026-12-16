@@ -83,6 +83,23 @@ struct Agent {
     /// used ([`Profile::usage`]) here: its tokens read from there.
     session: Option<String>,
     tokens: usage::Reader,
+    /// Its screen's last lines as last looked at ([`crate::last_lines`]),
+    /// and since when they have read so: how long it has been still.
+    /// Bytes are no measure: a CLI may draw the same screen again every
+    /// second as it waits, and blink a line above (Claude Code does both).
+    still: Option<(String, Instant)>,
+}
+
+/// How long `screen` has read as it does now, `still` keeping what it
+/// read last and since when.
+fn still_for(still: &mut Option<(String, Instant)>, screen: &str) -> Duration {
+    match still {
+        Some((seen, since)) if seen == screen => since.elapsed(),
+        _ => {
+            *still = Some((screen.to_owned(), Instant::now()));
+            Duration::ZERO
+        }
+    }
 }
 
 /// The extension.
@@ -426,6 +443,7 @@ impl Agents {
             transcript,
             session,
             tokens: usage::Reader::default(),
+            still: None,
         });
         self.write_record();
         let _ = self
@@ -821,7 +839,7 @@ impl Agents {
                 )),
                 Some(_) => None,
             };
-            let quiet = Duration::from_millis(
+            let written = Duration::from_millis(
                 status
                     .as_ref()
                     .and_then(|status| status["idle_ms"].as_u64())
@@ -835,6 +853,10 @@ impl Agents {
             let Some(agent) = self.known.get_mut(&name) else {
                 continue;
             };
+            // Quiet: nothing written, or what it wrote left the lines a
+            // look reads as they were (drawn again, a blink above them).
+            let read: Vec<&str> = crate::last_lines(&screen).collect();
+            let quiet = written.max(still_for(&mut agent.still, &read.join("\n")));
             let seen = look(&self.settings, &agent.profile, &screen, quiet, exit);
             changed |= exit.is_some();
             agent.exit = exit;
@@ -1056,6 +1078,7 @@ impl Agents {
                     transcript,
                     session: left.session,
                     tokens: usage::Reader::default(),
+                    still: None,
                 },
             );
         }
@@ -1481,6 +1504,27 @@ impl std::fmt::Display for Spawned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A CLI that redraws the same screen as it waits is still; a
+    /// spinner's turn is not.
+    #[test]
+    fn a_screen_drawn_again_the_same_is_still_and_a_changed_one_is_not() {
+        let mut still = None;
+        assert_eq!(still_for(&mut still, "Do you want?"), Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(still_for(&mut still, "Do you want?") >= Duration::from_millis(30));
+        assert_eq!(
+            still_for(&mut still, "✻ Baking…"),
+            Duration::ZERO,
+            "changed"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        assert_eq!(
+            still_for(&mut still, "✽ Baking…"),
+            Duration::ZERO,
+            "the spinner turned"
+        );
+    }
 
     #[test]
     fn an_agents_name_is_a_folders_and_a_branchs() {
