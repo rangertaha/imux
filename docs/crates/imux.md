@@ -80,9 +80,9 @@ $ imux new -d --die-with $$       # ended when this shell ends
 `imux server -s NAME` runs a session's server in the foreground, for a
 service manager (`contrib/systemd/imux@.service`).
 
-In depth: [Using imux](../usage.md#sessions-from-the-shell),
-[views](../usage.md#views-each-client-its-own-layout),
-[sessions and layouts](../usage.md#sessions-and-layouts),
+In depth: [Using imux](../guide/sessions.md),
+[views](../guide/sessions.md#views-each-client-its-own-layout),
+[sessions and layouts](../guide/sessions.md#sessions-and-layouts),
 [running as a service](../platforms.md#as-a-service),
 [architecture](../architecture.md).
 
@@ -118,7 +118,7 @@ $ imux popup -- lazygit                    # a floating terminal, gone when it e
 
 ![A pane's scrollback, searched](../img/scrollback.svg)
 
-In depth: [scrollback, finding and the panes list](../usage.md#scrollback-finding-and-the-panes-list).
+In depth: [scrollback, finding and the panes list](../guide/scrollback.md#scrollback-finding-and-the-panes-list).
 
 ### iterm
 
@@ -136,7 +136,7 @@ iterm_editor shell     # the box is the shell's own line editor, not imux's
 `Space t i` opens one, `$mod+Shift+i` switches the focused terminal
 between the two ways, `Space b` walks its blocks.
 
-In depth: [the iterm](../usage.md#the-iterm-a-box-below-the-output-above).
+In depth: [the iterm](../guide/iterm.md#the-iterm-a-box-below-the-output-above).
 
 ### nu
 
@@ -155,7 +155,7 @@ their agents talking. A message is published as `chat.say`, presence as
 shares them. `:uname NAME`, `:status WORD`, `:who`, `:me TEXT` and `:msg
 NAME TEXT` are its commands.
 
-In depth: [chat](../usage.md#chat).
+In depth: [chat](../guide/notes-and-chat.md#chat).
 
 ### channels
 
@@ -207,8 +207,8 @@ Not kinds of pane, but parts of the session drawn over it:
 | `:input` | `typed_finder.rs` | the input history; Enter pastes one into the focused terminal |
 | `:services` | `services.rs` | the extensions and the plugins' services, started and stopped from the list |
 
-In depth: [notes](../usage.md#notes),
-[input history](../usage.md#input-history-what-you-typed-and-pasted),
+In depth: [notes](../guide/notes-and-chat.md),
+[input history](../guide/input-history.md#input-history-what-you-typed-and-pasted),
 [the extensions](../extensions.md).
 
 ## The command line
@@ -255,7 +255,7 @@ $ imux cmd -t work layout tabbed
 $ imux trigger deploy env=prod
 ```
 
-In depth: [sessions from the shell](../usage.md#sessions-from-the-shell),
+In depth: [sessions from the shell](../guide/sessions.md),
 [actions](../scripting.md#actions-messages-with-parameters).
 
 ### The session
@@ -277,7 +277,7 @@ $ imux history -k command -n 20 cargo
 
 ![The monitor: every pane in progress, in any workspace](../img/monitor.svg)
 
-In depth: [notices and progress](../usage.md#notices-progress-and-running-commands),
+In depth: [notices and progress](../guide/notices.md#notices-progress-and-running-commands),
 [keys and conflicts](../keys.md).
 
 ### Programs: streams, topics, FDC3
@@ -449,7 +449,7 @@ terminal's commands `:noh` and `:nohlsearch` take a search's marks off.
 A terminal and a table are given at least 40 cells across (`min_width
 40` in their `pane` blocks).
 
-In depth: [keys](../keys.md), [panes and keys](../usage.md#panes-and-keys).
+In depth: [keys](../keys.md), [panes and keys](../guide/panes.md#panes-and-keys).
 
 ## The config imux adds
 
@@ -473,7 +473,7 @@ setting at its default, commented out (`example_config.rs`), and a
 `themes/` folder beside it (`amber`, `ember`, `forest`, `light`, `mono`,
 `ocean`, `tron`), each read with `include themes/NAME`.
 
-In depth: [config](../usage.md#config), [your config](../start/config.md).
+In depth: [config](../guide/config.md#config), [your config](../start/config.md).
 
 ## Building
 

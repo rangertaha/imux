@@ -38,7 +38,7 @@ you attach again.
 A failing command, or a line matching a watch (`:/ ERROR`), weighs its
 pane: the borders above it and its workspace's number turn toward red,
 the leader's `e n` goes to it and `e c` clears it. `/` finds any pane, previewed
-live, the most used first ([usage](usage.md#errors-and-watches-the-tree-weighed-by-signals)).
+live, the most used first ([usage](guide/errors.md#errors-and-watches-the-tree-weighed-by-signals)).
 
 Layouts go beyond splits: tabbed, stacked, and a carousel with the open
 pane in front and its neighbours behind.

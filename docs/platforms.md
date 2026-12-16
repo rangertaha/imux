@@ -76,7 +76,7 @@ before imux sees them:
   pane) are taken too: defaults you can unbind in its settings.
 - `:set os win` or `os mac` (over SSH, where imux cannot tell): that
   system's keys and symbols, and an `os win { ... }` block of your own
-  keys that win over the rest ([Each system's keys](usage.md#each-systems-keys)).
+  keys that win over the rest ([Each system's keys](guide/bar.md#each-systems-keys)).
   Not over SSH, it is the system imux runs on: WSL counts as Windows.
 
 Or set `$mod` to a prefix key (`set $mod Ctrl+a`), as tmux does.

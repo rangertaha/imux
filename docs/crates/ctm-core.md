@@ -651,7 +651,7 @@ os mac {
 The whole default config, with every built-in key commented, is
 `crates/ctm-core/src/default.config` and `modes.config`. For using a
 config rather than reading one in code: [Your config](../start/config.md),
-[Using imux: Config](../usage.md#config), and [Keys](../keys.md) for how
+[Using imux: Config](../guide/config.md#config), and [Keys](../keys.md) for how
 the key layers fit together.
 
 The parts of `Config` the settings fill are public fields with public
@@ -713,8 +713,8 @@ minutes (`TimerSpan::parse("+10")` is ten minutes up).
 These hold what ctm learns as a person works. They are pure: states
 and actions are text, the caller says when (in milliseconds), and
 nothing here knows the tree. What they are for in imux is in
-[Using imux](../usage.md#the-operator-what-you-do-learned) and
-[ranking](../usage.md#use-panes-keys-and-commands-ranked).
+[Using imux](../guide/ranking.md#the-operator-what-you-do-learned) and
+[ranking](../guide/ranking.md).
 
 **`model`.** One mechanism, a `Table` of counts, at several levels.
 `Model` holds them for a session: `nodes` (a hidden Markov model whose

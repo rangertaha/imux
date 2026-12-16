@@ -12,6 +12,6 @@ deeper, a part at a time:
 - **Use cases**: whole workflows, step by step.
 - **Under the hood**: how imux is built, and why it is fast.
 
-The fastest next step is the full [Config](../usage.md#config)
+The fastest next step is the full [Config](../guide/config.md#config)
 reference: every setting the commented example at
 `~/.config/imux/config` lists, and what each one does.

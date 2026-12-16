@@ -476,7 +476,7 @@ assert_eq!(words(&params, "words"), Ok(vec!["ls".to_owned(), "-l".to_owned()]));
 `input.history` and the store's `store.typed`. `KINDS` is `line`,
 `paste`, `command` and `snippet`; `kind(word)` takes one or its plural
 (`commands`) and refuses any other word. See [input
-history](../usage.md#input-history-what-you-typed-and-pasted).
+history](../guide/input-history.md#input-history-what-you-typed-and-pasted).
 
 `kept` answers when the records a session keeps by its id (dag's
 `dag/runs/ID/`, agents' `agents/ID.json`) may be deleted.
