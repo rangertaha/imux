@@ -25,8 +25,8 @@ The focused pane's border takes the mode's colour. Drag the line
 between two panes with the mouse to share their space differently, or
 press `r` for RESIZE and use `h j k l` (`Esc` when done).
 
-`Alt` works as i3's `$mod`: `Alt+h` is the same as `h` in COMMAND, and
-works from any mode, INPUT included. So you can move between panes
+`$mod` (Alt unless your config says otherwise) works as i3's: `$mod+h`
+is the same as `h` in COMMAND, and works from any mode, INPUT included. So you can move between panes
 without leaving INPUT.
 
 ![imux: tiling, recorded](../casts/tiling.svg)

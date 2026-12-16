@@ -9,8 +9,9 @@ answers is audited.
 
 It is part of the `imux` program (`imux mesh …`), built in by the `mesh`
 feature (on by default). The crate also builds a program of its own,
-`imux-mesh`, for its tests. It is not on crates.io: it builds against
-the patched `libp2p-swarm` and `libp2p-stream` in `vendor/`.
+`imux-mesh`, for its tests. It is published to crates.io with imux, from
+v0.0.3 on; it builds against imux's fork of `libp2p-stream`
+(`imux-libp2p-stream`, in `vendor/`).
 
 The design and threat model are in [the mesh](../mesh.md); the
 certificates in [the fleet's PKI](../pki.md); a walk through it in

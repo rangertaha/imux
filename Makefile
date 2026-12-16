@@ -17,7 +17,7 @@ PROGRAMS := imux
 FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
-.PHONY: help casts shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
+.PHONY: cli-reference help casts shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean dist cluster cluster-test cluster-measure cluster-down \
         book diagrams ctm-shots help-check perf-gate
 
@@ -60,6 +60,10 @@ ctm-shots: ## Draw the book's ctm pictures and widget keys again
 # The docs' graphics are SVG only: any other image under docs/, or one
 # the README or a page links to, refused.
 IMAGES := png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov
+cli-reference: ## Write docs/reference/cli.md from imux's own help
+	$(CARGO) build -q -p imux
+	python3 docs/reference/cli.py target/debug/imux
+
 images: ## Check the docs hold no image but SVG, and no Mermaid (make diagrams draws them)
 	@found=$$(git ls-files docs README.md | grep -iE '\.($(IMAGES))$$' || true); \
 	linked=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -noiE '(\]\(|src=")[^)"]+\.($(IMAGES))[)"]' || true); \
