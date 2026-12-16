@@ -94,3 +94,17 @@ html_extra_path = ["fleet-3d.html"]
 # Recordings are animated SVGs (docs/casts/NAME.svg, made by
 # docs/casts/record.py and svg.py: make casts), shown as images.
 html_css_files = ["imux.css"]
+
+# make book-links: the release's own downloads are there only once it is
+# published, and some sites refuse a program's request.
+linkcheck_ignore = [
+    r"https://github\.com/rangertaha/imux/releases/download/.*",
+    r"https://www\.oreilly\.com/.*",
+    r"^[\w-]+\.html$",  # a figure's :target:, a page beside it once built
+]
+linkcheck_timeout = 20
+linkcheck_retries = 2
+# crates.io answers a page only to a request that asks for HTML.
+linkcheck_request_headers = {"https://crates.io/": {"Accept": "text/html"}}
+linkcheck_workers = 4
+

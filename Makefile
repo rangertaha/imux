@@ -76,6 +76,9 @@ images: ## Check the docs hold no image but SVG, and no Mermaid (make diagrams d
 
 book: ## Build the book into target/book (needs docs/requirements.txt)
 	python3 -m sphinx -W --keep-going -b html docs target/book
+
+book-links: ## Check the book's links to other sites (over the network; not in CI)
+	python3 -m sphinx -q -b linkcheck docs target/book-links
 	@echo "open target/book/index.html"
 
 diagrams: ## Draw the book's diagrams again, docs/diagrams/*.svg
