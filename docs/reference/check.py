@@ -7,6 +7,7 @@
 - every leader sequence a page names (`Space f i`) is bound by the
   default configs, and every `$mod+KEY` too;
 - every kind of pane imux opens is on the pane-kinds page;
+- every `imux call METHOD PARAMS` gives its parameters as JSON;
 - every link from the README and the other files outside the book to a
   page of it, and to a heading there, leads somewhere;
 - a page's "Next:" is a link;
@@ -210,6 +211,31 @@ def check_kinds(run):
             bad.append(f"docs/pane-kinds.md: kind of pane {kind} is not listed")
 
 
+def check_call():
+    """Every `imux call METHOD PARAMS` gives its parameters as JSON."""
+    import json
+    call = re.compile(r"imux call(?: -t \S+)? ([a-z][\w.]*) +('[^']*'|[^\s#`]+)")
+    for f in pages():
+        if "reference/cli.md" in f:
+            continue
+        lang = None
+        for n, line in enumerate(open(f), 1):
+            fence = re.match(r"\s*```+\{?(\w*)", line)
+            if fence:
+                lang = None if lang is not None else fence.group(1)
+                continue
+            if lang == "nu":
+                continue  # the Nushell plugin's imux call takes a record
+            for m in call.finditer(line):
+                given = m.group(2)
+                if given == "-" or given.startswith(('"$(', "|")):
+                    continue  # stdin, made by the shell, or none
+                try:
+                    json.loads(given[1:-1] if given.startswith("'") else given)
+                except ValueError:
+                    bad.append(f"{Path(f).relative_to(ROOT)}:{n}: imux call {m.group(1)}: {given} is not JSON")
+
+
 def check_examples():
     import os
     import tempfile
@@ -258,6 +284,7 @@ check_examples()
 check_rune()
 check_leader()
 check_mod()
+check_call()
 check_outside_links()
 for line in sorted(set(bad)):
     print(line)
