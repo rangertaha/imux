@@ -59,7 +59,8 @@ tables and order book join the red channel, and the order book handles
 examples/market/market.py quotes book &
 ```
 
-Pick a quote (Enter) and the book turns to it over the channel. On a
+Pick a quote (Enter) and the book turns to it over the channel, and
+every other table goes to that instrument's row. On a
 quote, `a w` (the Chart action) raises `ViewChart`, and the book turns
 to it through the intent. `:open channels` shows every channel, the
 panes on it and the intents declared. `make demo` shows it all on its

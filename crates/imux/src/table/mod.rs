@@ -276,6 +276,21 @@ impl TablePane {
         })
     }
 
+    /// What the FDC3 agent told pane `own` (its source is told on the
+    /// `events` stream besides): a context on its channel from another
+    /// pane moves the cursor to that context's row, if it has one.
+    fn told_fdc3(&mut self, told: &str, own: u32) {
+        let Ok(told) = serde_json::from_str::<Value>(told) else {
+            return;
+        };
+        if told["kind"] != "context" || told["from"].as_u64() == Some(u64::from(own)) {
+            return;
+        }
+        if self.shared.fed().table.go_to_context(&told["context"]) {
+            self.shared.dirty.store(true, Ordering::Release);
+        }
+    }
+
     /// Tells the source of `event` on the pane's `events` stream.
     fn tell(&self, event: &Value) {
         self.shell.streams.event(self.id, event);
@@ -486,7 +501,8 @@ impl Component for TablePane {
     }
 
     fn report(&self) -> Option<Value> {
-        let fed = self.shared.fed();
+        let mut fed = self.shared.fed();
+        let row = fed.table.row_key();
         let model = fed.table.model();
         Some(json!({
             "terminal": self.id,
@@ -496,6 +512,11 @@ impl Component for TablePane {
             "columns": model.columns().len(),
             "lines": fed.lines,
             "last_error": fed.last_error,
+            // The key of the row the cursor is on.
+            "row": row,
+            // Told the FDC3 agent's contexts (`fdc3 {...}`): it follows
+            // its channel to the row picked elsewhere.
+            "fdc3": true,
         }))
     }
 
@@ -519,6 +540,10 @@ impl Component for TablePane {
     }
 
     fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        if let Some(told) = line.strip_prefix("fdc3 ") {
+            self.told_fdc3(told, pane.id.get());
+            return Outcome::Handled;
+        }
         if let Some(keys) = line.trim().strip_prefix("key ") {
             // What a key asks of the session (a source's pane focused,
             // its script edited) is asked, as when it is typed.

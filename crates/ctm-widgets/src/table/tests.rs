@@ -546,3 +546,55 @@ fn a_table_without_its_menu_actions_and_status_draws_and_takes_none() {
         assert_eq!(table.take_events(), Vec::new());
     }
 }
+
+/// A context told over the channel moves the cursor to its row, as
+/// sorted, and tells nothing back; one naming no row leaves it.
+#[test]
+fn a_context_told_moves_the_cursor_to_its_row_and_says_nothing() {
+    let mut table = prices();
+    let rows = json!({"upsert": [
+        {"key": "m", "context": {"type": "fdc3.instrument", "id": {"ticker": "MSFT"}}},
+        {"key": "g", "context": {"type": "fdc3.instrument", "id": {"ticker": "GOOG", "ISIN": "US02079K1079"}}},
+    ]});
+    assert_eq!(table.apply(&rows, "09:30:01"), Ok(()));
+    press(&mut table, "j");
+    assert_eq!(table.cursor().row, Some(0));
+    let goog = json!({"type": "fdc3.instrument", "id": {"ISIN": "US02079K1079"}});
+    assert!(table.go_to_context(&goog));
+    assert_eq!(table.cursor().row, Some(2));
+    // Sorted by price, up: GOOG first now, found where it is shown.
+    table.model_mut().step_sort("price");
+    assert!(table.go_to_context(&goog));
+    assert_eq!(table.position(), "1/3");
+    let msft = json!({"type": "fdc3.instrument", "id": {"ticker": "MSFT"}});
+    assert!(table.go_to_context(&msft));
+    assert_eq!(table.position(), "3/3");
+    let other = json!({"type": "fdc3.instrument", "id": {"ticker": "TSLA"}});
+    assert!(!table.go_to_context(&other));
+    let currency = json!({"type": "fdc3.currency", "id": {"ticker": "MSFT"}});
+    assert!(!table.go_to_context(&currency));
+    assert_eq!(table.position(), "3/3");
+    assert_eq!(table.take_events().len(), 0, "nothing told back");
+}
+
+#[test]
+fn contexts_match_on_their_type_and_an_identifier_both_have() {
+    use super::same_context;
+    let a = json!({"type": "fdc3.instrument", "id": {"ticker": "AAPL"}});
+    let b = json!({"type": "fdc3.instrument", "name": "Apple", "id": {"ticker": "AAPL", "ISIN": "US0378331005"}});
+    assert!(same_context(&a, &b) && same_context(&b, &a));
+    assert!(!same_context(
+        &a,
+        &json!({"type": "fdc3.instrument", "id": {"ticker": "MSFT"}})
+    ));
+    assert!(!same_context(
+        &a,
+        &json!({"type": "fdc3.contact", "id": {"ticker": "AAPL"}})
+    ));
+    let named = json!({"type": "fdc3.instrument", "name": "Apple"});
+    assert!(same_context(
+        &named,
+        &json!({"type": "fdc3.instrument", "name": "Apple", "id": {}})
+    ));
+    assert!(!same_context(&json!({}), &json!({})));
+}

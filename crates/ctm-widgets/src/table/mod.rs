@@ -374,6 +374,24 @@ impl Table {
         applied
     }
 
+    /// The cursor to the first row shown whose FDC3 context is
+    /// `context`'s ([`same_context`]): a context told over the table's
+    /// channel, the table following what another pane picked. Nothing is
+    /// told back (no pick): tables following each other never echo.
+    /// Whether a row was found; without one the cursor stays.
+    pub fn go_to_context(&mut self, context: &Json) -> bool {
+        let found = (0..self.model.len()).find(|&at| {
+            self.model
+                .row(at)
+                .and_then(|row| row.context.as_ref())
+                .is_some_and(|own| same_context(own, context))
+        });
+        if let Some(at) = found {
+            self.cursor.row = Some(at);
+        }
+        found.is_some()
+    }
+
     /// What the person did since last asked.
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
@@ -404,7 +422,8 @@ impl Table {
     }
 
     /// The key of the row the cursor is on.
-    fn row_key(&mut self) -> Option<String> {
+    #[must_use]
+    pub fn row_key(&mut self) -> Option<String> {
         let row = self.cursor.row?;
         self.model.row(row).map(|row| row.key.clone())
     }
@@ -886,6 +905,23 @@ impl Table {
             Some(row) => format!("{}/{len}", row + 1),
             None => format!("-/{len}"),
         }
+    }
+}
+
+/// Whether FDC3 contexts `a` and `b` are of the same thing: one type,
+/// and an identifier both have with the same value (FDC3's matching: a
+/// ticker in one and a ticker and an ISIN in the other is a match).
+/// Contexts with no identifiers match on their names.
+#[must_use]
+pub fn same_context(a: &Json, b: &Json) -> bool {
+    if a["type"] != b["type"] || !a["type"].is_string() {
+        return false;
+    }
+    match (a["id"].as_object(), b["id"].as_object()) {
+        (Some(ids), Some(theirs)) if !ids.is_empty() => ids
+            .iter()
+            .any(|(name, id)| !id.is_null() && theirs.get(name) == Some(id)),
+        _ => a["name"].is_string() && a["name"] == b["name"],
     }
 }
 
