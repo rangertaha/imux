@@ -211,7 +211,7 @@ program's.
 | `$mod+r` | RESIZE | i3 |
 | `$mod+Esc` (or `$mod+i`) | back to COMMAND from INPUT; `$mod+i` into INPUT from the others | Esc out, as from every mode |
 | `$mod+g` | the map | |
-| `$mod+Shift+i` | the pane an iterm, or a terminal again ([the iterm](usage.md#the-iterm-a-box-below-the-output-above)) | |
+| `$mod+Shift+i` | the pane an iterm, or a terminal again ([the iterm](guide/iterm.md#the-iterm-a-box-below-the-output-above)) | |
 | `$mod+o` | the leader, from every mode: one key, then back | |
 | `$mod+Shift+Esc` | the next key to the program as typed, a `$mod` key too | vim's `Ctrl+v` |
 | `$mod+PageUp` | the scrollback (VISUAL) | tmux copy mode |

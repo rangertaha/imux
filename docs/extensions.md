@@ -734,12 +734,12 @@ dropped first; the session's metrics samples, a week of them
 (`--metrics-days 7`); and as events, how panes, keys and commands are
 used (`usage.panes`), panes failing (`pane.failed`) and the person's own
 actions (`operator.events`: keys, the mouse, the menu, the command line,
-never what is typed into a program; see [the operator](usage.md#the-operator-what-you-do-learned));
+never what is typed into a program; see [the operator](guide/ranking.md#the-operator-what-you-do-learned));
 and the input history (`input.history`: what the person typed and
 pasted, the commands their shells ran, their snippets; a month of it,
 `--input-days 30`, searched with `store.typed` across sessions (one
 store holds the database at a time: another session's waits for it); see
-[input history](usage.md#input-history-what-you-typed-and-pasted)).
+[input history](guide/input-history.md#input-history-what-you-typed-and-pasted)).
 The person's notes are kept too (all of them read when it starts, then
 `note.saved`: their title and text, for
 good, until a note is taken away), searched with `store.notes`; and

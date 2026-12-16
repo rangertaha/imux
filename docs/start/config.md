@@ -49,7 +49,7 @@ leader g exec lazygit                # Space g, under the leader
 bindsym $mod+q nop                   # take a default key away
 ```
 
-The [full config reference](../usage.md#config) has every setting,
+The [full config reference](../guide/config.md#config) has every setting,
 `include`, variables and the rest.
 
 Next: [where next](next.md).
