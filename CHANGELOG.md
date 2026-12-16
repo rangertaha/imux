@@ -7,7 +7,27 @@ version may break things).
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-16
+
 ### Added
+
+- `imux cp` and `imux mesh cp`: files and folders between nodes over the
+  mesh, content addressed (BLAKE3 chunks cut by content), so a copy sends
+  only the chunks the other side lacks, resumes where it stopped, and can
+  take chunks from several nodes at once (`--from`). A node shares only
+  the folders its `[files]` lists. Progress shows in the terminal, on the
+  pane's bar and in `mesh.transfers`; `:cp` and the MCP tools
+  `mesh_copy` and `mesh_transfers` start and list them (#43).
+- `imux forward`: a port here reaching a service on a node, `-R` the
+  other way, Unix sockets on either end and UDP. Forwards come back with
+  their session; `:forward` and the MCP tool `mesh_forward` start them.
+  A node forwards only what its `[forward]` allows (#42, #44).
+- `imux mesh key rotate`: a node takes a new key and its peers follow,
+  keeping its role (#4).
+- A node's own key can live on a YubiKey (`imux mesh key token`): the
+  node starts locked, and `imux mesh unlock` has the key sign a day's
+  session for a key kept in memory, renewed with a touch (#24).
+- The `:mesh` tree shows each node's newest fleet-wide events (#23).
 
 - Token budgets for agents: `token_budget` for each agent and
   `total_token_budget` for all of them, counted from Claude Code's own
@@ -23,6 +43,37 @@ version may break things).
 - The performance gate types with 24 panes printing and checks key to
   frame at p99, and checks memory per pane of each kind and that it
   doesn't grow (#19).
+- A container image with each release, `ghcr.io/rangertaha/imux` for
+  amd64 and arm64 (#31).
+- `imux`, `imux-mesh` and the patched vt100, rune and libp2p-stream (as
+  `imux-vt100`, `imux-rune`, `imux-libp2p-stream`) are published to
+  crates.io: `cargo install --locked imux` (#29).
+- A cluster test (`examples/cluster`) runs in CI, and `cluster.sh
+  measure` reports a cluster's memory, CPU, traffic and timings (#20, #21).
+- The book: a page a topic in four parts, a Tables and charts chapter,
+  pictures and recordings as SVGs drawn from a real session, and the
+  keys, commands, settings and MCP tools pages made from the code (#7, #35).
+
+### Changed
+
+- CI runs with each release's tag (or by hand), and the release
+  publishes nothing unless it passes.
+- `/`, the panes list and the finder name a pane as the screen does: the
+  name it was given, else `zsh 2`, not the title its program set.
+  `pane.list` gains a `name` field.
+
+### Fixed
+
+- A startup script's tabs were sometimes lost on macOS; they go as
+  pastes where the shell asks for them (#39).
+- Programs reached the wrong session after a rename.
+- FDC3 started a handler twice, and piled up panes for one that never
+  declared its intent.
+- Token budgets forgot agents removed, and rescanned every project.
+- Sessions without a store of their own read a stale `fleet.toml`.
+- On a real YubiKey: a missed touch is asked for again instead of failing
+  with "user not logged in", and `key new --force` no longer leaves the
+  old key's certificate in the slot (#25).
 
 ## [0.0.2] - 2026-12-15
 
@@ -108,6 +159,7 @@ a server, Rune scripting, the MCP server, per-client views, copy mode,
 the fuzzy finder, extensions (dag, agents, fleet, store, search) and the
 mesh between sessions.
 
-[Unreleased]: https://github.com/rangertaha/imux/compare/v0.0.2...develop
+[Unreleased]: https://github.com/rangertaha/imux/compare/v0.0.3...develop
+[0.0.3]: https://github.com/rangertaha/imux/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/rangertaha/imux/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/rangertaha/imux/releases/tag/v0.0.1

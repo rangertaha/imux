@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "ctm-app"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "ctm-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "slotmap",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "ctm-data"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "ctm-widgets"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "argon2",
  "image",
@@ -3144,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "imux"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "imux-agents"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "imux-fleet",
@@ -3186,7 +3186,7 @@ dependencies = [
 
 [[package]]
 name = "imux-ctm"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "ctm-core",
  "insta",
@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "imux-dag"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "ctm-core",
@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "imux-fleet"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "imux-kernel",
@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "imux-kernel"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "ctm-core",
  "rustix 1.1.6",
@@ -3247,7 +3247,7 @@ dependencies = [
 
 [[package]]
 name = "imux-mesh"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -3278,7 +3278,7 @@ dependencies = [
 
 [[package]]
 name = "imux-nu"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "nu-plugin",
  "nu-protocol",
@@ -3311,7 +3311,7 @@ dependencies = [
 
 [[package]]
 name = "imux-search"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "imux-kernel",
@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "imux-store"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "chrono",
  "clap",
