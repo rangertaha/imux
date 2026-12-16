@@ -8,6 +8,8 @@ drive (use case U4). As an extension:
 imux agents enable      # with every session from now (imux agents start: this one)
 ```
 
+![imux: agents, recorded](casts/agents.svg)
+
 It provides `agent.spawn`, `agent.list`, `agent.read`, `agent.answer`,
 `agent.stop`, `agent.result` and `agent.remove`, the MCP tools
 `spawn_agent`, `list_agents`, `read_agent`, `answer_agent`, `stop_agent`,

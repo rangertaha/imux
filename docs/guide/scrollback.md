@@ -1,5 +1,7 @@
 # Scrollback, finding and the panes list
 
+![VISUAL in a terminal's scrollback: a search's matches marked, a selection made](../img/scrollback.svg)
+
 A terminal's scrollback, below VISUAL (`Return` in VISUAL, `$mod+o y`, a
 scroll key, or the wheel), is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
