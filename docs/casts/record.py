@@ -421,9 +421,12 @@ def record(name):
     os.makedirs(BIN)
     shutil.copy2(os.path.join(SOURCE, "imux"), BIN)
     # Every pane's shell: bash, no rc files, a bare prompt (no user or host).
-    shell = os.path.join(work, "shell")
+    # Named bash, and bash itself: imux hooks a shell by its name, and its
+    # hook (an exported function) would be dropped by a /bin/sh between.
+    os.makedirs(os.path.join(work, "sh"))
+    shell = os.path.join(work, "sh", "bash")
     with open(shell, "w") as script:
-        script.write("#!/bin/sh\nPS1='$ ' exec bash --norc --noprofile -i\n")
+        script.write("#!/bin/bash\nPS1='$ ' exec bash --norc --noprofile -i\n")
     os.chmod(shell, 0o755)
     env = dict(os.environ, IMUX_DIR=f"{work}/run", XDG_STATE_HOME=f"{work}/state",
                XDG_CONFIG_HOME=f"{work}/cfg", PATH=f"{BIN}:{os.environ['PATH']}",
