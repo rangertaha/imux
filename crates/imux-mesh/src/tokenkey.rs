@@ -129,8 +129,10 @@ pub fn due(session: &Cert, now: u64) -> bool {
     })
 }
 
-/// This machine's name, for the session certificate's.
-fn host() -> String {
+/// This machine's name, for a session certificate's: `HOSTNAME`, else
+/// `/etc/hostname`'s.
+#[must_use]
+pub fn host() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .filter(|name| !name.is_empty())

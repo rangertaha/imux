@@ -700,7 +700,7 @@ pub(crate) fn login(
     if user.kind != Kind::User as i32 || user.key != person.public().encode_protobuf() {
         return Err("the chain is not this person's key's".to_owned());
     }
-    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "here".to_owned());
+    let host = crate::tokenkey::host();
     let mut body = cert::body(
         Kind::Session,
         &format!("{}@{host}", user.name),

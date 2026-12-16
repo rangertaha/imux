@@ -258,6 +258,32 @@ PKCS#11 and needs no PIN.
 
 ![imux: pki, recorded](casts/pki.svg)
 
+## On a real YubiKey
+
+Tried on a YubiKey 5C (firmware 5.2.4) with Yubico's `libykcs11.so`:
+`ca init` with the CA in 9c, signing a person and a node, a person's key
+and chain in 9a, `login`, revocation, and a node's own key in 9e.
+
+- **Touch.** A key with touch policy `ALWAYS` or `CACHED` blinks and
+  waits about 15 seconds for each signature. imux says so before it
+  signs. When no touch comes, it asks again, three times in all, then
+  says no touch came. Over PKCS#11 a missed touch comes back as
+  `CKR_USER_NOT_LOGGED_IN`, and imux logs in again before the next try.
+- **`key new --force`.** The slot's old certificate is removed before
+  the new key is made. If the new key's own certificate isn't written
+  (no touch), the slot holds a key with no certificate, never one under
+  the old key's name and chain. Run the command again to finish it.
+- **The PIN** is the PIV PIN (`IMUX_PKCS11_PIN`, else asked), the same
+  for both modules. With firmware before 5.3, nothing can tell whether
+  it is still the factory one.
+- **Modules.** `libykcs11.so` (Debian: `ykcs11`) and OpenSC's
+  `opensc-pkcs11.so` both work; key IDs 1–4 are slots 9a, 9c, 9d, 9e in
+  both.
+- **pcscd 2.5** runs as its own user. It needs libccid 1.8 or later,
+  whose udev rule hands the reader to the `pcscd` group, and the YubiKey
+  plugged in again after the upgrade. Until then it finds no reader
+  (`LIBUSB_ERROR_ACCESS` in its log) and imux says no YubiKey was found.
+
 ## A node's own key on a YubiKey
 
 A node's key in a file can be copied off its machine (T5). With

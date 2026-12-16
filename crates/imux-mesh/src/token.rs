@@ -28,7 +28,13 @@ pub struct Token {
     /// The public key's point, SEC1 uncompressed (65 bytes).
     point: Vec<u8>,
     slot: String,
+    /// The PIN it was opened with: a `YubiKey` that waited for a touch in
+    /// vain logs the session out, and it is logged in again with it.
+    pin: Option<String>,
 }
+
+/// How many times a touch is asked for before a signature is given up.
+pub const TOUCH_TRIES: u32 = 3;
 
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -191,6 +197,7 @@ impl Token {
             public,
             point,
             slot: slot.to_owned(),
+            pin: pin.map(str::to_owned),
         })
     }
 
@@ -264,15 +271,41 @@ impl Signer for Token {
     }
 
     /// Signed on the token: ECDSA over SHA-256, as libp2p checks it (DER).
+    /// A key that asks for a touch waits about 15 seconds for one; one
+    /// that never came (the session logged out, as a `YubiKey` answers
+    /// it) is asked for again, [`TOUCH_TRIES`] in all.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
         let digest = sha2::Sha256::digest(message);
-        let raw = self
-            .session
-            .sign(&Mechanism::Ecdsa, self.private()?, &digest)
-            .map_err(|err| format!("the token: {err}"))?;
-        let signature = p256::ecdsa::Signature::from_slice(&raw)
-            .map_err(|err| format!("the token's signature: {err}"))?;
-        Ok(signature.to_der().as_bytes().to_vec())
+        let key = self.private()?;
+        for tried in 1..=TOUCH_TRIES {
+            if tried == 1 {
+                eprintln!("imux mesh: touch the YubiKey if it blinks (it waits about 15 seconds)");
+            } else {
+                eprintln!(
+                    "imux mesh: no touch came in time: touch it now ({tried} of {TOUCH_TRIES})"
+                );
+                if let Some(pin) = &self.pin {
+                    let _ = self
+                        .session
+                        .login(UserType::User, Some(&AuthPin::from(pin.clone())));
+                }
+            }
+            match self.session.sign(&Mechanism::Ecdsa, key, &digest) {
+                Ok(raw) => {
+                    let signature = p256::ecdsa::Signature::from_slice(&raw)
+                        .map_err(|err| format!("the token's signature: {err}"))?;
+                    return Ok(signature.to_der().as_bytes().to_vec());
+                }
+                Err(cryptoki::error::Error::Pkcs11(
+                    cryptoki::error::RvError::UserNotLoggedIn,
+                    _,
+                )) if self.pin.is_some() => {}
+                Err(err) => return Err(format!("the token: {err}")),
+            }
+        }
+        Err(format!(
+            "the token: not signed, no touch came ({TOUCH_TRIES} tries of about 15 seconds)"
+        ))
     }
 }
 

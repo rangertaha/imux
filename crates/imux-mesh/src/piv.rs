@@ -12,6 +12,8 @@ use std::str::FromStr as _;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+use crate::token::TOUCH_TRIES;
 use x509_cert::der::Encode as _;
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
@@ -107,11 +109,12 @@ fn holds(yubikey: &mut YubiKey, slot: SlotId) -> bool {
 
 /// The slot's certificate written anew: of `public`, the slot's key,
 /// signed by it, named `name`, carrying `chain` (none: the mark alone).
-/// The PIN given before; a touch when the key asks for one.
+/// The PIN given before; a touch when the key asks for one, asked again
+/// when none came in time ([`TOUCH_TRIES`] in all).
 fn certify(
     yubikey: &mut YubiKey,
     slot: SlotId,
-    public: x509_cert::spki::SubjectPublicKeyInfoOwned,
+    public: &x509_cert::spki::SubjectPublicKeyInfoOwned,
     name: &str,
     chain: Option<&str>,
 ) -> Result<(), String> {
@@ -124,23 +127,36 @@ fn certify(
     let mut serial = serial;
     serial[0] &= 0x7f;
     let serial = SerialNumber::new(&serial).map_err(|err| err.to_string())?;
-    let comment = slotcert::comment(chain);
-    eprintln!("imux mesh: touch the YubiKey if it blinks");
-    Certificate::generate_self_signed::<_, p256::NistP256>(
-        yubikey,
-        slot,
-        serial,
-        validity,
-        subject,
-        public,
-        |builder| {
-            builder
-                .add_extension(slotcert::Comment(comment))
-                .map_err(|_| x509_cert::der::ErrorKind::Failed.into())
-        },
-    )
-    .map(|_| ())
-    .map_err(|err| format!("the slot's certificate: {err}"))
+    for tried in 1..=TOUCH_TRIES {
+        if tried == 1 {
+            eprintln!("imux mesh: touch the YubiKey when it blinks (it waits about 15 seconds)");
+        } else {
+            eprintln!("imux mesh: no touch came in time: touch it now ({tried} of {TOUCH_TRIES})");
+        }
+        let comment = slotcert::comment(chain);
+        match Certificate::generate_self_signed::<_, p256::NistP256>(
+            yubikey,
+            slot,
+            serial.clone(),
+            validity,
+            subject.clone(),
+            public.clone(),
+            |builder| {
+                builder
+                    .add_extension(slotcert::Comment(comment))
+                    .map_err(|_| x509_cert::der::ErrorKind::Failed.into())
+            },
+        ) {
+            Ok(_) => return Ok(()),
+            // What a signature not made comes back as: a touch that never
+            // came, most often.
+            Err(yubikey::Error::KeyError) => {}
+            Err(err) => return Err(format!("the slot's certificate: {err}")),
+        }
+    }
+    Err(format!(
+        "the slot's certificate: not signed, no touch came ({TOUCH_TRIES} tries of about 15 seconds)"
+    ))
 }
 
 /// `imux mesh key new --yubikey`: a P-256 key made on the `YubiKey` in
@@ -165,11 +181,21 @@ pub fn new_key(
         ));
     }
     manage(&mut yubikey)?;
+    // The old key's certificate goes first: a new key whose own is not
+    // written (no touch) never sits under the old one's name and chain.
+    if Certificate::read(&mut yubikey, slot).is_ok() {
+        Certificate::delete(&mut yubikey, slot)
+            .map_err(|err| format!("the old certificate in {slot_name}: {err}"))?;
+    }
     let public = yubikey::piv::generate(&mut yubikey, slot, AlgorithmId::EccP256, pins, touches)
         .map_err(|err| format!("making the key: {err}"))?;
     let point = public.subject_public_key.raw_bytes().to_vec();
     pin(&mut yubikey, pin_text)?;
-    certify(&mut yubikey, slot, public, name, None)?;
+    certify(&mut yubikey, slot, &public, name, None).map_err(|err| {
+        format!(
+            "{err}; {slot_name} holds the new key, without a certificate: imux mesh key new --yubikey --slot {slot_name} --force again"
+        )
+    })?;
     crate::token::public_of_point(&point)
 }
 
@@ -200,7 +226,7 @@ pub fn put_chain(
     }
     manage(&mut yubikey)?;
     pin(&mut yubikey, pin_text)?;
-    certify(&mut yubikey, slot, public, &first.name, Some(chain))?;
+    certify(&mut yubikey, slot, &public, &first.name, Some(chain))?;
     Ok(format!("{}'s chain kept in {slot_name}", first.name))
 }
 

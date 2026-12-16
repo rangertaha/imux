@@ -529,3 +529,120 @@ fn the_node_key_is_sealed_to_a_token_into_the_store_and_moves_with_export_and_im
     let peers = session.call("mesh.peers", "{}").unwrap();
     assert_eq!(peers["id"], other_id.as_str(), "{peers}");
 }
+
+#[test]
+fn a_node_whose_key_is_on_a_token_starts_locked_and_runs_with_a_key_of_its_own_once_unlocked() {
+    let Ok(module) = std::env::var("IMUX_TEST_PKCS11") else {
+        eprintln!("no IMUX_TEST_PKCS11: no token to keep the key on");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("imux-mesh-tokenkey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extensions = dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&extensions).unwrap();
+    for name in ["mesh", "store"] {
+        std::fs::write(
+            extensions.join(format!("{name}.toml")),
+            format!(
+                "command = [{}]\nrole = \"admin\"\n",
+                Value::from(bin(&format!("imux-{name}")).display().to_string())
+            ),
+        )
+        .unwrap();
+    }
+    let session = Session { dir: dir.clone() };
+    let mesh = |args: &[&str]| {
+        let mut all = vec!["-t", SESSION];
+        all.extend_from_slice(args);
+        session.run("imux-mesh", &all)
+    };
+    // The node's key kept on the token (slot 9e): its key printed, for the
+    // CA to sign; the node's certificate in [ca] chain.
+    let marked = mesh(&["key", "token", "--pkcs11", &module]);
+    assert!(marked.status.success(), "{marked:?}");
+    let marked: Value = serde_json::from_slice(&marked.stdout).unwrap();
+    let on_token = imux_mesh::cert::key_from_text(marked["key"].as_str().unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (root, ca) = (
+        libp2p::identity::Keypair::generate_ecdsa(),
+        libp2p::identity::Keypair::generate_ecdsa(),
+    );
+    let ca_cert = imux_mesh::cert::Cert::sign(
+        &imux_mesh::cert::body(
+            imux_mesh::cert::Kind::Ca,
+            "fleet",
+            &ca.public(),
+            "admin",
+            now,
+            365,
+        ),
+        &root,
+    )
+    .unwrap();
+    let node_cert = imux_mesh::cert::Cert::sign(
+        &imux_mesh::cert::body(
+            imux_mesh::cert::Kind::Node,
+            "db1",
+            &on_token,
+            "operator",
+            now,
+            90,
+        ),
+        &ca,
+    )
+    .unwrap();
+    let chain = dir.join("db1.chain");
+    std::fs::write(
+        &chain,
+        format!("{}\n{}\n", node_cert.to_text(), ca_cert.to_text()),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n[ca]\nroot = \"{}\"\nchain = '{}'\n",
+            imux_mesh::cert::key_to_text(&root.public()),
+            chain.display()
+        ),
+    )
+    .unwrap();
+    // Asked for itself, the node says its key is on a token.
+    let id = mesh(&["id"]);
+    assert!(!id.status.success());
+    assert!(
+        String::from_utf8_lossy(&id.stderr).contains("on a token"),
+        "{id:?}"
+    );
+
+    // Started with no PIN: locked, saying where its key is.
+    let mut new = Command::new(bin("imux"));
+    new.args(["new", "-s", SESSION, "-d"]);
+    session.env(&mut new);
+    new.env_remove("IMUX_PKCS11_PIN");
+    assert!(new.status().unwrap().success());
+    let locked = session.until("mesh.peers", "{}", |peers| {
+        peers["off"]
+            .as_str()
+            .is_some_and(|off| off.contains("locked: its key is on a YubiKey"))
+    });
+    assert_eq!(locked["id"], "", "{locked}");
+
+    // Unlocked: a key of its own for this run, never the token's.
+    let unlocked = mesh(&["unlock"]);
+    assert!(unlocked.status.success(), "{unlocked:?}");
+    let unlocked: Value = serde_json::from_slice(&unlocked.stdout).unwrap();
+    let running = unlocked["id"].as_str().unwrap().to_owned();
+    assert_ne!(running, on_token.to_peer_id().to_string());
+    assert_eq!(unlocked["off"], "", "started: {unlocked}");
+    let peers = session.call("mesh.peers", "{}").unwrap();
+    assert_eq!(peers["id"], running.as_str(), "{peers}");
+    // A shell command still reaches the mesh, through the session's node:
+    // answered by it (no such peer), not refused for want of a key.
+    let asked = mesh(&["run", "nowhere", "--", "true"]);
+    let said = String::from_utf8_lossy(&asked.stderr);
+    assert!(!said.contains("on a token"), "{said}");
+    assert!(said.contains("nowhere"), "{said}");
+}
