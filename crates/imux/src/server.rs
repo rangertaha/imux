@@ -2205,6 +2205,7 @@ impl Session {
                 let title = self.manager.pane_title(id).unwrap_or_default();
                 crate::find::PaneEntry {
                     pane: id.get(),
+                    name: self.manager.pane_name(id),
                     program: said("running")
                         .or_else(|| said("program"))
                         .unwrap_or_else(|| title.clone()),
@@ -2236,17 +2237,14 @@ impl Session {
         });
         let mut entries: Vec<Entry> = panes
             .iter()
-            .map(|&id| {
-                let title = self.manager.pane_title(id).unwrap_or_default();
-                Entry {
-                    found: Found::Pane(id.get()),
-                    text: title,
-                    note: format!(
-                        "pane {} · workspace {}",
-                        id.get(),
-                        self.manager.tree().workspace_of(id).unwrap_or(0)
-                    ),
-                }
+            .map(|&id| Entry {
+                found: Found::Pane(id.get()),
+                text: self.manager.pane_name(id),
+                note: format!(
+                    "pane {} · workspace {}",
+                    id.get(),
+                    self.manager.tree().workspace_of(id).unwrap_or(0)
+                ),
             })
             .collect();
         // Each pane's lines, and the history: kept while the same.
@@ -2847,7 +2845,7 @@ impl Session {
             .map(|id| crate::status::Row {
                 views: self.views_of(id),
                 pane: id.get(),
-                title: self.manager.pane_title(id).unwrap_or_default(),
+                title: self.manager.pane_name(id),
                 workspace: tree.workspace_of(id),
                 focused: Some(id) == focused,
                 shown: self.manager.pane_shown(id),
@@ -3332,9 +3330,9 @@ impl Session {
             } else if !*warned && shown_for + warn >= ttl {
                 *warned = true;
                 let left = ttl.saturating_sub(shown_for).as_secs() / 60;
-                let title = self.manager.pane_title(*id).unwrap_or_default();
+                let name = self.manager.pane_name(*id);
                 self.manager.say(format!(
-                    "pane {id} ({title}) is shown nowhere: it closes in {left} min unless brought back"
+                    "pane {id} ({name}) is shown nowhere: it closes in {left} min unless brought back"
                 ));
             }
         }
@@ -3893,6 +3891,7 @@ impl Session {
                             "pane": id.get(),
                             "workspace": tree.workspace_of(id),
                             "title": self.manager.pane_title(id),
+                            "name": self.manager.pane_name(id),
                             "description": self.manager.pane_description(id),
                             "kind": self.manager.pane_component(id),
                             "focused": Some(id) == focused,

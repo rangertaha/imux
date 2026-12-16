@@ -116,7 +116,7 @@ segment is an extension's own, so only an extension makes one).
 <!-- api:begin -->
 | method | role | parameters | answer | does |
 |---|---|---|---|---|
-| `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "description", "kind", "focused", "shown", "views", "status"}]` | every pane of the session's pool, its description (describe, never shown), the views showing it, its status (a terminal's program, whether it runs a command, exit code) |
+| `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "name", "description", "kind", "focused", "shown", "views", "status"}]` | every pane of the session's pool, the title its program set and the name it is shown by (the one given, else `zsh 2`), its description (describe, never shown), the views showing it, its status (a terminal's program, whether it runs a command, exit code) |
 | `pane.read` | viewer | `{"pane"?, "scrollback"?}` | `{"pane", "text", "alternate"}` | what a pane shows, as text, with scrollback lines before it; `alternate`: its program has the alternate screen (vim, less), whose text it is, with no scrollback |
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |

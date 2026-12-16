@@ -15,7 +15,8 @@ const LATELY_MS: u64 = 10_000;
 pub(crate) struct Row {
     /// Its number.
     pub(crate) pane: u32,
-    /// Its title.
+    /// What it is called on the screen: the name it was given, else what
+    /// it holds and its number (`zsh 2`).
     pub(crate) title: String,
     /// The workspace it is on: none for a pane in no view's tree.
     pub(crate) workspace: Option<u16>,
@@ -90,7 +91,12 @@ impl Row {
     pub(crate) fn of_json(pane: &Value) -> Option<Self> {
         Some(Self {
             pane: u32::try_from(pane["pane"].as_u64()?).ok()?,
-            title: pane["title"].as_str().unwrap_or_default().to_owned(),
+            // Its name; a session from before names had only titles.
+            title: pane["name"]
+                .as_str()
+                .or_else(|| pane["title"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
             workspace: pane["workspace"]
                 .as_u64()
                 .and_then(|n| u16::try_from(n).ok()),
