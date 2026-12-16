@@ -21,7 +21,7 @@ needs = ["smoke"]
 approve = "Deploy to production?"
 ```
 
-<div class="cast" data-src="../casts/approve.cast"></div>
+![imux: approve, recorded](../casts/approve.svg)
 
 `examples/dag/approve.toml`: the deployment waits in a pane of its own
 until `y`.

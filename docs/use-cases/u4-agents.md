@@ -32,7 +32,7 @@ time_budget = "30m"
 when = "kubectl apply"
 ```
 
-<div class="cast" data-src="../casts/agents.cast"></div>
+![imux: agents, recorded](../casts/agents.svg)
 
 Two agents spawned and answered through the API an orchestrator uses
 (here typed; through MCP, the same calls). The agent CLI is a stand-in,

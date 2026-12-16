@@ -251,7 +251,7 @@ chain is in its Netscape Comment extension, after `imux-chain-1`.
 Reading it back (`login`, `key chain show --pkcs11 …`) goes through
 PKCS#11 and needs no PIN.
 
-<div class="cast" data-src="casts/pki.cast"></div>
+![imux: pki, recorded](casts/pki.svg)
 
 ## Build order
 

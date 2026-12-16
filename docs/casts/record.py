@@ -5,7 +5,8 @@ they are made again whenever imux changes (`make casts`), never stale.
     python3 docs/casts/record.py BIN_DIR [NAME...]
 
 BIN_DIR holds imux (target/debug). Each scenario writes
-docs/casts/NAME.cast; the site plays them with asciinema-player.
+docs/casts/NAME.cast, then draws it as docs/casts/NAME.svg (svg.py), the
+animated SVG the book and the README show.
 """
 
 import json
@@ -16,6 +17,9 @@ import sys
 import tempfile
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import svg  # noqa: E402
 
 SOURCE = os.path.abspath(sys.argv[1])
 # Where imux runs from: a copy under each recording's throwaway home, so
@@ -58,6 +62,8 @@ class Recorder:
             for event in self.events:
                 cast.write(json.dumps(event) + "\n")
         print(f"{self.name}.cast: {len(self.events)} frames, {self.events[-1][0]:.1f}s")
+        # And drawn: docs/casts/NAME.svg, as the book and the README show it.
+        svg.convert(self.name)
 
 
 def keys(*words, pause=0.6):
@@ -99,6 +105,67 @@ def type_keys(*words, pause=0.6):
     keys("i", pause=0.1)
     keys(*words, pause=0.1)
     keys("M-i", pause=pause)
+
+
+def text(chars, each=0.04):
+    """Characters typed one by one, nothing after."""
+    for char in chars:
+        subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", char], check=True)
+        time.sleep(each)
+
+
+def tour():
+    """The README's minute: tiling and naming, layouts, a floating pane,
+    a plan of tasks, the scrollback searched, the pane search, the tree
+    drawn apart."""
+    time.sleep(1.0)
+    # Tiling: an editor, then panes beside and below, each named.
+    type_line("nvim -R -u NONE -n -c 'syntax on' -c 'set number' examples/dag/demo.toml", 1.5)
+    command("label editor", 0.6)
+    keys("M-Enter", pause=1.2)
+    type_line("grep -n run examples/dag/demo.toml", 1.0)
+    command("label search", 0.6)
+    keys("s", pause=0.4)          # the next pane opens below
+    keys("Enter", pause=1.2)
+    type_line("tree -C -L 2 --noreport -I __pycache__ examples | head -18", 1.0)
+    command("label files", 1.0)
+    # Moving the focus about, vim's keys.
+    keys("M-h", "M-l", "M-k", "M-j", pause=0.6)
+    # The right column as tabs, then stacked, then split again.
+    keys("M-k", pause=0.4)
+    command("layout tabbed", 1.6)
+    keys("M-j", pause=0.8)
+    command("layout stacking", 1.6)
+    command("layout splitv", 1.2)
+    # A floating pane over the tiling, and back.
+    keys("M-Enter", pause=1.2)
+    command("floating toggle", 0.8)
+    type_line("ls -l examples/dag", 2.0)
+    command("kill", 1.0)
+    # A plan of tasks on a workspace of its own: a pane a task.
+    command("workspace 2", 0.8)
+    type_line("imux dag examples/dag/demo.toml", 8.0)
+    command("workspace 1", 1.0)
+    # The search pane's scrollback: a search, three lines selected.
+    keys("M-l", "M-k", pause=0.5)
+    keys("v", pause=0.4)
+    keys("Enter", pause=0.6)
+    keys("/", pause=0.3)
+    text("run", 0.12)
+    keys("Enter", pause=0.8)
+    keys("n", pause=0.6)
+    keys("V", pause=0.3)
+    keys("j", "j", pause=0.6)
+    keys("q", pause=0.5)          # out of the scrollback: VISUAL
+    keys("Escape", pause=0.8)     # COMMAND
+    # The pane search over everything on screen.
+    keys("/", pause=0.8)
+    text("nvim", 0.15)
+    time.sleep(1.6)
+    keys("Escape", pause=0.8)
+    # The tree drawn apart, and back.
+    command("explode", 2.4)
+    command("implode", 1.5)
 
 
 def tiling():
@@ -342,7 +409,7 @@ FROM_A_SHELL = {"sessions"}
 SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
              "pki": pki, "extending": extending, "fleet": fleet, "agents": agents,
              "services": services, "join": join, "mcp": mcp,
-             "actions": actions}
+             "actions": actions, "tour": tour}
 SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup, "services": services_setup,
           "actions": actions_setup}
 

@@ -29,6 +29,6 @@ press `r` for RESIZE and use `h j k l` (`Esc` when done).
 works from any mode, INPUT included. So you can move between panes
 without leaving INPUT.
 
-<div class="cast" data-src="../casts/tiling.cast"></div>
+![imux: tiling, recorded](../casts/tiling.svg)
 
 Next: other ways to arrange them.

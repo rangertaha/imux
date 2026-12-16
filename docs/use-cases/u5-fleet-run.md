@@ -17,7 +17,7 @@ each node's code.
 :fleet run web1,db1 df -h
 ```
 
-<div class="cast" data-src="../casts/fleet.cast"></div>
+![imux: fleet, recorded](../casts/fleet.svg)
 
 Two fleet nodes reached over the mesh (`mesh = "b"`), a command on both,
 each a card; the bar: `fleet run: 2/2 ok` (the recording's build named

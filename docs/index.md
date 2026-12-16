@@ -28,12 +28,12 @@ command's key as you pick it.
 
 ![The menu: each item's command and key](img/menu.svg)
 
-<div class="cast" data-src="casts/tiling.cast"></div>
+![imux: tiling, recorded](casts/tiling.svg)
 
 A session lives on when you detach: vim, its text, all of it, there when
 you attach again.
 
-<div class="cast" data-src="casts/sessions.cast"></div>
+![imux: sessions, recorded](casts/sessions.svg)
 
 A failing command, or a line matching a watch (`:/ ERROR`), weighs its
 pane: the borders above it and its workspace's number turn toward red,

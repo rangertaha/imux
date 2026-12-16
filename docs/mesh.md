@@ -494,7 +494,7 @@ imux mesh join --bootstrap /ip4/10.0.0.1/tcp/4001/p2p/12D3KooW... --pnet-key ~/n
 imux mesh leave
 ```
 
-<div class="cast" data-src="casts/join.cast"></div>
+![imux: join, recorded](casts/join.svg)
 
 ## Channels
 
