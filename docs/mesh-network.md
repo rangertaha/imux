@@ -235,4 +235,30 @@ ports listened on at once. The listener is in the node's
 each is in its audit log. `:forward -R …` and `mesh_forward` with
 `reverse` do the same in a pane.
 
-TCP only for now; UDP and Unix sockets are for later.
+## Unix sockets
+
+Either end, on either side, may be a Unix socket (`unix:PATH`, an
+absolute path there; here, a path, made absolute from the folder you are
+in), on Linux, macOS and the BSDs:
+
+```sh
+imux forward db1:unix:/var/run/postgresql/.s.PGSQL.5432 15432   # a port here, a socket there
+imux forward box1:unix:/run/docker.sock ./box1-docker.sock      # a socket here, one there
+imux forward -R web1:unix:/tmp/dev.sock 3000                    # a socket there, a port here
+```
+
+A node lists a socket by its exact path, in `allow` or `listen`:
+
+```toml
+[forward]
+allow = ["unix:/var/run/postgresql/.s.PGSQL.5432"]
+listen = ["unix:/tmp/dev.sock"]
+```
+
+A socket listened on, here or on the node, takes a path that is free:
+a file there already is never replaced, and the socket's file is
+removed when the forward stops. Forwarding a socket gives whoever
+reaches the port all the socket gives (Docker's is root on that
+machine): list one only for a role you would trust with that.
+
+UDP is for later.

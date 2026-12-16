@@ -655,10 +655,10 @@ impl Drop for Row {
 /// many.
 async fn forwarded(
     mut stream: libp2p::Stream,
-    tcp: Result<tokio::net::TcpStream, String>,
+    conn: Result<crate::forward::Conn, String>,
     row: &Row,
 ) {
-    let tcp = match tcp {
+    let conn = match conn {
         Ok(tcp) => tcp,
         Err(why) => {
             let _ = wire::send(
@@ -681,7 +681,7 @@ async fn forwarded(
         return;
     }
     let tally = row.tally();
-    crate::forward::pipe(stream, tcp, |bytes| {
+    crate::forward::pipe(stream, conn, |bytes| {
         tally.set(bytes);
     })
     .await;
@@ -3462,11 +3462,6 @@ impl Node {
     /// a call is, then against `[forward]` and its role, and audited.
     fn forward_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
-        let host = params["host"].as_str().unwrap_or_default().to_owned();
-        let port = params["port"]
-            .as_u64()
-            .and_then(|port| u16::try_from(port).ok())
-            .unwrap_or(0);
         let listener = params["listener"].as_u64().unwrap_or(0);
         let method = match request.method.as_str() {
             "forward" => "forward.connect",
@@ -3483,14 +3478,24 @@ impl Node {
             "id": peer.to_string(),
             "method": method,
         });
-        if method == "forward.take" {
-            entry["listener"] = listener.into();
-        } else {
-            entry["host"] = host.clone().into();
-            entry["port"] = port.into();
+        // What it reaches or listens on; none for a take.
+        let service =
+            (method != "forward.take").then(|| crate::forward::Service::from_params(&params));
+        match &service {
+            None => entry["listener"] = listener.into(),
+            Some(Ok(service)) => entry["service"] = service.said().into(),
+            Some(Err(_)) => {}
         }
-        let checked = self.forward_checked(peer, request, method, &params);
-        let (lets, going, taken) = match checked {
+        let checked = match service {
+            Some(Err(why)) => Err(why),
+            Some(Ok(service)) => self
+                .forward_checked(peer, request, method, &params, Some(&service))
+                .map(|(lets, going, taken)| (lets, going, taken, Some(service))),
+            None => self
+                .forward_checked(peer, request, method, &params, None)
+                .map(|(lets, going, taken)| (lets, going, taken, None)),
+        };
+        let (lets, going, taken, service) = match checked {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
                 self.audited_refusal(peer, entry);
@@ -3502,10 +3507,11 @@ impl Node {
         entry["status"] = "ok".into();
         entry["role"] = lets.role.name().into();
         self.audited(entry);
+        let said = service.as_ref().map(crate::forward::Service::said);
         let (op, path) = match (&taken, method) {
             (Some((_, at)), _) => ("forward", format!("{at} (-R)")),
-            (None, "forward.listen") => ("listen", format!("{host}:{port}")),
-            (None, _) => ("forward", format!("{host}:{port}")),
+            (None, "forward.listen") => ("listen", said.unwrap_or_default()),
+            (None, _) => ("forward", said.unwrap_or_default()),
         };
         let row = self.going.start(json!({
             "peer": self.guard.name(&peer).unwrap_or("?"),
@@ -3518,15 +3524,16 @@ impl Node {
         let peer = peer.to_string();
         tokio::spawn(async move {
             let _going = going;
-            match (taken, method) {
-                (Some((tcp, _)), _) => forwarded(stream, Ok(tcp), &row).await,
-                (None, "forward.listen") => {
-                    ports.serve(&peer, &host, port, stream).await;
+            match (taken, service) {
+                (Some((conn, _)), _) => forwarded(stream, Ok(conn), &row).await,
+                (None, Some(service)) if method == "forward.listen" => {
+                    ports.serve(&peer, &service, stream).await;
                 }
-                (None, _) => {
-                    let tcp = crate::forward::connect(&host, port).await;
-                    forwarded(stream, tcp, &row).await;
+                (None, Some(service)) => {
+                    let conn = service.connect().await;
+                    forwarded(stream, conn, &row).await;
                 }
+                (None, None) => {}
             }
         });
     }
@@ -3540,12 +3547,11 @@ impl Node {
         request: &Request,
         method: &str,
         params: &Value,
+        service: Option<&crate::forward::Service>,
     ) -> Result<(Let, Counted, Option<crate::forward::Taken>), String> {
-        let host = params["host"].as_str().unwrap_or_default();
-        let port = params["port"]
-            .as_u64()
-            .and_then(|port| u16::try_from(port).ok())
-            .unwrap_or(0);
+        let said = service
+            .map(crate::forward::Service::said)
+            .unwrap_or_default();
         let listener = params["listener"].as_u64().unwrap_or(0);
         let forwards = &self.config.forward;
         self.guard
@@ -3569,14 +3575,18 @@ impl Node {
                     "forward.connect" if forwards.allow.is_empty() => {
                         Err("this node forwards nowhere ([forward] allow in mesh.toml)".to_owned())
                     }
-                    "forward.connect" if !forwards.allows(host, port) => {
-                        Err(format!("{host}:{port}: not where this node forwards"))
+                    "forward.connect"
+                        if !service.is_some_and(|service| forwards.allows(service)) =>
+                    {
+                        Err(format!("{said}: not where this node forwards"))
                     }
                     "forward.listen" if forwards.listen.is_empty() => Err(
                         "this node listens for no one ([forward] listen in mesh.toml)".to_owned(),
                     ),
-                    "forward.listen" if !forwards.listens(host, port) => {
-                        Err(format!("{host}:{port}: not where this node listens"))
+                    "forward.listen"
+                        if !service.is_some_and(|service| forwards.listens(service)) =>
+                    {
+                        Err(format!("{said}: not where this node listens"))
                     }
                     _ => Ok(lets),
                 }

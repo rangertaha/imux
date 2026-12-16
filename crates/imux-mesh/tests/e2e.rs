@@ -1414,6 +1414,27 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     let (a_port, b_port) = (tcp(), tcp());
     // Where b listens for a (-R).
     let back_port = tcp();
+    // b's service on a Unix socket, an echo too, and where b listens on
+    // one for a.
+    let sockets = b.dir.join("sockets");
+    std::fs::create_dir_all(&sockets).unwrap();
+    let (echo_sock, back_sock) = (sockets.join("echo.sock"), sockets.join("back.sock"));
+    {
+        let unix = std::os::unix::net::UnixListener::bind(&echo_sock).unwrap();
+        std::thread::spawn(move || {
+            for conn in unix.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut conn = conn;
+                    let mut buffer = [0; 4096];
+                    while let Ok(read) = conn.read(&mut buffer) {
+                        if read == 0 || conn.write_all(&buffer[..read]).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    }
     let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
     std::fs::write(
         a.dir.join("config/imux/mesh.toml"),
@@ -1427,8 +1448,10 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     std::fs::write(
         b.dir.join("config/imux/mesh.toml"),
         format!(
-            "listen = [\"{}\"]\n[forward]\nallow = [\"127.0.0.1:{service_port}\"]\nlisten = [\"127.0.0.1:{back_port}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
+            "listen = [\"{}\"]\n[forward]\nallow = [\"127.0.0.1:{service_port}\", \"unix:{}\"]\nlisten = [\"127.0.0.1:{back_port}\", \"unix:{}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
             addr(b_port),
+            echo_sock.display(),
+            back_sock.display(),
             addr(a_port)
         ),
     )
@@ -1605,6 +1628,53 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     drop(conn);
     let _ = back.kill();
     let _ = back.wait();
+    // Unix sockets, either way: a port here reaching b's socket, and b
+    // listening on a socket that reaches the service here, its file
+    // gone once the forward stops.
+    {
+        let local = tcp();
+        let mut open = forward(format!("b:unix:{}", echo_sock.display()), local);
+        let mut conn = connect(local);
+        conn.write_all(b"to a socket").unwrap();
+        let mut echoed = [0; 11];
+        conn.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"to a socket");
+        drop(conn);
+        let _ = open.kill();
+        let _ = open.wait();
+        let mut back = forward_with(
+            &["-R"],
+            format!("b:unix:{}", back_sock.display()),
+            service_port,
+        );
+        let mut conn = None;
+        for _ in 0..100 {
+            if let Ok(made) = std::os::unix::net::UnixStream::connect(&back_sock) {
+                conn = Some(made);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut conn = conn.unwrap_or_else(|| panic!("b listens on its socket"));
+        conn.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        conn.write_all(b"from a socket").unwrap();
+        let mut echoed = [0; 13];
+        conn.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"from a socket");
+        drop(conn);
+        let _ = back.kill();
+        let _ = back.wait();
+        let mut gone = false;
+        for _ in 0..100 {
+            if !back_sock.exists() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(gone, "b's socket outlived the forward");
+    }
     // Where b does not listen: refused, said why.
     let not_listed = tcp();
     let refused = forward_with(&["-R"], format!("b:127.0.0.1:{not_listed}"), service_port)
