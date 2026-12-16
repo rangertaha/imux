@@ -170,6 +170,9 @@ way any ready task does, its pipes connected again.
 ### Approval
 
 ```toml
+[task.build]
+run = "make"
+
 [task.deploy]
 run = "./deploy.sh"
 needs = ["build"]

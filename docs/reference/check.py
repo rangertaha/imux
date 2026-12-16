@@ -12,8 +12,9 @@
   page of it, and to a heading there, leads somewhere;
 - a page's "Next:" is a link;
 - every config example (a block with `bindsym`, `leader`, `set $mod`...)
-  starts a session, and every Rune example with a `pub fn main` loads
-  as a session's init.rn without an error: each in a throwaway session
+  starts a session, every plan example passes `imux dag --dry-run`, and
+  every Rune example with a `pub fn main` (or none at all, run as one)
+  loads as a session's init.rn without an error: each in a throwaway session
   of its own, in a temporary folder.
 
     python3 docs/reference/check.py [path/to/imux]     (make docs-check)
@@ -262,10 +263,22 @@ def check_examples():
         run("new", "-s", "check", "-d")
         check_kinds(run)
         run("kill", "-t", "check")
+        for where, body in blocks(lambda lang: lang == "toml"):
+            if not re.search(r"^\[task[.\]]", body, re.M):
+                continue
+            Path(f"{work}/plan.toml").write_text(body)
+            done = run("dag", "--dry-run", f"{work}/plan.toml")
+            if done.returncode:
+                said = (done.stderr or done.stdout).strip().splitlines()
+                bad.append(f"{where}: plan example: {said[-1] if said else done.returncode}")
         init = Path(f"{work}/cfg/imux/init.rn")
         log = Path(f"{work}/run/check.log")
-        for where, body in blocks(lambda lang: lang == "rust"):
-            if "imux::" not in body or "pub fn main" not in body:
+        for where, body in blocks(lambda lang: lang in ("rust", "rune")):
+            if "imux::" not in body:
+                continue
+            if "pub fn " not in body:
+                body = "pub fn main() {\n" + body + "\n}\n"  # a snippet: run as a main
+            elif "pub fn main" not in body:
                 continue
             init.write_text(body)
             log.unlink(missing_ok=True)
