@@ -486,7 +486,7 @@ last 20 as they come, and takes what the store kept
 (`store.events`) when the tree first draws.
 
 The agents' MCP tools reach these through imux: `mesh_status`,
-`mesh_join`, `mesh_leave`, `mesh_call`, `mesh_run`, `mesh_copy` and
+`mesh_join`, `mesh_leave`, `mesh_call`, `mesh_run`, `mesh_copy`, `mesh_forward` and
 `mesh_transfers` ([MCP](../mcp.md)).
 
 ## Events it publishes

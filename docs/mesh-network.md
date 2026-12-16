@@ -177,7 +177,12 @@ imux forward db1:10.0.0.5:5432 15432  # a service db1 reaches, on 15432 here
 imux forward --bind 0.0.0.0 web1:3000 # listened on every address here
 ```
 
-It runs until Ctrl+C. Each connection made to the port here is a
+It runs until Ctrl+C. On the command line, `:forward NODE:[HOST:]PORT
+[LOCAL]` runs one in a pane of its own, named for it: it lasts as long
+as the pane, and closing the pane stops it. An agent does the same with
+`mesh_forward`, and stops it with `close_pane` ([MCP](mcp.md)).
+
+Each connection made to the port here is a
 stream of its own to the node (`/imux/mesh/forward/1`), which connects
 to the service and copies the bytes both ways until either side ends.
 

@@ -767,7 +767,7 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 19] = [
+const METHODS: [(&str, Role); 20] = [
     ("mesh.unlock", Role::Admin),
     ("mesh.invite", Role::Admin),
     ("mesh.enrollment", Role::Admin),
@@ -779,6 +779,7 @@ const METHODS: [(&str, Role); 19] = [
     ("mesh.revocations", Role::Admin),
     ("command.mesh", Role::Viewer),
     ("command.cp", Role::Operator),
+    ("command.forward", Role::Operator),
     ("mesh.peers", Role::Viewer),
     ("mesh.transfers", Role::Operator),
     ("mesh.call", Role::Viewer),
@@ -803,11 +804,15 @@ impl Extension {
             .map_err(|_| "the node stopped".to_owned())
     }
 
-    /// `:mesh`: the tree, opened (or focused) and drawn.
-    /// `:cp ARGS`: `imux cp ARGS` in a pane of its own, in the folder of
-    /// the pane it was typed in: its progress that pane's bar, and the
-    /// progress list's; the pane kept when it ends, to read.
-    fn copy_in_a_pane(&mut self, params: &Value) -> Result<Value, String> {
+    /// `:cp ARGS` and `:forward ARGS`: `imux NAME ARGS` in a pane of its
+    /// own, in the folder of the pane it was typed in, held when it ends
+    /// (to read). A copy's progress is that pane's bar and the progress
+    /// list's; a forward lasts as long as its pane: closing it stops it.
+    fn in_a_pane(&mut self, name: &str, params: &Value) -> Result<Value, String> {
+        let (fewest, usage) = match name {
+            "cp" => (2, "cp FROM TO: one of them NODE:PATH"),
+            _ => (1, "forward NODE:[HOST:]PORT [LOCAL] [--bind ADDRESS]"),
+        };
         // The words after the name, as the command line gives them (one
         // text), or listed.
         let words: Vec<String> = match &params["args"] {
@@ -819,17 +824,18 @@ impl Extension {
                 .collect(),
             _ => Vec::new(),
         };
-        if words.len() < 2 {
-            return Err("cp FROM TO: one of them NODE:PATH".to_owned());
+        if words.len() < fewest {
+            return Err(usage.to_owned());
         }
+        let title = format!("{name} {}", words.join(" "));
         let mut command = vec![
             self.imux.display().to_string(),
-            "cp".to_owned(),
+            name.to_owned(),
             "-t".to_owned(),
             self.session.name.clone(),
         ];
         command.extend(words);
-        let mut asked = json!({ "command": command, "name": "cp", "hold": true });
+        let mut asked = json!({ "command": command, "name": title, "hold": true });
         if let Some(cwd) = params["cwd"].as_str() {
             asked["cwd"] = cwd.into();
         }
@@ -837,6 +843,7 @@ impl Extension {
         Ok(json!({ "pane": opened["pane"] }))
     }
 
+    /// `:mesh`: the tree, opened (or focused) and drawn.
     fn show_tree(&mut self) -> Result<(), String> {
         if let Some(tree) = &self.tree {
             let pane = tree.pane;
@@ -1732,7 +1739,8 @@ impl Extension {
             .and_then(|text| self.ask(|reply| Ask::Revocations { text, reply }))
             .and_then(|taken| taken),
             "command.mesh" => self.show_tree().map(|()| json!({})),
-            "command.cp" => self.copy_in_a_pane(params),
+            "command.cp" => self.in_a_pane("cp", params),
+            "command.forward" => self.in_a_pane("forward", params),
             "mesh.transfers" => match &self.node {
                 Some(_) => self.ask(|reply| Ask::Transfers { reply }),
                 None => Ok(json!({ "transfers": [] })),
@@ -1945,6 +1953,10 @@ impl Extension {
         self.session.call(
             "command.register",
             json!({ "name": "cp", "help": "FROM TO: files to or from a node (NODE:PATH), in a pane of its own" }),
+        )?;
+        self.session.call(
+            "command.register",
+            json!({ "name": "forward", "help": "NODE:[HOST:]PORT [LOCAL]: a port here reaching a node's service, while its pane is open" }),
         )?;
         loop {
             if self.asked_to_end.load(std::sync::atomic::Ordering::Relaxed) {
