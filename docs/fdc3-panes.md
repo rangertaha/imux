@@ -28,15 +28,24 @@ also go out on `fdc3.context.CHANNEL`, and each result on
 A [table pane](table.md) takes part with no setup:
 
 * Enter on a row with a `context` broadcasts it on the pane's channel.
+* A context told on its channel by another pane moves its cursor to
+  the first row shown with the same context: one type, and an
+  identifier both have with the same value (a `ticker`, an `ISIN`).
+  Tables on one channel follow each other, on any workspace, shown or
+  not. Nothing is broadcast back, and a table with no such row stays
+  where it is. `pane.list` says each table's row (`status.row`).
 * An action with an `intent` raises it with the row's context. Its
   source is told how that went (`raised` or `unraised`). The source
   still gets the `action` event, so it can do the work itself when
   nothing handles the intent.
 
-`examples/market/market.py` puts its quote tables and order book on the
-red channel, and makes the order book the handler of `fdc3.ViewChart`.
-A quote picked turns the book over the channel, and Chart (`a w`) turns
-it through the intent. `make demo` shows both.
+`examples/market/market.py` puts all its tables on the red channel,
+and makes the order book the handler of `fdc3.ViewChart`. A quote
+picked turns the book over the channel and moves the other tables to
+the same instrument; Chart (`a w`) turns the book through the intent.
+`make demo` shows both.
+
+![Six tables on two workspaces following one row picked, over the red channel](casts/markets.svg)
 
 ## The channels pane
 

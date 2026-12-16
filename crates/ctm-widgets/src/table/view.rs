@@ -138,23 +138,9 @@ impl Table {
         // Before the rows are borrowed: whether an `M` or `A` is drawn.
         let marks = self.marks_column(area.width);
         let in_sight = self.model.rows(top, rows);
-        // Each column as wide as its heading and the cells in sight.
-        let widths: Vec<usize> = shown
-            .iter()
-            .map(|column| {
-                // A ticking price keeps a place for its arrow.
-                let arrow = usize::from(column.trend);
-                in_sight
-                    .iter()
-                    .map(|row| model::shown(row.cells.get(&column.key)).width() + arrow)
-                    .chain([column.name.width() + 1])
-                    .max()
-                    .unwrap_or(0)
-                    .clamp(NARROWEST, WIDEST)
-            })
-            .collect();
-        // The columns from the first that leaves the cursor's in sight.
         let room = usize::from(area.width - 2);
+        let widths = widths(&shown, &in_sight, room);
+        // The columns from the first that leaves the cursor's in sight.
         let col = self.cursor.col;
         let first = first_in_sight(&widths, col, room);
         self.drawn.marks = marks;
@@ -774,6 +760,34 @@ const fn relative(rect: Rect, area: Rect) -> Rect {
 }
 
 /// The first column to draw so that the cursor's, `col`, is in `room`.
+/// Each column as wide as its heading and the cells in sight, from
+/// [`NARROWEST`] to [`WIDEST`]; the last (a headline, a note) takes the
+/// room the others leave, up to its text: no cut with nothing after it.
+fn widths(shown: &[Shown], in_sight: &[&model::Row], room: usize) -> Vec<usize> {
+    let natural: Vec<usize> = shown
+        .iter()
+        .map(|column| {
+            // A ticking price keeps a place for its arrow.
+            let arrow = usize::from(column.trend);
+            in_sight
+                .iter()
+                .map(|row| model::shown(row.cells.get(&column.key)).width() + arrow)
+                .chain([column.name.width() + 1])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut widths: Vec<usize> = natural
+        .iter()
+        .map(|width| (*width).clamp(NARROWEST, WIDEST))
+        .collect();
+    if let (Some(last), Some(wanted)) = (widths.len().checked_sub(1), natural.last()) {
+        let others: usize = widths[..last].iter().map(|width| width + 1).sum();
+        widths[last] = widths[last].max((*wanted).min(room.saturating_sub(others)));
+    }
+    widths
+}
+
 fn first_in_sight(widths: &[usize], col: usize, room: usize) -> usize {
     let mut first = 0;
     while first < col

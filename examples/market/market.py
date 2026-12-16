@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A simulated market, as table panes: quotes, crypto, FX, an order book,
-a trade blotter and positions, all from one price model, so what is done
+a trade blotter, positions, fundamentals and news, all from one price
+model, so what is done
 in one shows in the others (a buy in quotes fills in the blotter and
 moves the positions); and the book's instrument as a candlestick chart
 and a depth ladder, whose b and s place orders that fill as the price
@@ -8,7 +9,8 @@ reaches them.
 
     examples/market/market.py [TABLE[=PANE] ...]
 
-TABLE is quotes, crypto, fx, book, trades, positions, chart or ladder
+TABLE is quotes, crypto, fx, book, trades, positions, fundamentals,
+news, chart or ladder
 (all of them when none is named). With =PANE it fills that pane;
 without, it opens a pane of its own (a table, or a candles or ladder
 pane). Run it inside an imux session (or with
@@ -48,6 +50,25 @@ CRYPTO = {
     "SOL-USD": ("Solana", 152.4, 1.0), "XRP-USD": ("XRP", 0.52, 0.9),
     "ADA-USD": ("Cardano", 0.45, 0.95), "DOGE-USD": ("Dogecoin", 0.16, 1.1),
 }
+# symbol: (sector, shares out in billions, earnings a share, dividend a
+# share): made up, as the prices are.
+FUNDAMENTALS = {
+    "AAPL": ("Technology", 15.3, 6.4, 0.96), "MSFT": ("Technology", 7.4, 11.8, 3.0),
+    "NVDA": ("Semiconductors", 24.5, 2.1, 0.04), "AMZN": ("Retail", 10.4, 4.2, 0.0),
+    "GOOG": ("Communication", 12.3, 7.5, 0.8), "META": ("Communication", 2.5, 19.6, 2.0),
+    "TSLA": ("Automotive", 3.2, 3.1, 0.0), "NFLX": ("Communication", 0.43, 17.7, 0.0),
+    "ORCL": ("Technology", 2.8, 4.3, 1.6), "IBM": ("Technology", 0.92, 9.1, 6.68),
+    "JPM": ("Financials", 2.9, 16.2, 4.6), "XOM": ("Energy", 4.4, 8.9, 3.8),
+}
+HEADLINES = [
+    "{name} beats estimates on stronger margins", "{name} guides next quarter above consensus",
+    "Analyst lifts {symbol} target, keeps buy", "{name} announces a share buyback",
+    "{symbol} options volume jumps ahead of earnings", "{name} names a new finance chief",
+    "Regulators open a review of {name}", "{name} misses on revenue, shares slip",
+    "{symbol} added to a major index", "{name} raises its dividend",
+]
+NEWS_KEPT = 60      # headlines kept in the news table
+
 FX = {
     "EUR/USD": ("Euro", 1.0850, 0.08), "GBP/USD": ("Sterling", 1.2710, 0.09),
     "USD/JPY": ("Yen", 156.20, 0.10), "USD/CHF": ("Franc", 0.9010, 0.08),
@@ -213,6 +234,8 @@ class Market:
                          "BTC-USD": [0.5, 61_200.0], "EUR/USD": [100_000, 1.0790]}
         self.trades = []
         self.trade_number = 0
+        self.news = []
+        self.news_number = 0
         self.alerts = {}  # symbol: (above, below)
         self.book_symbol = "AAPL"
         # The chart's candles, the newest last, and the ladder's orders.
@@ -245,6 +268,25 @@ class Market:
                 {"key": "price", "name": "Price", "type": "number"},
                 {"key": "value", "name": "Value", "type": "number"},
                 {"key": "mine", "name": "Mine", "type": "bool"},
+            ], "actions": [
+                {"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"},
+            ]}
+        if name == "fundamentals":
+            return {"title": "Fundamentals", "columns": [
+                {"key": "symbol", "name": "Symbol"},
+                {"key": "sector", "name": "Sector"},
+                {"key": "cap", "name": "Mkt cap $B", "type": "number"},
+                {"key": "pe", "name": "P/E", "type": "number"},
+                {"key": "yield", "name": "Yield %", "type": "number"},
+                {"key": "last", "name": "Last", "type": "number", "trend": True},
+            ], "actions": [
+                {"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"},
+            ]}
+        if name == "news":
+            return {"title": "News", "columns": [
+                {"key": "time", "name": "Time"},
+                {"key": "symbol", "name": "Symbol"},
+                {"key": "headline", "name": "Headline"},
             ], "actions": [
                 {"key": "w", "name": "Chart", "intent": "fdc3.ViewChart"},
             ]}
@@ -409,6 +451,31 @@ class Market:
                          "highlight": "warn" if losing else None})
         return rows
 
+    def fundamental_rows(self):
+        rows = []
+        for symbol, (sector, shares, eps, dividend) in FUNDAMENTALS.items():
+            instrument = self.instruments[symbol]
+            rows.append({"key": symbol, "symbol": symbol, "sector": sector,
+                         "cap": round(instrument.price * shares, 1),
+                         "pe": round(instrument.price / eps, 1),
+                         "yield": round(dividend / instrument.price * 100, 2),
+                         "last": round(instrument.price, instrument.decimals),
+                         "context": context(instrument)})
+        return rows
+
+    def headline(self):
+        """A made-up headline about an equity, for the news table."""
+        symbol = random.choice(list(FUNDAMENTALS))
+        self.news_number += 1
+        row = {"key": str(self.news_number), "time": time.strftime("%H:%M:%S"), "symbol": symbol,
+               "headline": random.choice(HEADLINES).format(name=EQUITIES[symbol][0], symbol=symbol),
+               "context": context(self.instruments[symbol])}
+        self.news.append(row)
+        gone = [old["key"] for old in self.news[:-NEWS_KEPT]]
+        self.news = self.news[-NEWS_KEPT:]
+        if "news" in self.tables:
+            self.tables["news"].send({"upsert": [row], "remove": gone})
+
     def trade(self, symbol, side, qty, price, mine):
         self.trade_number += 1
         row = {"key": str(self.trade_number), "id": self.trade_number,
@@ -472,19 +539,20 @@ class Market:
                            capture_output=True)
 
     def join_channel(self):
-        """The quotes and the order book on one FDC3 channel (MARKET_CHANNEL,
-        red unless set), the book handling ViewChart: a quote picked turns
-        the book through the channel, as any pane on it could. Whether it
-        could; without, a pick turns the book itself."""
+        """Every table on one FDC3 channel (MARKET_CHANNEL, red unless
+        set): a row picked in one moves the others to the rows of the same
+        instrument, and turns the order book, as any pane on it could. The
+        book handles ViewChart. Whether the book follows the channel; if
+        not, a pick turns the book itself."""
         channel = os.environ.get("MARKET_CHANNEL", "red")
-        if "book" not in self.tables:
+        joined = True
+        for name, table in self.tables.items():
+            if name not in PANE_KINDS:
+                done = subprocess.run(["imux", "fdc3", "-p", table.pane, "join", channel],
+                                      capture_output=True)
+                joined = joined and done.returncode == 0
+        if "book" not in self.tables or not joined:
             return False
-        for name in ("quotes", "crypto", "fx", "book"):
-            if name in self.tables:
-                joined = subprocess.run(["imux", "fdc3", "-p", self.tables[name].pane, "join", channel],
-                                        capture_output=True)
-                if joined.returncode != 0:
-                    return False
         subprocess.run(["imux", "fdc3", "-p", self.tables["book"].pane, "add", "fdc3.ViewChart",
                         "fdc3.instrument", "fdc3.currency"], capture_output=True)
         return True
@@ -556,15 +624,24 @@ class Market:
                 first["rows"] = self.book_rows()
             elif name == "positions":
                 first["rows"] = self.position_rows()
+            elif name == "fundamentals":
+                first["rows"] = self.fundamental_rows()
             table.send(first)
             threading.Thread(target=table.listen, daemon=True).start()
         self.linked = self.join_channel()
-        for _ in range(30):
+        # A trade in every instrument to begin with, so a row picked
+        # anywhere has its trades to go to, then the street's.
+        for instrument in random.sample(list(self.instruments.values()), len(self.instruments)):
+            self.street_trade(instrument)
+        for _ in range(6):
             self.street_trade()
+        # A story about every equity to begin with, newest last.
+        for _ in range(24):
+            self.headline()
 
-    def street_trade(self):
-        """Someone else's trade, for the blotter."""
-        instrument = random.choice(list(self.instruments.values()))
+    def street_trade(self, instrument=None):
+        """Someone else's trade, for the blotter: in `instrument`, else any."""
+        instrument = instrument or random.choice(list(self.instruments.values()))
         lot = 1 if instrument.kind == "crypto" else (10_000 if instrument.kind == "fx" else 100)
         self.trade(instrument.symbol, random.choice(["Buy", "Sell"]), random.randint(1, 50) * lot,
                    round(instrument.price, instrument.decimals), False)
@@ -620,10 +697,15 @@ class Market:
                 self.tables["positions"].send({"rows": self.position_rows()})
             if random.random() < 0.6:
                 self.street_trade()
+            if "fundamentals" in self.tables and moves % 4 == 0:
+                self.tables["fundamentals"].send({"upsert": self.fundamental_rows()})
+            if random.random() < 0.08:
+                self.headline()
 
 
 def main():
-    names = ["quotes", "crypto", "fx", "book", "trades", "positions", "chart", "ladder"]
+    names = ["quotes", "crypto", "fx", "book", "trades", "positions", "fundamentals", "news",
+             "chart", "ladder"]
     wanted = []
     for word in sys.argv[1:] or names:
         name, _, pane = word.partition("=")

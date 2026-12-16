@@ -4474,6 +4474,87 @@ fn contract_fdc3_channels_carry_a_picked_rows_context_to_the_other_panes_on_them
     let _ = chart_events.wait();
 }
 
+/// Tables on one channel follow each other: a row picked in one moves
+/// the others' cursors to the rows of the same instrument (their own
+/// keys), wherever they are; a table not on it stays.
+#[test]
+fn contract_fdc3_tables_on_a_channel_follow_a_row_picked_in_one() {
+    let session = Session::start("fdc3-follow");
+    let quotes = table_of_aapl(&session, "quotes");
+    let open = |name: &str, rows: &str| {
+        let pane = session.call(
+            "pane.open",
+            &format!(r#"{{"kind":"table","name":"{name}"}}"#),
+        )["pane"]
+            .as_u64()
+            .unwrap();
+        let mut source = session
+            .command(&[
+                "stream",
+                "--send",
+                "-t",
+                &session.name,
+                "-p",
+                &pane.to_string(),
+                "feed",
+            ])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write as _;
+            let mut stdin = source.stdin.take().unwrap();
+            stdin.write_all(rows.as_bytes()).unwrap();
+        }
+        assert!(source.wait().unwrap().success());
+        wait_for("its rows", || {
+            session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#))["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("AAPL")
+        });
+        pane
+    };
+    let rows = r#"{"schema": {"columns": [{"key": "symbol", "name": "Symbol"}]}}
+{"rows": [{"key": "1", "symbol": "MSFT", "context": {"type": "fdc3.instrument", "id": {"ticker": "MSFT"}}}, {"key": "2", "symbol": "AAPL", "context": {"type": "fdc3.instrument", "id": {"ticker": "AAPL"}}}]}
+"#;
+    let trades = open("trades", rows);
+    let apart = open("apart", rows);
+    let red = session.call("fdc3.channels", "{}")["channels"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for pane in [quotes, trades] {
+        session.call(
+            "fdc3.join",
+            &format!(r#"{{"pane":{pane},"channel":"{red}"}}"#),
+        );
+    }
+    let row_of = |pane: u64| {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|listed| listed["pane"] == pane)
+            .map(|listed| listed["status"]["row"].clone())
+            .unwrap()
+    };
+    assert!(row_of(trades).is_null(), "on the headings");
+    // AAPL picked in the quotes: the trades' cursor goes to its row, 2.
+    press(&session, quotes, "j Return");
+    wait_for("the trades on AAPL", || row_of(trades) == "2");
+    assert!(row_of(apart).is_null(), "a table on no channel stays");
+    // A shell's broadcast moves it too, back to MSFT.
+    session.call(
+        "fdc3.broadcast",
+        &format!(
+            r#"{{"pane":{apart},"channel":"{red}","context":{{"type":"fdc3.instrument","id":{{"ticker":"MSFT"}}}}}}"#
+        ),
+    );
+    wait_for("the trades on MSFT", || row_of(trades) == "1");
+}
+
 #[test]
 fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
     let session = Session::start("intents");

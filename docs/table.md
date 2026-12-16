@@ -213,7 +213,9 @@ The pane's `events` stream:
 | `{"event": "resize"}` | its size changes | `cols`, `rows` |
 | `{"event": "fdc3"}` | a context on its channel, an intent raised to it, how a row's intent went | `kind`: `context`, `intent`, `raised`, `unraised` ([FDC3](fdc3.md)) |
 
-A row picked with a `context` broadcasts it on the pane's channel.
+A row picked with a `context` broadcasts it on the pane's channel, and
+a context told on the channel moves the cursor to the row with the same
+context ([FDC3 in panes](fdc3-panes.md#tables)).
 
 ## How it looks
 

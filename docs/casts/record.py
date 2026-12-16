@@ -28,6 +28,8 @@ BIN = SOURCE
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 COLS, ROWS = 100, 28
+# A scenario that needs more room than that: its own size.
+SIZES = {"markets": (130, 34)}
 TMUX = ["tmux", "-L", "imux-cast"]
 
 
@@ -55,7 +57,8 @@ class Recorder:
     def save(self):
         self.done.set()
         self.thread.join()
-        header = {"version": 2, "width": COLS, "height": ROWS, "title": f"imux: {self.name}",
+        cols, rows = SIZES.get(self.name, (COLS, ROWS))
+        header = {"version": 2, "width": cols, "height": rows, "title": f"imux: {self.name}",
                   "env": {"TERM": "xterm-256color"}}
         with open(os.path.join(HERE, f"{self.name}.cast"), "w") as cast:
             cast.write(json.dumps(header) + "\n")
@@ -403,13 +406,87 @@ def actions_setup(env, work):
     return None
 
 
+def markets():
+    """Six tables of a made-up market on two workspaces, one FDC3 channel
+    between them: a row picked in one moves the cursor of every other to
+    the same instrument's row, on the workspace not showing too."""
+    time.sleep(3.0)                      # prices tick: ▲ green, ▼ red, flashing
+    keys("i", pause=0.4)                 # INPUT: the Equities table's keys
+    keys("j", "j", pause=0.5)
+    keys("Enter", pause=3.0)             # MSFT: the book turns, the trades go to it
+    keys("M-2", pause=4.0)               # positions, fundamentals, news: on MSFT
+    keys("M-1", pause=1.0)               # back: COMMAND, the equities focused
+    keys("i", pause=0.4)
+    keys("j", pause=0.5)
+    keys("Enter", pause=3.0)             # NVDA
+    keys("M-2", pause=4.0)
+    keys("M-j", pause=0.6)               # the news, newest first
+    keys("i", pause=0.4)
+    keys("j", "j", "j", pause=0.6)       # a headline
+    keys("Enter", pause=3.0)             # its company, picked from the news
+    keys("M-1", pause=4.5)               # the equities, the book, the trades: on it
+
+
+def markets_ready(env, work):
+    """The desk, laid out before the recording starts, filled by
+    examples/market/market.py: Equities over the order book and the trades
+    on workspace 1; positions and fundamentals over the news on 2."""
+    def call(method, args):
+        out = subprocess.run([f"{BIN}/imux", "call", method, json.dumps(args)],
+                             env=dict(env, IMUX_SESSION="demo"), capture_output=True, text=True,
+                             check=True).stdout
+        return json.loads(out) if out.strip() else {}
+    run = lambda line: call("command.run", {"line": line})
+    table = lambda name, kind="table": call("pane.open", {"kind": kind, "name": name})["pane"]
+
+    def split(pane, way, name):
+        """Table `name` opened `way` (h beside, v below) of `pane`."""
+        call("pane.focus", {"pane": pane})
+        run(f"split {way}")
+        return table(name)
+
+    def first(name):
+        """Table `name` in place of the workspace's shell."""
+        shell = next(pane["pane"] for pane in call("pane.list", {})
+                     if pane["focused"])
+        opened = table(name)
+        call("pane.close", {"pane": shell})
+        return opened
+
+    quotes = first("quotes")
+    book = split(quotes, "v", "book")
+    trades = split(book, "h", "trades")
+    run("workspace 2")
+    positions = first("positions")
+    news = split(positions, "v", "news")
+    fundamentals = split(positions, "h", "fundamentals")
+    run("workspace 1")
+    call("pane.focus", {"pane": quotes})
+    panes = {"quotes": quotes, "book": book, "trades": trades, "positions": positions,
+             "news": news, "fundamentals": fundamentals}
+    source = subprocess.Popen([sys.executable, f"{work}/imux/examples/market/market.py",
+                               *(f"{name}={pane}" for name, pane in panes.items())],
+                              env=dict(env, IMUX_SESSION="demo"), stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, cwd=f"{work}/imux")
+    time.sleep(2.0)
+    # The blotter and the news, newest first, as a desk has them.
+    for pane, column in ((trades, "id"), (news, "time")):
+        for _ in range(2):              # up, then down
+            call("pane.run", {"pane": pane, "line": f"sort {column}"})
+    time.sleep(0.5)
+    return source.terminate
+
+
 # Scenarios that start at a shell, outside imux, to attach themselves.
 FROM_A_SHELL = {"sessions"}
 
 SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
              "pki": pki, "extending": extending, "fleet": fleet, "agents": agents,
              "services": services, "join": join, "mcp": mcp,
-             "actions": actions, "tour": tour}
+             "actions": actions, "markets": markets, "tour": tour}
+# Set up in the running session, before the recording starts; what they
+# return is called when it ends.
+READY = {"markets": markets_ready}
 SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup, "services": services_setup,
           "actions": actions_setup}
 
@@ -439,21 +516,26 @@ def record(name):
     for var in ("IMUX", "IMUX_SESSION"):
         env.pop(var, None)
     subprocess.run([*TMUX, "kill-server"], stderr=subprocess.DEVNULL)
-    cleanup = None
+    cleanup = ready = None
     try:
         if name in SETUPS:
             cleanup = SETUPS[name](env, work)
         subprocess.run([f"{BIN}/imux", "new", "-s", "demo", "-d"], env=env, check=True, cwd=project)
-        subprocess.run([*TMUX, "new-session", "-d", "-s", "cast", "-x", str(COLS), "-y", str(ROWS),
+        subprocess.run([*TMUX, "new-session", "-d", "-s", "cast", "-x", str(SIZES.get(name, (COLS, ROWS))[0]),
+                        "-y", str(SIZES.get(name, (COLS, ROWS))[1]),
                         shell if name in FROM_A_SHELL else f"{BIN}/imux attach -t demo"],
                        env=dict(env, SHELL="/bin/sh"), check=True, cwd=env["HOME"])
         time.sleep(1.5)
+        if name in READY:
+            ready = READY[name](env, work)
         recorder = Recorder(name)
         recorder.thread.start()
         time.sleep(0.8)
         SCENARIOS[name]()
         recorder.save()
     finally:
+        if ready:
+            ready()
         if cleanup:
             cleanup()
         subprocess.run([f"{BIN}/imux", "kill", "-t", "demo"], env=env, capture_output=True)
