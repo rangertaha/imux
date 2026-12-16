@@ -2417,7 +2417,7 @@ fn run_there(cli: &Cli) -> Result<i32, String> {
     else {
         return Ok(0);
     };
-    let key = node_key(cli)?;
+    let key = run_key(cli)?.ok_or("the node's key: locked")?;
     let path = cli
         .config
         .clone()
@@ -2438,7 +2438,7 @@ fn copy_there(cli: &Cli) -> Result<(), String> {
     else {
         return Ok(());
     };
-    let key = node_key(cli)?;
+    let key = run_key(cli)?.ok_or("the node's key: locked")?;
     let path = cli
         .config
         .clone()
