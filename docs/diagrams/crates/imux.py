@@ -1,14 +1,14 @@
 """The imux crate's drawings: a session and what reaches it, its kinds of
 pane, and its command line by group."""
 
-from make import AMBER, BLUE, DIM, EDGE, GREEN, TEAL, TEXT, Svg, screen
+from make import AMBER, BLUE, DIM, EDGE, GREEN, TEAL, TEXT, Svg, screen, GROUP
 
 
 def session():
     s = Svg(860, 420, "A session's server, what connects to its socket, and the services its kernel routes")
     s.text(430, 34, "A session: one server, one socket, everything else connects", size=17, weight=650)
     # The server.
-    s.box(300, 70, 260, 280, edge=TEAL, fill="#171a20", rx=12)
+    s.box(300, 70, 260, 280, edge=TEAL, fill=GROUP, rx=12)
     s.text(430, 96, "imux server -s work", size=14, weight=650, fill=TEAL, mono=True)
     s.text(430, 114, "work.sock", size=11, fill=DIM, mono=True)
     for i, (label, sub) in enumerate(

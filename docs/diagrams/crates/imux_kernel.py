@@ -1,6 +1,6 @@
 """imux-kernel's diagrams: the router, and a call's way through it."""
 
-from make import Svg, TEAL, DIM, AMBER, BLUE, EDGE
+from make import Svg, TEAL, DIM, AMBER, BLUE, EDGE, GROUP
 
 
 def routing():
@@ -11,7 +11,7 @@ def routing():
     s.text(120, 244, "publishes its events", size=11, fill=DIM)
     s.text(120, 260, "answers take_host_calls()", size=11, fill=DIM, mono=True)
     # The kernel.
-    s.box(300, 90, 220, 170, edge=TEAL, fill="#171a20", rx=12)
+    s.box(300, 90, 220, 170, edge=TEAL, fill=GROUP, rx=12)
     s.text(410, 116, "Kernel", size=16, weight=650, fill=TEAL)
     for i, line in enumerate(("events: topic → subscribers", "calls: method → provider", "lifetimes: gone, restarted", "roles: viewer < operator < admin")):
         s.text(410, 146 + i * 26, line, size=12, fill=DIM)

@@ -1,25 +1,25 @@
 """ctm-data's diagrams: a feed's way from a source to a pane, and its
 pace."""
 
-from make import Svg, TEAL, DIM, AMBER, BLUE, EDGE
+from make import Svg, TEAL, DIM, AMBER, BLUE, EDGE, GROUP
 
 
 def feed():
     s = Svg(820, 340, "A Feed reads and follows a Source on tokio, keeps the Rows, and a pane takes what changed")
     s.text(410, 34, "A source, its feed, and the pane that shows it", size=17, weight=650)
-    s.box(30, 80, 190, 110, edge=BLUE, fill="#171a20", rx=10)
+    s.box(30, 80, 190, 110, edge=BLUE, fill=GROUP, rx=10)
     s.text(125, 104, "impl Source", size=14, weight=650, fill=BLUE, mono=True)
     s.text(125, 132, "read() → Vec<Record>", size=12, fill=DIM, mono=True)
     s.text(125, 154, "follow() → Changes", size=12, fill=DIM, mono=True)
     s.text(125, 174, "(none: read again)", size=11, fill=DIM)
-    s.box(300, 70, 220, 200, edge=TEAL, fill="#171a20", rx=12)
+    s.box(300, 70, 220, 200, edge=TEAL, fill=GROUP, rx=12)
     s.text(410, 96, "Feed (a tokio task)", size=14, weight=650, fill=TEAL)
     s.box(320, 112, 180, 40, "Rows", "merge · apply", size=13)
     s.box(320, 164, 180, 40, "Status", "Loading · Live · Failed", size=13)
     s.box(320, 216, 180, 40, "Pace", "Focused · Shown · Unseen", size=13)
     s.arrow([(222, 120), (298, 120)], color=TEAL)
     s.text(260, 110, "Change", size=11, fill=DIM)
-    s.box(600, 80, 190, 110, edge=EDGE, fill="#171a20", rx=10)
+    s.box(600, 80, 190, 110, edge=EDGE, fill=GROUP, rx=10)
     s.text(695, 104, "the pane", size=14, weight=650)
     s.text(695, 132, "feed.rows()", size=12, fill=DIM, mono=True)
     s.text(695, 152, "feed.take_applied()", size=12, fill=DIM, mono=True)

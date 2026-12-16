@@ -1,7 +1,7 @@
 """ctm-core's diagrams: its modules, the tree, how keys are read, and
 how a config is layered."""
 
-from make import Svg, TEAL, DIM, AMBER, BLUE, GREEN, EDGE
+from make import Svg, TEAL, DIM, AMBER, BLUE, GREEN, EDGE, GROUP
 
 
 def modules():
@@ -17,7 +17,7 @@ def modules():
     )
     for i, (name, mods, color) in enumerate(groups):
         x = 30 + i * 128
-        s.box(x, 66, 120, 196, edge=color, fill="#171a20", rx=10)
+        s.box(x, 66, 120, 196, edge=color, fill=GROUP, rx=10)
         s.text(x + 60, 90, name, size=13, weight=650, fill=color)
         for j, mod in enumerate(mods):
             s.box(x + 10, 104 + j * 38, 100, 30, rx=6)
@@ -44,10 +44,10 @@ def tree():
         s.arrow([(x1, y1 + 20), (x2, y2 - 20)])
     for x, y, label, sub, edge in nodes.values():
         s.box(x - 70, y - 20, 140, 40, label, sub, edge=edge, size=12, rx=8)
-    s.box(500, 70, 290, 120, edge=AMBER, fill="#171a20", rx=10)
+    s.box(500, 70, 290, 120, edge=AMBER, fill=GROUP, rx=10)
     s.text(645, 94, "the floating layer", size=13, weight=650, fill=AMBER)
     s.box(515, 110, 260, 62, "Float", "pane · x y w h in hundredths · back", size=12)
-    s.box(500, 215, 290, 115, edge=EDGE, fill="#171a20", rx=10)
+    s.box(500, 215, 290, 115, edge=EDGE, fill=GROUP, rx=10)
     s.text(645, 240, "what the Tree keeps", size=13, weight=650)
     for i, line in enumerate(("current, previous workspace", "each container's focused child", "focus history · locked panes", "check(): the invariants hold")):
         s.text(645, 264 + i * 18, line, size=12, fill=DIM)
@@ -65,7 +65,7 @@ def reader():
         s.arrow([(x, 100), (x, 136)], color=TEAL if step == "Act" else DIM)
         s.box(x - 48, 140, 96, 34, step, edge=TEAL if step == "Act" else EDGE, size=12, rx=6)
     s.text(55, 70, "chords", size=11, fill=DIM, anchor="start")
-    s.box(500, 80, 290, 110, edge=TEAL, fill="#171a20", rx=10)
+    s.box(500, 80, 290, 110, edge=TEAL, fill=GROUP, rx=10)
     s.text(645, 104, "Act", size=14, weight=650, fill=TEAL)
     for i, line in enumerate(('action: "hide"', "count: Some(2)", 'motion: column-right, Some(3)', "text: None")):
         s.text(520, 128 + i * 16, line, size=12, fill=DIM, anchor="start", mono=True)

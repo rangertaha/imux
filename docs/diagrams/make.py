@@ -8,6 +8,7 @@ Change one here and run it again; the files are committed, so the book
 builds without Python running this.
 """
 
+import re
 from html import escape
 from pathlib import Path
 
@@ -23,6 +24,8 @@ GREEN = "#39ff14"
 AMBER = "#d29922"
 BLUE = "#58a6ff"
 CHIP = "#262b33"
+GROUP = "#171a20"   # the fill of a group of boxes
+RED = "#ff5f57"     # a window's close dot; what failed
 SANS = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif"
 MONO = "'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace"
 
@@ -389,6 +392,11 @@ if __name__ == "__main__":
     sys.path.insert(0, str(OUT / "pages"))
     for folder in ("crates", "pages"):
         for path in sorted((OUT / folder).glob("*.py")):
+            # One look for every diagram: colours come from the names
+            # above, never a hex value of a drawing's own.
+            own = re.findall(r"#[0-9a-fA-F]{6}\b", path.read_text())
+            if own:
+                sys.exit(f"{path.name}: colours of its own {sorted(set(own))}; use make.py's named colours")
             spec = importlib.util.spec_from_file_location(f"{folder}_{path.stem}", path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)

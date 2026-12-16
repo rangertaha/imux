@@ -1,22 +1,22 @@
 """ctm-app's diagrams: where the runner sits, and its loop."""
 
-from make import Svg, TEAL, DIM, AMBER, BLUE, EDGE
+from make import Svg, TEAL, DIM, AMBER, BLUE, EDGE, GROUP
 
 
 def parts():
     s = Svg(820, 300, "main builds an Application holding a ctm Manager and hands it to ctm_app::run")
     s.text(410, 34, "An application on ctm-app", size=17, weight=650)
-    s.box(30, 90, 170, 110, edge=EDGE, fill="#171a20", rx=10)
+    s.box(30, 90, 170, 110, edge=EDGE, fill=GROUP, rx=10)
     s.text(115, 116, "fn main()", size=14, weight=650, mono=True)
     for i, line in enumerate(("Manager::new(..)", "manager.command(..)", "ctm_app::run(&mut app)")):
         s.text(115, 142 + i * 20, line, size=11, fill=DIM, mono=True)
     s.arrow([(202, 145), (278, 145)], color=TEAL)
-    s.box(280, 70, 260, 150, edge=TEAL, fill="#171a20", rx=12)
+    s.box(280, 70, 260, 150, edge=TEAL, fill=GROUP, rx=12)
     s.text(410, 96, "impl Application", size=14, weight=650, fill=TEAL, mono=True)
     s.box(300, 112, 220, 40, "ctm::Manager", "panes, keys, the bar", size=13)
     s.box(300, 164, 220, 40, "Components", "what a pane can open", size=13)
     s.arrow([(542, 145), (618, 145)], color=TEAL)
-    s.box(620, 70, 170, 150, edge=AMBER, fill="#171a20", rx=10)
+    s.box(620, 70, 170, 150, edge=AMBER, fill=GROUP, rx=10)
     s.text(705, 96, "ctm_app::run", size=14, weight=650, fill=AMBER, mono=True)
     for i, line in enumerate(("the terminal set up", "the loop", "OSC 52 copies", "signals, panics", "the terminal put back")):
         s.text(705, 122 + i * 19, line, size=11, fill=DIM)
