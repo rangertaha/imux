@@ -25,15 +25,15 @@ and how imux serves each and where it falls short:
 ```{toctree}
 :hidden:
 
-u1-dag
-u2-streams
-u3-fleet
-u4-agents
-u5-fleet-run
-u6-logs-and-messages
-u7-approval
-u8-sources
-u9-agents-across-machines
-u10-remote-dev
-in-the-wild
+U1 DAG <u1-dag>
+U2 Streams <u2-streams>
+U3 Fleet <u3-fleet>
+U4 Agents <u4-agents>
+U5 Fleet run <u5-fleet-run>
+U6 Logs <u6-logs-and-messages>
+U7 Approval <u7-approval>
+U8 Sources <u8-sources>
+U9 Remote agents <u9-agents-across-machines>
+U10 Remote dev <u10-remote-dev>
+In the wild <in-the-wild>
 ```

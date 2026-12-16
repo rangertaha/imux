@@ -9,20 +9,20 @@ short way in; this is the whole of it. Every key is in [keys](keys.md).
 :maxdepth: 1
 :hidden:
 
-guide/sessions
-guide/panes
-guide/layouts
-guide/scrollback
-guide/iterm
-guide/errors
-guide/notices
-guide/input-history
-guide/notes-and-chat
-guide/tables-and-charts
-guide/ranking
-guide/bar
-guide/modes
-guide/config
+Sessions <guide/sessions>
+Panes <guide/panes>
+Layouts <guide/layouts>
+Scrollback <guide/scrollback>
+The iterm <guide/iterm>
+Errors <guide/errors>
+Notices <guide/notices>
+Input history <guide/input-history>
+Notes & chat <guide/notes-and-chat>
+Tables & charts <guide/tables-and-charts>
+Ranking <guide/ranking>
+The bar <guide/bar>
+Modes <guide/modes>
+Config <guide/config>
 ```
 
 - [Sessions and views](guide/sessions.md)

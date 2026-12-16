@@ -19,8 +19,8 @@ Its pure half, the tree, the commands, the keys and the config, is
 ```{toctree}
 :maxdepth: 1
 
-screen
-overlays
+Screen <screen>
+Overlays <overlays>
 ```
 
 - [The screen](screen.md): the bar, panes and their frames, the status
@@ -108,7 +108,7 @@ A key or a click gives back an `Outcome`:
 | `Open { .. }` | a pane of another component, made from what it gives |
 | `Host(line)` | one of the program's commands |
 | `Send(msg)` | the program's own message, typed |
-| `Choose(source)` | a chooser over a source of rows ([Overlays](overlays.md#choosers)) |
+| `Choose(source)` | a chooser over a source of rows ([Overlays](../../components/choosers.md)) |
 | `Beside { group, key }`, `CloseBeside { key }` | panes about a row shown beside its pane, and closed again |
 | `CommandLine(text)` | the command line, `text` typed already, on the pane's last row |
 

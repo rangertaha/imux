@@ -1,0 +1,62 @@
+# FDC3 in panes
+
+How a pane takes part: what it is told, how a table joins in with no setup, and the pane that shows the agent itself.
+
+## How a pane is told
+
+Everything a pane is told comes on its `events` stream, as one JSON
+line per message (`imux stream -p N events`):
+
+| kind | when | with |
+|------|------|------|
+| `context` | a context was broadcast on its channel, or it joined one | `channel`, `context`, `from` (the pane that broadcast it, or null) |
+| `intent` | an intent was raised to it | `id`, `intent`, `context`, `from` |
+| `raised` | an intent its table row raised was taken | `id`, `handler`, `choosing` (true: no handler until the person picks one; a second `raised` names it) |
+| `unraised` | an intent its table row raised was not taken | `intent`, `why` |
+
+Each line is `{"event": "fdc3", "kind": …, "pane": N, …}`. The same line
+is published on `fdc3.pane.N` when something subscribes to that topic.
+A pane's component that says `"fdc3": true` in its report is also told
+by its command `fdc3 JSON`.
+
+An app is told its intents on `fdc3.app.NAME`. Each channel's contexts
+also go out on `fdc3.context.CHANNEL`, and each result on
+`fdc3.result.ID`. Only the session publishes `fdc3.*` topics.
+
+## Tables
+
+A [table pane](table.md) takes part with no setup:
+
+* Enter on a row with a `context` broadcasts it on the pane's channel.
+* An action with an `intent` raises it with the row's context. Its
+  source is told how that went (`raised` or `unraised`). The source
+  still gets the `action` event, so it can do the work itself when
+  nothing handles the intent.
+
+`examples/market/market.py` puts its quote tables and order book on the
+red channel, and makes the order book the handler of `fdc3.ViewChart`.
+A quote picked turns the book over the channel, and Chart (`a w`) turns
+it through the intent. `make demo` shows both.
+
+## The channels pane
+
+`:open channels` (or `pane.open {"kind": "channels"}`) opens a pane that
+shows the agent in two tables. Tab switches between them, and `r` fills
+them again.
+
+![The channels pane between two of the market's tables, both on the Red channel](img/channels.svg)
+
+* **Channels**: each channel's name, its panes, the type of the last
+  context broadcast on it, its description, colour and id. Enter goes
+  to its first pane. Its actions (`a`): `e` edits its name, colour and
+  description in a form that starts with what is there; `n` adds a
+  channel; `d` deletes it once the form says yes; `o` goes to its pane.
+* **Intents**: each declared intent, its handler and the context types
+  it takes. Enter goes to a pane handler. `a x` takes the intent from
+  its handler.
+
+The pane is filled when what it shows changes: a channel changed or
+joined, a new context type broadcast, an intent added or removed. A
+session with no channels pane open does no work for it. Its commands
+`tab` and `key KEYS` drive it from a script, and `pane.read` gives the
+shown table as text.
