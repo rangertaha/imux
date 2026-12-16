@@ -1,21 +1,6 @@
 # U4: an AI agent running sub-agents in panes
 
-```mermaid
-sequenceDiagram
-  participant You
-  participant Claude as Claude (imux mcp)
-  participant Agents as imux agents
-  participant Pane as a pane: an agent CLI
-  You->>Claude: refactor the parser, test it
-  Claude->>Agents: spawn_agent(prompt, worktree)
-  Agents->>Pane: claude "…" in its own git worktree
-  Pane-->>Agents: waiting: "Do you want to…"
-  Agents-->>Claude: list_agents: waiting
-  Claude->>Agents: answer_agent("1")
-  Pane-->>Agents: done
-  Claude->>Agents: agent_result: output, diff
-  Note over You,Pane: every agent is a pane you watch; some questions only you may answer
-```
+![Claude starts an agent in a pane, answers its question and reads its result](../diagrams/use-case-u4-agents.svg)
 
 `imux agents` runs agent CLIs (Claude, Codex, Aider, Gemini, any) in
 panes, each in a worktree of its own, and gives an orchestrating agent

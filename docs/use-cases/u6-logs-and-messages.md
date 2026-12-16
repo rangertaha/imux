@@ -1,16 +1,6 @@
 # U6: logs of many services, and messages to every node
 
-```mermaid
-flowchart LR
-  subgraph here[your session]
-    l1[pane: api logs]
-    l2[pane: worker logs]
-    f[filter: grep ERROR]
-  end
-  l1 -- output --> f
-  l2 -- output --> f
-  laptop[you: mesh.say] -- signed gossip --> n1[node web1: bar shows it] & n2[node web2: bar shows it]
-```
+![Two log panes filtered into one; a signed message reaching every node's bar](../diagrams/use-case-u6-logs-and-messages.svg)
 
 Logs side by side are panes; filtered, they are streams piped into a
 filter (U2). Across machines, a remote pane's output streams here:

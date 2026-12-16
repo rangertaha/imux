@@ -60,10 +60,11 @@ ctm-shots: ## Draw the book's ctm pictures and widget keys again
 # The docs' graphics are SVG only: any other image under docs/, or one
 # the README or a page links to, refused.
 IMAGES := png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov
-images: ## Check the docs hold no image but SVG
+images: ## Check the docs hold no image but SVG, and no Mermaid (make diagrams draws them)
 	@found=$$(git ls-files docs README.md | grep -iE '\.($(IMAGES))$$' || true); \
 	linked=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -noiE '(\]\(|src=")[^)"]+\.($(IMAGES))[)"]' || true); \
-	if [ -n "$$found$$linked" ]; then echo "the docs' images are SVG only:"; echo "$$found"; echo "$$linked"; exit 1; fi
+	mermaid=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -nE '^(```|:::)\{?mermaid' || true); \
+	if [ -n "$$found$$linked$$mermaid" ]; then echo "the docs' images are SVG only, drawn by docs/diagrams/make.py:"; echo "$$found"; echo "$$linked"; echo "$$mermaid"; exit 1; fi
 
 book: ## Build the book into target/book (needs docs/requirements.txt)
 	python3 -m sphinx -W --keep-going -b html docs target/book

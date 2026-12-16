@@ -40,10 +40,6 @@ article code.literal {
   padding: 0.1em 0.35em;
 }
 
-/* Diagrams centred, never wider than the text. */
-pre.mermaid { text-align: center; background: none; border: none; }
-pre.mermaid svg { max-width: 100%; }
-
 /* A key in a table stays whole (`h` `j` `k` `l` on one line); the
    table's text wraps to the screen, and a table wider still scrolls
    inside its own frame rather than the page. */

@@ -1,15 +1,6 @@
 # U2: streams between tasks
 
-```mermaid
-flowchart LR
-  produce[produce: make test] -- stdout --> filter[filter: grep -i fail]
-  produce -- stderr --> errors[(file:errors.log)]
-  filter -- output, match FAIL --> console([printed])
-  subgraph gate[started together, at a gate]
-    produce
-    filter
-  end
-```
+![make test's stdout through grep to the screen, its stderr to errors.log](../diagrams/use-case-u2-streams.svg)
 
 Every pane has streams: `output`, `input`, `events`, `stdout` and
 `stderr` apart, and channels of any name. A plan's `[[pipe]]`s join

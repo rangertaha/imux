@@ -9,7 +9,6 @@ copyright = "2026, Rangertaha"
 
 extensions = [
     "myst_parser",
-    "sphinxcontrib.mermaid",
     "sphinx_copybutton",
     "sphinx_reredirects",
 ]
@@ -35,12 +34,10 @@ exclude_patterns = [
 # Rust's, highlighted as far as they go without a warning.
 suppress_warnings = ["misc.highlighting_failure"]
 
-# Markdown: ```mermaid blocks drawn as diagrams, headings linkable as
-# GitHub links them (page.md#a-heading).
+# Markdown: headings linkable as GitHub links them (page.md#a-heading).
+# Diagrams are SVGs drawn by docs/diagrams/make.py, never Mermaid.
 myst_enable_extensions = ["colon_fence", "deflist", "attrs_inline"]
 myst_heading_anchors = 4
-myst_fence_as_directive = ["mermaid"]
-mermaid_init_js = "mermaid.initialize({startOnLoad: true, theme: 'neutral'});"
 
 # Furo: light and dark as the system is, a menu on a phone, search. The
 # brand is the screenshots' teal; the type the system's own (nothing

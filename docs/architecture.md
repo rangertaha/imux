@@ -7,37 +7,7 @@ the `imux` program (`imux mesh`, `imux store`, …), run by a session as a
 process of its own when switched on (`imux NAME enable`, `start`), that
 speaks the [service protocol](extending.md) and can be replaced.
 
-```mermaid
-flowchart LR
-  subgraph clients[Clients]
-    t1[terminal: imux attach]
-    t2[another terminal]
-    cli[imux call, imux stream]
-    mcp[imux mcp: an AI agent]
-  end
-  subgraph session[A session: imux server]
-    tiles[tiling tree: ctm]
-    panes[terminal panes: PTY + vt100]
-    kernel((kernel))
-    streams[pane streams]
-  end
-  subgraph ext[Extensions: processes of their own, part of imux]
-    dag[imux dag]
-    agents[imux agents]
-    fleet[imux fleet]
-    store[imux store: SQLite]
-    search[imux search]
-    mesh[imux mesh: libp2p]
-  end
-  t1 & t2 --> tiles
-  cli --> kernel
-  cli --> streams
-  mcp --> kernel
-  tiles --- panes
-  panes --- streams
-  kernel <--> dag & agents & fleet & store & search & mesh
-  mesh <-. QUIC, Noise .-> other[(other machines' sessions)]
-```
+![Clients reach a session's tiling and kernel; the extensions sit around the kernel; the mesh reaches other machines](diagrams/architecture-overview.svg)
 
 ## The contracts
 
@@ -51,14 +21,7 @@ flowchart LR
 
 ## Roles, from the inside out
 
-```mermaid
-flowchart TB
-  peer[a mesh peer] -->|its role, from mesh.toml or its certificate| node[imux mesh: admin]
-  node -->|call with at most the peer's role| kernel((kernel))
-  svc[an extension] -->|its manifest's role| kernel
-  kernel -->|refuses what the role may not| host[the session's methods]
-  kernel --> providers[other extensions' methods: told the caller's role]
-```
+![Every call carries a role, and the kernel checks it](diagrams/architecture-roles.svg)
 
 A role is checked in one place, the kernel. A service acting for someone
 with less (the mesh, for a peer) names that role on its calls, and the

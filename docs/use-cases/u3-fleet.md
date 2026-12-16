@@ -1,15 +1,6 @@
 # U3: a fleet, panes on hundreds of machines
 
-```mermaid
-flowchart TB
-  you[your session] --> fleet[imux fleet]
-  fleet -->|ssh| web1[web1]
-  fleet -->|kubectl exec| pod[prod/api-0]
-  fleet -->|docker exec| box[dev-db]
-  fleet -->|imux mesh run| far[laptop: a mesh node]
-  you --> tree[":mesh: nodes grouped by tag"]
-  tree -.->|open a node: its panes| far
-```
+![One session reaching machines through imux fleet and the mesh](../diagrams/use-case-u3-fleet.svg)
 
 Machines come into panes the way you already reach them: SSH with your
 keys and `~/.ssh/config`, `kubectl exec`, `docker exec`, or the imux mesh

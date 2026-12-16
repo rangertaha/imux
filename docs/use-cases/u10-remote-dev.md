@@ -1,18 +1,6 @@
 # U10: a remote machine's files and services, here
 
-```mermaid
-flowchart LR
-  subgraph here[your machine]
-    editor[your editor and tools]
-    port[localhost:5432]
-  end
-  subgraph db1[db1, a mesh node]
-    pg[postgres on its localhost]
-    logs[/srv/app/logs/]
-  end
-  editor -->|imux cp db1:/srv/app/logs .| logs
-  port -->|imux forward db1:5432| pg
-```
+![imux cp and imux forward between your machine and db1](../diagrams/use-case-u10-remote-dev.svg)
 
 You work on your own machine while the service runs on another: a
 database, a dev server, a build box. Over the mesh, its files come to
