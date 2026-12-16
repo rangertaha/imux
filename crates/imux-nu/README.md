@@ -24,4 +24,4 @@ named in `IMUX_BIN`, else the `imux` next to the plugin, else `imux` on
 the `PATH`. Build it for your nu's minor version (0.117 for this release).
 
 The commands and more examples are in the
-[docs](https://rangertaha.github.io/imux/nushell.html). MIT licensed.
+[docs](https://rangertaha.github.io/imux/nushell.html). Licensed under the GPL (GPL-3.0-or-later).

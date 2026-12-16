@@ -10,7 +10,7 @@ exclude = ["vendor"]
 version = "0.0.3"
 edition = "2024"
 rust-version = "1.95"
-license = "MIT"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/rangertaha/imux"
 authors = ["Rangertaha"]
 

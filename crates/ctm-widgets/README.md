@@ -38,4 +38,4 @@ $ make example NAME=timeline
 $ COUNTDOWN=90 make example NAME=countdown
 ```
 
-MIT.
+GPL-3.0-or-later.

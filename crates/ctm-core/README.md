@@ -22,4 +22,4 @@ tree.split(Layout::SplitV);
 assert_eq!(tree.focused(), Some(second));
 ```
 
-MIT.
+GPL-3.0-or-later.

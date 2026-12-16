@@ -50,7 +50,7 @@ voice and posts it, linking the repository.
    revoke a person and every session of theirs is dropped, everywhere."
 10. **Extending.** "Everything after the core is an extension: a program
     in any language speaking a few JSON lines. The docs have the whole
-    contract. imux is MIT: come build on it."
+    contract. imux is free software, GPL: come build on it."
 
 ## The README's tour
 

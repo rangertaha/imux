@@ -54,7 +54,7 @@
           meta = {
             description = "An i3-style tiling terminal multiplexer";
             homepage = "https://github.com/rangertaha/imux";
-            license = pkgs.lib.licenses.mit;
+            license = pkgs.lib.licenses.gpl3Plus;
             mainProgram = "imux";
           };
         };

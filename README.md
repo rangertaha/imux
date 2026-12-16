@@ -3,7 +3,7 @@
 [![CI](https://github.com/rangertaha/imux/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rangertaha/imux/actions/workflows/ci.yml)
 [![Docs](https://readthedocs.org/projects/imux/badge/?version=latest)](https://imux.readthedocs.io/en/latest/)
 [![Release](https://img.shields.io/github/v/release/rangertaha/imux)](https://github.com/rangertaha/imux/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 **An i3-style tiling terminal multiplexer.** tmux's sessions, i3's tree:
 workspaces, split, tabbed, stacked and carousel layouts, floating panes.
@@ -114,4 +114,15 @@ The docs are on **[the site](https://rangertaha.github.io/imux/)**, on
 
 ## License
 
-[MIT](LICENSE).
+Copyright (C) 2026 Rangertaha
+
+imux is free software: you can redistribute it and/or modify it under
+the terms of the [GNU General Public License](LICENSE) as published by
+the Free Software Foundation, either version 3 of the License, or (at
+your option) any later version. It is distributed in the hope that it
+will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Releases before 0.0.3 were published under the MIT license. The crates
+in `vendor/` keep their own licenses (MIT, or MIT OR Apache-2.0 for
+rune).

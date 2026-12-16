@@ -19,4 +19,4 @@ holds each to a snapshot); `tutorial-1`, `tutorial-2` … build an
 application step by step; `browse`, `tail`, `logs`, `dashboard`,
 `board` and `news` are small applications.
 
-MIT.
+GPL-3.0-or-later.
