@@ -109,7 +109,7 @@ The list stays as the services are: one starting is seen running once
 its process is up and it has joined the kernel; one up that never
 joins stays starting.
 
-<div class="cast" data-src="casts/services.cast"></div>
+![imux: services, recorded](casts/services.svg)
 
 The kernel measures every service alike, where its messages pass: no
 service counts itself. `imux services` and `kernel.services` give the

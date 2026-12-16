@@ -34,7 +34,7 @@ mesh = "laptop"         # a peer in mesh.toml
 :mesh                           # the mesh as a tree: hundreds of nodes
 ```
 
-<div class="cast" data-src="../casts/mesh.cast"></div>
+![imux: mesh, recorded](../casts/mesh.svg)
 
 Two sessions on one machine as two mesh nodes: `:mesh` shows node b,
 connected; opened, it lists its panes; a pane opened streams here.

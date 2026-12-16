@@ -41,7 +41,7 @@ $ imux dag --dry-run plan.toml     # the levels: what starts together (tasks joi
 $ imux dag -t work plan.toml       # run it in session work
 ```
 
-<div class="cast" data-src="../casts/dag.cast"></div>
+![imux: dag, recorded](../casts/dag.svg)
 
 `examples/dag/demo.toml`, run in a session: each task a card, each
 starting as what it needs is done.

@@ -27,6 +27,13 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: make fmt-check
 
+  images:
+    name: SVG images only
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make images
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

@@ -57,6 +57,14 @@ doc: ## Build the API docs and open them
 ctm-shots: ## Draw the book's ctm pictures and widget keys again
 	$(CARGO) run -q -p ctm-app --example docshots
 
+# The docs' graphics are SVG only: any other image under docs/, or one
+# the README or a page links to, refused.
+IMAGES := png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov
+images: ## Check the docs hold no image but SVG
+	@found=$$(git ls-files docs README.md | grep -iE '\.($(IMAGES))$$' || true); \
+	linked=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -noiE '(\]\(|src=")[^)"]+\.($(IMAGES))[)"]' || true); \
+	if [ -n "$$found$$linked" ]; then echo "the docs' images are SVG only:"; echo "$$found"; echo "$$linked"; exit 1; fi
+
 book: ## Build the book into target/book (needs docs/requirements.txt)
 	python3 -m sphinx -W --keep-going -b html docs target/book
 	@echo "open target/book/index.html"

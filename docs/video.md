@@ -54,27 +54,23 @@ voice and posts it, linking the repository.
 
 ## The README's tour
 
-The minute at the top of the README (`docs/img/tour.gif`, and
-`tour.mp4`) is recorded by `docs/video/record.py`: an imux session
-driven by keys in a terminal window on the display, recorded with OBS
-(a profile and scene collection of its own, the person's own settings
-put back as they were), cut and made a GIF and an MP4 with ffmpeg. Make
-it again after a change to how imux looks:
+The minute at the top of the README (`docs/casts/tour.svg`) is a
+recording like the book's: the `tour` scenario of `docs/casts/record.py`
+drives an imux session in a detached tmux, and every frame is drawn as
+the screenshots are, into one SVG that plays itself. Make it again
+after a change to how imux looks:
 
 ```
-cargo build --release -p imux
-python3 docs/video/record.py target/release
+cargo build -p imux
+python3 docs/casts/record.py target/debug tour
 ```
-
-It needs X11, OBS Studio, qterminal, tmux, xdotool and ffmpeg; under i3
-the window floats at 1600×900.
 
 ## Making it
 
 - Every scene is a scenario of `record.py` (`make casts`); the agents'
   uses a stand-in CLI, and is best recorded again by hand with a real
   one (Claude) for the video.
-- Captures: play each cast at 100×28 in a clean terminal (asciinema-player
-  or `agg` to a GIF), or record the screen while `record.py` runs.
+- Captures: each recording's SVG (`docs/casts/NAME.svg`), or record the
+  screen while `record.py` runs.
 - Text on screen, in the scene's corner: the use case's number and name,
   as the site's pages have them.

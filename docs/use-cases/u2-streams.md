@@ -40,7 +40,7 @@ $ echo 'make test' | imux stream -t dev -p 2 input
 $ imux stream -t dev -p 2 events
 ```
 
-<div class="cast" data-src="../casts/streams.cast"></div>
+![imux: streams, recorded](../casts/streams.svg)
 
 One pane counts; the other reads its `output` stream and keeps the lines
 with a 5 (the command it was typed, echoed, too: the stream is what the

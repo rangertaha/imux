@@ -2,8 +2,6 @@
 the UI tutorial reStructuredText. Built by `make book`, published to
 GitHub Pages from main by .github/workflows/pages.yml."""
 
-import shutil
-from pathlib import Path
 
 project = "imux"
 author = "Rangertaha"
@@ -96,22 +94,6 @@ copybutton_prompt_is_regexp = True
 copybutton_only_copy_prompt_lines = False
 html_static_path = ["_static"]
 html_extra_path = ["fleet-3d.html"]
-# Recordings: <div class="cast" data-src="casts/NAME.cast"></div>,
-# played by asciinema-player; made by docs/casts/record.py (make casts).
-ASCIINEMA = "https://cdn.jsdelivr.net/npm/asciinema-player@3.10.0/dist/bundle"
-html_css_files = [f"{ASCIINEMA}/asciinema-player.css", "imux.css"]
-html_js_files = [f"{ASCIINEMA}/asciinema-player.min.js", "casts.js"]
-
-
-def copy_casts(app, error):
-    """The recordings, beside the pages that play them."""
-    if error or app.builder.format != "html":
-        return
-    out = Path(app.outdir) / "casts"
-    out.mkdir(exist_ok=True)
-    for cast in (Path(app.srcdir) / "casts").glob("*.cast"):
-        shutil.copy2(cast, out / cast.name)
-
-
-def setup(app):
-    app.connect("build-finished", copy_casts)
+# Recordings are animated SVGs (docs/casts/NAME.svg, made by
+# docs/casts/record.py and svg.py: make casts), shown as images.
+html_css_files = ["imux.css"]

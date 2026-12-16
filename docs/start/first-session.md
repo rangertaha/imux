@@ -51,6 +51,6 @@ you were:
 
 ![One server keeps the sessions; terminals attach and detach](../diagrams/sessions.svg)
 
-<div class="cast" data-src="../casts/sessions.cast"></div>
+![imux: sessions, recorded](../casts/sessions.svg)
 
 Next: more terminals, side by side.

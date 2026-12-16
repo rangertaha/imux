@@ -18,15 +18,6 @@ article img {
   margin: 0.75rem 0 1.25rem;
 }
 
-/* Recordings, framed as the screenshots are. */
-div.cast {
-  max-width: 100%;
-  margin: 1rem 0 1.5rem;
-  border-radius: 10px;
-  overflow: hidden;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
-}
-
 /* Code: rounded, a hairline border. */
 div.highlight, pre { border-radius: 8px; }
 div.highlight { border: 1px solid var(--color-background-border); }

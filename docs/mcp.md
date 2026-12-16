@@ -169,7 +169,7 @@ such tool, or with `arguments` that are no object, is a protocol error
 the tools with their hints, a command run in a pane of its own, a
 session's overview.
 
-<div class="cast" data-src="casts/mcp.cast"></div>
+![imux: mcp, recorded](casts/mcp.svg)
 
 Each tool, with its parameters, is in [MCP tools](reference/mcp-tools.md#the-session), made from the code.
 

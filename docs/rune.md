@@ -267,7 +267,7 @@ imux::call("pane.list", #{}, |panes, error| {
 
 ## Actions: messages with parameters
 
-<div class="cast" data-src="casts/actions.cast"></div>
+![imux: actions, recorded](casts/actions.svg)
 
 The recording: `:trigger` completing an action and its parameters, the
 example `greet` showing its progress on the monitor, then `deploy`

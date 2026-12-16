@@ -292,7 +292,7 @@ an extension may want: a dashboard, an agent's view, a fleet's tree.
 `examples/extensions/board.py`, run from a pane, draws the session's panes
 in a feed pane of its own, and follows them as they open:
 
-<div class="cast" data-src="casts/extending.cast"></div>
+![imux: extending, recorded](casts/extending.svg)
 
 ## Commands, keys and the bar
 

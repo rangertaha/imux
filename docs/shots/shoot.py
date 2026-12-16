@@ -26,174 +26,14 @@ OUT = os.path.join(ROOT, "docs", "img")
 COLS, ROWS = 120, 34
 TMUX = ["tmux", "-L", "imux-shot"]
 
-# The window: a cell's size, the frame's colours.
-CELL_W, CELL_H, FONT = 8.6, 18, 14.2
-PAD, BAR = 18, 34
-GROUND, TEXT = "#0b0f14", "#c9d1d9"
-FRAME = "#161b22"
-
-# xterm's 16 colours, as a dark theme draws them.
-BASIC = ["#1b1f24", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
-         "#6e7681", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#ffffff"]
+# How a screen is drawn: draw.py, shared with the recordings.
+sys.path.insert(0, HERE)
+import draw  # noqa: E402
 
 
-def xterm256(n):
-    if n < 16:
-        return BASIC[n]
-    if n < 232:
-        n -= 16
-        steps = [0, 95, 135, 175, 215, 255]
-        return "#%02x%02x%02x" % (steps[n // 36], steps[(n // 6) % 6], steps[n % 6])
-    grey = 8 + (n - 232) * 10
-    return "#%02x%02x%02x" % (grey, grey, grey)
-
-
-def sgr(params, style):
-    """Applies an SGR sequence's parameters to `style`."""
-    codes = [int(p) if p.isdigit() else 0 for p in params.split(";")] if params else [0]
-    i = 0
-    while i < len(codes):
-        c = codes[i]
-        if c == 0:
-            style.clear()
-        elif c == 1:
-            style["bold"] = True
-        elif c == 2:
-            style["dim"] = True
-        elif c == 3:
-            style["italic"] = True
-        elif c == 4:
-            style["underline"] = True
-        elif c == 7:
-            style["reverse"] = True
-        elif c == 22:
-            style.pop("bold", None)
-            style.pop("dim", None)
-        elif c == 23:
-            style.pop("italic", None)
-        elif c == 24:
-            style.pop("underline", None)
-        elif c == 27:
-            style.pop("reverse", None)
-        elif 30 <= c <= 37:
-            style["fg"] = BASIC[c - 30]
-        elif 90 <= c <= 97:
-            style["fg"] = BASIC[c - 90 + 8]
-        elif 40 <= c <= 47:
-            style["bg"] = BASIC[c - 40]
-        elif 100 <= c <= 107:
-            style["bg"] = BASIC[c - 100 + 8]
-        elif c == 39:
-            style.pop("fg", None)
-        elif c == 49:
-            style.pop("bg", None)
-        elif c == 59:
-            style.pop("ul", None)
-        elif c in (38, 48, 58) and i + 1 < len(codes):
-            # 58: the underline's colour (the focused pane's edge the next
-            # split opens at), its numbers never read as codes of their own.
-            key = {38: "fg", 48: "bg", 58: "ul"}[c]
-            if codes[i + 1] == 5 and i + 2 < len(codes):
-                style[key] = xterm256(codes[i + 2])
-                i += 2
-            elif codes[i + 1] == 2 and i + 4 < len(codes):
-                style[key] = "#%02x%02x%02x" % tuple(codes[i + 2:i + 5])
-                i += 4
-        i += 1
-
-
-def cells(screen):
-    """The screen's rows: each a list of (char, style) cells."""
-    # tmux's capture carries a style over from one line's end to the
-    # next line's start without saying it again: kept from row to row.
-    rows, style = [], {}
-    for line in screen.split("\n")[:ROWS]:
-        row = []
-        for part in re.split(r"(\x1b\[[0-9;]*m)", line):
-            match = re.fullmatch(r"\x1b\[([0-9;]*)m", part)
-            if match:
-                sgr(match.group(1), style)
-                continue
-            for char in part:
-                row.append((char, dict(style)))
-        rows.append(row[:COLS])
-    while len(rows) < ROWS:
-        rows.append([])
-    return rows
-
-
-def colours(style):
-    fg, bg = style.get("fg", TEXT), style.get("bg")
-    if style.get("reverse"):
-        fg, bg = bg or GROUND, fg
-    return fg, bg
-
-
-def svg(name, title, screen):
-    width = PAD * 2 + COLS * CELL_W
-    height = BAR + PAD * 2 + ROWS * CELL_H
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0f} {height:.0f}" '
-           f'width="{width:.0f}" height="{height:.0f}" role="img" aria-label="{html.escape(title)}">',
-           '<defs><filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">'
-           '<feDropShadow dx="0" dy="8" stdDeviation="10" flood-opacity="0.45"/></filter></defs>',
-           f'<rect x="4" y="4" width="{width - 8:.0f}" height="{height - 12:.0f}" rx="12" '
-           f'fill="{GROUND}" filter="url(#shadow)"/>',
-           f'<path d="M4 16 a12 12 0 0 1 12 -12 h{width - 32:.0f} a12 12 0 0 1 12 12 v{BAR - 12} '
-           f'h-{width - 8:.0f} z" fill="{FRAME}"/>']
-    for n, colour in enumerate(["#ff5f57", "#febc2e", "#28c840"]):
-        out.append(f'<circle cx="{26 + n * 20}" cy="{4 + BAR / 2:.0f}" r="6" fill="{colour}"/>')
-    out.append(f'<text x="{width / 2:.0f}" y="{4 + BAR / 2 + 5:.0f}" text-anchor="middle" '
-               f'font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8b949e">'
-               f'{html.escape(title)}</text>')
-    out.append(f'<g font-family="\'JetBrains Mono\', \'Fira Code\', ui-monospace, SFMono-Regular, '
-               f'Menlo, Consolas, monospace" font-size="{FONT}" xml:space="preserve">')
-    top = BAR + PAD
-    for y, row in enumerate(cells(screen)):
-        base = top + y * CELL_H
-        # Backgrounds first, a rect a run of one colour.
-        x = 0
-        while x < len(row):
-            _, bg = colours(row[x][1])
-            end = x
-            while end < len(row) and colours(row[end][1])[1] == bg:
-                end += 1
-            if bg and bg != GROUND:
-                out.append(f'<rect x="{PAD + x * CELL_W:.1f}" y="{base}" width="{(end - x) * CELL_W + 0.6:.1f}" '
-                           f'height="{CELL_H}" fill="{bg}"/>')
-            x = end
-        # Then the text, a run of one style; each run placed at its cell.
-        x = 0
-        while x < len(row):
-            style = row[x][1]
-            end = x
-            while end < len(row) and row[end][1] == style:
-                end += 1
-            text = "".join(char for char, _ in row[x:end])
-            fg, _ = colours(style)
-            extra = []
-            if style.get("bold"):
-                extra.append('font-weight="bold"')
-            if style.get("dim"):
-                extra.append('opacity="0.6"')
-            if style.get("italic"):
-                extra.append('font-style="italic"')
-            if style.get("underline") and not style.get("ul"):
-                extra.append('text-decoration="underline"')
-            if style.get("underline") and style.get("ul"):
-                # An underline of its own colour: a line under the run.
-                out.append(f'<rect x="{PAD + x * CELL_W:.1f}" y="{base + CELL_H - 2}" '
-                           f'width="{(end - x) * CELL_W:.1f}" height="1.2" fill="{style["ul"]}"/>')
-            # Each word at its own cell: a font a little off the grid never
-            # drifts along a line.
-            for word in re.finditer(r"\S+", text):
-                at = x + word.start()
-                attrs = [f'x="{PAD + at * CELL_W:.1f}"', f'y="{base + CELL_H - 5}"', f'fill="{fg}"',
-                         f'textLength="{len(word.group()) * CELL_W:.1f}"', 'lengthAdjust="spacing"', *extra]
-                out.append(f'<text {" ".join(attrs)}>{html.escape(word.group())}</text>')
-            x = end
-    out.append("</g></svg>")
+def screen_svg(name, title, screen):
     with open(os.path.join(OUT, f"{name}.svg"), "w") as file:
-        file.write("\n".join(out) + "\n")
+        file.write(draw.still(title, screen, COLS, ROWS))
     print(f"docs/img/{name}.svg")
 
 
@@ -434,7 +274,7 @@ def shoot(name):
         time.sleep(1.5)
         title = SCENES[name]()
         time.sleep(0.5)
-        svg(name, title, screen())
+        screen_svg(name, title, screen())
     finally:
         subprocess.run([f"{BIN}/imux", "kill", "-t", "demo"], env=env, capture_output=True)
         subprocess.run([*TMUX, "kill-server"], stderr=subprocess.DEVNULL)
