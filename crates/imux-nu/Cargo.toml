@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-readme = "../../docs/nushell.md"
+readme = "README.md"
 keywords = ["nushell", "nu-plugin", "terminal", "multiplexer", "imux"]
 
 # Nushell runs a plugin by a program named nu_plugin_*.

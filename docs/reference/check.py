@@ -8,6 +8,7 @@
   default configs, and every `$mod+KEY` too;
 - every kind of pane imux opens is on the pane-kinds page;
 - every `imux call METHOD PARAMS` gives its parameters as JSON;
+- every crate names a README crates.io can show, not a page of the book;
 - every link from the README and the other files outside the book to a
   page of it, and to a heading there, leads somewhere;
 - a page's "Next:" is a link;
@@ -237,6 +238,20 @@ def check_call():
                     bad.append(f"{Path(f).relative_to(ROOT)}:{n}: imux call {m.group(1)}: {given} is not JSON")
 
 
+def check_readmes():
+    """Every crate names a README crates.io can show: one that is there,
+    and not a page of the book, whose links lead nowhere from there."""
+    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+        found = re.search(r'^readme = "([^"]+)"', manifest.read_text(), re.M)
+        where = manifest.relative_to(ROOT)
+        if not found:
+            bad.append(f"{where}: no readme")
+        elif not (manifest.parent / found.group(1)).is_file():
+            bad.append(f"{where}: readme {found.group(1)} is not there")
+        elif "docs/" in found.group(1):
+            bad.append(f"{where}: readme {found.group(1)} is a page of the book")
+
+
 def check_examples():
     import os
     import tempfile
@@ -298,6 +313,7 @@ check_rune()
 check_leader()
 check_mod()
 check_call()
+check_readmes()
 check_outside_links()
 for line in sorted(set(bad)):
     print(line)
