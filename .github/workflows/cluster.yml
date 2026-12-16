@@ -5,26 +5,10 @@
 # by hand with as many nodes as asked (#20: a hundred).
 name: cluster
 
+# On a release's tag only, or by hand (with a node count).
 on:
   push:
-    branches: [main, develop]
-    paths:
-      - crates/imux-mesh/**
-      - crates/imux-kernel/**
-      - crates/imux/**
-      - examples/cluster/**
-      - Cargo.lock
-      - Makefile
-      - .github/workflows/cluster.yml
-  pull_request:
-    paths:
-      - crates/imux-mesh/**
-      - crates/imux-kernel/**
-      - crates/imux/**
-      - examples/cluster/**
-      - Cargo.lock
-      - Makefile
-      - .github/workflows/cluster.yml
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       nodes:

@@ -2,19 +2,9 @@
 # for each release tag, and by hand.
 name: nix
 
+# On a release's tag only, or by hand.
 on:
   push:
-    # Branches named too: with tags alone, no branch push would run it.
-    branches:
-      - "**"
-    paths:
-      - flake.nix
-      - flake.lock
-      - Cargo.toml
-      - Cargo.lock
-      - crates/*/Cargo.toml
-      - vendor/**
-      - .github/workflows/nix.yml
     tags:
       - "v*"
   workflow_dispatch:

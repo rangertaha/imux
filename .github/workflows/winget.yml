@@ -3,11 +3,10 @@
 # run when they change, and by hand.
 name: winget
 
+# On a release's tag only, or by hand.
 on:
   push:
-    paths:
-      - contrib/packaging/winget/**
-      - .github/workflows/winget.yml
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
