@@ -54,3 +54,9 @@ article table.docutils td:first-child { white-space: nowrap; }
 /* Diagrams (docs/diagrams/*.svg) carry their own dark card: no second
    shadow round the screenshot frame's. */
 article img[src*="diagrams/"] { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12); }
+
+/* UI Components: every component's picture in a grid, its name under it. */
+.ui-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.2rem; margin: 1rem 0 1.5rem; }
+.ui-gallery figure { margin: 0; }
+.ui-gallery figure img { width: 100%; border-radius: 6px; }
+.ui-gallery figcaption { margin-top: 0.3rem; text-align: center; font-weight: 600; }

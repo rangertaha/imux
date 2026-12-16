@@ -163,7 +163,7 @@ In depth: [chat](../guide/notes-and-chat.md#chat).
 channels with their panes and last context, and the intents with their
 handlers (`fdc3_pane.rs`). The session fills it only while one is open.
 
-In depth: [the channels pane](../fdc3.md#the-channels-pane).
+In depth: [the channels pane](../fdc3-panes.md#the-channels-pane).
 
 ### feed, table, candles, ladder
 
