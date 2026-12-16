@@ -5,6 +5,14 @@
 //! bytes both ways. A node forwards only where its `[forward]` lets it
 //! (none until listed), for the role it names (an admin's unless said),
 //! every connection audited.
+//!
+//! The other way (`imux forward -R`, as `ssh -R`): a port on the node
+//! that reaches a service here. Every stream is still opened from here,
+//! so it works wherever `imux forward` reaches the node: one stream asks
+//! the node to listen (`forward.listen`, where `[forward] listen` lets
+//! it) and lasts as long as the listener; the node says on it, a byte
+//! each, that a connection came; each is taken by a stream of its own
+//! (`forward.take`), which the node joins to the connection.
 
 use std::time::Duration;
 
@@ -16,11 +24,23 @@ pub const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// The most connections a peer has forwarded through a node at once.
 pub const MOST: usize = 64;
 
+/// The most connections a node's listener for a peer keeps waiting to be
+/// taken: one past them is closed.
+pub const WAITING: usize = 16;
+
+/// How long a connection waits to be taken before it is closed.
+pub const TAKE_WAIT: Duration = Duration::from_secs(10);
+
+/// The most ports a peer has a node listen on for it at once.
+pub const LISTENERS: usize = 16;
+
 /// Where a node forwards to (`[forward]` in mesh.toml).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forwards {
     /// The services it reaches: none, none.
     pub allow: Vec<Target>,
+    /// Where it listens for a peer (`-R`): none, none.
+    pub listen: Vec<Target>,
     /// The least role that may.
     pub role: Role,
 }
@@ -29,6 +49,7 @@ impl Default for Forwards {
     fn default() -> Self {
         Self {
             allow: Vec::new(),
+            listen: Vec::new(),
             role: Role::Admin,
         }
     }
@@ -76,10 +97,150 @@ impl Forwards {
     /// Whether `host` (as asked) port `port` is one it forwards to.
     #[must_use]
     pub fn allows(&self, host: &str, port: u16) -> bool {
-        let host = host.to_ascii_lowercase();
-        self.allow
-            .iter()
-            .any(|target| target.host == host && target.port.is_none_or(|only| only == port))
+        listed(&self.allow, host, port)
+    }
+
+    /// Whether `host` (as asked) port `port` is one it listens on for a
+    /// peer.
+    #[must_use]
+    pub fn listens(&self, host: &str, port: u16) -> bool {
+        listed(&self.listen, host, port)
+    }
+}
+
+fn listed(targets: &[Target], host: &str, port: u16) -> bool {
+    let host = host.to_ascii_lowercase();
+    targets
+        .iter()
+        .any(|target| target.host == host && target.port.is_none_or(|only| only == port))
+}
+
+/// A connection that came to a peer's port, taken: it, and where it came.
+pub type Taken = (tokio::net::TcpStream, String);
+
+/// The ports a node listens on for its peers (`-R`), by id, each with
+/// the connections that came to it waiting to be taken: shared by the
+/// node and its listeners' tasks.
+#[derive(Clone, Default)]
+pub struct Listeners(std::sync::Arc<std::sync::Mutex<Open>>);
+
+#[derive(Default)]
+struct Open {
+    next: u64,
+    by_id: std::collections::HashMap<u64, Listening>,
+}
+
+/// A port listened on for a peer.
+struct Listening {
+    /// The peer's id: only it takes what comes.
+    peer: String,
+    /// Where, as said in mesh.transfers.
+    at: String,
+    /// The connections that came, oldest first, each with when.
+    waiting: std::collections::VecDeque<(std::time::Instant, tokio::net::TcpStream)>,
+}
+
+impl Listeners {
+    fn open(&self) -> std::sync::MutexGuard<'_, Open> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The oldest connection waiting on `peer`'s listener `id` (one
+    /// waiting past [`TAKE_WAIT`] closed), and where it came.
+    ///
+    /// # Errors
+    /// No such listener of `peer`'s, or nothing waiting.
+    pub fn take(&self, peer: &str, id: u64) -> Result<Taken, String> {
+        let mut open = self.open();
+        let listening = open
+            .by_id
+            .get_mut(&id)
+            .filter(|listening| listening.peer == peer)
+            .ok_or_else(|| format!("listener {id}: not one of yours here"))?;
+        while let Some((came, tcp)) = listening.waiting.pop_front() {
+            if came.elapsed() <= TAKE_WAIT {
+                return Ok((tcp, listening.at.clone()));
+            }
+        }
+        Err(format!("listener {id}: no connection waiting"))
+    }
+
+    /// Listens on `host` port `port` for `peer`, until `stream` (theirs,
+    /// asked on) ends: told the listener's id (8 bytes) once listening,
+    /// then a byte for each connection that came, which waits to be
+    /// taken (at most [`WAITING`]; one past them closed).
+    pub async fn serve(&self, peer: &str, host: &str, port: u16, mut stream: libp2p::Stream) {
+        use futures::{AsyncReadExt as _, AsyncWriteExt as _};
+        let tcp = match tokio::net::TcpListener::bind((host, port)).await {
+            Ok(tcp) => tcp,
+            Err(err) => {
+                let why = crate::wire::Response {
+                    ok: false,
+                    result: format!("{host}:{port}: {err}"),
+                };
+                let _ = crate::wire::send(&mut stream, &why).await;
+                let _ = stream.close().await;
+                return;
+            }
+        };
+        let at = tcp
+            .local_addr()
+            .map_or_else(|_| format!("{host}:{port}"), |at| at.to_string());
+        let id = {
+            let mut open = self.open();
+            open.next += 1;
+            let id = open.next;
+            open.by_id.insert(
+                id,
+                Listening {
+                    peer: peer.to_owned(),
+                    at: at.clone(),
+                    waiting: std::collections::VecDeque::new(),
+                },
+            );
+            id
+        };
+        let answer = crate::wire::Response {
+            ok: true,
+            result: serde_json::json!({ "at": at }).to_string(),
+        };
+        let told = async {
+            crate::wire::send(&mut stream, &answer).await?;
+            stream.write_all(&id.to_be_bytes()).await?;
+            stream.flush().await
+        };
+        if told.await.is_ok() {
+            let mut ended = [0; 1];
+            loop {
+                tokio::select! {
+                    came = tcp.accept() => {
+                        let Ok((conn, _)) = came else { continue };
+                        let _ = conn.set_nodelay(true);
+                        let kept = {
+                            let mut open = self.open();
+                            open.by_id.get_mut(&id).is_some_and(|listening| {
+                                listening
+                                    .waiting
+                                    .retain(|(came, _)| came.elapsed() <= TAKE_WAIT);
+                                let room = listening.waiting.len() < WAITING;
+                                if room {
+                                    listening.waiting.push_back((std::time::Instant::now(), conn));
+                                }
+                                room
+                            })
+                        };
+                        if kept && (stream.write_all(&[1]).await.is_err() || stream.flush().await.is_err()) {
+                            break;
+                        }
+                    }
+                    // The peer's side gone (or saying anything): it ends.
+                    _ = stream.read(&mut ended) => break,
+                }
+            }
+        }
+        self.open().by_id.remove(&id);
     }
 }
 
@@ -258,8 +419,15 @@ mod tests {
                 Target::parse("localhost:5432").unwrap_or_else(|err| panic!("{err}")),
                 Target::parse("127.0.0.1:*").unwrap_or_else(|err| panic!("{err}")),
             ],
+            listen: vec![Target::parse("localhost:8080").unwrap_or_else(|err| panic!("{err}"))],
             role: Role::Admin,
         };
+        assert!(forwards.listens("localhost", 8080));
+        assert!(
+            !forwards.listens("0.0.0.0", 8080),
+            "listened only where said"
+        );
+        assert!(!forwards.listens("localhost", 5432), "allow is not listen");
         assert!(forwards.allows("localhost", 5432));
         assert!(forwards.allows("LOCALHOST", 5432));
         assert!(!forwards.allows("localhost", 22));
@@ -267,6 +435,10 @@ mod tests {
         assert!(!forwards.allows("10.0.0.5", 5432));
         assert!(
             !Forwards::default().allows("localhost", 80),
+            "none until listed"
+        );
+        assert!(
+            !Forwards::default().listens("localhost", 80),
             "none until listed"
         );
     }

@@ -437,6 +437,67 @@ pub(crate) fn forward(
     })
 }
 
+/// `imux forward -R`: `asked`'s port on its node reaching `localhost`
+/// port `local` here, until Ctrl+C or the node stops listening. One
+/// stream asks the node to listen and stays open while it does: it says
+/// the listener's id, then a byte for each connection that came there,
+/// each taken by a stream of its own.
+pub(crate) fn forward_back(
+    reach: Reach,
+    asked: &crate::forward::Asked,
+    local: u16,
+) -> Result<(), String> {
+    use futures::{AsyncReadExt as _, StreamExt as _};
+    linked(reach, |link| async move {
+        let params = json!({ "host": asked.host, "port": asked.port });
+        let mut listening = link.open(&asked.node, "forward.listen", params).await?;
+        let mut id = [0; 8];
+        listening
+            .read_exact(&mut id)
+            .await
+            .map_err(|err| format!("{}: {err}", asked.node))?;
+        let id = u64::from_be_bytes(id);
+        eprintln!(
+            "{}:{}:{} reaches localhost:{local} here (Ctrl+C to stop)",
+            asked.node, asked.host, asked.port
+        );
+        let mut going = futures::stream::FuturesUnordered::new();
+        let stop = tokio::signal::ctrl_c();
+        tokio::pin!(stop);
+        let mut came = [0; 1];
+        loop {
+            tokio::select! {
+                read = listening.read(&mut came) => match read {
+                    Ok(1) => going.push(take_one(&link, &asked.node, id, local)),
+                    _ => return Err(format!("{}: stopped listening", asked.node)),
+                },
+                Some(()) = going.next(), if !going.is_empty() => {}
+                _ = &mut stop => return Ok(()),
+            }
+        }
+    })
+}
+
+/// A connection that came to the node's port, taken: its stream, then
+/// the service here connected, then bytes both ways. Taken first, so one
+/// the service here refuses is closed there, not left waiting.
+async fn take_one(link: &Link, node: &str, id: u64, local: u16) {
+    let pipe = match link
+        .open(node, "forward.take", json!({ "listener": id }))
+        .await
+    {
+        Ok(pipe) => pipe,
+        Err(why) => {
+            eprintln!("imux forward: {node}: {why}");
+            return;
+        }
+    };
+    match crate::forward::connect("localhost", local).await {
+        Ok(tcp) => crate::forward::pipe(pipe, tcp, |_| {}).await,
+        Err(why) => eprintln!("imux forward: {why}"),
+    }
+}
+
 /// One connection made here, forwarded: its stream opened on the node,
 /// then bytes both ways until either side ends.
 async fn forward_one(link: &Link, asked: &crate::forward::Asked, tcp: tokio::net::TcpStream) {

@@ -262,25 +262,31 @@ struct FilesFile {
 }
 
 /// `[forward]`: the services a node forwards to for `imux forward`
-/// (`HOST:PORT`, `HOST:*`), and the least role that may.
+/// (`HOST:PORT`, `HOST:*`), where it listens for `imux forward -R`, and
+/// the least role that may.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ForwardFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    listen: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     role: Option<String>,
 }
 
 impl ForwardFile {
     fn read(self) -> Result<crate::forward::Forwards, String> {
-        let allow = self
-            .allow
-            .iter()
-            .map(|target| {
-                crate::forward::Target::parse(target).map_err(|err| format!("forward.allow: {err}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let targets = |key: &str, said: &[String]| {
+            said.iter()
+                .map(|target| {
+                    crate::forward::Target::parse(target)
+                        .map_err(|err| format!("forward.{key}: {err}"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let allow = targets("allow", &self.allow)?;
+        let listen = targets("listen", &self.listen)?;
         let role = match self.role.as_deref() {
             None => Role::Admin,
             Some(role) => role
@@ -290,7 +296,11 @@ impl ForwardFile {
         if role < Role::Operator {
             return Err("forward.role: operator or admin (a viewer changes nothing)".to_owned());
         }
-        Ok(crate::forward::Forwards { allow, role })
+        Ok(crate::forward::Forwards {
+            allow,
+            listen,
+            role,
+        })
     }
 }
 

@@ -744,12 +744,13 @@ fn mesh_tools(session: &Value) -> Vec<Value> {
         ),
         tool(
             "mesh_forward",
-            "Makes a port here reach a TCP service on another node of the mesh, as `imux forward` does (ssh -L): it runs in a pane of its own for as long as that pane is open; close_pane stops it. The node forwards only to what it lists under [forward]",
+            "Makes a port here reach a TCP service on another node of the mesh, as `imux forward` does (ssh -L), or with reverse a port on the node reach a service here (ssh -R): it runs in a pane of its own for as long as that pane is open; close_pane stops it. The node forwards only to what it lists under [forward] allow, and listens only where [forward] listen says",
             &json!({
                 "session": session,
                 "to": { "type": "string", "description": "NODE:PORT (the node's own localhost) or NODE:HOST:PORT (a service the node reaches)" },
                 "port": { "type": "integer", "description": "The port here (default: the service's)" },
-                "bind": { "type": "string", "description": "The address to listen on here (default 127.0.0.1)" },
+                "bind": { "type": "string", "description": "The address to listen on here (default 127.0.0.1; not with reverse)" },
+                "reverse": { "type": "boolean", "description": "The other way: the node listens on to's port, each connection reaching localhost:port here" },
             }),
             &["to"],
         ),

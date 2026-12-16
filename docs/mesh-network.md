@@ -205,5 +205,34 @@ connection is in the audit log; a peer has at most 64 at once through a
 node. While one is open it is in the node's `mesh.transfers`, its bytes
 both ways so far.
 
-TCP only for now; a port there reaching one here (`ssh -R`), UDP and
-Unix sockets are for later.
+## The other way: a port there reaching a service here
+
+`imux forward -R` is `ssh -R`: the node listens on a port, and each
+connection made to it reaches a service on this machine.
+
+```sh
+imux forward -R web1:8080 3000        # web1's localhost:8080 reaches localhost:3000 here
+imux forward -R web1:8080             # ... localhost:8080 here
+```
+
+A node listens only where its `[forward] listen` says (nothing until
+listed), for the same role as above:
+
+```toml
+[forward]
+listen = ["localhost:8080", "127.0.0.1:*"]
+```
+
+Every stream is still opened from here, so it works however `imux
+forward` reaches the node. One (`forward.listen`, checked as a call is,
+then against `listen`) asks the node to listen, and lasts as long as
+the listener: Ctrl+C here closes the port there. The node says on it
+when a connection comes, and a stream of its own (`forward.take`) takes
+each one, which only the peer that asked may. A connection waits at
+most 10 seconds to be taken, and 16 at most wait; a peer has at most 16
+ports listened on at once. The listener is in the node's
+`mesh.transfers` (`listen`) while it lasts, each connection too, and
+each is in its audit log. `:forward -R …` and `mesh_forward` with
+`reverse` do the same in a pane.
+
+TCP only for now; UDP and Unix sockets are for later.

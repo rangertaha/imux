@@ -157,12 +157,17 @@ pub(super) fn transfers(dir: &Path, args: &Value) -> Result<String, String> {
     Ok(mesh(dir, args, "mesh.transfers", json!({}))?.to_string())
 }
 
-/// `mesh_forward {to, port?, bind?}`: `imux forward` in a pane of its
-/// own, through the mesh's `:forward`: the pane, which `close_pane` stops.
+/// `mesh_forward {to, port?, bind?, reverse?}`: `imux forward` in a
+/// pane of its own, through the mesh's `:forward`: the pane, which
+/// `close_pane` stops.
 pub(super) fn forward(dir: &Path, args: &Value) -> Result<String, String> {
     use imux_kernel::params;
     let to = params::text(args, "to")?.ok_or("to: NODE:PORT or NODE:HOST:PORT")?;
-    let mut words = vec![to];
+    let mut words = Vec::new();
+    if params::flag(args, "reverse")? {
+        words.push("-R".to_owned());
+    }
+    words.push(to);
     if let Some(port) = params::count(args, "port")? {
         words.push(port.to_string());
     }
