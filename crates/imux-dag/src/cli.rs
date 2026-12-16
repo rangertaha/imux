@@ -72,7 +72,7 @@ fn renamed_to(data: &Value) -> Option<String> {
 }
 
 /// Tells the session's other services of task `name`'s state.
-/// A task's state on `dag.task`, as docs/services.md lists them: every
+/// A task's state on `dag.task`, as docs/dag.md lists them: every
 /// task ends `Done`, `Failed` (`why` says when no exit code does) or
 /// `Skipped`, and no other word is published.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

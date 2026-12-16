@@ -204,7 +204,7 @@ and leaving restart the node, since where it listens, its key and its CA
 are taken only at a start; this node's own key stays. Both need an
 admin's session, as `mesh.configure` does.
 
-With [imux agents](services.md#agents-imux-agents) in the session, an
+With [imux agents](agents.md#agents-imux-agents) in the session, an
 agent can run other agents, each in a pane (and a git worktree) of its
 own:
 
@@ -311,7 +311,7 @@ and prints what each found (`agent_result`).
 
 ### Across a cluster
 
-With a cluster from `make cluster` ([mesh](mesh.md#a-cluster-in-containers)),
+With a cluster from `make cluster` ([mesh](mesh-network.md#a-cluster-in-containers)),
 `--cluster` runs the crew in the cluster's host session, and a task
 `NAME@NODE=COMMAND` runs in that container over the mesh (`imux mesh
 run`). Each such worker says it is done from inside its container
