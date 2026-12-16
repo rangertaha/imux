@@ -7,10 +7,10 @@ short way in; this is the whole of it. Every key is in [keys](keys.md).
 
 Three levels, each building on the one before:
 
-![Essentials, Fluency, Mastery: three levels of using imux](diagrams/levels.svg)
+![Basic, Intermediate, Advanced: three levels of using imux](diagrams/levels.svg)
 
 | level | for | pages |
 |---|---|---|
-| [Essentials](guide/essentials.md) | the first day: sessions, panes, layouts | 5 |
-| [Fluency](guide/fluency.md) | making it yours, letting it keep track | 6 |
-| [Mastery](guide/mastery.md) | modes, ranking, the key design | 4 |
+| [Basic](guide/basic.md) | the first day: sessions, panes, layouts | 5 |
+| [Intermediate](guide/intermediate.md) | making it yours, letting it keep track | 6 |
+| [Advanced](guide/advanced.md) | modes, ranking, the key design | 4 |

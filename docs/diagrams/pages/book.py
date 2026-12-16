@@ -230,12 +230,12 @@ def learn_path():
 
 
 def levels():
-    s = Svg(820, 320, "Three levels of using imux as rising steps: Essentials, then Fluency, then Mastery, each with what it covers")
+    s = Svg(820, 320, "Three levels of using imux as rising steps: Basic, then Intermediate, then Advanced, each with what it covers")
     s.text(410, 34, "Using imux: three levels", size=17, weight=650)
     steps = (
-        ("Essentials", "the first day", ("sessions, panes, layouts", "scrollback, the bar"), TEAL),
-        ("Fluency", "making it yours", ("config, notices, errors", "input history, pane kinds"), BLUE),
-        ("Mastery", "the speed of thought", ("modes, timers, chains", "ranking, the key design"), AMBER),
+        ("Basic", "the first day", ("sessions, panes, layouts", "scrollback, the bar"), TEAL),
+        ("Intermediate", "making it yours", ("config, notices, errors", "input history, pane kinds"), BLUE),
+        ("Advanced", "the speed of thought", ("modes, timers, chains", "ranking, the key design"), AMBER),
     )
     for i, (name, when, what, colour) in enumerate(steps):
         x = 20 + i * 265
