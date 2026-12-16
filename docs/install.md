@@ -98,7 +98,7 @@ $ cargo build --workspace     # toolchain pinned in rust-toolchain.toml
 $ cargo test --workspace
 ```
 
-Licensed under the [MIT license](https://github.com/rangertaha/imux/blob/main/LICENSE).
+Licensed under the [GNU GPL, version 3 or later](https://github.com/rangertaha/imux/blob/main/LICENSE) (GPL-3.0-or-later).
 Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in imux shall be licensed as above, without any
 additional terms or conditions.

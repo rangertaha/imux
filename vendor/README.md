@@ -128,7 +128,7 @@ To update: copy the new release over `vt100/`, then apply `vt100.patch`
 
 ## libp2p-swarm 0.48.0
 
-[libp2p-swarm](https://crates.io/crates/libp2p-swarm) (MIT), patched in
+[libp2p-swarm](https://crates.io/crates/libp2p-swarm) (MIT, `libp2p-swarm/LICENSE`, rust-libp2p's own: its crates ship none), patched in
 through `[patch.crates-io]` in the workspace's `Cargo.toml`, for
 `imux-mesh`. The one change is in its `Cargo.toml`
 (`libp2p-swarm.patch`): its dependency on `wasm-bindgen-futures`, used on
@@ -140,7 +140,7 @@ libp2p release no longer pins it.
 
 ## libp2p-stream 0.5.0-alpha
 
-[libp2p-stream](https://crates.io/crates/libp2p-stream) (MIT), a path
+[libp2p-stream](https://crates.io/crates/libp2p-stream) (MIT, `libp2p-stream/LICENSE`, rust-libp2p's own), a path
 dependency (published as `imux-libp2p-stream`) of `imux-mesh`'s pane streams, channels and runs. The one
 change (`libp2p-stream.patch`, marked "imux's patch"): **inbound streams
 wait in a backlog** (`INBOUND_BACKLOG`, 64 a protocol) for the node to
@@ -153,7 +153,7 @@ and imux-mesh opens a stream dropped unread again. `tests/lib.rs`'s
 `a_burst_of_streams_waits_to_be_taken` opens 32 at once before any is
 taken (it fails on 0.5.0-alpha); `make test` runs the crate's tests.
 
-To update: copy the new release over `libp2p-stream/`, then apply
+To update: copy the new release over `libp2p-stream/` (keeping `LICENSE`), then apply
 `libp2p-stream.patch`. Drop the patch when a release buffers them.
 
 ## rune 0.14.2

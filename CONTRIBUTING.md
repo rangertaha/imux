@@ -43,4 +43,4 @@ tells how the crates fit together, and `make book` builds the docs
   `make deny` (licences and advisories).
 
 By contributing you agree your work is published under the
-[MIT licence](LICENSE).
+[GNU GPL, version 3 or later](LICENSE) (GPL-3.0-or-later).

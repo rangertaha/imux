@@ -28,4 +28,4 @@ $ make example NAME=dashboard
 $ make examples-list                 # every example
 ```
 
-MIT.
+GPL-3.0-or-later.

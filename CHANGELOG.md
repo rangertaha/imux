@@ -56,6 +56,11 @@ version may break things).
 
 ### Changed
 
+- imux is now licensed under the GNU GPL, version 3 or later
+  (`GPL-3.0-or-later`), every crate of the workspace with it. Releases
+  before 0.0.3 stay under the MIT license; the vendored crates keep
+  their own.
+
 - CI runs with each release's tag (or by hand), and the release
   publishes nothing unless it passes.
 - `/`, the panes list and the finder name a pane as the screen does: the

@@ -35,7 +35,7 @@ assets = [
 ]
 
 [package.metadata.generate-rpm]
-license = "MIT"
+license = "GPL-3.0-or-later"
 summary = "An i3-style tiling terminal multiplexer"
 release = "1"
 assets = [
