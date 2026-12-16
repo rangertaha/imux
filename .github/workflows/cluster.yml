@@ -52,7 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: make cluster NODES=${{ inputs.nodes || '3' }}
       - run: make cluster-test
-      - run: examples/cluster/cluster.sh measure >> "$GITHUB_STEP_SUMMARY"
+      - run: examples/cluster/cluster.sh measure | tee -a "$GITHUB_STEP_SUMMARY"
       # The nodes' and the host's logs, when it failed.
       - if: failure()
         run: |
