@@ -36,7 +36,7 @@ $ imux capture -t dev -S 100                # what a pane shows, 100 lines back
 $ imux open -t dev -c ~/src -- htop         # a terminal beside the focus: its number
 $ imux panes -t dev [--json]                # the panes
 $ imux cmd -t dev layout tabbed             # any line of the command line
-$ imux trigger -t dev deploy env=prod       # a script's action (scripting.md), as :trigger
+$ imux trigger -t dev deploy env=prod       # a script's action, as :trigger
 $ imux reload -t dev                        # read the config again
 $ imux popup -t dev -- lazygit              # a floating terminal, gone when it ends
 $ imux pane -t dev -p 2 clear               # one of a terminal's commands

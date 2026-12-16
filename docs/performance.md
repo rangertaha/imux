@@ -65,9 +65,9 @@ each node a `perf_node`, each parent-to-child call a `perf_calls` edge
 counting the calls and their time. It answers:
 
 ```console
-$ imux call perf.graph since=10m     # each node: calls, total, p50, p95, max µs; each edge
-$ imux call perf.hot since=1h limit=20   # the slowest spans, each with its path
-$ imux call perf.compare window=10m before=1h   # each node now against an hour ago
+$ imux call perf.graph '{"since":"10m"}'        # each node: calls, total, p50, p95, max µs; each edge
+$ imux call perf.hot '{"since":"1h","limit":20}'   # the slowest spans, each with its path
+$ imux call perf.compare '{"window":"10m","before":"1h"}'   # each node now against an hour ago
 ```
 
 Each reads at most the newest 100,000 spans of its window (`perf.graph`
