@@ -55,9 +55,13 @@ prompt, matched letters coloured), the prompt below it titled Find Panes
 with how many match of how many, and beside them the pane on the row
 drawn as it is, colours and all, its program never resized (its last
 rows where it is taller than the box). A row says the workspace and the
-pane's title, its program, folder and number at the right; typing
-searches them all (`vim`, `~/src`, `logs`). Enter goes to the pane, on
-its workspace; Esc puts the screen back as it was (`host find panes`).
+pane's name (the one given with `:label`, else its program and a number,
+`zsh 2`), its program, folder and number at the right; typing searches
+them all, and the title its program set (`vim`, `~/src`, `logs`). Enter
+goes to the pane, on its workspace; Esc puts the screen back as it was
+(`host find panes`).
+
+![/ over three panes: "hist" finds the one named history, drawn beside the results](../img/find.svg)
 
 `$mod+o f p` is a fuzzy finder over the session's panes, every line of
 every terminal's output (scrollback and screen: what its programs wrote
