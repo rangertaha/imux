@@ -71,6 +71,21 @@ fn unescape(path: &str, cut: bool) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The most parts the terminal's parser hands over of one escape (vte's
+/// `MAX_OSC_PARAMS`): what came after the sixteenth `;` is dropped.
+const MOST_PARTS: usize = 16;
+
+/// The most bytes it keeps of one, the `;`s left out (vte's
+/// `MAX_OSC_RAW`, without its `std`): the rest is dropped.
+const MOST_BYTES: usize = 1024;
+
+/// Whether the escape whose parameters are `params` may have been cut
+/// short by the parser, at [`MOST_PARTS`] parts or [`MOST_BYTES`] bytes:
+/// what it says may end early, its last parts gone.
+fn may_be_cut(params: &[&[u8]]) -> bool {
+    params.len() >= MOST_PARTS || params.iter().map(|part| part.len()).sum::<usize>() >= MOST_BYTES
+}
+
 /// The part imux's shell hooks sign their marks with (133, 7).
 const TOKEN: &str = "imux_token=";
 
@@ -132,8 +147,10 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
                 _ => None,
             }
         }
-        // A `;` in the path splits it as any other: put back.
-        [b"7", parts @ ..] if !parts.is_empty() => {
+        // A `;` in the path splits it as any other: put back. A path cut
+        // short is another folder, never the one the program is in: not
+        // taken.
+        [b"7", parts @ ..] if !parts.is_empty() && !may_be_cut(params) => {
             let url = parts
                 .iter()
                 .map(|part| String::from_utf8_lossy(part))
@@ -146,11 +163,7 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
             Some(Osc::Cwd(PathBuf::from(unescape(path, false))))
         }
         [b"777", b"notify", title, body @ ..] => {
-            let text = body
-                .iter()
-                .map(|part| text(part))
-                .collect::<Vec<_>>()
-                .join(";");
+            let text = told(params, body);
             // Nothing told, nothing posted (as OSC 9's empty text).
             (!text.trim().is_empty()).then(|| Osc::Notify {
                 title: Some(self::text(title)).filter(|title| !title.is_empty()),
@@ -177,15 +190,26 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
         // the text itself.
         [b"9", first, ..] if text(first).parse::<u8>().is_ok_and(|n| n <= 12) => None,
         [b"9", body @ ..] if !body.is_empty() => {
-            let text = body
-                .iter()
-                .map(|part| text(part))
-                .collect::<Vec<_>>()
-                .join(";");
+            let text = told(params, body);
             (!text.trim().is_empty()).then_some(Osc::Notify { title: None, text })
         }
         _ => None,
     }
+}
+
+/// A notice's text, its parts `body` put back together: `…` at its end
+/// when the escape `params` may have been cut short, so what is read is
+/// never taken for all that was said.
+fn told(params: &[&[u8]], body: &[&[u8]]) -> String {
+    let mut told = body
+        .iter()
+        .map(|part| text(part))
+        .collect::<Vec<_>>()
+        .join(";");
+    if may_be_cut(params) {
+        told.push('…');
+    }
+    told
 }
 
 #[cfg(test)]
@@ -285,6 +309,59 @@ mod tests {
             "as the hooks encode it"
         );
         assert_eq!(osc("7;http://x/y"), None);
+    }
+
+    /// What the terminal's own parser hands over of `raw`, written as a
+    /// program writes it: no more than its caps keep.
+    fn as_the_terminal_reads(raw: &str) -> Vec<Vec<u8>> {
+        #[derive(Default)]
+        struct Heard(Vec<Vec<u8>>);
+        impl vt100::Callbacks for Heard {
+            fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+                self.0 = params.iter().map(|part| part.to_vec()).collect();
+            }
+        }
+        let size = std::num::NonZeroU16::MIN;
+        let mut parser = vt100::Parser::new_with_callbacks(size, size, 0, Heard::default());
+        parser.process(format!("\x1b]{raw}\x07").as_bytes());
+        std::mem::take(&mut parser.callbacks_mut().0)
+    }
+
+    /// The terminal's parser keeps sixteen parts of an escape (and 1024
+    /// bytes): a folder with more `;`s than that is cut short, and never
+    /// taken for the folder; a notice cut short says so.
+    #[test]
+    fn an_escape_cut_short_by_the_terminal_is_never_taken_whole() {
+        let parse_read = |raw: &str| {
+            let parts = as_the_terminal_reads(raw);
+            let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+            parse(&parts)
+        };
+        let semis = ";x".repeat(20);
+        let parts = as_the_terminal_reads(&format!("7;file://box/tmp/a{semis}"));
+        assert_eq!(parts.len(), MOST_PARTS, "the parser's cap");
+        assert_eq!(parse_read(&format!("7;file://box/tmp/a{semis}")), None);
+        let long = "a".repeat(MOST_BYTES);
+        assert_eq!(parse_read(&format!("7;file://box/tmp/{long}")), None);
+        // Under the caps: taken as before.
+        assert_eq!(
+            parse_read("7;file://box/tmp/a;b"),
+            Some(Osc::Cwd(PathBuf::from("/tmp/a;b")))
+        );
+        assert_eq!(
+            parse_read(&format!("9;done{semis}")),
+            Some(Osc::Notify {
+                title: None,
+                text: format!("done{}…", ";x".repeat(14))
+            })
+        );
+        assert_eq!(
+            parse_read("9;build done; 3 warnings"),
+            Some(Osc::Notify {
+                title: None,
+                text: "build done;3 warnings".to_owned()
+            })
+        );
     }
 
     #[test]

@@ -123,6 +123,9 @@ version may break things).
   asked as a request, and the `input.history` topic need an operator. A
   viewer subscribing to the topic is refused, and one subscribed to
   `input.*` or `*` is never sent it.
+- A folder said by OSC 7 with more `;`s or bytes than the terminal keeps
+  of one escape (16 parts, 1024 bytes) is no longer taken cut short, as
+  another folder; a notice (OSC 9, 777) cut short ends with `…`.
 
 ## [0.0.4] - 2026-12-16
 
