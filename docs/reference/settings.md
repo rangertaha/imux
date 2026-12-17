@@ -19,7 +19,7 @@ with their values now). How the config is read is in
 | `focus_border` | The focused pane marked by its lines, or closed on all four sides (box) | `box`, `lines` | `lines` |
 | `focus_lines` | The focused pane's lines: heavy, thin or double | `heavy`, `thin`, `double` | `heavy` |
 | `name_chip` | A pane's name on its top line | `on`, `off` | `on` |
-| `mode_chip` | The mode's letter in a pane's top left corner | `on`, `off` | `on` |
+| `mode_chip` | The mode's letter in a pane's top left corner | `on`, `off` | `off` |
 | `compact` | A pane too small to use drawn compact, not whole | `on`, `off` | `on` |
 | `numbers` | A terminal's line numbers | `on`, `off` | `off` |
 | `node_numbers` | A node's place on its title, tab and corner | `on`, `off` | `off` |

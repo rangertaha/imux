@@ -4,7 +4,7 @@
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Widget};
 
@@ -172,6 +172,10 @@ enum Letter {
     Chip,
     /// In its lines' style.
     In(Style),
+    /// A floating pane's grip with `mode_chip off`: a blank cell in this
+    /// style's background, no letter, so there is something to drag it
+    /// by without the mode said twice.
+    Grip(Style),
 }
 
 impl<A: App> Manager<A> {
@@ -1068,15 +1072,7 @@ impl<A: App> Manager<A> {
         // with a top line (titled, or under tabs or a stack), then the
         // name: the focused pane's a chip, the others' in their lines'
         // colour.
-        let letter = if !(self.config().mode_chip && sides.contains(Borders::TOP)) {
-            Letter::None
-        } else if focused {
-            Letter::Chip
-        } else if faint {
-            Letter::In(Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM))
-        } else {
-            Letter::In(Theme::coloured(colour))
-        };
+        let letter = self.corner_letter(placed.floating, focused, faint, colour, sides, theme);
         let grip = self.draw_top_left(placed.area, letter, named, theme, buf);
         let grip = grip_or_corner(grip, placed.area, sides);
         // A floating pane's progress as it is drawn; a tiled one's over
@@ -1125,6 +1121,38 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// What a pane's top left corner shows (`mode_chip`): the mode's
+    /// letter, a floating pane's blank grip, or nothing.
+    fn corner_letter(
+        &self,
+        floating: bool,
+        focused: bool,
+        faint: bool,
+        colour: Color,
+        sides: Borders,
+        theme: &Theme,
+    ) -> Letter {
+        if !sides.contains(Borders::TOP) {
+            Letter::None
+        } else if !self.config().mode_chip {
+            // The mode is on the status line; a floating pane still shows
+            // where to drag it, the focused one's in the mode's colour.
+            match (floating, focused) {
+                (false, _) => Letter::None,
+                (true, true) => {
+                    Letter::Grip(crate::chrome::bar::mode_style(self, &self.chip(), theme))
+                }
+                (true, false) => Letter::Grip(Theme::chip(colour)),
+            }
+        } else if focused {
+            Letter::Chip
+        } else if faint {
+            Letter::In(Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM))
+        } else {
+            Letter::In(Theme::coloured(colour))
+        }
+    }
+
     /// A pane's top left: the mode's letter (`C`, `I`) in its corner as
     /// `letter` says, then its `named` name right of it, else over the
     /// corner. Where the letter was drawn: the pane's grip (none, when it
@@ -1140,14 +1168,17 @@ impl<A: App> Manager<A> {
         let lettered = letter != Letter::None && area.width >= 2;
         if lettered {
             let word = self.chip();
-            let shown: String = word
-                .chars()
-                .next()
-                .into_iter()
-                .flat_map(char::to_uppercase)
-                .collect();
+            let shown: String = match letter {
+                Letter::Grip(_) => " ".to_owned(),
+                _ => word
+                    .chars()
+                    .next()
+                    .into_iter()
+                    .flat_map(char::to_uppercase)
+                    .collect(),
+            };
             let style = match letter {
-                Letter::In(style) => style,
+                Letter::In(style) | Letter::Grip(style) => style,
                 Letter::None | Letter::Chip => crate::chrome::bar::mode_style(self, &word, theme),
             };
             crate::text::put(buf, area.x, area.y, &shown, 1, style);

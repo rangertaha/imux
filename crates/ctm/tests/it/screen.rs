@@ -335,10 +335,10 @@ fn lines_are_rounded_or_square_or_sit_on_their_cells_edge() {
     let shown = screen(&mut m, 80, 24);
     assert!(shown.contains("├───") && !shown.contains('▔'), "{shown}");
     assert_eq!(symbol_at(&mut m, 39, 5), "│");
-    // A floating pane's corners rounded.
+    // A floating pane's corners rounded (its top left one its grip).
     press(&mut m, "$mod+Shift+space");
     let shown = screen(&mut m, 80, 24);
-    assert!(shown.contains('╭') && shown.contains('╯'), "{shown}");
+    assert!(shown.contains('╮') && shown.contains('╯'), "{shown}");
     // lines edge: the top line on its row's top, the right line on its
     // column's inner side.
     let mut m = manager_with("lines edge\n");
@@ -1179,4 +1179,37 @@ fn a_stats_pane_narrower_than_its_values_never_writes_past_its_edge() {
             assert!(!past.contains('%'), "row {y} at {width}: {past:?}");
         }
     }
+}
+
+/// By default no pane says the mode in its corner (the status line
+/// does); a floating pane's corner is a blank chip, in the mode's colour
+/// when focused, to drag it by.
+#[test]
+fn a_floating_pane_s_grip_is_a_blank_chip_and_no_corner_says_the_mode() {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Shift+f");
+    assert!(m.command("label Float").is_ok());
+    let terminal = terminal(&mut m, 80, 24);
+    let buffer = terminal.backend().buffer();
+    let shown = screen(&mut m, 80, 24);
+    let (row, at) = shown
+        .lines()
+        .enumerate()
+        .skip(1)
+        .find_map(|(row, line)| {
+            line.find("Float")
+                .map(|at| (row, line[..at].chars().count()))
+        })
+        .unwrap_or_else(|| panic!("the float's title: {shown}"));
+    let grip = &buffer[(
+        u16::try_from(at - 1).unwrap_or(0),
+        u16::try_from(row).unwrap_or(0),
+    )];
+    assert_eq!(grip.symbol(), " ", "no letter: {shown}");
+    assert_ne!(grip.bg, Color::Reset, "a chip: {shown}");
+    // The tiled pane's corner says nothing either.
+    assert!(
+        !shown.lines().nth(1).unwrap_or_default().starts_with('C'),
+        "{shown}"
+    );
 }

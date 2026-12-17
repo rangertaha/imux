@@ -534,7 +534,9 @@ pub struct Config {
     pub name_chip: bool,
     /// Whether each pane's top left corner shows the mode's letter (`C`,
     /// `I`, `V`, `R`), the focused pane's a chip in its colour
-    /// (`mode_chip on`, the default), or the corner its line's (`off`).
+    /// (`mode_chip on`), or the corner its line's (`off`, the default:
+    /// the mode is on the status line). A floating pane shows a blank
+    /// chip there when off, the grip it is dragged by.
     pub mode_chip: bool,
     /// Whether a pane too small to use is drawn compact, its name and
     /// description alone, and the part holding the focus opens up
@@ -1383,7 +1385,7 @@ impl Config {
             focus_box: false,
             focus_lines: FocusLines::Heavy,
             name_chip: true,
-            mode_chip: true,
+            mode_chip: false,
             compact: true,
             pane_commands: BTreeMap::new(),
             passthrough: Vec::new(),

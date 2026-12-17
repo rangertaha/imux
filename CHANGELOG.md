@@ -20,6 +20,9 @@ version may break things).
 
 ### Changed
 
+- The mode is no longer written in each pane's corner (`mode_chip off` is
+  the default): the status line says it. A floating pane's corner is a
+  blank chip, in the mode's colour when focused, to drag it by.
 - One status line for the screen, as Neovim's `laststatus=3`, right above
   the `:` command line, which now has its own row: the mode written whole
   on a wide screen (`Command`, `Input`), its first letter on a narrow

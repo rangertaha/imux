@@ -53,7 +53,7 @@ lines rounded             # panes', finders' and floats' lines: rounded (the
 focus_border lines        # box: the focused pane closed on all four sides
 focus_lines heavy         # the focus's lines: heavy (thicker), thin or double
 name_chip on              # off: no pane's name on its top line
-mode_chip on              # off: no mode letter in a pane's top left corner
+mode_chip off             # on: the mode's letter in each pane's top left corner
 os nix                    # win, mac: the system you type on, for a client
                           # that cannot tell (over SSH; IMUX_OS says it);
                           # none written, the system imux runs on (WSL: win)
