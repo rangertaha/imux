@@ -3,7 +3,10 @@
 //! failure can weigh the tree (`Component::failures`), a running
 //! command's time shows on its title and a long one's end is a notice;
 //! and at each prompt the folder it is in (`OSC 7`), which follows the
-//! shell over ssh where `/proc` cannot.
+//! shell over ssh where `/proc` cannot. zsh's and bash's prompt itself
+//! starts with a mark (`OSC 133;A`), so a prompt drawn again (after a
+//! job's notice, a list of completions) says where it begins now, and an
+//! iterm shows what was written above it.
 //!
 //! A program's exit status goes to its parent (the shell, by `waitpid`),
 //! never through the terminal, so the shell is asked to say it: after
@@ -85,10 +88,25 @@ if [[ -o interactive && -n ${_imux_t-} ]]; then
   # zsh's own PROMPT_SP turned off once the person's files have set it
   # (a function of its own: localoptions would put it back).
   _imux_nosp() { [[ -o promptsp ]] && unsetopt promptsp; return 0; }
+  # The prompt marked where it is drawn (133;A), each time it is: one
+  # drawn again (after a job's notice, a list of completions) says where
+  # it begins now, and what was written above it is output. First in
+  # PS1, put there by the last precmd hook, after a theme's has made it
+  # (it puts itself last for the next prompt); never in an exported PS1,
+  # which a program could read the secret from.
+  _imux_mark() {
+    setopt localoptions noxtrace
+    precmd_functions=(${precmd_functions:#_imux_mark} _imux_mark)
+    [[ -o promptpercent && ${(t)PS1} != *export* ]] || return 0
+    local m=$'%{\e]133;A;imux_token='$_imux_t$'\a%}'
+    PS1=$m${PS1//${(b)m}/}
+    return 0
+  }
   autoload -Uz add-zsh-hook
   add-zsh-hook preexec _imux_preexec
   add-zsh-hook precmd _imux_precmd
   add-zsh-hook precmd _imux_nosp
+  add-zsh-hook precmd _imux_mark
 fi
 "#;
 
@@ -113,10 +131,12 @@ fi
 /// exported, even under `set -a` (which exports each one set): a program
 /// it runs could read the secret and say what the shell says (the one
 /// `PS0` sets as a command starts is an array, which bash never hands
-/// on). Tracing
+/// on). It puts the prompt's mark (`133;A`, signed) first in `PS1`
+/// unless it is there, or `PS1` is exported (a program could read the
+/// secret there). Tracing
 /// is off while it runs; every variable read is one it may find unset
 /// (`set -u`).
-const BASH: &str = r#"() { local s=$? x=$-; set +x; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x == *x* ]] && set -x; return $s; }"#;
+const BASH: &str = r#"() { local s=$? x=$-; set +x; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; [[ ${PS1+${PS1@a}} == *x* || ${PS1-} == *'133;A;imux_token='* ]] || PS1='\[\e]133;A;imux_token='"$_imux_t"'\a\]'"${PS1-}"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x == *x* ]] && set -x; return $s; }"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -431,7 +451,9 @@ mod tests {
         ["\x1b]133;", "\x1b]7;"].iter().all(|mark| {
             out.split(mark).skip(1).all(|rest| {
                 rest.split('\x07').next().is_some_and(|said| {
-                    said.starts_with("imux_token=s3cret;") || said.contains(";imux_token=s3cret;")
+                    said.starts_with("imux_token=s3cret;")
+                        || said.contains(";imux_token=s3cret;")
+                        || said.ends_with(";imux_token=s3cret")
                 })
             })
         })
@@ -671,5 +693,64 @@ mod tests {
         };
         assert!(!out.contains("unbound"), "{out:?}");
         assert_eq!(said(&out), ["0", "0", "1"], "{out:?}");
+    }
+
+    /// The prompt marked (133;A, signed) each time it is drawn, a
+    /// theme's rewritten at each prompt too; never in an exported PS1.
+    #[test]
+    fn zsh_marks_each_prompt_drawn_a_theme_s_too() {
+        let mark = "\x1b]133;A;imux_token=s3cret\x07";
+        let theme =
+            "autoload -Uz add-zsh-hook\n_theme() { PS1='mine> ' }\nadd-zsh-hook precmd _theme\n";
+        let Some(out) = hooked_with(
+            Shell::Zsh,
+            "zsh",
+            &["-i"],
+            "exec 2>&1\ntrue\ntrue\nexit\n",
+            &[(".zshrc", theme)],
+        ) else {
+            return;
+        };
+        assert!(
+            out.matches(&format!("{mark}mine> ")).count() >= 2,
+            "{out:?}"
+        );
+        assert!(signed(&out), "{out:?}");
+        let Some(out) = hooked_with(
+            Shell::Zsh,
+            "zsh",
+            &["-i"],
+            "exec 2>&1\ntrue\nexit\n",
+            &[(".zshrc", "export PS1='x> '\n")],
+        ) else {
+            return;
+        };
+        assert!(out.contains("x> "), "{out:?}");
+        assert!(!out.contains("133;A;"), "{out:?}");
+    }
+
+    #[test]
+    fn bash_marks_each_prompt_drawn_unless_ps1_is_exported() {
+        let Some(out) = hooked(Shell::Bash, "bash", &["--norc", "-i"], "true\ntrue\nexit\n") else {
+            return;
+        };
+        assert!(
+            out.matches("\x1b]133;A;imux_token=s3cret\x07").count() >= 2,
+            "{out:?}"
+        );
+        assert!(signed(&out), "{out:?}");
+        let Some(out) = hooked(
+            Shell::Bash,
+            "bash",
+            &["--norc", "-i"],
+            "export PS1='x> '\ntrue\nexit\n",
+        ) else {
+            return;
+        };
+        assert!(out.contains("x> "), "{out:?}");
+        assert!(
+            !out.contains("imux_token=s3cret\x07x> "),
+            "no mark in it: {out:?}"
+        );
     }
 }

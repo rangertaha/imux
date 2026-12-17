@@ -55,6 +55,11 @@ version may break things).
 
 ### Fixed
 
+- In an iterm, what the shell wrote at its prompt with no command run
+  (zsh's `[1] + done sleep 1`, a list of completions) was hidden under
+  the box, then taken for the next command's line: zsh's and bash's
+  prompt now starts with its mark (OSC 133;A), so a prompt drawn again
+  says where it begins, and what was written above it shows.
 - The explorer's filter searched the folder below after `-` moved the
   root up while its index was still being read; an answer for the old
   root is now dropped and the new root's read.

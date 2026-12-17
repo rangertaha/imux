@@ -5192,3 +5192,58 @@ fn neovims_focus_keys_move_through_its_windows_then_to_the_pane_beside() {
     session.call("pane.keys", &left);
     wait_for("the pane to the left focused", || focused() == 1);
 }
+
+/// A shell's word at its prompt, with no command run (zsh's notice of a
+/// background job done, its prompt drawn again under it): shown above
+/// the box, and kept as the next command runs, never under the box nor
+/// taken for that command's line.
+#[test]
+fn an_iterm_shows_what_zsh_says_at_its_prompt_above_the_box() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(zsh) = std::env::split_paths(&path)
+        .map(|dir| dir.join("zsh"))
+        .find(|zsh| zsh.is_file())
+    else {
+        return; // No zsh here.
+    };
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-iterm-zsh", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::write(dir.join("config/imux/config"), "default_pane iterm\n").unwrap();
+    // A file of the person's own: no first-run questions.
+    std::fs::write(dir.join("home/.zshrc"), "PS1='%# '\nsetopt notify\n").unwrap();
+    let session = Session {
+        name: "iterm-zsh".to_owned(),
+        dir,
+    };
+    let out = session
+        .command(&["new", "-s", "iterm-zsh", "-d"])
+        .env("SHELL", &zsh)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "the session starts: {out:?}");
+    let mut client = Attached::to(&session, 30, 100);
+    client.shows("the box", |shown| {
+        shown.lines().any(|line| line.starts_with("❯ "))
+    });
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    client.type_in("sleep 1 &\r");
+    let done = |shown: &str| {
+        shown
+            .lines()
+            .any(|line| line.contains("done") && line.contains("sleep 1"))
+    };
+    client.shows("the job's notice above the box", done);
+    client.type_in("echo after-$((6*7))\r");
+    client.shows("the next command's output", |shown| {
+        shown.contains("\nafter-42")
+    });
+    assert!(
+        done(&client.shown()),
+        "the notice kept:\n{}",
+        client.shown()
+    );
+}

@@ -29,7 +29,12 @@ you can see it from any workspace and follow it down to the pane.
   `PROMPT_COMMAND+=(…)` makes one: bash never hands an array on). zsh's mark for a line left unended
   (`PROMPT_SP`, `PROMPT_EOL_MARK`) is drawn by the hook after it says the
   command ended, so it is never taken for output; where your files turn
-  `prompt_sp` off, none is drawn. `service shell-integration off` in the
+  `prompt_sp` off, none is drawn. zsh's and bash's prompt starts with
+  the mark of a prompt (OSC 133;A, put first in `PS1` at each prompt, a
+  theme's too; never in a `PS1` you export, where a program could read
+  the secret): a prompt drawn again under something the shell wrote at
+  it (zsh's `[1] + done sleep 1`, a list of completions) says where it
+  begins now, and an iterm shows what was written above its box. `service shell-integration off` in the
   config leaves shells as they are. In a pane imux did not hook (that
   setting, or a shell it does not know), a prompt that writes OSC 133;D
   itself (yours, or another tool's) is read the same way, though the
