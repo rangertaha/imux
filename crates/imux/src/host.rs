@@ -443,14 +443,16 @@ mod tests {
     fn a_viewer_s_method_draws_no_client_again_by_any_way() {
         let mut checked = 0;
         for method in crate::api::METHODS {
-            let viewer = method.role == imux_kernel::Role::Viewer;
+            let reads = crate::api::reads_only(method.name);
             let call = Control::Call {
                 method: method.name.to_owned(),
                 params: json!({}),
             };
-            assert_eq!(call.reads_only(), viewer, "imux call {}", method.name);
+            assert_eq!(call.reads_only(), reads, "imux call {}", method.name);
             if let Ok(control) = control_of(method.name, &json!({"id": "1", "text": "x"})) {
-                assert_eq!(control.reads_only(), viewer, "{}", method.name);
+                assert_eq!(control.reads_only(), reads, "{}", method.name);
+                // Asked as a request of its own, it needs no less.
+                assert!(control.least_role() >= method.role, "{}", method.name);
                 checked += 1;
             }
         }

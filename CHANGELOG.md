@@ -118,6 +118,11 @@ version may break things).
 - A connection whose frame claims a large length (up to the 64 MiB
   most) no longer has that much memory taken before its bytes come: the
   frame grows as they are read.
+- What was typed into the terminals (passwords at a prompt too) is no
+  longer a viewer's to read: the `input.history` method, `imux history`
+  asked as a request, and the `input.history` topic need an operator. A
+  viewer subscribing to the topic is refused, and one subscribed to
+  `input.*` or `*` is never sent it.
 
 ## [0.0.4] - 2026-12-16
 

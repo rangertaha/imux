@@ -143,6 +143,23 @@ pub const HOST_TOPICS: [&str; 15] = [
     "fdc3.",
 ];
 
+/// The topics only an operator (or an admin) hears: what the person
+/// typed into the terminals, passwords at a prompt too (imux's
+/// `input.history`, as the method that reads it back needs an
+/// operator). A viewer that subscribes to one by name is refused; one
+/// whose pattern takes it in (`input.*`, `*`) is never sent it.
+pub const OPERATOR_TOPICS: [&str; 1] = ["input.history"];
+
+/// The least role that hears `topic`.
+#[must_use]
+pub fn hears(topic: &str) -> Role {
+    if OPERATOR_TOPICS.contains(&topic) {
+        Role::Operator
+    } else {
+        Role::Viewer
+    }
+}
+
 /// What a service tells the kernel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -808,7 +825,13 @@ impl Kernel {
     pub fn heard(&self, topic: &str) -> bool {
         self.topics
             .iter()
-            .any(|(_, pattern)| matches(pattern, topic))
+            .any(|(id, pattern)| matches(pattern, topic) && self.may_hear(*id, topic))
+    }
+
+    /// Whether service `id`'s role hears `topic` ([`hears`]).
+    fn may_hear(&self, id: ServiceId, topic: &str) -> bool {
+        let needs = hears(topic);
+        needs == Role::Viewer || self.role_of(id) >= needs
     }
 
     /// The services subscribed to `topic`: one new among them is told
@@ -817,7 +840,7 @@ impl Kernel {
     pub fn listeners(&self, topic: &str) -> std::collections::BTreeSet<ServiceId> {
         self.topics
             .iter()
-            .filter(|(_, pattern)| matches(pattern, topic))
+            .filter(|(id, pattern)| matches(pattern, topic) && self.may_hear(*id, topic))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -968,9 +991,10 @@ impl Kernel {
                 self.kept_for_another(from, role, topic, "publishing")?;
                 Self::allowed(role, Role::Operator, &format!("publishing {topic}"))
             }
-            ToKernel::Subscribe { topics } => {
-                topics.iter().try_for_each(|topic| pattern_allowed(topic))
-            }
+            ToKernel::Subscribe { topics } => topics.iter().try_for_each(|topic| {
+                pattern_allowed(topic)?;
+                Self::allowed(role, hears(topic), &format!("subscribing to {topic}"))
+            }),
             ToKernel::Provide { methods, .. } => methods.iter().try_for_each(|method| {
                 self.kept_for_another(from, role, method, "providing")?;
                 let needs = if self.host_methods.contains(method) {
@@ -1059,7 +1083,9 @@ impl Kernel {
                 let to: Vec<ServiceId> = self
                     .topics
                     .iter()
-                    .filter(|(of, pattern)| *of != from && matches(pattern, &topic))
+                    .filter(|(of, pattern)| {
+                        *of != from && matches(pattern, &topic) && self.may_hear(*of, &topic)
+                    })
                     .map(|(of, _)| *of)
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
@@ -1674,6 +1700,54 @@ mod tests {
             sent(&wire).as_slice(),
             [FromKernel::Refused { topic: None, .. }]
         ));
+    }
+
+    /// What is typed (passwords too) is an operator's to hear: a viewer
+    /// asking for it by name is refused, and one whose pattern takes it
+    /// in is never sent it, nor counts as hearing it.
+    #[test]
+    fn a_viewer_never_hears_what_is_typed() {
+        let mut kernel = Kernel::new("s");
+        let listen = |kernel: &mut Kernel, name: &str, role: Role, topic: &str| {
+            let wire = Arc::new(Mutex::new(Vec::new()));
+            let id = kernel.add_remote(name, Box::new(Wire(Arc::clone(&wire))), role);
+            sent(&wire);
+            kernel.take(
+                id,
+                ToKernel::Subscribe {
+                    topics: vec![topic.to_owned()],
+                },
+            );
+            (id, wire)
+        };
+        let (_, named) = listen(&mut kernel, "named", Role::Viewer, "input.history");
+        assert!(matches!(
+            sent(&named).as_slice(),
+            [FromKernel::Refused { topic: None, message }] if message.contains("operator")
+        ));
+        let (_, all) = listen(&mut kernel, "all", Role::Viewer, "*");
+        let (_, under) = listen(&mut kernel, "under", Role::Viewer, "input.*");
+        assert!(sent(&all).is_empty() && sent(&under).is_empty());
+        assert!(!kernel.heard("input.history"), "no one may hear it");
+        assert!(kernel.listeners("input.history").is_empty());
+        kernel.publish("input.history", Value::Null);
+        assert!(sent(&named).is_empty() && sent(&all).is_empty() && sent(&under).is_empty());
+        // Every other topic, as before.
+        kernel.publish("input.typed", Value::Null);
+        assert_eq!((sent(&all).len(), sent(&under).len()), (1, 1));
+        let (operator, wire) = listen(&mut kernel, "op", Role::Operator, "input.history");
+        assert!(sent(&wire).is_empty(), "an operator's is taken");
+        assert!(kernel.heard("input.history"));
+        assert_eq!(
+            kernel
+                .listeners("input.history")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [operator]
+        );
+        kernel.publish("input.history", Value::Null);
+        assert_eq!(sent(&wire).len(), 1);
+        assert!(sent(&all).is_empty() && sent(&under).is_empty());
     }
 
     #[test]

@@ -94,6 +94,10 @@ The kernel checks every message against the sender's role:
   `perf.`, `mesh.`, `action.` and `fdc3.`. So no service passes off an
   event as the session's, a mesh peer's, or a script action triggered.
 - Any other publish needs an operator.
+- The `OPERATOR_TOPICS` (`input.history`: what the person typed,
+  passwords at a prompt too) are heard by an operator or an admin
+  alone: a viewer subscribing to one by name is refused, and one whose
+  pattern takes it in (`input.*`, `*`) is never sent it.
 - Providing one of the host's methods (`Kernel::set_host_methods`)
   needs an admin; any other method, an operator.
 - A method or topic under a prefix kept for another service
@@ -123,6 +127,7 @@ is a topic, `*` alone, or a prefix and `.*`.
 |---|---|
 | `matches(pattern, topic)` | whether `pattern` names `topic`: the same, `*`, or a prefix and `.*` (`pane.*` names `pane.opened` and `pane.title.set`, not `panes.x`) |
 | `valid_pattern(pattern)` | whether `matches` reads it |
+| `hears(topic)` | the least role that hears `topic`: an operator for `OPERATOR_TOPICS`, else a viewer |
 | `pattern_allowed(pattern)` | `Ok`, or why it is no pattern; asked wherever a pattern is subscribed to (the kernel, `imux channel`, the mesh's channels) |
 | `topic_allowed(topic)` | `Ok`, or why it is no topic: never empty, no `*`, no white space |
 

@@ -141,7 +141,7 @@ pub(crate) const METHODS: &[Method] = &[
     ),
     method(
         "input.history",
-        Viewer,
+        Operator,
         r#"{"text"?, "kind"?, "limit"?}"#,
         r#"{"entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}"#,
         "the input history: what the person typed and pasted into the terminals (passwords typed at a prompt too), the commands their shells ran with how each ended, and their snippets; the newest first holding every word of text, of kind (line, paste, command, snippet) when given, each text once (default 50)",
@@ -531,7 +531,7 @@ pub(crate) const EVENTS: &[Event] = &[
     Event {
         topic: "input.history",
         data: r#"{"session", "entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}"#,
-        about: "each turn, while heard: the input history's entries added or changed (a command's end fills in its status); passwords typed at a prompt too; none with input-history off",
+        about: "each turn, while heard: the input history's entries added or changed (a command's end fills in its status); passwords typed at a prompt too, so only an operator hears it; none with input-history off",
     },
     Event {
         topic: "note.saved",
@@ -612,6 +612,18 @@ pub(crate) fn reserved(name: &str) -> Option<&'static str> {
 /// Method `name`, if the host has it.
 pub(crate) fn find(name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|method| method.name == name)
+}
+
+/// The methods that only read yet need an operator: what they read is
+/// what the person typed into the terminals, passwords at a prompt too
+/// (as its topic is an operator's to hear, [`imux_kernel::OPERATOR_TOPICS`]).
+pub(crate) const PRIVATE_READS: [&str; 1] = ["input.history"];
+
+/// Whether method `name` only reads: a viewer's, or one of the
+/// [`PRIVATE_READS`]. Nothing on the screen changes, so no client is
+/// drawn again.
+pub(crate) fn reads_only(name: &str) -> bool {
+    find(name).is_some_and(|method| method.role == Viewer || PRIVATE_READS.contains(&name))
 }
 
 /// Whether `role` may call `name`: refused with why.
@@ -746,6 +758,19 @@ mod tests {
         assert!(allowed("pane.type", Role::Viewer).is_err());
         assert!(allowed("pane.type", Role::Operator).is_ok());
         assert!(allowed("session.rename", Role::Operator).is_err());
+        // What is typed, passwords too: an operator's to read, as its
+        // topic is to hear.
+        assert!(allowed("input.history", Role::Viewer).is_err());
+        assert!(allowed("input.history", Role::Operator).is_ok());
+        assert_eq!(imux_kernel::hears("input.history"), Role::Operator);
+        for name in PRIVATE_READS {
+            assert_eq!(
+                find(name).map(|method| method.role),
+                Some(Operator),
+                "{name}"
+            );
+            assert!(reads_only(name), "{name}");
+        }
         assert!(
             allowed("a.service.method", Role::Viewer).is_ok(),
             "not the host's"

@@ -94,7 +94,8 @@ per peer, and no transitive trust.
   `input.` and `note.`, or of every topic, `store.events` naming none) is
   read from a peer by an admin alone: a peer let in to watch, or to run
   things, never reads it. Locally these stay a viewer's (the person's
-  own agents).
+  own agents), but for what was typed (`input.history`, its method and
+  its topic): an operator's.
 - Operator rights can be narrowed: to sessions (`sessions = ["build"]`),
   to commands a pane may be opened with (`open = ["kubectl get *",
   "make test"]`: the words as written, more arguments only after a

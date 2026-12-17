@@ -220,8 +220,10 @@ fn fitted(value: serde_json::Value) -> serde_json::Value {
 }
 
 /// The service that hears the kernel's topics the scripts listen to
-/// (`imux::listen("pane.exited", ...)`): a viewer, which hears all a
-/// viewer may; each event handed to the scripts' listeners
+/// (`imux::listen("pane.exited", ...)`): an operator, which hears all an
+/// operator may (what was typed too: the scripts are the person's own,
+/// run as an operator's), and says nothing but what it subscribes to;
+/// each event handed to the scripts' listeners
 /// ([`script::heard`]), each as the role it listened with, at most an
 /// operator's for a topic any operator may publish.
 pub(crate) struct Listening {
@@ -244,7 +246,7 @@ impl imux_kernel::Service for Listening {
     }
 
     fn role(&self) -> Role {
-        Role::Viewer
+        Role::Operator
     }
 
     fn start(&mut self) -> Vec<ToKernel> {

@@ -404,10 +404,11 @@ pub(crate) enum Control {
 }
 
 impl Control {
-    /// Whether it only reads (a viewer's to ask): nothing on the screen
-    /// changes, so no client is drawn again. Every request is named here,
-    /// none by default, and a call reads only when its method is a
-    /// viewer's ([`crate::api::METHODS`]), as `imux capture` reads.
+    /// Whether it only reads (a viewer's to ask, but what was typed):
+    /// nothing on the screen changes, so no client is drawn again. Every
+    /// request is named here, none by default, and a call reads only when
+    /// its method does ([`crate::api::reads_only`]), as `imux capture`
+    /// reads.
     /// The least role that may ask it: a viewer what only reads, an
     /// admin what renames, reloads or starts and stops extensions, an
     /// operator the rest; a call as its method says (a service's own,
@@ -421,6 +422,9 @@ impl Control {
                 crate::api::find(method).map_or(Role::Viewer, |found| found.role)
             }
             Self::Reload | Self::Run { .. } | Self::Rename(_) => Role::Admin,
+            // What was typed, passwords too: an operator's to read, as
+            // `input.history` is ([`crate::api::PRIVATE_READS`]).
+            Self::History { .. } => Role::Operator,
             control if control.reads_only() => Role::Viewer,
             _ => Role::Operator,
         }
@@ -447,8 +451,7 @@ impl Control {
             | Self::Actions
             | Self::Tasks
             | Self::Streams { .. } => true,
-            Self::Call { method, .. } => crate::api::find(method)
-                .is_some_and(|found| found.role == imux_kernel::Role::Viewer),
+            Self::Call { method, .. } => crate::api::reads_only(method),
             Self::Type { .. }
             | Self::Keys { .. }
             | Self::Command(_)
