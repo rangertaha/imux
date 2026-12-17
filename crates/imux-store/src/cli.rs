@@ -564,6 +564,10 @@ impl Store {
     /// Answers call `method` from a caller of `role`.
     fn call(&mut self, method: &str, params: &Value, role: Role) -> Result<Value, String> {
         use imux_kernel::params::text as given;
+        let needs = least_role(method);
+        if role < needs {
+            return Err(format!("{method} needs the {} role", needs.name()));
+        }
         let limit = imux_kernel::params::limit(params, "limit", 50, MOST_ROWS)?;
         if let Some(answer) = perf::Perf::call(&self.db, method, params, limit) {
             return answer;
@@ -616,9 +620,6 @@ impl Store {
                 Ok(json!({ "pane": pane }))
             }
             "store.query" => {
-                if role < Role::Admin {
-                    return Err("store.query needs the admin role".to_owned());
-                }
                 let query = given(params, "query")?.ok_or("store.query: what query?")?;
                 // Its `?` bound in order; read only, and held to the time
                 // any call is.
@@ -733,18 +734,10 @@ impl Store {
             "perf.hot",
             "perf.compare",
         ];
-        // Searching a viewer may; watching a pane needs an operator, a
-        // query of its own an admin; the mesh's records as mesh.rs says.
+        // The mesh's records as mesh.rs says.
         let roles = methods
             .iter()
-            .map(|&method| {
-                let role = match method {
-                    "store.watch" => Role::Operator,
-                    "store.query" => Role::Admin,
-                    _ => Role::Viewer,
-                };
-                (method, role)
-            })
+            .map(|&method| (method, least_role(method)))
             .chain(mesh::METHODS)
             .chain(fleet::METHODS)
             .chain(crate::chunks::METHODS);
@@ -869,9 +862,31 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     }
 }
 
+/// The least role that may call the store's `method`: searching a
+/// viewer may; what was typed into the terminals (passwords at a prompt
+/// too, as `input.history`) and watching a pane need an operator, a
+/// query of its own an admin.
+fn least_role(method: &str) -> Role {
+    match method {
+        "store.typed" | "store.watch" => Role::Operator,
+        "store.query" => Role::Admin,
+        _ => Role::Viewer,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A viewer never reads back what was typed: `input.history` needs
+    /// an operator, so the store's copy of it does too.
+    #[test]
+    fn what_was_typed_is_an_operator_s_to_read_back() {
+        assert_eq!(least_role("store.typed"), Role::Operator);
+        assert_eq!(least_role("store.watch"), Role::Operator);
+        assert_eq!(least_role("store.query"), Role::Admin);
+        assert_eq!(least_role("store.search"), Role::Viewer);
+    }
 
     /// Now less `ago`, in microseconds since 1970.
     fn micros_ago(ago: Duration) -> u64 {
