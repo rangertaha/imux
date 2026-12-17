@@ -1097,11 +1097,124 @@ impl Msg {
     }
 }
 
+/// How often the Sessions list asks the other sessions again while it
+/// is open: each may take [`crate::client::info`]'s two seconds to answer.
+const SESSIONS_AGAIN: Duration = Duration::from_secs(2);
+
+/// What another session said it is, as the Sessions list last heard.
+#[derive(Clone)]
+enum Heard {
+    /// Not answered yet.
+    Asking,
+    /// What it said.
+    Is(Info),
+    /// It did not answer: not listed.
+    Silent,
+}
+
+/// The other sessions as last gathered, off the session thread, in the
+/// order their sockets were found.
+#[derive(Default)]
+struct SessionsHeard {
+    sessions: Vec<(String, Heard)>,
+    /// When the last gathering began.
+    asked_at: Option<Instant>,
+    /// Whether a gathering is running.
+    asking: bool,
+}
+
 /// The running sessions, to choose one to switch to; typing a name no
 /// session has starts one.
+///
+/// What each says it is ([`crate::client::info`]) is asked on a thread of its
+/// own, never the session's: a session that hangs takes seconds to give
+/// up on, and the list is read each frame. Each frame shows what was
+/// heard last, asked again [`SESSIONS_AGAIN`] after.
 struct Sessions {
     dir: PathBuf,
     current: String,
+    heard: Arc<std::sync::Mutex<SessionsHeard>>,
+    /// Wakes the loop to draw what was heard.
+    waker: Waker,
+}
+
+impl Sessions {
+    fn new(dir: PathBuf, current: String, waker: Waker) -> Self {
+        Self {
+            dir,
+            current,
+            heard: Arc::default(),
+            waker,
+        }
+    }
+
+    /// What was heard, a gathering begun when the last is old.
+    fn heard(&self) -> Vec<(String, Heard)> {
+        let mut heard = self
+            .heard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = heard
+            .asked_at
+            .is_none_or(|at| at.elapsed() >= SESSIONS_AGAIN);
+        if due && !heard.asking {
+            heard.asking = true;
+            heard.asked_at = Some(Instant::now());
+            let (dir, current) = (self.dir.clone(), self.current.clone());
+            let (into, waker) = (Arc::clone(&self.heard), self.waker.clone());
+            let gathering = std::thread::Builder::new()
+                .name("imux-sessions".to_owned())
+                .spawn(move || gather_sessions(&dir, &current, &into, &waker));
+            // No thread: asked again next time.
+            if gathering.is_err() {
+                heard.asking = false;
+            }
+        }
+        heard.sessions.clone()
+    }
+}
+
+/// Asks each session in `dir` but `current` what it is, into `kept`:
+/// the names found first, each answer as it comes, the loop woken for
+/// each. A session heard before keeps what it said until it answers
+/// again.
+fn gather_sessions(
+    dir: &Path,
+    current: &str,
+    kept: &std::sync::Mutex<SessionsHeard>,
+    waker: &Waker,
+) {
+    let lock = || {
+        kept.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let names = crate::paths::sessions(dir);
+    {
+        let mut heard = lock();
+        let before = std::mem::take(&mut heard.sessions);
+        heard.sessions = names
+            .iter()
+            .map(|name| {
+                let was = before
+                    .iter()
+                    .find(|(seen, _)| seen == name)
+                    .map_or(Heard::Asking, |(_, was)| was.clone());
+                (name.clone(), was)
+            })
+            .collect();
+    }
+    waker.wake();
+    for name in names.iter().filter(|name| *name != current) {
+        let said = match crate::client::info(&crate::paths::socket(dir, name)) {
+            Ok(info) => Heard::Is(info),
+            Err(_) => Heard::Silent,
+        };
+        if let Some((_, heard)) = lock().sessions.iter_mut().find(|(seen, _)| seen == name) {
+            *heard = said;
+        }
+        waker.wake();
+    }
+    lock().asking = false;
 }
 
 impl ctm::ChooserSource for Sessions {
@@ -1111,45 +1224,41 @@ impl ctm::ChooserSource for Sessions {
 
     fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
         // Found as every list finds: the one fuzzy matcher, best first.
-        ctm::fuzzy::filter(
-            text.trim(),
-            crate::paths::sessions(&self.dir),
-            String::as_str,
-        )
-        .into_iter()
-        .map(|(name, _)| name)
-        .filter_map(|name| {
-            // Not this session's own: its server is the one asking.
-            if name == self.current {
-                return Some(ctm::Choice {
+        ctm::fuzzy::filter(text.trim(), self.heard(), |(name, _)| name.as_str())
+            .into_iter()
+            .map(|(row, _)| row)
+            .filter_map(|(name, heard)| {
+                // Not this session's own: its server is the one asking.
+                let note = if name == self.current {
+                    "this one".to_owned()
+                } else {
+                    match heard {
+                        Heard::Asking => "…".to_owned(),
+                        Heard::Silent => return None,
+                        Heard::Is(info) => {
+                            let attached = if info.clients > 0 {
+                                format!(", {} attached", info.clients)
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "{} {}{attached}",
+                                info.panes,
+                                if info.panes == 1 { "pane" } else { "panes" }
+                            )
+                        }
+                    }
+                };
+                Some(ctm::Choice {
                     id: name.clone(),
                     label: name,
-                    note: "this one".to_owned(),
+                    note,
                     ticked: false,
                     tone: ctm::Tone::Plain,
                     chip: String::new(),
-                });
-            }
-            let info = crate::client::info(&crate::paths::socket(&self.dir, &name)).ok()?;
-            let attached = if info.clients > 0 {
-                format!(", {} attached", info.clients)
-            } else {
-                String::new()
-            };
-            Some(ctm::Choice {
-                id: name.clone(),
-                label: name,
-                note: format!(
-                    "{} {}{attached}",
-                    info.panes,
-                    if info.panes == 1 { "pane" } else { "panes" }
-                ),
-                ticked: false,
-                tone: ctm::Tone::Plain,
-                chip: String::new(),
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 
     fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
@@ -2053,7 +2162,9 @@ impl Session {
             }
             SESSIONS => {
                 let (dir, current) = (self.dir(), self.name.clone());
-                self.manager.choose(Box::new(Sessions { dir, current }));
+                let waker = self.shell.waker.clone();
+                self.manager
+                    .choose(Box::new(Sessions::new(dir, current, waker)));
             }
             line => {
                 let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -8147,6 +8258,58 @@ mod tests {
         );
         drop(server);
         trickle.join().map_err(|_| "the trickle panicked")?;
+        Ok(())
+    }
+
+    /// A session that takes its connection and never answers: the
+    /// Sessions list drawn at once all the same, the session asked on a
+    /// thread of its own, left out once it has not answered.
+    #[cfg(unix)]
+    #[test]
+    fn the_sessions_list_never_waits_on_a_session_that_hangs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use ctm::ChooserSource as _;
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("imux-hangs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        // Never accepted: a connection made waits in its queue, unread.
+        let _hangs = std::os::unix::net::UnixListener::bind(crate::paths::socket(&dir, "hangs"))?;
+        std::fs::write(crate::paths::socket(&dir, "here"), "")?;
+        let mut sessions = super::Sessions::new(
+            dir.clone(),
+            "here".to_owned(),
+            ctm_data::waker::Waker::default(),
+        );
+        let since = Instant::now();
+        let mut rows = sessions.rows("");
+        // The first frame may come before the names are found.
+        while rows.len() < 2 && since.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(10));
+            rows = sessions.rows("");
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            since.elapsed()
+        );
+        let notes: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.note.as_str()))
+            .collect();
+        assert_eq!(notes, [("hangs", "…"), ("here", "this one")]);
+        // Given up on (two seconds): no longer listed.
+        while sessions.rows("").len() > 1 && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let rows = sessions.rows("");
+        assert_eq!(
+            rows.len(),
+            1,
+            "{:?}",
+            rows.iter().map(|row| &row.label).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 

@@ -100,6 +100,10 @@ version may break things).
   for no room.
 - An undo refused for no room no longer ends a pane another view still
   shows.
+- The Sessions list no longer holds up the session while it asks the
+  other sessions what they are (two seconds for each that hangs, every
+  frame): they are asked on a thread of their own, every two seconds at
+  most, and the list shows what they said last.
 
 ## [0.0.4] - 2026-12-16
 
