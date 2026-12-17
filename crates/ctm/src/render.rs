@@ -244,7 +244,8 @@ impl<A: App> Manager<A> {
                     .add_modifier(Modifier::UNDERLINED),
             );
         }
-        self.draw_line(screen.line, &theme, buf);
+        let own_row = !screen.line.intersects(screen.tiling);
+        self.draw_line(screen.line, own_row, &theme, buf);
         // A which-key panel, the leader's or a pane's: timed from when it
         // first shows, so it rises from the command line.
         let pending = if self.overlay.is_none() {
@@ -346,15 +347,24 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// Each group's area a click selects it in, of `screen`: put first,
+    /// so the panes inside it, and the floating ones over them, keep
+    /// their own clicks; its outline and gap are its.
+    fn put_group_hits(&mut self, placement: &crate::layout::Placement, screen: Rect) {
+        for (node, area) in &placement.groups {
+            self.hits
+                .put(area.intersection(screen), Target::Group(*node));
+        }
+    }
+
     /// Exploded (`explode`), each container's outline, the outer first:
     /// its name on its top line, the selected one (the focused
     /// container) in the mode's colour and bold, the one the focus is in
-    /// in the accent, the rest faint. A click on its outline or the gap
-    /// inside selects it; the panes, put after, keep their own clicks.
+    /// in the accent, the rest faint. (A click on its outline or the gap
+    /// inside selects it: its click is put before the panes'.)
     fn draw_groups(
         &mut self,
         placement: &crate::layout::Placement,
-        hits: bool,
         theme: &Theme,
         buf: &mut Buffer,
     ) {
@@ -382,9 +392,6 @@ impl<A: App> Manager<A> {
                 .border_style(style.bg(ratatui::style::Color::Reset))
                 .title(Span::styled(name, style));
             ratatui::widgets::Widget::render(block, area, buf);
-            if hits {
-                self.hits.put(area, Target::Group(*node));
-            }
         }
     }
 
@@ -420,7 +427,7 @@ impl<A: App> Manager<A> {
                 (placement, panes)
             }
         };
-        self.draw_groups(&placement, false, theme, buf);
+        self.draw_groups(&placement, theme, buf);
         let focused = self.tree().focused();
         for (pane, at) in panes {
             let style = if focused == Some(pane) {
@@ -539,7 +546,7 @@ impl<A: App> Manager<A> {
         let focused = self.tree().focused();
         let themed = theme_key(theme);
         let paced = self.paced(&placement);
-        self.draw_groups(&placement, true, theme, buf);
+        self.draw_groups(&placement, theme, buf);
         let mut took = Vec::new();
         let mut outlined = false;
         let biggest = self.biggest_places(&placement);
@@ -1205,14 +1212,15 @@ impl<A: App> Manager<A> {
     }
 
     /// Draws the tabs' lines, and keeps what a click hits, in the order
-    /// drawn: the tiled panes, their tabs' lines, and the floating panes
-    /// over all of it.
+    /// drawn: the groups exploded, the tiled panes, their tabs' lines,
+    /// and the floating panes over all of it.
     fn draw_tab_lines(
         &mut self,
         placement: &crate::layout::Placement,
         theme: &Theme,
         buf: &mut Buffer,
     ) {
+        self.put_group_hits(placement, buf.area);
         // A carousel's cards behind its open one, under everything: a
         // click on what shows of one turns the carousel to it.
         for behind in &placement.behind {
@@ -1640,8 +1648,10 @@ impl<A: App> Manager<A> {
     }
 
     /// Draws the command line, idle: the message, or what the keys do
-    /// now.
-    fn draw_line(&self, area: Rect, theme: &Theme, buf: &mut Buffer) {
+    /// now. The simple keys' hints only on a row of its `own_row`: never
+    /// over the tiling's last row (a shell's prompt), where they would
+    /// stay until each key is learned.
+    fn draw_line(&self, area: Rect, own_row: bool, theme: &Theme, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
@@ -1653,7 +1663,7 @@ impl<A: App> Manager<A> {
             None if !pending.is_empty() => (format!("{pending}…"), theme.plain()),
             None => match self.tour_line() {
                 Some(step) => (step, Style::default().fg(theme.focused)),
-                None => match self.start_hint() {
+                None => match self.start_hint(own_row) {
                     Some(hint) => (hint, theme.dim()),
                     None => return,
                 },
@@ -1795,13 +1805,15 @@ impl<A: App> Manager<A> {
     }
 
     /// What the command line says to someone new, until a first `$mod`
-    /// key or the menu: the keys to begin with, as they are bound.
-    fn start_hint(&self) -> Option<String> {
+    /// key or the menu: the keys to begin with, as they are bound. The
+    /// simple keys' only on a row of the line's `own_row`, as they stay
+    /// until each is learned.
+    fn start_hint(&self, own_row: bool) -> Option<String> {
         if !self.config().hints {
             return None;
         }
         if self.config().home == crate::config::INPUT_MODE {
-            return self.basic_hints();
+            return self.basic_hints().filter(|_| own_row);
         }
         if self.guide != crate::tour::Guide::Greeting {
             return None;

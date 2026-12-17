@@ -311,6 +311,13 @@ impl<A: App> Manager<A> {
         self.panes.keys().copied().collect()
     }
 
+    /// Whether `id` is open: a pane of the pool, or a place showing one
+    /// ([`Self::all_panes`] has the panes only).
+    #[must_use]
+    pub fn is_open(&self, id: PaneId) -> bool {
+        self.panes.is_open(id)
+    }
+
     /// The pane in the pool that `id` shows: its own id, or a place's
     /// pane (a place points at a pane, never a copy).
     #[must_use]

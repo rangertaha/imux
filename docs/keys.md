@@ -421,8 +421,8 @@ terminals](platforms.md#keys-and-your-desktop).
   the next key a `$mod` key, as tmux does: from INPUT, `Ctrl+b j` is
   COMMAND's `j`.
   For Emacs, Helix, zellij and Alt-on-the-desktop users.
-- **`keys tmux`:** COMMAND takes tmux's letters in place of i3's where they
-  differ: `%` and `"` split, `c` new pane, `x` close, `z` zoom, `[` copy
+- **`keys tmux`:** `keys i3`, COMMAND first, and COMMAND takes tmux's
+  letters in place of i3's where they differ: `%` and `"` split, `c` new pane, `x` close, `z` zoom, `[` copy
   mode, `]` paste, `d` detach, `s` sessions, `,` rename, `n`/`p` next and
   previous workspace, `o` next pane, `;` last pane, `{`/`}` swap.
 

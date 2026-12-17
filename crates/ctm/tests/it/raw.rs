@@ -529,3 +529,15 @@ fn with_keys_simple_passthrough_keeps_the_menu_imux_s() {
         seen.borrow().keys
     );
 }
+
+#[test]
+fn with_keys_simple_the_program_has_alt_i_and_the_shell_s_alt_keys() {
+    // INPUT's `$mod+i` is taken away; COMMAND's would only enter INPUT,
+    // where the person already is: the key is nano's (Alt+i), as are the
+    // shell's word keys.
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut m = Manager::new(ctm::Config::default(), Box::new(Parts(Rc::clone(&seen))));
+    press(&mut m, "$mod+Return $mod+i $mod+b $mod+Escape");
+    assert_eq!(m.mode(), ctm::INPUT_MODE);
+    assert_eq!(seen.borrow().keys.len(), 3, "{:?}", seen.borrow().keys);
+}

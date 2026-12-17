@@ -999,6 +999,9 @@ fn explode_outlines_each_group_with_a_gap_and_a_click_on_it_selects_it() {
             .as_deref(),
         Some("vsplit (2)")
     );
+    // A click inside a pane of the group is the pane's: it is focused.
+    click(&mut m, column + 4, 5);
+    assert_eq!(m.tree().focused().map(ctm::PaneId::get), Some(2), "{shown}");
     // a and A as ever: up from a pane is its group.
     press(&mut m, "$mod+j a");
     assert!(m.tree().scoped_container().is_some());

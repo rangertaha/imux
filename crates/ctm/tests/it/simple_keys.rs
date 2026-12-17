@@ -204,3 +204,41 @@ fn with_hints_on_the_basic_keys_show_until_each_is_learned() {
     press(&mut plain, "$mod+Return");
     assert_eq!(line(&mut plain), "");
 }
+
+#[test]
+fn a_reload_from_i3_s_keys_to_the_simple_ones_leaves_command_for_input() {
+    // In COMMAND under `keys i3`; the line taken out and read again:
+    // typing again, never COMMAND's plain keys run while typing.
+    let mut config = Config::default();
+    assert!(config.extend("keys i3").is_ok());
+    let mut m = ctm::Manager::new(config, Box::new(crate::support::Registry));
+    assert_eq!(m.mode(), ctm::DEFAULT_MODE);
+    m.set_config(Config::default());
+    assert_eq!(m.mode(), INPUT_MODE);
+    // Another view, swapped out, as well.
+    let mut config = Config::default();
+    assert!(config.extend("keys i3").is_ok());
+    let mut m = ctm::Manager::new(config.clone(), Box::new(crate::support::Registry));
+    let mut other = m.new_view();
+    m.set_config(Config::default());
+    m.reconfigure_view(&mut other);
+    m.swap_view(&mut other);
+    assert_eq!(m.mode(), INPUT_MODE, "the other view's too");
+    // A mode of the person's own choosing kept: RESIZE stays RESIZE.
+    let mut m = simple_manager();
+    press(&mut m, "$mod+Return $mod+r");
+    m.set_config(config);
+    assert_eq!(m.mode(), "resize");
+}
+
+#[test]
+fn the_basic_keys_never_cover_a_pane_s_last_row() {
+    // With no status line the command line is the tiling's last row, a
+    // shell's prompt: the keys to begin with are not drawn over it.
+    let mut config = Config::default();
+    assert!(config.extend("hints on\nstatusbars off\n").is_ok());
+    let mut m = ctm::Manager::new(config, Box::new(crate::support::Registry));
+    press(&mut m, "$mod+Return a");
+    let shown = crate::support::screen(&mut m, 120, 24);
+    assert!(!shown.contains("Alt+Space menu"), "{shown}");
+}

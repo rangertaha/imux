@@ -55,6 +55,40 @@ version may break things).
 
 ### Fixed
 
+- A viewer can no longer read back what was typed (passwords at a
+  prompt too) through the store's `store.typed`: it needs an operator,
+  as `input.history` does.
+- A follow request no longer closes what the followed person has open
+  (their `:` line, a y/n question): it is refused as busy. Its first row
+  is Refuse, so an Enter meant for the shell lets no one in, and the
+  question goes when the person asking leaves.
+- The explorer reads the disk on threads of its own: a folder on a slow
+  or hung mount no longer freezes the session. It says `reading…` until
+  the disk answers.
+- A chooser whose rows change while it is open (the Sessions list) keeps
+  its selection on its row: Enter no longer switches to the session
+  below one that dropped out.
+- In `explode` view, a click inside a pane of a container is the pane's
+  again (focus, wheel, the mouse for its program, a floating pane's
+  grip), not the container's.
+- A key is read in the mode of the view it types into, not the view
+  drawn last (`option_as_alt` on a Mac with two views).
+- Under the simple keys, Alt+i reaches the program (nano's) in INPUT,
+  as the shell's other Alt keys do.
+- `:reload` from `keys i3` to the simple keys leaves COMMAND for INPUT,
+  in every view: COMMAND's plain keys no longer run while typing.
+- `keys tmux` works again under the simple default: it is `keys i3`,
+  COMMAND first, with tmux's letters.
+- The close question: a chain that moves the focus first (`focus left;
+  kill`) is asked about by what it runs, not by the pane focused now; a
+  chain with a kill and nothing focused runs the rest; a pane's
+  `define` chain is asked about once, whole.
+- The basic keys' hint line (`hints on`) is never drawn over a pane's
+  last row when there is no status line.
+- A pane locked in place, refused a lift by its grip, leaves nothing
+  half lifted.
+- The view a place (a pane shown twice) was last worked in is kept while
+  the place is open.
 - `:tabc` (close workspace) closes every pane again with the close
   question on: the question is asked once for the command a person ran,
   never for the kills it runs itself. `y` runs it only while the focus is

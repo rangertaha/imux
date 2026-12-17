@@ -117,7 +117,9 @@ pub const BUILT_IN_CONFIG: &str = include_str!("modes.config");
 /// the timer. It opens no pane.
 pub const DEFAULT_CONFIG: &str = include_str!("default.config");
 
-/// `keys tmux`: COMMAND takes tmux's letters where they differ from i3's.
+/// `keys tmux`: [`I3_KEYS`] (COMMAND first, i3's keys), COMMAND taking
+/// tmux's letters where they differ from i3's: its letters are
+/// COMMAND's, which `keys simple` never starts in.
 pub const TMUX_KEYS: &str = r#"
 mode "command" {
     bindsym percent split h; open
@@ -1839,15 +1841,13 @@ impl Config {
             (Block::Top, ["keys", preset @ ("simple" | "i3" | "tmux")]) => {
                 let alt = self.modkey == ModKey::Alt;
                 let (texts, home): (&[&str], _) = match *preset {
-                    "simple" if alt => (&[SIMPLE_KEYS, SHELL_KEYS_LEFT], Some(INPUT_MODE)),
-                    "simple" => (&[SIMPLE_KEYS, I3_SHELL_KEYS], Some(INPUT_MODE)),
-                    "i3" => (&[I3_KEYS, I3_SHELL_KEYS], Some(DEFAULT_MODE)),
-                    _ => (&[TMUX_KEYS], None),
+                    "simple" if alt => (&[SIMPLE_KEYS, SHELL_KEYS_LEFT], INPUT_MODE),
+                    "simple" => (&[SIMPLE_KEYS, I3_SHELL_KEYS], INPUT_MODE),
+                    "i3" => (&[I3_KEYS, I3_SHELL_KEYS], DEFAULT_MODE),
+                    _ => (&[I3_KEYS, I3_SHELL_KEYS, TMUX_KEYS], DEFAULT_MODE),
                 };
                 self.read_preset(texts, vars)?;
-                if let Some(home) = home {
-                    home.clone_into(&mut self.home);
-                }
+                home.clone_into(&mut self.home);
                 Ok(Block::Top)
             }
             (Block::Top, ["keys", preset]) => Err(format!(
@@ -3251,6 +3251,18 @@ mod tests {
         // `[` is tmux's copy mode: the pane's scrollback, not the tree.
         assert_eq!(bound("bracketleft").as_deref(), Some("pane scroll"));
         assert!(Config::parse("keys emacs\n").is_err());
+        // Its letters are COMMAND's: it starts there, as `keys i3` does,
+        // even read over the default `keys simple`.
+        assert_eq!(config.home, DEFAULT_MODE);
+        let mut over = Config::default();
+        assert!(over.extend("keys tmux").is_ok());
+        assert_eq!(over.home, DEFAULT_MODE);
+        assert_eq!(
+            over.mode_binding(DEFAULT_MODE, &chord("$mod+x"))
+                .map(ToString::to_string),
+            None,
+            "i3's keys: $mod+x is simple's"
+        );
     }
 
     #[test]

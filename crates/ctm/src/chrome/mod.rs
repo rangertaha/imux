@@ -96,6 +96,12 @@ pub(crate) trait Overlay<A: App> {
     /// Called when it goes, however it goes.
     fn closed(&mut self, _manager: &mut Manager<A>) {}
 
+    /// The key of the host's list it chooses from
+    /// ([`crate::ChooserSource::key`]): a chooser's only.
+    fn chooses(&self) -> Option<String> {
+        None
+    }
+
     /// `tree` as it would be were it closed now, nothing it is part-way
     /// through kept (the map's browsing undone): what a save or another
     /// view reads, never the tree an overlay is changing.

@@ -1311,8 +1311,9 @@ impl<A: App> Manager<A> {
     /// chain with one) by hand with `confirm_kill on`, and is not the one
     /// a `y` answered: whether it asked. It runs, and counts, once
     /// answered. A script's or the API's, with no event of a person's
-    /// behind it, never asks.
-    fn asks_first(&mut self, command: &Command) -> bool {
+    /// behind it, never asks; nor does one with nothing focused, which
+    /// closes nothing (the rest of a chain runs).
+    pub(crate) fn asks_first(&mut self, command: &Command) -> bool {
         fn kills(command: &Command) -> bool {
             match command {
                 Command::Kill => true,
@@ -1320,14 +1321,11 @@ impl<A: App> Manager<A> {
                 _ => false,
             }
         }
-        let asks = !self.kill_confirmed
+        !self.kill_confirmed
             && self.config.confirm_kill
             && self.via.is_some()
-            && kills(command);
-        if asks {
-            self.ask_to_kill(command);
-        }
-        asks
+            && kills(command)
+            && self.ask_to_kill(command)
     }
 
     /// `floating back`: the focused floating pane tiled where it floated
@@ -1341,12 +1339,27 @@ impl<A: App> Manager<A> {
 
     /// Asks whether to close what `kill` would close: the focused pane by
     /// its name, or a container (the scope, or the locked group the pane
-    /// is in, which closes whole) by how many panes go with it. `y` runs
-    /// `command` while the focus is still where it was asked.
-    fn ask_to_kill(&mut self, command: &Command) {
+    /// is in, which closes whole) by how many panes go with it; a chain
+    /// that does something else first (`focus left; kill`) by what it
+    /// runs, as what it closes is not known yet. `y` runs `command`
+    /// while the focus is still where it was asked. Whether it asked:
+    /// with nothing focused it does not.
+    fn ask_to_kill(&mut self, command: &Command) -> bool {
         let Some(pane) = self.tree.focused() else {
-            return;
+            return false;
         };
+        let first = match command {
+            Command::Chain(commands) => commands.first(),
+            command => Some(command),
+        };
+        if !matches!(first, Some(Command::Kill)) {
+            self.open_overlay(Box::new(crate::chrome::confirm::Confirm::kill(
+                format!("Run “{command}”, which closes? y/n"),
+                command.clone(),
+                pane,
+            )));
+            return true;
+        }
         let scope = self.tree.scoped_container();
         let node = match self.tree.focused_lock() {
             Some(lock)
@@ -1370,6 +1383,7 @@ impl<A: App> Manager<A> {
             command.clone(),
             pane,
         )));
+        true
     }
 
     pub(crate) fn kill(&mut self) -> Option<Note> {

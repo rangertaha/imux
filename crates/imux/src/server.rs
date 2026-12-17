@@ -774,7 +774,9 @@ impl ctm::ChooserSource for FollowAsk {
     }
 
     fn rows(&mut self, _: &str) -> Vec<ctm::Choice> {
-        [("yes", "Let them follow"), ("no", "Refuse")]
+        // Refusing first: a key meant for the shell (Enter) lets no one
+        // in.
+        [("no", "Refuse"), ("yes", "Let them follow")]
             .into_iter()
             .map(|(id, label)| ctm::Choice {
                 id: id.to_owned(),
@@ -1688,7 +1690,13 @@ impl Session {
                 let from = own.unwrap_or_default();
                 let asked = self.clients.values().any(|client| client.view == name);
                 if asked {
-                    // The followed view's people are asked first.
+                    // The followed view's people are asked first: never
+                    // over what they have open (their `:` line, a y/n
+                    // question), which the question would close.
+                    self.enter(&name);
+                    if self.manager.overlay_open() {
+                        return Err(format!("{name} is busy: ask again in a moment"));
+                    }
                     self.pending.insert(
                         id,
                         Follow {
@@ -1696,7 +1704,6 @@ impl Session {
                             typing,
                         },
                     );
-                    self.enter(&name);
                     self.manager.choose(Box::new(FollowAsk {
                         asker: id,
                         from,
@@ -1760,6 +1767,19 @@ impl Session {
             }
             _ => Err("view follow NAME [type] | copy NAME | leave".to_owned()),
         }
+    }
+
+    /// Closes the follow question open in `view` when no one asks it any
+    /// more.
+    fn forget_ask(&mut self, view: &str) {
+        let there = self.active == view || self.views.contains_key(view);
+        if !there || self.pending.values().any(|open| open.view == view) {
+            return;
+        }
+        let back = self.active.clone();
+        self.enter(view);
+        self.manager.close_chooser("Follow");
+        self.enter(&back);
     }
 
     /// Client `id` follows `follow`: drawn at that view's size.
@@ -1909,7 +1929,10 @@ impl Session {
     /// scripts and the services: however it goes (detached, gone of
     /// itself, switched to another session). Whether it was there.
     fn let_go(&mut self, id: u64, last: Option<Reply>) -> bool {
-        self.pending.remove(&id);
+        if let Some(asked) = self.pending.remove(&id) {
+            // No one left to answer: the question goes too.
+            self.forget_ask(&asked.view);
+        }
         let Some(client) = self.clients.remove(&id) else {
             return false;
         };
@@ -1958,6 +1981,16 @@ impl Session {
             // As its system's terminal meant it (a Mac's Option, when
             // `option_as_alt` and the key it makes is bound now).
             Event::Key(key) => {
+                // Read in the mode of the view it types into, not the
+                // view swapped in last (another client's).
+                if let Some(view) = self
+                    .clients
+                    .get(&id)
+                    .filter(|client| client.may_input())
+                    .map(|client| client.shown().to_owned())
+                {
+                    self.enter(&view);
+                }
                 let config = self.manager.config();
                 let os = self
                     .clients
@@ -3413,10 +3446,10 @@ impl Session {
     /// each a tenth of the time before (at least a minute), and forgets
     /// the views panes closed since were worked in last.
     fn sweep(&mut self) {
-        // However a pane closed: what the session kept by it goes with it.
-        let open: std::collections::HashSet<ctm::PaneId> =
-            self.manager.all_panes().into_iter().collect();
-        self.owners.retain(|id, _| open.contains(id));
+        // However a pane or a place closed: what the session kept by it
+        // goes with it; an open place's is kept.
+        let manager = &self.manager;
+        self.owners.retain(|id, _| manager.is_open(*id));
         let views: Vec<&ctm::View> = self.views.values().collect();
         // A view gone or changed while swapped out since: said again.
         self.manager.shown_elsewhere(&views);
@@ -8277,6 +8310,24 @@ mod layout_file_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A follow question takes keys meant for the shell: Enter, its
+    /// first row, refuses.
+    #[test]
+    fn a_follow_question_refuses_on_enter() {
+        use ctm::ChooserSource as _;
+        let mut ask = super::FollowAsk {
+            asker: 7,
+            from: "ann".to_owned(),
+            typing: true,
+        };
+        let rows = ask.rows("");
+        assert_eq!(rows[0].id, "no");
+        let ctm::Outcome::Host(said) = ask.pick(vec![rows[0].id.clone()]) else {
+            panic!("a host's command");
+        };
+        assert!(said.ends_with(" answer 7 no"), "{said}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_first_request_trickled_in_is_given_up_at_its_deadline_all_told()

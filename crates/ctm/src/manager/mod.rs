@@ -616,6 +616,9 @@ pub struct Manager<A: App = NoApp> {
     model: Model,
     /// The binding mode keys are read in.
     mode: String,
+    /// The home mode of the config before the last one put in place
+    /// ([`Self::set_config`]): a view in it goes to the new one.
+    home_before: String,
     /// The prefix chord was pressed: the next key is a `$mod` key.
     prefix_pending: bool,
     /// What the command line shows.
@@ -863,7 +866,8 @@ impl<A: App> Manager<A> {
             tree,
             panes: panes::Panes::default(),
             model: Model::default(),
-            mode: home,
+            mode: home.clone(),
+            home_before: home,
             prefix_pending: false,
             message: None,
             failure: None,
@@ -1196,6 +1200,23 @@ impl<A: App> Manager<A> {
     /// [`Outcome::Choose`] does: for a host's own list (saved layouts).
     pub fn choose(&mut self, source: Box<dyn crate::ChooserSource<A>>) {
         self.open_overlay(Box::new(crate::chrome::chooser::Chooser::new(source)));
+    }
+
+    /// Closes the chooser over the host's list `key`
+    /// ([`crate::ChooserSource::key`]) when it is the overlay open, as
+    /// when what it asks is no longer asked. Whether it was.
+    pub fn close_chooser(&mut self, key: &str) -> bool {
+        if self
+            .overlay
+            .as_ref()
+            .is_none_or(|open| open.chooses().as_deref() != Some(key))
+        {
+            return false;
+        }
+        if let Some(mut open) = self.overlay.take() {
+            open.closed(self);
+        }
+        true
     }
 
     /// The debug metrics.
@@ -2056,7 +2077,7 @@ impl<A: App> Manager<A> {
         if !self.channels_from_host {
             self.channels = channels::looks_of(&config);
         }
-        self.config = config;
+        self.home_before = std::mem::replace(&mut self.config, config).home;
         self.view_reconfigured();
     }
 
@@ -2072,7 +2093,9 @@ impl<A: App> Manager<A> {
     /// The view shown made over the config: its workspaces named as the
     /// config names them, what it drew and hinted made again, keys half
     /// read let go; its mode kept while the config still has it (a
-    /// reload while typing in INPUT leaves it INPUT), else COMMAND.
+    /// reload while typing in INPUT leaves it INPUT), else the home
+    /// mode; in the old home mode, the new one (`keys i3` taken out:
+    /// typing again, never COMMAND's plain keys run while typing).
     fn view_reconfigured(&mut self) {
         // A workspace named as the config named it before takes its new
         // name; a name given at runtime is kept.
@@ -2083,7 +2106,8 @@ impl<A: App> Manager<A> {
         let known = self.mode == DEFAULT_MODE
             || crate::config::BUILT_IN_MODES.contains(&self.mode.as_str())
             || self.config.modes.contains_key(&self.mode);
-        if !known {
+        let home_gone = self.home_before != self.config.home && self.mode == self.home_before;
+        if !known || home_gone {
             self.mode.clone_from(&self.config.home);
             self.visual_from = None;
             self.mode_pane = self.tree.focused();
@@ -3141,11 +3165,17 @@ impl<A: App> Manager<A> {
             return;
         }
         // In INPUT a `$mod` key that neither INPUT nor the `$mod` layer
-        // binds is the program's (Alt+b, Alt+f in a shell).
+        // binds is the program's (Alt+b, Alt+f in a shell), and so is one
+        // that would only enter INPUT (`keys simple` takes INPUT's
+        // `$mod+i` away: COMMAND's enters INPUT, a key for nothing here).
+        let nothing_here = |command: &Command| matches!(command, Command::Mode(mode) if self.config.entered(mode) == INPUT_MODE);
         if chord.modifier
             && self.mode == INPUT_MODE
             && self.focused_takes_raw()
-            && self.config.mode_binding(INPUT_MODE, &chord).is_none()
+            && self
+                .config
+                .mode_binding(INPUT_MODE, &chord)
+                .is_none_or(nothing_here)
         {
             self.reader.reset();
             self.hand_typed(chord);
@@ -3849,6 +3879,11 @@ impl<A: App> Manager<A> {
         };
         self.tree.set_focus(pane);
         self.run(&Command::FloatingToggle);
+        // Refused (a pane locked in place): nothing lifted, nothing held.
+        if self.tree.float_of(pane).is_none() {
+            self.after();
+            return;
+        }
         let percent = |cell: u16, from: u16, cells: u16| {
             u16::try_from((u32::from(cell.saturating_sub(from)) * 100 / u32::from(cells)).min(100))
                 .unwrap_or(0)
@@ -4808,6 +4843,9 @@ impl<A: App> Manager<A> {
     fn pane_run_command(&mut self, id: PaneId, command: &Command) -> Result<(), String> {
         match command {
             Command::Pane(line) => self.pane_run_component(id, line),
+            // A chain that closes asks once, for the whole of it: `y`
+            // runs the rest too, `n` none of it.
+            Command::Chain(_) if self.running == 0 && self.asks_first(command) => Ok(()),
             Command::Chain(commands) => commands
                 .iter()
                 .try_for_each(|command| self.pane_run_command(id, command)),

@@ -238,6 +238,11 @@ impl<A: App> Panes<A> {
         self.own.keys()
     }
 
+    /// Whether `id` is open: a running pane, or a place showing one.
+    pub(crate) fn is_open(&self, id: PaneId) -> bool {
+        self.own.contains_key(&id) || self.places.contains_key(&id)
+    }
+
     /// The running panes, by id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&PaneId, &Pane<A>)> {
         self.own.iter()

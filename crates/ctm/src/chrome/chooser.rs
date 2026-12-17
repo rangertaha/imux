@@ -41,6 +41,11 @@ pub(crate) struct Chooser<A: App> {
     /// How many rows there were as it opened: the `all` of `shown / all`
     /// when its source keeps no count.
     all: usize,
+    /// The rows' ids as last read, and for what text: a row above the
+    /// selection gone since (a source that changes as it is open, the
+    /// sessions that answer) leaves the selection on its row, never on
+    /// the next one down.
+    read: (String, Vec<String>),
 }
 
 impl<A: App> Chooser<A> {
@@ -68,6 +73,7 @@ impl<A: App> Chooser<A> {
             tab: 0,
             boosts: std::collections::HashMap::new(),
             all,
+            read: (String::new(), Vec::new()),
         }
     }
 
@@ -133,6 +139,19 @@ impl<A: App> Chooser<A> {
             let boost = |choice: &Choice| self.boosts.get(&choice.label).copied().unwrap_or(0.0);
             rows.sort_by(|a, b| boost(b).total_cmp(&boost(a)));
         }
+        let text = self.query.text();
+        let (read, ids) = &self.read;
+        if read == text
+            && let Some(was) = ids.get(self.on)
+            && rows.get(self.on).is_none_or(|now| now.id != *was)
+            && let Some(at) = rows.iter().position(|row| row.id == *was)
+        {
+            self.on = at;
+        }
+        self.read = (
+            text.to_owned(),
+            rows.iter().map(|row| row.id.clone()).collect(),
+        );
         rows
     }
 
@@ -254,6 +273,10 @@ fn run<A: App>(outcome: Outcome<A>, manager: &mut Manager<A>) -> Flow {
 impl<A: App> Overlay<A> for Chooser<A> {
     fn kind(&self) -> &'static str {
         "chooser"
+    }
+
+    fn chooses(&self) -> Option<String> {
+        Some(self.source.key())
     }
 
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {

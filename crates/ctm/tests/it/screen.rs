@@ -487,14 +487,25 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
     m.explore(root.clone());
-    let shown = screen(&mut m, 100, 30);
+    // The disk is read on threads of their own: drawn once it answers.
+    let settled = |m: &mut ctm::Manager| {
+        for _ in 0..2000 {
+            let shown = screen(m, 100, 30);
+            if !shown.contains("reading…") {
+                return shown;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the disk never answered");
+    };
+    let shown = settled(&mut m);
     // Folders first, then files, a guide before each.
     let src = shown.find("├─▸ src").unwrap_or_else(|| panic!("{shown}"));
     let readme = shown.find("README.md").unwrap_or_else(|| panic!("{shown}"));
     assert!(src < readme, "{shown}");
     // Down to src, open it: its folder and file under it.
     press(&mut m, "j l");
-    let shown = screen(&mut m, 100, 30);
+    let shown = settled(&mut m);
     assert!(
         shown.contains("▾ src") && shown.contains("main.rs") && shown.contains("▸ core"),
         "{shown}"
@@ -503,7 +514,7 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
     press(&mut m, "slash");
     type_in(&mut m, "util");
     press(&mut m, "Return");
-    let shown = screen(&mut m, 100, 30);
+    let shown = settled(&mut m);
     // As the system writes a path: src\core\util.rs on Windows.
     let found = std::path::Path::new("src").join("core").join("util.rs");
     assert!(shown.contains(&found.display().to_string()), "{shown}");

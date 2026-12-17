@@ -138,8 +138,8 @@ impl Component for Probe {
 }
 
 /// A chooser over three words; a pick labels the pane with it.
-struct Letters {
-    several: bool,
+pub(crate) struct Letters {
+    pub(crate) several: bool,
 }
 
 impl ctm::ChooserSource for Letters {

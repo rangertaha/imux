@@ -522,3 +522,16 @@ fn an_undo_refused_for_room_never_ends_a_pane_another_view_shows() {
     m.swap_view(&mut bob);
     assert_eq!(m.tree().panes(), [pane], "still in bob's view");
 }
+
+/// A place is open as its pane is (what a host keeps by a place's id,
+/// such as the view it was worked in last, stays), until it closes.
+#[test]
+fn a_place_is_open_until_it_closes() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    assert!(!m.all_panes().contains(&place), "the pool holds panes only");
+    assert!(m.is_open(place) && m.is_open(pane));
+    press(&mut m, "Shift+q y");
+    assert!(!m.is_open(place), "closed");
+    assert!(m.is_open(pane));
+}
