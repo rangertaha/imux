@@ -13,6 +13,7 @@
 //! it), its view kept with the session.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -89,8 +90,6 @@ impl Fed {
 
 /// What the pane and the writes to its `feed` stream share.
 struct Shared {
-    /// The part of a line not yet ended.
-    partial: Mutex<Vec<u8>>,
     fed: Mutex<Fed>,
     dirty: AtomicBool,
 }
@@ -106,29 +105,75 @@ impl Shared {
 struct Feeding {
     shared: Arc<Shared>,
     shell: Arc<Shell>,
+    /// What each writer sent of a line not yet ended.
+    partial: Partial,
 }
 
-impl Write for Feeding {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let read = read_lines(
-            &mut self
-                .shared
-                .partial
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            bytes,
-        );
+impl Feeding {
+    /// `bytes` from connection `from`: the lines they end applied.
+    fn take(&mut self, from: u64, bytes: &[u8]) {
+        let read = self.partial.read(from, bytes);
         if !read.is_empty() {
             self.shared.fed().apply(read);
             if !self.shared.dirty.swap(true, Ordering::AcqRel) {
                 self.shell.waker.wake();
             }
         }
+    }
+}
+
+impl Write for Feeding {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.take(0, bytes);
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl crate::streams::Input for Feeding {
+    fn write_from(&mut self, from: u64, bytes: &[u8]) -> io::Result<()> {
+        self.take(from, bytes);
+        Ok(())
+    }
+
+    fn ended(&mut self, from: u64) {
+        self.partial.ended(from);
+    }
+}
+
+/// What each writer of a pane's `feed` sent of a line not yet ended, by
+/// its connection (0: the session's own writes). Sources write at once,
+/// each in chunks cut anywhere: one buffer for all would splice one's
+/// half line onto another's.
+#[derive(Debug, Default)]
+pub(crate) struct Partial(HashMap<u64, Vec<u8>>);
+
+impl Partial {
+    /// The lines `bytes` from connection `from` end ([`read_lines`]),
+    /// after what it sent before.
+    pub(crate) fn read(&mut self, from: u64, bytes: &[u8]) -> Vec<Result<Value, String>> {
+        let partial = self.0.entry(from).or_default();
+        let read = read_lines(partial, bytes);
+        if partial.is_empty() {
+            // Nothing waits: nothing kept for a connection that may not
+            // write again.
+            self.0.remove(&from);
+        }
+        read
+    }
+
+    /// Connection `from` ended: its line not ended is dropped.
+    pub(crate) fn ended(&mut self, from: u64) {
+        self.0.remove(&from);
+    }
+
+    /// How many connections have a line not yet ended.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -211,7 +256,6 @@ impl TablePane {
         };
         fed.set_input();
         let shared = Arc::new(Shared {
-            partial: Mutex::new(Vec::new()),
             fed: Mutex::new(fed),
             dirty: AtomicBool::new(true),
         });
@@ -221,6 +265,7 @@ impl TablePane {
             Arc::new(Mutex::new(Box::new(Feeding {
                 shared: Arc::clone(&shared),
                 shell: Arc::clone(shell),
+                partial: Partial::default(),
             }))),
         );
         let name = saved

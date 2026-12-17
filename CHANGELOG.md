@@ -20,6 +20,9 @@ version may break things).
 
 ### Fixed
 
+- Two programs writing one table, chart or ladder at once no longer
+  corrupt each other's lines: each connection's unfinished line is kept
+  apart, and dropped when it disconnects.
 - A table's cursor stays on its row when the sort changes (`s` in the
   menu or on a heading, `:sort`), as it does when rows change.
 - Rows sent without a key no longer merge into another row after a

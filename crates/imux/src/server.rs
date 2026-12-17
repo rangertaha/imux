@@ -6657,7 +6657,8 @@ fn connect_stream(
         }));
         reading
     });
-    let from = reading.as_ref().map(crate::streams::Reading::conn);
+    // Known by a number (its reader's, if it reads); its unended input line goes with it.
+    let conn = streams.inputting(terminal, reading.as_ref());
     // Listed on its table's menu while it writes.
     let _sending =
         feeding.map(|pid| streams.sending(terminal, crate::streams::senders::Sender::of(pid)));
@@ -6668,7 +6669,7 @@ fn connect_stream(
             crate::streams::INPUT | "feed" => {
                 // A connection of its own: it waits for room, so nothing
                 // it is sent is lost to a program slow to read.
-                if !streams.input_waiting(terminal, chunk) {
+                if !streams.input_waiting(terminal, conn.id, chunk) {
                     return false;
                 }
             }
@@ -6677,7 +6678,7 @@ fn connect_stream(
             // to by its readers. Only a split pane's own writer (`send`,
             // which takes an operator: its wrapper) writes stdout, stderr.
             _ if crate::streams::read_only(name) && !split => {}
-            _ => streams.publish(terminal, name, chunk, from),
+            _ => streams.publish(terminal, name, chunk, Some(conn.id)),
         }
         // A split stream's writer is read to its end; the rest stop
         // with their pane.

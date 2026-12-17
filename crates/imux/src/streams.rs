@@ -62,7 +62,30 @@ fn reading_as(name: &str) -> (&str, bool) {
 const BACKLOG: usize = 4096;
 
 /// Where a program's input goes.
-pub(crate) type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+pub(crate) type Writer = Arc<Mutex<Box<dyn Input>>>;
+
+/// A terminal's input: written by the session (typing) and by each
+/// connection to its `input` or `feed` stream, one chunk at a time.
+pub(crate) trait Input: Write + Send {
+    /// All of `bytes`, from stream connection `from`. A pane that reads
+    /// its input as lines (a table, a chart) keeps what each connection
+    /// sent of a line not yet ended apart: two sources writing at once
+    /// never splice each other's lines.
+    fn write_from(&mut self, from: u64, bytes: &[u8]) -> std::io::Result<()> {
+        let _ = from;
+        self.write_all(bytes)?;
+        self.flush()
+    }
+
+    /// Stream connection `from` ended: what it left of a line goes.
+    fn ended(&mut self, from: u64) {
+        let _ = from;
+    }
+}
+
+impl Input for Queued {}
+impl Input for Vec<u8> {}
+impl Input for std::io::Sink {}
 
 /// How long a stream connection waits for room for one write of input
 /// before the program is taken for one not reading it: the connection
@@ -298,6 +321,22 @@ impl Drop for Sending<'_> {
             }
         }
         self.hub.senders_moved.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// A stream connection that may write a terminal's input, connected
+/// ([`Hub::inputting`]): its unended line dropped when it is.
+pub(crate) struct Inputting<'a> {
+    hub: &'a Hub,
+    term: u64,
+    /// The number its writes are known by ([`Hub::input_waiting`],
+    /// [`Hub::publish`]).
+    pub(crate) id: u64,
+}
+
+impl Drop for Inputting<'_> {
+    fn drop(&mut self) {
+        self.hub.input_ended(self.term, self.id);
     }
 }
 
@@ -635,8 +674,9 @@ impl Hub {
     /// never cut off with the rest lost. The session's loop never waits.
     /// A program that takes nothing for [`STALLED`] is not reading: the
     /// write is refused, and its connection let go (its client gone or
-    /// not, never a thread kept for ever).
-    pub(crate) fn input_waiting(&self, term: u64, bytes: &[u8]) -> bool {
+    /// not, never a thread kept for ever). `from` is the connection's
+    /// number ([`Self::connection`]).
+    pub(crate) fn input_waiting(&self, term: u64, from: u64, bytes: &[u8]) -> bool {
         let since = std::time::Instant::now();
         loop {
             let writer = self
@@ -650,7 +690,7 @@ impl Hub {
             };
             let written = {
                 let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-                writer.write_all(bytes).and_then(|()| writer.flush())
+                writer.write_from(from, bytes)
             };
             match written {
                 Ok(()) => return true,
@@ -665,6 +705,42 @@ impl Hub {
                 Err(_) => return false,
             }
         }
+    }
+
+    /// A stream connection to terminal `term`, known by its `reading`'s
+    /// number if it reads (what it publishes is not echoed to it), else
+    /// one of its own: when what this gives is dropped, what it wrote to
+    /// the terminal's input of a line not yet ended goes.
+    pub(crate) fn inputting(&self, term: u64, reading: Option<&Reading<'_>>) -> Inputting<'_> {
+        Inputting {
+            hub: self,
+            term,
+            id: reading.map_or_else(|| self.connection(), Reading::conn),
+        }
+    }
+
+    /// Stream connection `from`, which wrote terminal `term`'s input,
+    /// ended: what it left of a line not yet ended is dropped, never
+    /// joined to another connection's next line.
+    pub(crate) fn input_ended(&self, term: u64, from: u64) {
+        let writer = self
+            .inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&term)
+            .cloned();
+        if let Some(writer) = writer {
+            writer
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ended(from);
+        }
+    }
+
+    /// A number for a stream connection, none other's (never 0: the
+    /// session's own writes).
+    pub(crate) fn connection(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// `sender` writes terminal `term`'s `feed` while what this gives is
@@ -742,7 +818,10 @@ mod tests {
         let chunk = vec![b'x'; 16 * 1024];
         let total = 6 * 1024 * 1024 / chunk.len();
         for n in 0..total {
-            assert!(hub.input_waiting(7, &chunk), "chunk {n} of {total} refused");
+            assert!(
+                hub.input_waiting(7, 1, &chunk),
+                "chunk {n} of {total} refused"
+            );
         }
         let since = std::time::Instant::now();
         while got.load(std::sync::atomic::Ordering::Relaxed) < total * chunk.len() {
@@ -752,6 +831,55 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn each_connection_s_input_is_told_by_its_number_and_its_end() {
+        /// Who wrote what (nothing: ended), in turn.
+        type Told = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
+        /// A pane that hears who wrote and who ended.
+        #[derive(Default)]
+        struct Heard(Told);
+        impl Write for Heard {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Input for Heard {
+            fn write_from(&mut self, from: u64, bytes: &[u8]) -> std::io::Result<()> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((from, bytes.to_vec()));
+                Ok(())
+            }
+            fn ended(&mut self, from: u64) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((from, Vec::new()));
+            }
+        }
+        let heard = Heard::default();
+        let told = Arc::clone(&heard.0);
+        let hub = Hub::default();
+        hub.add_terminal(4, Arc::new(Mutex::new(Box::new(heard))));
+        let (one, two) = (hub.connection(), hub.connection());
+        assert!(one != two && one != 0 && two != 0, "{one} {two}");
+        assert!(hub.input_waiting(4, one, b"{\"a\":"));
+        assert!(hub.input_waiting(4, two, b"{}\n"));
+        hub.input_ended(4, one);
+        assert_eq!(
+            *told.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![
+                (one, b"{\"a\":".to_vec()),
+                (two, b"{}\n".to_vec()),
+                (one, Vec::new())
+            ]
+        );
     }
 
     #[test]
@@ -829,11 +957,11 @@ mod tests {
         let hub = Hub::default();
         let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
         hub.add_terminal(3, sink);
-        assert!(hub.input_waiting(3, b"ls\r"));
+        assert!(hub.input_waiting(3, 1, b"ls\r"));
         let (_r_rx, mut rx) = hub.subscribe(3, OUTPUT);
         hub.remove_terminal(3);
         assert!(rx.recv().is_none(), "the reader is let go");
-        assert!(!hub.input_waiting(3, b"ls\r"));
+        assert!(!hub.input_waiting(3, 1, b"ls\r"));
         assert!(!hub.has(3));
         // A reader that found it before it went, joining after: ended
         // at once, not left waiting for ever.

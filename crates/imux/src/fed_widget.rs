@@ -21,6 +21,7 @@ use ratatui::layout::Rect;
 use serde_json::{Value, json};
 
 use crate::shell::Shell;
+use crate::table::Partial;
 
 /// A widget a source fills: what [`FedPane`] needs of it.
 pub(crate) trait Fed: Send + 'static {
@@ -187,8 +188,6 @@ struct State<W> {
 
 /// What the pane and the writes to its `feed` stream share.
 struct Shared<W> {
-    /// The part of a line not yet ended.
-    partial: Mutex<Vec<u8>>,
     state: Mutex<State<W>>,
     dirty: AtomicBool,
 }
@@ -204,18 +203,36 @@ impl<W> Shared<W> {
 struct Feeding<W> {
     shared: Arc<Shared<W>>,
     shell: Arc<Shell>,
+    /// What each writer sent of a line not yet ended.
+    partial: Partial,
 }
 
 impl<W: Fed> Write for Feeding<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let read = crate::table::read_lines(
-            &mut self
-                .shared
-                .partial
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            bytes,
-        );
+        self.take(0, bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<W: Fed> crate::streams::Input for Feeding<W> {
+    fn write_from(&mut self, from: u64, bytes: &[u8]) -> io::Result<()> {
+        self.take(from, bytes);
+        Ok(())
+    }
+
+    fn ended(&mut self, from: u64) {
+        self.partial.ended(from);
+    }
+}
+
+impl<W: Fed> Feeding<W> {
+    /// `bytes` from connection `from`: the lines they end applied.
+    fn take(&mut self, from: u64, bytes: &[u8]) {
+        let read = self.partial.read(from, bytes);
         if !read.is_empty() {
             {
                 let mut state = self.shared.state();
@@ -230,11 +247,6 @@ impl<W: Fed> Write for Feeding<W> {
                 self.shell.waker.wake();
             }
         }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 
@@ -259,7 +271,6 @@ impl<W: Fed> FedPane<W> {
     /// A pane, its streams made; `saved` its name as kept.
     pub(crate) fn new(saved: Option<&Value>, shell: &Arc<Shell>) -> Self {
         let shared = Arc::new(Shared {
-            partial: Mutex::new(Vec::new()),
             state: Mutex::new(State {
                 widget: W::new(Theme::default()),
                 lines: 0,
@@ -273,6 +284,7 @@ impl<W: Fed> FedPane<W> {
             Arc::new(Mutex::new(Box::new(Feeding {
                 shared: Arc::clone(&shared),
                 shell: Arc::clone(shell),
+                partial: Partial::default(),
             }))),
         );
         let name = saved

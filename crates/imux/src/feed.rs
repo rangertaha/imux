@@ -53,6 +53,10 @@ impl Write for Feeding {
     }
 }
 
+/// A screen draws its bytes as they come, whichever connection sent
+/// them: it has no lines to keep apart.
+impl crate::streams::Input for Feeding {}
+
 /// The fewest columns the screen is given: a pane narrower draws what
 /// fits (the parser takes no fewer either).
 const LEAST_COLS: u16 = 2;

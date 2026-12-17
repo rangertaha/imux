@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{LONGEST_LINE, read_lines};
+use super::{LONGEST_LINE, Partial, read_lines};
 
 fn read(line: Option<&Result<Value, String>>) -> Value {
     match line {
@@ -46,4 +46,29 @@ fn a_line_too_long_is_dropped_and_said_and_the_next_reads() {
     );
     assert_eq!(read(lines.last())["title"], "after");
     assert!(partial.len() <= LONGEST_LINE, "nothing kept growing");
+}
+
+#[test]
+fn two_sources_writing_at_once_each_have_their_lines_read_whole() {
+    let mut partial = Partial::default();
+    // Source 1's line cut where its chunk ended, source 2's whole line
+    // between its halves.
+    assert_eq!(partial.read(1, br#"{"title": "#), Vec::new(), "half waits");
+    let between = partial.read(2, b"{\"status\": \"busy\"}\n");
+    assert_eq!(between.len(), 1, "{between:?}");
+    assert_eq!(read(between.first())["status"], "busy");
+    let rest = partial.read(1, b"\"T\"}\n");
+    assert_eq!(rest.len(), 1, "{rest:?}");
+    assert_eq!(read(rest.first())["title"], "T");
+    assert_eq!(partial.waiting(), 0, "nothing kept once each line ended");
+}
+
+#[test]
+fn a_source_gone_mid_line_leaves_nothing_for_the_next() {
+    let mut partial = Partial::default();
+    assert_eq!(partial.read(1, br#"{"title": "half"#), Vec::new());
+    partial.ended(1);
+    assert_eq!(partial.waiting(), 0, "its half line dropped");
+    let next = partial.read(2, b"{\"title\": \"whole\"}\n");
+    assert_eq!(read(next.first())["title"], "whole");
 }
