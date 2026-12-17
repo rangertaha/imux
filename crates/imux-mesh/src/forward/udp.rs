@@ -331,13 +331,14 @@ mod tests {
     async fn a_client_never_read_holds_up_no_other() {
         let (listen, port) = listened().await;
         let stuck = client(port).await;
-        let big = vec![1; 60_000];
+        // Under macOS's most for a datagram (net.inet.udp.maxdgram, 9216).
+        let big = vec![1; 8_000];
         stuck.send(&big).await.unwrap_or_else(|err| panic!("{err}"));
         let _stuck = listen.accept().await.unwrap_or_else(|err| panic!("{err}"));
         // Paced, so each is read: well past what its stream holds.
-        for _ in 0..30 {
+        for _ in 0..240 {
             stuck.send(&big).await.unwrap_or_else(|err| panic!("{err}"));
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let other = client(port).await;
         other

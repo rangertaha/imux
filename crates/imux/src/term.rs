@@ -4627,14 +4627,18 @@ fn quiet_after_output(shared: &Shared, tty: &Path) -> bool {
 fn runs_a_program(pid: u32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
         Ok(children) => !children.trim().is_empty(),
-        // `pgrep -P` says a child by its exit status.
+        // `pgrep -P` says a child by its exit status: 1 none, 0 one. Not
+        // run, or another status (a loaded machine): taken to run one, so
+        // a script waits on (for the editor, at most EDITOR_WAIT) rather
+        // than going to a shell still reading its files, whose terminal
+        // would take its quoted tabs bare.
         Err(_) if cfg!(target_os = "macos") => std::process::Command::new("pgrep")
             .args(["-P", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
-            .is_ok_and(|status| status.success()),
+            .map_or(true, |status| status.code() != Some(1)),
         Err(_) => false,
     }
 }
