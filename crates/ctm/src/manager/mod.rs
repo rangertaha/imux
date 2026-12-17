@@ -1866,6 +1866,26 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// The one key that runs `command` straight away from where a
+    /// session starts: with `keys simple` (INPUT first) a `$mod` key, the
+    /// fewest keys held; with `keys i3` COMMAND's first. What the leader's
+    /// panel shows beside each command, to learn it by.
+    #[must_use]
+    pub fn direct_key(&self, command: &Command) -> Option<String> {
+        let chords = self.config.chords_of(command);
+        let chord = if self.config.home == INPUT_MODE {
+            chords
+                .iter()
+                .filter(|chord| chord.modifier)
+                .min_by_key(|chord| {
+                    u8::from(chord.shift) + u8::from(chord.ctrl) + u8::from(chord.alt)
+                })
+        } else {
+            chords.first()
+        };
+        chord.map(|chord| self.show_chord(*chord))
+    }
+
     /// The key that runs `command`: its first in COMMAND (the default
     /// mode), else its key in VISUAL after the one entering it, else its
     /// place under the leader.

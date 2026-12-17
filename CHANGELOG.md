@@ -28,6 +28,10 @@ version may break things).
   left to it. `keys i3` in the config brings back i3's keys and COMMAND
   first, as before. RESIZE and VISUAL now leave with `mode "home"`, the
   mode a session starts in.
+- The leader's panel writes each action's own key beside it (`open ·
+  Alt+Return`), the `$mod` key with `keys simple`, to learn it by; a new
+  `w` group holds the window's actions: close, zoom, float or put back, a
+  new pane, its parent, its settings.
 - The mode is no longer written in each pane's corner (`mode_chip off` is
   the default): the status line says it. A floating pane's corner is a
   blank chip, in the mode's colour when focused, to drag it by.

@@ -363,7 +363,11 @@ impl<A: App> Overlay<A> for WhichKey {
             .into_iter()
             .map(|(key, does)| {
                 let label = match does {
-                    Leader::Run(command) => command.to_string(),
+                    // Its own key beside it, to learn it by.
+                    Leader::Run(command) => match manager.direct_key(command) {
+                        Some(key) => format!("{command} · {key}"),
+                        None => command.to_string(),
+                    },
                     Leader::Group(name, _) => format!("+{}", name.as_deref().unwrap_or("…")),
                 };
                 (key_name(key), label)

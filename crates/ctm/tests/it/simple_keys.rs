@@ -74,3 +74,26 @@ fn keys_i3_gives_i3_s_keys_and_command_first() {
     let chord = "$mod+f".parse().unwrap_or_else(|_| panic!("chord"));
     assert!(m.config().mode_binding(ctm::DEFAULT_MODE, &chord).is_some());
 }
+
+#[test]
+fn the_menu_shows_each_action_s_own_key_beside_it() {
+    let mut m = simple_manager();
+    press(&mut m, "$mod+Return $mod+space");
+    let shown = crate::support::screen(&mut m, 120, 30);
+    assert!(shown.contains("open · Alt+Return"), "{shown}");
+    // The window group: close, zoom, float, each with its $mod key.
+    press(&mut m, "w");
+    let shown = crate::support::screen(&mut m, 120, 30);
+    for row in [
+        "kill · Alt+x",
+        "fullscreen toggle · Alt+z",
+        "floating back · Alt+Shift+f",
+    ] {
+        assert!(shown.contains(row), "{row}: {shown}");
+    }
+    press(&mut m, "z");
+    assert!(
+        m.tree().workspace(1).and_then(|ws| ws.fullscreen).is_some(),
+        "SPC w z zooms"
+    );
+}
