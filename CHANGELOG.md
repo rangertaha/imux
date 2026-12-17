@@ -7,6 +7,32 @@ version may break things).
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-16
+
+The first release whose crates are on crates.io: 0.0.3's publish failed
+there.
+
+### Fixed
+
+- The release: crates.io refused `imux-mesh` (a patch to libp2p-swarm
+  gave a lock no published crate could have), and the AUR step named an
+  action version that does not exist.
+- `imux cp`: files of about 16 MB and more lost chunk reuse and `--from`;
+  two copies to one file could publish half of it; a sender could list
+  chunks without end; thousands of refusals failed the copy; a file made
+  runnable since kept its old mode when its content was the same.
+- `imux mesh key rotate`: the new key is kept before any peer hears of
+  it, and lands in the file `--key` names; the node takes one handover at
+  a time; the old key is let go when its week ends.
+- A key revoked, by the CA's list or `mesh.revoke`, closes the sessions it
+  signed that were admitted already.
+- `imux forward`: UDP associations let go when finished, one slow client
+  no longer holds up a port, a closed forward's socket file no longer
+  refuses the next, and accept errors no longer spin.
+- `imux agents` never reads Claude Code at work (a todo list under its
+  spinner) as waiting, and matches its words whole.
+- The `/` finder finds a named pane by its title again.
+
 ## [0.0.3] - 2026-12-16
 
 ### Added
@@ -178,7 +204,8 @@ a server, Rune scripting, the MCP server, per-client views, copy mode,
 the fuzzy finder, extensions (dag, agents, fleet, store, search) and the
 mesh between sessions.
 
-[Unreleased]: https://github.com/rangertaha/imux/compare/v0.0.3...develop
+[Unreleased]: https://github.com/rangertaha/imux/compare/v0.0.4...develop
+[0.0.4]: https://github.com/rangertaha/imux/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/rangertaha/imux/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/rangertaha/imux/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/rangertaha/imux/releases/tag/v0.0.1

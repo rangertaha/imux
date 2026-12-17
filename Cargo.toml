@@ -6,7 +6,7 @@ members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widge
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -14,17 +14,17 @@ repository = "https://github.com/rangertaha/imux"
 authors = ["Rangertaha"]
 
 [workspace.dependencies]
-ctm-core = { path = "crates/ctm-core", version = "0.0.3" }
-ctm = { path = "crates/ctm", version = "0.0.3", package = "imux-ctm" }
-ctm-data = { path = "crates/ctm-data", version = "0.0.3" }
-ctm-widgets = { path = "crates/ctm-widgets", version = "0.0.3" }
-imux-kernel = { path = "crates/imux-kernel", version = "0.0.3" }
-imux-fleet = { path = "crates/imux-fleet", version = "0.0.3" }
-imux-mesh = { path = "crates/imux-mesh", version = "0.0.3" }
-imux-store = { path = "crates/imux-store", version = "0.0.3" }
-imux-dag = { path = "crates/imux-dag", version = "0.0.3" }
-imux-agents = { path = "crates/imux-agents", version = "0.0.3" }
-imux-search = { path = "crates/imux-search", version = "0.0.3", default-features = false }
+ctm-core = { path = "crates/ctm-core", version = "0.0.4" }
+ctm = { path = "crates/ctm", version = "0.0.4", package = "imux-ctm" }
+ctm-data = { path = "crates/ctm-data", version = "0.0.4" }
+ctm-widgets = { path = "crates/ctm-widgets", version = "0.0.4" }
+imux-kernel = { path = "crates/imux-kernel", version = "0.0.4" }
+imux-fleet = { path = "crates/imux-fleet", version = "0.0.4" }
+imux-mesh = { path = "crates/imux-mesh", version = "0.0.4" }
+imux-store = { path = "crates/imux-store", version = "0.0.4" }
+imux-dag = { path = "crates/imux-dag", version = "0.0.4" }
+imux-agents = { path = "crates/imux-agents", version = "0.0.4" }
+imux-search = { path = "crates/imux-search", version = "0.0.4", default-features = false }
 # The data port's methods are async, held as `dyn Api`.
 async-trait = "0.1"
 # The clock at the right end of the bar, and the time a record is shown at.
