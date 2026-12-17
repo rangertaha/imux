@@ -33,6 +33,10 @@ version may break things).
   pane · Alt+x close · Alt+z zoom`), each until it has been pressed three
   times. It replaces the start hint, which named `Alt+Escape`, a key the
   simple set leaves unbound.
+- Get started and the guide's Basic, Intermediate and Advanced pages
+  teach the simple keys, each level with the keys it adds; modes, `keys
+  i3` and prefixes are Advanced. The menu's window group holds `undo`
+  (`w u`), the simple keys' way to bring a closed pane back.
 - The leader's panel writes each action's own key beside it (`open ·
   Alt+Return`), the `$mod` key with `keys simple`, to learn it by; a new
   `w` group holds the window's actions: close, zoom, float or put back, a

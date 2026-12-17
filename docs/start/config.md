@@ -11,6 +11,8 @@ here too:
 
 ```
 set $mod Alt                # the modifier for imux's own keys (Ctrl+a: a tmux-style prefix)
+keys i3                     # i3's keys and modes instead of the simple ones
+hints on                    # the basic keys listed at the foot until learned
 set $scrollback 5000        # lines each new terminal keeps
 bindsym $mod+Return open    # a key and the command it runs
 workspace 1 code            # a workspace's name on the bar

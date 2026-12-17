@@ -2,9 +2,9 @@
 
 ## Workspaces
 
-Each workspace is a screen of its own. In COMMAND, `1` to `0` switch
-between workspaces 1 to 10; `Shift` with a digit sends the focused pane
-there. The bar lists the workspaces in use.
+Each workspace is a screen of its own. `$mod+1` to `$mod+0` switch
+between workspaces 1 to 10; `$mod+Shift+1` to `$mod+Shift+0` send the
+focused pane there. The bar lists the workspaces in use.
 
 ![A session holds workspaces; digits switch between them](../diagrams/workspaces.svg)
 
@@ -21,7 +21,7 @@ $ imux attach -t work           # back to one
 $ imux kill -t work             # end one
 ```
 
-`E` detaches; the session and its programs go on. When it ends, its
+`$mod+Shift+e` detaches; the session and its programs go on. When it ends, its
 layout is saved, and `imux new -s work` brings it back.
 
 Two windows can attach to the same session at once, each with its own

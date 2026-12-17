@@ -6,9 +6,8 @@ the config). Reading and copying it works as Neovim's visual mode does.
 
 ## Into the scrollback
 
-From any mode, the mouse wheel or `$mod+PageUp` takes the focused pane
-into its scrollback. From COMMAND, `v` is VISUAL, then `Return` goes
-into the scrollback (`/` goes in and searches at once).
+The mouse wheel or `$mod+PageUp` takes the focused pane into its
+scrollback. `$mod+Space /` goes in and searches at once.
 
 There a cursor moves back through the lines:
 
@@ -34,6 +33,6 @@ the mouse selects as well.
 `p` pastes the last copy into the pane, and `s` keeps the selection as a
 snippet in your input history, for `:input` to find again later.
 
-`q` or `Esc` leaves the scrollback, back to the mode you came from.
+`q` or `Esc` leaves the scrollback, back to typing.
 
 Next: [your config](config.md).

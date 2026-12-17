@@ -24,34 +24,41 @@ $ imux
 
 You are in session `0`, with one terminal filling the screen under a
 thin bar. The bar shows, from the left: `M` (the menu), the workspaces
-(`1`), the clock, and a letter for the mode you are in: `C`.
+(`1`) and the clock. The line at the foot says where you are: `Input`,
+the pane, its program.
 
 ![imux with four terminals tiled](../img/hero.svg)
 
-## Two modes to start with
+## Type, and arrange
 
-imux reads keys in modes. You start in **COMMAND** (`C`): keys move
-around and arrange terminals, and nothing you press reaches the shell.
+What you type goes to the terminal, as in any terminal: type `ls` and
+Enter. imux's own keys all hold `$mod`, which is Alt unless your config
+says otherwise, so they never get in the way of what you type:
 
-- Press `i` for **INPUT** (`I`): now every key goes to the terminal.
-  Type `ls` and Enter, as in any shell.
-- Press `$mod+Esc` to come back to COMMAND (`$mod` is Alt, as in i3,
-  unless your config says otherwise).
+| key | does |
+|---|---|
+| `$mod+Space` | the menu: every action, with its key |
+| `$mod+Return` | a new pane |
+| `$mod+arrows` | to the pane that way |
+| `$mod+x` | close the pane (it asks: `y`, or `n` to keep it) |
+| `$mod+z` | zoom: the pane over the whole screen, and back |
 
-That is the whole trick: `i` to type, `$mod+Esc` to arrange.
-
-![The four modes: COMMAND in the middle, i to INPUT, v to VISUAL, r to RESIZE](../diagrams/modes.svg)
-
-VISUAL and RESIZE come later; for now, `i` and `$mod+Esc` are enough.
+That is the whole trick. Forget a key and `$mod+Space` shows them all,
+each with its own key beside it, so you learn them as you go. With
+`hints on` in your [config](config.md), the line at the foot lists
+these until you have used each a few times.
 
 ## Leave, and come back
 
-In COMMAND, press `E` to detach. The window closes but the session keeps
+`$mod+Shift+e` detaches. The window closes but the session keeps
 running, with everything in it. Run `imux` again and you are back where
 you were:
 
 ![One server keeps the sessions; terminals attach and detach](../diagrams/sessions.svg)
 
 ![imux: sessions, recorded](../casts/sessions.svg)
+
+Coming from i3, or used to modes? `keys i3` in your config gives you
+i3's keys and modes instead: [keys](../keys.md) has both.
 
 Next: [more terminals, side by side](panes.md).

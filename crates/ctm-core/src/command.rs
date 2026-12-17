@@ -441,7 +441,7 @@ pub enum Command {
     Matches(bool),
     /// `rank more|less [session]`: to the pane used next more (or less)
     /// than the focused one, by frecency: on this workspace, or in the
-    /// whole session (`$mod+Ctrl+l`, `h`; `k`, `j`).
+    /// whole session (the menu's `n l`, `n h`; `n k`, `n j`).
     Rank {
         /// Toward the more used.
         more: bool,

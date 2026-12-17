@@ -13,6 +13,21 @@ for you.
 | [Scrollback](scrollback.md) | back through output, find, copy; the panes list |
 | [The bar](bar.md) | the bar, the command line and the menu |
 
+## The keys at this level
+
+What you type goes to the terminal; imux's keys hold `$mod` (Alt), and
+these few are all the first day needs:
+
+| key | does |
+|---|---|
+| `$mod+Space` | the menu: every action, with its key |
+| `$mod+Return` | a new pane |
+| `$mod+arrows` / `$mod+Shift+arrows` | to the pane that way / move it there |
+| `$mod+x` | close the pane (it asks) |
+| `$mod+z` | zoom, and back |
+| `$mod+1` … `9` / `$mod+Shift+1` … `9` | a workspace / send the pane there |
+| `$mod+Shift+e` | detach |
+
 Next: [Intermediate](intermediate.md).
 
 ```{toctree}
