@@ -71,6 +71,8 @@ version may break things).
   its `}` no longer ends the `os` block early and gets the config
   refused, and `:set` no longer takes the block's lines for top-level
   ones.
+- A `set $var` inside an `os` block is read by that block's own lines
+  after it, instead of the value set before the block.
 
 ## [0.0.4] - 2026-12-16
 

@@ -1582,9 +1582,10 @@ impl Config {
         let mut block = Block::Top;
         let mut vars: BTreeMap<String, String> = BTreeMap::new();
         let mut opened = 0;
-        // An `os NAME {` block being read, and how deep in blocks of its
-        // own it is.
-        let mut os_block: Option<(OsBlock, usize)> = None;
+        // An `os NAME {` block being read, how deep in blocks of its own
+        // it is, and its variables: the top level's as it opened, and
+        // those it sets itself, which its own lines after them read.
+        let mut os_block: Option<(OsBlock, usize, BTreeMap<String, String>)> = None;
         for (index, raw) in text.lines().enumerate() {
             let line = comment_off(raw.trim());
             if line.is_empty() || line.starts_with('#') {
@@ -1594,11 +1595,15 @@ impl Config {
                 line: index + 1,
                 why: brief(why),
             };
-            let line = substitute(line, &vars).map_err(fail)?;
+            let scope = os_block.as_ref().map_or(&vars, |(_, _, own)| own);
+            let line = substitute(line, scope).map_err(fail)?;
             let words = crate::command::words(&line);
-            if let Some((os, depth)) = &mut os_block {
+            if let Some((os, depth, own)) = &mut os_block {
+                if *depth == 0 {
+                    set_var(own, &line, &words);
+                }
                 if next.os_line(os, depth, index + 1, &line, &words)?
-                    && let Some((os, _)) = os_block.take()
+                    && let Some((os, ..)) = os_block.take()
                 {
                     next.os_blocks.push(os);
                 }
@@ -1618,6 +1623,7 @@ impl Config {
                         host: Vec::new(),
                     },
                     0,
+                    vars.clone(),
                 ));
                 continue;
             }
@@ -1655,7 +1661,7 @@ impl Config {
                 opened = index + 1;
             }
         }
-        if let Some((os, _)) = os_block {
+        if let Some((os, ..)) = os_block {
             return Err(ConfigError {
                 line: os.opened,
                 why: "this block is not closed with }".to_owned(),
@@ -1703,15 +1709,7 @@ impl Config {
             (Block::Top, ["set", "$mod", ..]) => {
                 Err("$mod is one key: write set $mod Alt, or set $mod Ctrl+a".to_owned())
             }
-            (Block::Top, ["set", name, value @ ..])
-                if name.starts_with('$') && !value.is_empty() =>
-            {
-                vars.insert(
-                    (*name).to_owned(),
-                    crate::command::span(src, value).into_owned(),
-                );
-                Ok(Block::Top)
-            }
+            (Block::Top, ["set", ..]) if set_var(vars, src, words) => Ok(Block::Top),
             (Block::Top, ["mode", name, options @ .., "{"]) => {
                 let name = mode_name(name.trim_matches('"')).to_owned();
                 let options = ModeOptions::parse(options)?;
@@ -2468,6 +2466,24 @@ impl Config {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+/// Line `src` (its `words`) a variable's `set $name value` (`$mod` is
+/// no variable: the modifier): `vars` given it, as the line has it.
+/// Whether it was one.
+fn set_var(vars: &mut BTreeMap<String, String>, src: &str, words: &[&str]) -> bool {
+    match words {
+        ["set", name, value @ ..]
+            if name.starts_with('$') && *name != "$mod" && !value.is_empty() =>
+        {
+            vars.insert(
+                (*name).to_owned(),
+                crate::command::span(src, value).into_owned(),
+            );
+            true
+        }
+        _ => false,
     }
 }
 
@@ -3247,6 +3263,36 @@ mod tests {
             panic!("a bad line in a block's mode is refused")
         };
         assert_eq!(err.line, 3, "{err:?}");
+    }
+
+    #[test]
+    fn a_variable_an_os_block_sets_is_read_by_its_own_lines_after_it() {
+        let text = "set $term alacritty\nset $shell zsh\nbindsym $mod+Return exec $term\n\
+                    os nix {\n    set $term kitty\n    bindsym $mod+Return exec $term\n    \
+                    bindsym $mod+y exec $term -e $shell\n}\n";
+        let bound = |os: &str, key: &str| {
+            let read = Config::parse(&format!("{text}os {os}\n"));
+            let Ok(config) = read else {
+                panic!("it reads on {os}: {read:?}")
+            };
+            config
+                .mode_binding(DEFAULT_MODE, &chord(key))
+                .map(ToString::to_string)
+        };
+        assert_eq!(
+            bound("nix", "$mod+Return").as_deref(),
+            Some("host exec kitty")
+        );
+        // The top level's still read in it, where the block sets none.
+        assert_eq!(
+            bound("nix", "$mod+y").as_deref(),
+            Some("host exec kitty -e zsh")
+        );
+        // Another system: the top level's alone.
+        assert_eq!(
+            bound("mac", "$mod+Return").as_deref(),
+            Some("host exec alacritty")
+        );
     }
 
     #[test]
