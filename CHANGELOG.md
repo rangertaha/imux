@@ -13,6 +13,10 @@ version may break things).
   says how many panes go with it). `y` closes it; `n`, Esc and any other
   key keep it. A script's or the API's `kill` never asks. `confirm_kill
   off` closes without asking.
+- `$mod+Shift+f` (`floating back`) puts a floating pane back where it
+  floated from in the tree, beside the node it was next to, and floats a
+  tiled one. It works in terminals that send `$mod+Shift+Space` as
+  `$mod+Space`. i3's `floating toggle` is unchanged.
 
 ### Changed
 

@@ -492,7 +492,7 @@ fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
     for _ in 0.."opens below".len() {
         press(&mut m, "BackSpace");
     }
-    crate::support::type_in(&mut m, "floating");
+    crate::support::type_in(&mut m, "floating toggle");
     let shown = crate::support::screen(&mut m, 100, 30);
     assert!(shown.contains(":floating toggle"), "{shown}");
     press(&mut m, "Return");

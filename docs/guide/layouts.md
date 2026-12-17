@@ -18,7 +18,7 @@ it does, the panes only smaller while it lasts.
 A container's layout (`layout tabbed`, `layout stacking`, `Space l w`,
 `Space l s`) shows its panes as tabs, or as a title row each with the
 focused one open; a floating pane (`floating toggle`, `Shift+Space`)
-sits over the tiling:
+sits over the tiling, and `$mod+Shift+f` puts it back where it was:
 
 ![The right column tabbed](../img/tabbed.svg)
 ![The right column stacked](../img/stacked.svg)

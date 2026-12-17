@@ -681,3 +681,26 @@ fn key_mod_shift_space_floats_and_unfloats_the_focused_pane() {
     press(&mut m, "$mod+Shift+space");
     assert_eq!(now(m.tree()), "h[1 2*]", "unfloated from INPUT");
 }
+
+/// imux's `$mod+Shift+f floating back`: a floating pane goes back where
+/// it floated from in the tree, beside the node it was next to, not
+/// beside the focused pane as i3's `floating toggle` puts it; on a tiled
+/// pane it floats it.
+#[test]
+fn key_mod_shift_f_puts_a_floating_pane_back_where_it_floated_from() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    assert_eq!(now(m.tree()), "h[1 2 3*]", "setup");
+    // Pane 2 floats, the focus goes to 3 and then 1.
+    press(&mut m, "$mod+h $mod+Shift+f");
+    assert_eq!(now(m.tree()), "h[1 3] ~2*", "floated");
+    press(&mut m, "$mod+space $mod+h $mod+space");
+    assert_eq!(now(m.tree()), "h[1 3] ~2*", "back on the float");
+    press(&mut m, "$mod+Shift+f");
+    assert_eq!(now(m.tree()), "h[1 2* 3]", "where it was, between 1 and 3");
+    // From INPUT too.
+    press(&mut m, "i $mod+Shift+f");
+    assert_eq!(now(m.tree()), "h[1 3] ~2*", "floated from INPUT");
+    press(&mut m, "$mod+Shift+f");
+    assert_eq!(now(m.tree()), "h[1 2* 3]", "back from INPUT");
+}

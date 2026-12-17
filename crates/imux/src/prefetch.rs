@@ -2,7 +2,7 @@
 //! made early when the person will likely open one: speculation's
 //! second use ([`crate::speculate`]).
 //!
-//! `find` (`$mod+Shift+f`) is built from every pane's output, each line
+//! `find` (`Space f p`) is built from every pane's output, each line
 //! once, and the shells' history files: read whole each time it opened.
 //! Each pane's lines are kept now by its text's key
 //! ([`ctm::Component::text_key`]: what it wrote and its size), the

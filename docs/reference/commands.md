@@ -22,6 +22,7 @@ their own, listed by `:` and Tab. How the command line works is in
 | `resize grow\|shrink width\|height` | The focused node made bigger or smaller that way. |
 | `resize even` | The focused container's children given the same size. |
 | `floating toggle` | The focused pane floated over the tiling, or put back in it. |
+| `floating back` | A floating pane put back in the tiling where it floated from (beside the node it was next to), or a tiled one floated. imux's own: i3's `floating toggle` tiles a pane beside the focused one instead. |
 | `fullscreen toggle` | The focused node over the whole screen, no border, or back. |
 | `mode NAME` | Enters a binding mode; `default` leaves it. |
 | `mode --once NAME` | Enters a binding mode for one key, then goes back to the mode it was entered from (INPUT, say): a key of its runs, any other key or Escape only goes back. |

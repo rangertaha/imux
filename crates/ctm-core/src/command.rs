@@ -303,6 +303,11 @@ pub enum Command {
     /// `floating toggle`: the focused pane floated over the tiling, or put
     /// back in it.
     FloatingToggle,
+    /// `floating back`: a floating pane put back in the tiling where it
+    /// floated from (beside the node it was next to), or a tiled one
+    /// floated. imux's own: i3's `floating toggle` tiles a pane beside
+    /// the focused one instead.
+    FloatingBack,
     /// `fullscreen toggle`: the focused node over the whole screen, no
     /// border, or back.
     FullscreenToggle,
@@ -1047,6 +1052,7 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
             *change == "grow",
         ),
         ["floating", "toggle"] => Command::FloatingToggle,
+        ["floating", "back"] => Command::FloatingBack,
         ["fullscreen"] | ["fullscreen", "toggle"] => Command::FullscreenToggle,
         ["mode", name] if !name.trim_matches('"').is_empty() => {
             Command::Mode(crate::config::mode_name(name.trim_matches('"')).to_owned())
@@ -1253,6 +1259,7 @@ impl fmt::Display for Command {
             ),
             Self::ResizeEven => f.write_str("resize even"),
             Self::FloatingToggle => f.write_str("floating toggle"),
+            Self::FloatingBack => f.write_str("floating back"),
             Self::FullscreenToggle => f.write_str("fullscreen toggle"),
             // In quotes where a `;` or a space would cut it from what
             // follows, as every text argument is (one rule, read back).
@@ -1416,7 +1423,7 @@ impl Command {
             Self::Layout(_) | Self::Explode(_) => "layout",
             Self::Kill => "kill",
             Self::Resize(..) | Self::ResizeEven => "resize",
-            Self::FloatingToggle => "float",
+            Self::FloatingToggle | Self::FloatingBack => "float",
             Self::FullscreenToggle => "fullscreen",
             Self::Mode(_) | Self::ModeOnce(_) => "mode",
             Self::Pass => "pass",
@@ -1736,6 +1743,7 @@ mod tests {
         "resize shrink height",
         "resize even",
         "floating toggle",
+        "floating back",
         "fullscreen toggle",
         "mode resize",
         "open",

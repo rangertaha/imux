@@ -236,6 +236,7 @@ fn runs_host(command: &ctm::Command) -> bool {
         | C::Resize(..)
         | C::ResizeEven
         | C::FloatingToggle
+        | C::FloatingBack
         | C::FullscreenToggle
         | C::Mode(_)
         | C::ModeOnce(_)

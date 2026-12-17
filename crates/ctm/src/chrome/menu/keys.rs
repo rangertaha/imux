@@ -321,6 +321,7 @@ fn task(command: &Command) -> &'static str {
         | Command::Expand
         | Command::FullscreenToggle
         | Command::FloatingToggle
+        | Command::FloatingBack
         | Command::Resize(..)
         | Command::ResizeEven => "Layout",
         Command::Open(_)

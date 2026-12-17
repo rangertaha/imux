@@ -160,11 +160,8 @@ impl<A: App> Manager<A> {
         // Its action, never its text: arguments are a person's (`pane
         // send …`, a name), and spans are kept ([`crate::trace::span_with`]).
         let _span = crate::trace::span_with("ctm.command", || command.action().to_owned());
-        // Closing by hand asks first (`confirm_kill`): the kill counts once
-        // it is answered, never as it is asked. A script's or the API's
-        // kill, with no event of a person's behind it, never asks.
-        if matches!(command, Command::Kill) && self.asks_to_kill() {
-            self.ask_to_kill();
+        // Closing by hand asks first: counted once answered, not asked.
+        if matches!(command, Command::Kill) && self.asked_to_kill() {
             return;
         }
         if self.action.is_none() {
@@ -222,6 +219,7 @@ impl<A: App> Manager<A> {
             Command::Split(_)
             | Command::Layout(_)
             | Command::FloatingToggle
+            | Command::FloatingBack
             | Command::Collapse
             | Command::Expand
             | Command::FoldToggle
@@ -246,6 +244,7 @@ impl<A: App> Manager<A> {
                 }
             },
             Command::FloatingToggle => self.tree.toggle_floating(),
+            Command::FloatingBack => self.floating_back(),
             Command::FullscreenToggle => {
                 self.tree.fullscreen_toggle();
                 None
@@ -1297,10 +1296,28 @@ impl<A: App> Manager<A> {
 
     /// `kill`: closes the focused node, remembering the session as it
     /// was for `undo`.
-    /// Whether this `kill` asks first: closing by hand with
-    /// `confirm_kill on`, and not the kill a `y` answered.
-    fn asks_to_kill(&mut self) -> bool {
-        !std::mem::take(&mut self.kill_confirmed) && self.config.confirm_kill && self.via.is_some()
+    /// Asks before this `kill` when it is closing by hand with
+    /// `confirm_kill on`, and not the kill a `y` answered: whether it
+    /// asked. The kill counts once it is answered, never as it is asked.
+    /// A script's or the API's kill, with no event of a person's behind
+    /// it, never asks.
+    fn asked_to_kill(&mut self) -> bool {
+        let asks = !std::mem::take(&mut self.kill_confirmed)
+            && self.config.confirm_kill
+            && self.via.is_some();
+        if asks {
+            self.ask_to_kill();
+        }
+        asks
+    }
+
+    /// `floating back`: the focused floating pane tiled where it floated
+    /// from; a tiled one floated.
+    fn floating_back(&mut self) -> Option<Note> {
+        match self.tree.focused() {
+            Some(pane) if self.tree.float(pane).is_some() => self.tree.tile_back(pane),
+            _ => self.tree.toggle_floating(),
+        }
     }
 
     /// Asks whether to close what `kill` would close: the focused pane by

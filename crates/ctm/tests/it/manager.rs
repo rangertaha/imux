@@ -585,7 +585,7 @@ fn a_note_reads_as_a_sentence_on_the_command_line() {
         ("Shift+a", "Focus: Table 2"),
         (
             "$mod+Shift+Space",
-            "Floating: Alt+Shift+h j k l moves it · resize mode sizes it · Alt+Shift+Space back to the tiling",
+            "Floating: Alt+Shift+h j k l moves it · resize mode sizes it · Alt+Shift+f back where it was",
         ),
         (
             "$mod+h",

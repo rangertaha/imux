@@ -180,9 +180,9 @@ impl<A: App> Manager<A> {
             ),
             Note::Tiled => "Tiled".to_owned(),
             Note::Floated => format!(
-                "Floating: {} moves it · resize mode sizes it · {} back to the tiling",
+                "Floating: {} moves it · resize mode sizes it · {} back where it was",
                 self.move_keys(),
-                self.key_or_command(&Command::FloatingToggle)
+                self.key_or_command(&Command::FloatingBack)
             ),
             Note::FocusTiling => "Focus: tiling".to_owned(),
             Note::NoTiled => "No tiled pane".to_owned(),
