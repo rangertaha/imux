@@ -35,6 +35,8 @@ version may break things).
   intents of a pane that has closed, instead of saying "no pane N".
 - `fdc3.channel.add` and `fdc3.channel.edit` refuse a description of more
   than 256 characters or with control characters, as they do a name.
+- Tab in an iterm's box keeps `~/` as home when it completes a path
+  under it, instead of escaping it to `\~/`.
 
 ## [0.0.4] - 2026-12-16
 

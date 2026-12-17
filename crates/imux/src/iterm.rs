@@ -472,14 +472,19 @@ fn executable(path: &Path) -> bool {
 /// beginning with its last part, hidden ones only when that part begins
 /// with a `.`; a folder's with a `/` after it. As typed: `~/` stays.
 fn paths(word: &str, cwd: Option<&Path>) -> Vec<String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    paths_from(word, cwd, home.as_deref())
+}
+
+/// [`paths`] with `home` given, so a test needs no `HOME` of its own.
+fn paths_from(word: &str, cwd: Option<&Path>, home: Option<&Path>) -> Vec<String> {
     let unescaped = word.replace("\\ ", " ");
     let (folder, part) = match unescaped.rfind('/') {
         Some(n) => (&unescaped[..=n], &unescaped[n + 1..]),
         None => ("", unescaped.as_str()),
     };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let look: PathBuf = if let Some(rest) = folder.strip_prefix("~/") {
-        match &home {
+        match home {
             Some(home) => home.join(rest),
             None => return Vec::new(),
         }
@@ -495,8 +500,12 @@ fn paths(word: &str, cwd: Option<&Path>) -> Vec<String> {
         return Vec::new();
     };
     // As typed again: a folder's spaces escaped, as an entry's are, or the
-    // line would read it as two words.
-    let typed_folder = shell_escaped(folder);
+    // line would read it as two words. A leading `~/` stays bare, as the
+    // shell only reads it as home unescaped.
+    let typed_folder = match folder.strip_prefix("~/") {
+        Some(rest) => format!("~/{}", shell_escaped(rest)),
+        None => shell_escaped(folder),
+    };
     entries
         .flatten()
         .filter_map(|entry| {
@@ -874,6 +883,12 @@ mod tests {
             "cat {}",
             completions("cat it", Some(&dir)).1[0]
         )));
+        // Under home: `~/` stays as typed, its folder's spaces escaped.
+        assert_eq!(paths_from("~/sr", None, Some(&dir)), ["~/src/"]);
+        assert_eq!(
+            paths_from("~/my\\ dir/o", None, Some(&dir)),
+            ["~/my\\ dir/one"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
