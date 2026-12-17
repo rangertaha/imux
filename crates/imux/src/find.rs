@@ -32,8 +32,34 @@ pub(crate) struct Entry {
     pub(crate) found: Found,
     /// The text searched and shown.
     pub(crate) text: String,
-    /// Where it is from, shown at the right.
+    /// Where it is from, shown at the right. A pane's holds the title its
+    /// program set, searched too: found by its name or its title.
     pub(crate) note: String,
+}
+
+/// Between a pane's title and where it is, in its note.
+const AT_PANE: &str = " · pane ";
+
+/// A pane's note: the title its program set (none when it is the
+/// pane's name), then its number and workspace.
+pub(crate) fn pane_note(
+    name: &str,
+    title: &str,
+    pane: u32,
+    workspace: impl std::fmt::Display,
+) -> String {
+    let title = if title.is_empty() || title == name {
+        String::new()
+    } else {
+        format!("{title}{AT_PANE}")
+    };
+    let at = if title.is_empty() { "pane " } else { "" };
+    format!("{title}{at}{pane} · workspace {workspace}")
+}
+
+/// The title in a pane's note ([`pane_note`]): none, empty.
+fn title_of(note: &str) -> &str {
+    note.split_once(AT_PANE).map_or("", |(title, _)| title)
 }
 
 /// Lines a preview shows each side of the one found.
@@ -86,7 +112,14 @@ impl Finder {
             .iter()
             .enumerate()
             .filter(|(n, _)| self.in_tab(*n))
-            .filter_map(|(n, entry)| score(&query, &entry.text).map(|score| (score, n)))
+            .filter_map(|(n, entry)| {
+                let by_title = matches!(entry.found, Found::Pane(_))
+                    .then(|| score(&query, title_of(&entry.note)))
+                    .flatten();
+                score(&query, &entry.text)
+                    .max(by_title)
+                    .map(|score| (score, n))
+            })
             .collect();
         // Best first; of equals, panes then the newest line.
         scored.sort_by(|a, b| {
@@ -691,6 +724,21 @@ mod tests {
             finder.pick(vec![rows[0].id.clone()]),
             Outcome::Host(line) if line == "reveal 2 error: linking failed"
         ));
+        // A pane found by the title its program set, as by its name.
+        let mut named = Finder::new(vec![Entry {
+            found: Found::Pane(3),
+            text: "history".to_owned(),
+            note: pane_note("history", "user@host:~/src", 3, 1),
+        }]);
+        assert_eq!(named.rows("hist")[0].label, "history");
+        assert_eq!(named.rows("~/src")[0].label, "history");
+        assert!(named.rows("workspace").is_empty(), "the title only");
+        assert_eq!(pane_note("zsh 2", "zsh 2", 2, 1), "pane 2 · workspace 1");
+        assert_eq!(
+            pane_note("history", "user@host:~/src", 3, 1),
+            "user@host:~/src · pane 3 · workspace 1"
+        );
+        assert!(finder.rows("~/src").is_empty(), "never a line by its note");
         // A shell's history put back as a paste, its text whole (a
         // multi-line entry never run line by line).
         let rows = finder.rows("cb");

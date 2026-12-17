@@ -2237,14 +2237,21 @@ impl Session {
         });
         let mut entries: Vec<Entry> = panes
             .iter()
-            .map(|&id| Entry {
-                found: Found::Pane(id.get()),
-                text: self.manager.pane_name(id),
-                note: format!(
-                    "pane {} · workspace {}",
+            .map(|&id| {
+                let name = self.manager.pane_name(id);
+                let title = self.manager.pane_title(id).unwrap_or_default();
+                // The title its program set: shown, and searched.
+                let note = crate::find::pane_note(
+                    &name,
+                    &title,
                     id.get(),
-                    self.manager.tree().workspace_of(id).unwrap_or(0)
-                ),
+                    self.manager.tree().workspace_of(id).unwrap_or(0),
+                );
+                Entry {
+                    found: Found::Pane(id.get()),
+                    text: name,
+                    note,
+                }
             })
             .collect();
         // Each pane's lines, and the history: kept while the same.
