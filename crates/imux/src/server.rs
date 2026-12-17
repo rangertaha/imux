@@ -3410,8 +3410,13 @@ impl Session {
     }
 
     /// Closes the panes no view has shown for `$unshown_ttl`, warning of
-    /// each a tenth of the time before (at least a minute).
+    /// each a tenth of the time before (at least a minute), and forgets
+    /// the views panes closed since were worked in last.
     fn sweep(&mut self) {
+        // However a pane closed: what the session kept by it goes with it.
+        let open: std::collections::HashSet<ctm::PaneId> =
+            self.manager.all_panes().into_iter().collect();
+        self.owners.retain(|id, _| open.contains(id));
         let views: Vec<&ctm::View> = self.views.values().collect();
         // A view gone or changed while swapped out since: said again.
         self.manager.shown_elsewhere(&views);
