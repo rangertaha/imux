@@ -102,13 +102,17 @@ impl Book {
     /// The most names kept: past it, the least used go.
     pub const MOST: usize = 500;
 
-    /// `name` used once at `now`.
+    /// `name` used once at `now`. A newcomer past [`Self::MOST`] makes
+    /// room by the least used of the others: it is never the one to go,
+    /// or a full book, every name in it used once or more, would keep
+    /// nothing new.
     pub fn used(&mut self, name: &str, now: u64) {
         self.0.entry(name.to_owned()).or_default().used(now);
         if self.0.len() > Self::MOST {
             let least = self
                 .0
                 .iter()
+                .filter(|(other, _)| other.as_str() != name)
                 .min_by(|a, b| a.1.score_at(now).total_cmp(&b.1.score_at(now)))
                 .map(|(name, _)| name.clone());
             if let Some(least) = least {
@@ -158,6 +162,24 @@ mod tests {
             book.ranked(week).first().map(|(name, ..)| *name),
             Some("new")
         );
+    }
+
+    #[test]
+    fn a_newcomer_to_a_full_book_stays_and_the_least_used_of_the_rest_goes() {
+        let mut book = Book::default();
+        // Every name in it used twice but one used once, all sorting
+        // after the newcomer, which would win a tie by its name.
+        for at in 0..Book::MOST {
+            let name = format!("b{at:03}");
+            book.used(&name, 0);
+            if at != 7 {
+                book.used(&name, 0);
+            }
+        }
+        book.used("a", 0);
+        assert_eq!(book.0.len(), Book::MOST);
+        assert!(book.0.contains_key("a"), "the newcomer kept");
+        assert!(!book.0.contains_key("b007"), "the least used went");
     }
 
     #[test]

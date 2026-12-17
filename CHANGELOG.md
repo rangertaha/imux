@@ -64,6 +64,9 @@ version may break things).
   the program.
 - `pane send` and `pane.type` into a program that has gone say so,
   instead of reporting success.
+- A command, key or pane new to a full usage book (500 names) is kept,
+  the least used of the others going in its place; when the others were
+  all used once or more, the newcomer itself was the one dropped.
 
 ## [0.0.4] - 2026-12-16
 
