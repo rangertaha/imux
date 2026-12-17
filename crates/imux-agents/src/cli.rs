@@ -298,6 +298,7 @@ impl Agents {
             Profile {
                 command,
                 waiting: params::words(params, "waiting")?,
+                working: Vec::new(),
                 usage: None,
             }
         } else {
@@ -965,6 +966,7 @@ impl Agents {
                     "cli": agent.cli,
                     "command": agent.profile.command,
                     "waiting": agent.profile.waiting,
+                    "working": agent.profile.working,
                     "usage": agent.profile.usage.map(|_| "claude"),
                     "session": agent.session,
                     "prompt": agent.prompt,
@@ -1413,6 +1415,7 @@ fn recorded(record: &Value, listed: &[Value]) -> Vec<Recorded> {
             profile: Profile {
                 command: words(&agent["command"]),
                 waiting: words(&agent["waiting"]),
+                working: words(&agent["working"]),
                 usage: (agent["usage"] == "claude").then_some(Usage::Claude),
             },
             prompt: agent["prompt"].as_str().unwrap_or_default().to_owned(),

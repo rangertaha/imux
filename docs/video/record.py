@@ -261,6 +261,7 @@ usage = "claude"
 # The built-in profile's words (a profile here takes their place)
 waiting = ["Do you want", "❯ 1.", "(y/n)", "Esc to cancel", "Press Enter", "enter to confirm",
            "? for shortcuts", "shift+tab to cycle"]
+working = ["esc to interrupt"]
 """)
     claude = os.path.join(work, "claude")
     os.makedirs(claude, mode=0o700)

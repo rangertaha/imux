@@ -62,10 +62,13 @@ person, and `agent.answer` weighs the screen again as it answers.
 An agent is read as asking once its screen's last lines have stood still
 for a second and a half: what it draws again the same, or blinks higher
 up, does not count (Claude Code does both as it waits). The words are
-matched whatever their capitals, an option run onto the next line in a
-narrow pane is still the prompt's, and an agent idle at its own prompt,
-its work done for now, is waiting too (the claude profile knows its
-footer, `? for shortcuts`).
+matched whole (`Allow` in `Allow command?`, never in `allowed`) whatever
+their capitals, an option run onto the next line in a narrow pane is
+still the prompt's, and an agent idle at its own prompt, its work done
+for now, is waiting too (the claude profile knows its footer, `? for
+shortcuts`). A profile's `working` words say it works wherever they are
+on its screen (Claude Code's `esc to interrupt`): it is never read as
+waiting while they show, however long its last lines stay still.
 
 A prompt is one argument of the agent CLI's command, and the system
 takes one of 128 KiB at most: a longer one is refused as it is given

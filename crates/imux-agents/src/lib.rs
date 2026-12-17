@@ -44,6 +44,11 @@ pub struct Profile {
     /// Text on its screen's last lines when it waits for an answer.
     #[serde(default)]
     pub waiting: Vec<String>,
+    /// Text anywhere on its screen while it works (Claude Code's `esc to
+    /// interrupt`): never read as waiting while shown, however still its
+    /// last lines (a long tool run, its spinner above them).
+    #[serde(default)]
+    pub working: Vec<String>,
     /// Where it keeps what it used (`"claude"`): its tokens counted, and
     /// held to the token budgets. None: no token budget holds it.
     #[serde(default)]
@@ -154,11 +159,14 @@ pub fn built_in(name: &str) -> Option<Profile> {
     let profile = |command: &[&str], waiting: &[&str]| Profile {
         command: command.iter().map(|&word| word.to_owned()).collect(),
         waiting: waiting.iter().map(|&word| word.to_owned()).collect(),
+        working: Vec::new(),
         usage: None,
     };
     Some(match name {
         "claude" => Profile {
             usage: Some(usage::Usage::Claude),
+            // On its spinner's line and its footer as long as it works.
+            working: vec!["esc to interrupt".to_owned()],
             ..profile(
                 // `--` (or `=`): a prompt starting with `-` is the prompt, never
                 // a flag the CLI reads (`--dangerously-skip-permissions`).
@@ -429,6 +437,19 @@ pub fn last_lines(screen: &str) -> impl Iterator<Item = &str> {
         .take(8)
 }
 
+/// Whether `line` holds `word` as words of its own, never inside one
+/// (`allow` is in `Allow command?`, never in `allowed` or `shallow`). An
+/// end that is a mark (`(y/n)`, `❯ 1.`) may touch anything.
+fn said_word(line: &str, word: &str) -> bool {
+    let alphanumeric = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let starts_word = alphanumeric(word.chars().next());
+    let ends_word = alphanumeric(word.chars().next_back());
+    line.match_indices(word).any(|(at, _)| {
+        (!starts_word || !alphanumeric(line[..at].chars().next_back()))
+            && (!ends_word || !alphanumeric(line[at + word.len()..].chars().next()))
+    })
+}
+
 /// The column of an option's number (`  2. Yes`: 2), if `line` is one.
 fn option_column(line: &str) -> Option<usize> {
     let bare = line.trim_start_matches(|c: char| c.is_whitespace() || "❯›>│┃|".contains(c));
@@ -489,6 +510,15 @@ pub fn look(
     if quiet < QUIET {
         return working;
     }
+    // Says it works, wherever on its screen: working, however still.
+    let screen_lowered = screen.to_lowercase();
+    if profile
+        .working
+        .iter()
+        .any(|said| said_word(&screen_lowered, &said.to_lowercase()))
+    {
+        return working;
+    }
     // A line of the prompt itself, below its question: an option, a
     // border, a hint the profile knows (`Esc to cancel`).
     let of_prompt = |line: &str| {
@@ -497,7 +527,7 @@ pub fn look(
             || bare
                 .chars()
                 .all(|c| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c))
-            || waiting.iter().any(|said| line.contains(said.as_str()))
+            || waiting.iter().any(|said| said_word(line, said))
     };
     // A prompt is the screen's still when at most one line below it (a
     // footer) is not its own: one the agent went on past is not asked.
@@ -511,7 +541,7 @@ pub fn look(
         let text = text.to_lowercase();
         (0..tail.len())
             .rev()
-            .find(|&at| tail[at].contains(&text) && current(at))
+            .find(|&at| said_word(&tail[at], &text) && current(at))
     };
     let prompt = settings
         .auto
@@ -580,6 +610,7 @@ mod tests {
         built_in("claude").unwrap_or(Profile {
             command: Vec::new(),
             waiting: Vec::new(),
+            working: Vec::new(),
             usage: None,
         })
     }
@@ -756,6 +787,7 @@ mod tests {
         let words = Profile {
             command: Vec::new(),
             waiting: vec!["Do you want".to_owned()],
+            working: Vec::new(),
             usage: None,
         };
         let seen = look(&Settings::default(), &words, edit, quiet, None);
@@ -775,6 +807,70 @@ mod tests {
                        \n tab to amend · esc to cancel";
         let seen = look(&Settings::default(), &words, proceed, quiet, None);
         assert_eq!(seen.state, State::Waiting, "{seen:?}");
+    }
+
+    /// Claude Code at work, its todo list under its spinner: the last
+    /// lines still through a long tool run, its footer's words below
+    /// them, yet it works (`esc to interrupt`), never read as waiting.
+    #[test]
+    fn an_agent_saying_it_works_is_working_however_still_its_last_lines() {
+        let quiet = Duration::from_secs(30);
+        let busy = "● Running the tests\n\
+                    ✻ Baking… (esc to interrupt · ctrl+t to hide todos)\n\
+                    \x20 ⎿ ☒ Read the plan\n\
+                    \x20    ☐ Run the tests\n\
+                    \x20    ☐ Fix what fails\n\
+                    \x20    ☐ Commit\n\
+                    ─────\n❯ \n─────\n\
+                    \x20 ⏸ manual mode on · ? for shortcuts";
+        let seen = look(&Settings::default(), &claude(), busy, quiet, None);
+        assert_eq!(seen.state, State::Working, "{seen:?}");
+        // Done, the spinner gone: idle at its prompt.
+        let idle = busy.replace(
+            "✻ Baking… (esc to interrupt · ctrl+t to hide todos)",
+            "✻ Baked for 9s",
+        );
+        assert_eq!(
+            look(&Settings::default(), &claude(), &idle, quiet, None).state,
+            State::Waiting
+        );
+    }
+
+    /// A word is matched whole, whatever its capitals: never as part of
+    /// another (`allowed`, `shallow`, `know`).
+    #[test]
+    fn a_word_is_matched_whole_never_inside_another() {
+        assert!(said_word("allow command?", "allow"));
+        assert!(said_word("(allow) it", "allow"));
+        assert!(!said_word("updated the allowed origins", "allow"));
+        assert!(!said_word("a shallow clone", "allow"));
+        assert!(!said_word("i know nothing", "no"));
+        assert!(said_word("❯ 1. yes", "❯ 1."));
+        assert!(said_word("proceed (y/n)", "(y/n)"));
+        let quiet = Duration::from_secs(3);
+        let codex = built_in("codex").unwrap_or_else(claude);
+        assert_eq!(
+            look(
+                &Settings::default(),
+                &codex,
+                "Updated the allowed origins",
+                quiet,
+                None
+            )
+            .state,
+            State::Working
+        );
+        assert_eq!(
+            look(
+                &Settings::default(),
+                &codex,
+                "Allow command?\n  1. yes",
+                quiet,
+                None
+            )
+            .state,
+            State::Waiting
+        );
     }
 
     /// What is looked at is what must be still: a blink above it is not
@@ -935,6 +1031,7 @@ mod tests {
         let own = |command: &[&str]| Profile {
             command: command.iter().map(|&word| word.to_owned()).collect(),
             waiting: Vec::new(),
+            working: Vec::new(),
             usage: None,
         };
         let args = ["--max-turns".to_owned(), "20".to_owned()];
