@@ -113,7 +113,7 @@ def check_rune():
 
 
 KEY_NAMES = {"comma": ",", "period": ".", "slash": "/", "space": "Space", "question": "?",
-             "semicolon": ";", "minus": "-", "bracketright": "]", "bracketleft": "[", "Escape": "Esc"}
+             "semicolon": ";", "colon": ":", "minus": "-", "bracketright": "]", "bracketleft": "[", "Escape": "Esc"}
 
 
 def check_leader():
@@ -126,7 +126,7 @@ def check_leader():
         if "/crates/keys/" in f:
             continue
         for n, line in enumerate(open(f), 1):
-            for m in re.finditer(r"`Space ((?:[^\s`]{1,3} ?){1,3})`", line):
+            for m in re.finditer(r"`(?:\$mod\+Space |\$mod\+o |Space )((?:[^\s`]{1,3} ?){1,3})`", line):
                 keys = tuple(m.group(1).split())
                 if keys and keys not in bound:
                     bad.append(f"{Path(f).relative_to(ROOT)}:{n}: no leader key Space {' '.join(keys)}")

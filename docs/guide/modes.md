@@ -11,7 +11,9 @@ modes' keys commented out, as ctm has them (imux binds COMMAND's `]`,
 them): copy a line, not a whole block, into your config, inside its
 `mode` block (`mode "command"`, `mode "input"`, `mode "visual"`), and
 change it; `?` shows every key as bound. A mode stays as the focus moves, but INPUT, which ends: the
-pane the focus comes to starts in COMMAND.
+pane the focus comes to starts in the home mode. With the simple keys
+(the default) home is INPUT itself, so typing goes on in the next pane;
+with `keys i3` it is COMMAND.
 
 ```
 bindsym $mod+x mode "layout"

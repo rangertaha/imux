@@ -17,7 +17,7 @@ when no one is looking.
   (or `:notices`) lists them, the newest first; Enter goes to one's
   pane. A warning or an error about a pane weighs it on the tree as a
   failure does (a warning one, an error four) until it is seen: that
-  pane focused, `Space e c` there, or `:notices clear`. A notice about the
+  pane focused, `$mod+Space e c` there, or `:notices clear`. A notice about the
   focused pane is seen as it comes. The last 200 are kept, each cut to
   4 KB of text and a 256-character title. A program printing notices
   faster than the session takes them (a loop of OSC 9s) has at most 16

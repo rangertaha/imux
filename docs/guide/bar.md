@@ -178,7 +178,7 @@ have its own while it runs: `:bind ctrl+g pane send make\n`, `:unbind
 ctrl+g`, `:define t pane send cargo test\n` (a script: `imux::command`
 with the same lines). The KEYS menu lists them under "This pane's own".
 
-`:` (COMMAND) types a command on the command line, as Neovim's
+`$mod+Space :` (`:` in COMMAND) types a command on the command line, as Neovim's
 does: Tab and Shift+Tab step through the completions, Up and
 Down recall the commands run before (those beginning with what is typed),
 `Ctrl+c` or Esc cancels. Neovim's
@@ -190,15 +190,15 @@ make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
 the focused pane runs: on its host over `ssh -t` when it is on another,
 else in its directory, in a pane of its own. As in vim, all of a `:!`
 line is the shell's, `;`s and all: `:!make; exit` runs `make; exit` in
-that pane, never imux's `exit` after it. The leader's panel (Space in COMMAND)
+that pane, never imux's `exit` after it. The leader's panel (`$mod+Space`; Space in COMMAND)
 slides up from the foot, the same on every pane.
 
 The `M` at the bar's left end opens the menu, the one there is
-(`Space s m`, `$mod+o s m`, or a right-click on a pane, which focuses it first):
+(`$mod+Space s m`, or a right-click on a pane, which focuses it first):
 PANE, the active pane's keys, modes and commands (split, float, send to
 a workspace, its VIEW); WORKSPACES; MODES: every mode with the key that
-enters it, COMMAND (Esc), INPUT (`i`), VISUAL (`v`, a terminal's
-scrollback under it: `VISUAL › SCROLL`), RESIZE (`r`) and the config's
+enters it, COMMAND (Esc), INPUT (`i`, `$mod+i`), VISUAL (`v`, a terminal's
+scrollback under it: `VISUAL › SCROLL`), RESIZE (`r`, `$mod+r`) and the config's
 own modes; the one on is marked; KEYS, every key by mode; and
 SESSION: Detach, Sessions, Services (`:services`: start and stop extensions here, their measurements beside them), and Kill session, which ends every program in it (as
 `imux kill -t NAME` does from outside); and HELP. The item chosen says
@@ -207,8 +207,9 @@ teaches both. `/` searches the whole menu, as a command palette: `spl`
 finds the splits wherever they are, by label, place, command or key;
 Enter runs the one on, Esc goes back.
 
-New to it? Until a first `$mod` key, the bottom row says the keys to
-begin with, with `hints on` in the config (off by default), and `:tour` (HELP ›
+New to it? With `hints on` in the config (off by default), the bottom
+row lists the first keys to learn, each until you have pressed it three
+times, and `:tour` (HELP ›
 Learn) walks through five steps a key at a time: open a terminal, split,
 move the focus, go to a workspace, INPUT.
 

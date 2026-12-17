@@ -2,7 +2,7 @@
 
 ![VISUAL in a terminal's scrollback: a search's matches marked, a selection made](../img/scrollback.svg)
 
-A terminal's scrollback, below VISUAL (`Return` in VISUAL, `$mod+o y`, a
+A terminal's scrollback, below VISUAL (`Return` in VISUAL, `$mod+Space y`, a
 scroll key, or the wheel), is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
 `?` search down and up, `n/N` go on. A search is a regular expression, as
@@ -25,16 +25,16 @@ snippet, copied too, for `:input` to paste again; `p` pastes the last; `E` opens
 Escape goes back up to VISUAL (or to the mode it was entered from). A session keeps 50 paste buffers (`:pane buffers`). Every key of
 the scrollback is in [keys](../keys.md#the-scrollback).
 
-`$mod+o f a` lists every pane with its status: active (focused, shown,
+`$mod+Space f a` lists every pane with its status: active (focused, shown,
 or written to in the last 10 s) or inactive; running a command (the
 terminal's foreground program, when it is not the shell) or idle; its
 bell, copy mode, workspace, and how long since it wrote. Type to search
 it (`inactive`, `running make`, a title); Enter goes to a pane, Tab ticks
 several and Enter brings them to the focused pane as a deck of stacked
-cards (`$mod+o t b` brings even one). `imux panes` prints the same.
+cards (`$mod+Space t b` brings even one). `imux panes` prints the same.
 
 Every finder and picker (the launcher, help, the menu's search, the
-command line, the pane search, `$mod+o f p`, `:input`, `:notes`)
+command line, the pane search, `$mod+Space f p`, `:input`, `:notes`)
 matches what you type the same way, as fzf's extended search does. Each
 word must match, in any order: its letters in order with anything
 between, placed where they score best (runs and the starts of words
@@ -48,7 +48,7 @@ characters at most together: a word past them is matched as typed, as
 `'word` is, never left out. `'word`, `^word`, `word$` and `!word` read
 the whole line. So a huge line never slows a keystroke.
 
-`/` in COMMAND pulls up the pane search over whatever is on screen, as
+`$mod+Space /` (`/` in COMMAND) pulls up the pane search over whatever is on screen, as
 Telescope's find_files does for files: every pane of the session, on any
 workspace or view, in a Results box (the best at the bottom, by the
 prompt, matched letters coloured), the prompt below it titled Find Panes
@@ -63,7 +63,7 @@ goes to the pane, on its workspace; Esc puts the screen back as it was
 
 ![/ over three panes: "hist" finds the one named history, drawn beside the results](../img/find.svg)
 
-`$mod+o f p` is a fuzzy finder over the session's panes, every line of
+`$mod+Space f p` is a fuzzy finder over the session's panes, every line of
 every terminal's output (scrollback and screen: what its programs wrote
 to stdout and stderr alike, as a terminal gets both) and the shell's
 history (`$HISTFILE`, zsh's, bash's, fish's), floating in the middle of
@@ -72,7 +72,7 @@ bottom, by the prompt, matched letters coloured), the prompt below them
 with how many were found of how many, tabs below that (All, Panes,
 Output, History: Tab and Shift+Tab), and beside them a preview of the
 row (a line highlighted among the lines around it, a pane by its last
-lines). Help (`?`, `$mod+o ?`) floats in the middle too. A pane picked takes the
+lines). Help (`$mod+Space ?`, `?` in COMMAND) floats in the middle too. A pane picked takes the
 focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted, a line the terminal wrapped over
 several rows too, at any width the float has (Escape puts it back in the tiling); a

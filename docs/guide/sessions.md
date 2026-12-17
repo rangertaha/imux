@@ -56,8 +56,8 @@ them in a **view** of its own: its own workspaces, layouts, focus and
 floating panes. A view has a name (`imux attach -t work --view alice`;
 by default the session's first, its starter's), comes back as it was
 when reattached, and is saved with the session. A new view starts with a
-shell; the other views' panes are a search away (`$mod+o f a`,
-`$mod+o f p`), and bringing one in leaves it in the others too.
+shell; the other views' panes are a search away (`$mod+Space f a`,
+`$mod+Space f p`), and bringing one in leaves it in the others too.
 
 | on the command line | does |
 |---|---|
@@ -65,7 +65,7 @@ shell; the other views' panes are a search away (`$mod+o f a`,
 | `:view follow NAME type` | mirror it and type into it: pair work |
 | `:view copy NAME` | arrange your own view as theirs |
 | `:view leave` | back to your own view |
-| `:hide` (`Space t -`) | take the pane out of your view: it runs on, findable |
+| `:hide` (`$mod+Space t -`) | take the pane out of your view: it runs on, findable |
 
 A pane shown in several views is sized by the view it was last focused
 or typed in; the others draw it cropped or padded. A pane no view shows (nor

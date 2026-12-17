@@ -12,9 +12,9 @@ the session (detach, restore) and published every ten seconds as
 
 What it does:
 
-- **Navigation.** `Space n l` goes to the pane next more
-  used on this workspace, `Space n h` next less used (round from the end); `Space n k`
-  and `Space n j` walk the session's ranking, switching
+- **Navigation.** `$mod+Space n l` goes to the pane next more
+  used on this workspace, `$mod+Space n h` next less used (round from the end); `$mod+Space n k`
+  and `$mod+Space n j` walk the session's ranking, switching
   workspace (`:rank more|less [session]`). Steps that follow each other
   walk the same ranking, so a visit on the way does not reorder it.
 - **Search.** The pane search (`/`) lists the most used first with
@@ -25,7 +25,7 @@ What it does:
 - **Drawing.** A little used pane (under a quarter of its workspace's
   most used) out of focus draws at most ten times a second while output
   pours into it, unless a signal weighs on it.
-- **Predicted.** `focus predicted` (`Space n p`), where the model has learned nothing from
+- **Predicted.** `focus predicted` (`$mod+Space n p`), where the model has learned nothing from
   here, goes to the workspace's most used other pane.
 
 In a debug build (or `IMUX_PROFILE=1`, `:instrument on`) every command
@@ -93,7 +93,7 @@ waiting for your shell's rc files. One at most; let go after a minute
 unused, or when the session's environment changed since. When the
 early shells keep going unused, none is started for ten minutes.
 
-And `find` (`$mod+o f p`): it lists every pane's output, each line
+And `find` (`$mod+Space f p`): it lists every pane's output, each line
 once, and your shells' history, which it used to read whole each time
 it opened. Each pane's lines are now kept while the pane has written
 nothing and kept its size, and the history while its files are

@@ -18,10 +18,10 @@ On branch main
 ❯ █
 ```
 
-Open one with `open iterm` (`Space t i`), or make every new shell pane
+Open one with `open iterm` (`$mod+Space t i`), or make every new shell pane
 one with `default_pane iterm` in the config (or `:set default_pane
 iterm`): `open`, `$mod+Return`, a new workspace's and a new view's first
-pane, and the session's first. `open terminal` (`Space t t`) opens a
+pane, and the session's first. `open terminal` (`$mod+Space t t`) opens a
 terminal whichever is the default; `exec` and `popup` always do.
 `$mod+Shift+i` (`:pane iterm`, `on` or `off`) shows the focused pane one
 way or the other, its shell and what it wrote kept. A saved layout keeps
@@ -64,7 +64,7 @@ keys do while something is going on.
 **Blocks.** Each command's output comes under a header in place of the
 prompt and line the shell drew: the command, then where it ran, how it
 ended and how long it took (`✓`, `✗ 2`, `… running 3s`). Click a header
-to fold its block. `Ctrl+Up` in the box (or `Space b`) walks the
+to fold its block. `Ctrl+Up` in the box (or `$mod+Space b`) walks the
 blocks from the last: `j` and `k` (`]` and `[`) move, `Enter` folds,
 `y` copies the block's output, `Y` its command, `r` runs it again, `o`
 opens its output in a pager pane, `Esc` goes back to the box. Every
@@ -75,7 +75,7 @@ iterm shows it: it is highlighted, and copied as you let go (`copied 3
 lines` on the border). Dragging past the top or the foot reads the
 output back as it goes; `Shift+click` moves the end of what is chosen;
 a key, or a click, drops it (`Esc` only that). A program that takes the
-mouse has it, as in a terminal. VISUAL's scrollback (`Space y`) reads
+mouse has it, as in a terminal. VISUAL's scrollback (`$mod+Space y`) reads
 the terminal as it is, prompts and all.
 
 Blocks need the marks a hooked shell writes (zsh, bash and fish are
@@ -105,6 +105,6 @@ where its prompt began to its cursor, its prompt and all. While a
 command runs the box shows the line the program reads on. The output
 above is the same blocks; `Ctrl+Up`, `Page Up` and `Page Down`, the
 wheel and a drag are the iterm's still. `:` is the shell's here: imux's
-command line is `$mod+Esc` then `:`, as from any terminal.
+command line is `$mod+Space :`, as from any terminal.
 
 **Next:** [Errors and watches: the tree weighed by signals](errors.md), or back to [the guide](../usage.md).

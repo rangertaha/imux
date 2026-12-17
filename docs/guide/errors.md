@@ -44,10 +44,10 @@ you can see it from any workspace and follow it down to the pane.
   (all but the workspace's root, which the bar's number is) in their
   weights' colours, the heavier outer ones over the inner, so the lines
   join from the workspace's edge down to the pane that failed.
-- **Going there, clearing.** `Space e n` goes to the next pane with errors
+- **Going there, clearing.** `$mod+Space e n` goes to the next pane with errors
   or a warning or error told about it not yet seen (switching
-  workspace; one weighed in colour is one gone to), `Space e p` to the one
-  before; `Space e c` clears the
+  workspace; one weighed in colour is one gone to), `$mod+Space e p` to the one
+  before; `$mod+Space e c` clears the
   focused pane's (`:errors next`, `:errors previous`, `:errors clear`).
 - **Watching for a line.** `:/ ERROR` watches every pane's output from
   now on (a regular expression, smart case, as `/` searches; `;` and
@@ -55,8 +55,8 @@ you can see it from any workspace and follow it down to the pane.
   does, in the info colour, `◆` and its count on the workspace's number
   (`3◆2`) and the pane's title, its lines and its containers' coloured
   where no failure is. Looking at the pane (focusing it) sees its
-  matches; `Space e m` and `Space e M` go to the next and previous pane
-  with unseen ones; `Space e c` clears them with the errors. One watch at a time, a
+  matches; `$mod+Space e m` and `$mod+Space e M` go to the next and previous pane
+  with unseen ones; `$mod+Space e c` clears them with the errors. One watch at a time, a
   new one replacing it; `:/` alone (`:watch off`) stops it
   (`:watch PATTERN` is the same as `:/ PATTERN`).
 - **For programs and agents.** `pane.failed` is published as a failure

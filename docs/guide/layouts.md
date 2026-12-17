@@ -2,7 +2,7 @@
 
 How panes are laid out: splits, tabbed, stacked, the carousel, floating panes, and the views that show more at once.
 
-**Exploded.** `:explode` (`Space l x`, again or `:implode` to put it
+**Exploded.** `:explode` (`$mod+Space l x`, again or `:implode` to put it
 back) draws the tree's structure: every container under the workspace
 outlined, its name on its top line (`vsplit (2)`), its children
 a cell's gap inside it, and every pane boxed on all four sides, so each
@@ -15,9 +15,9 @@ it does, the panes only smaller while it lasts.
 
 ![Explode: the tree drawn apart, each container boxed](../img/explode.svg)
 
-A container's layout (`layout tabbed`, `layout stacking`, `Space l w`,
-`Space l s`) shows its panes as tabs, or as a title row each with the
-focused one open; a floating pane (`floating toggle`, `Shift+Space`)
+A container's layout (`layout tabbed`, `layout stacking`, `$mod+Space l w`,
+`$mod+Space l s`) shows its panes as tabs, or as a title row each with the
+focused one open; a floating pane (`floating toggle`, `$mod+Shift+f`)
 sits over the tiling, and `$mod+Shift+f` puts it back where it was:
 
 ![The right column tabbed](../img/tabbed.svg)
@@ -25,7 +25,7 @@ sits over the tiling, and `$mod+Shift+f` puts it back where it was:
 ![A floating pane over the tiling](../img/floating.svg)
 
 The lines show where the focus is: the focused pane's outline in the
-accent, a focused container's (`a` in COMMAND climbs to it) round its
+accent, a focused container's (`$mod+a`, or `a` in COMMAND, climbs to it) round its
 whole area in the scope's colour. Every container round the focus is
 outlined too, in any mode, each a shade fainter the
 farther out, so the tree shows in the lines' colours; where two
@@ -68,7 +68,7 @@ a compact pane (or clicking it) opens it and compacts another.
 A container is split (horizontal or vertical), tabbed, stacked, or a
 **carousel**: the open pane in front, the two before and after it as
 cards behind it, smaller the farther; a click on a card turns it
-(`Space l z`).
+(`$mod+Space l z`).
 
 ![The carousel layout](../img/carousel.svg)
 
