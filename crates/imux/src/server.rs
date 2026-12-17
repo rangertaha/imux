@@ -446,22 +446,6 @@ fn ungated_panes<'a>(panes: impl Iterator<Item = &'a mut ctm::PaneState>) {
     }
 }
 
-/// What was written to the saved layout's file last, and why the last
-/// write failed when it did: told on the bar once (not at every save)
-/// until a write works again.
-#[derive(Default)]
-struct LastSaved {
-    json: String,
-    failed: Option<String>,
-}
-
-impl LastSaved {
-    /// Forgotten: the next save writes, whatever it holds.
-    fn clear(&mut self) {
-        self.json.clear();
-    }
-}
-
 /// What a session killed does with its saved layout: said by every way
 /// a session is killed (`imux kill`, `kill-session`, an agent's tool),
 /// never a default one of them takes unawares.
@@ -1516,9 +1500,9 @@ struct Session {
     /// Why the call running now was refused part way (a host command
     /// above its caller's role).
     refused: Option<String>,
-    /// Where its layout is saved, and what was written there last.
+    /// Where its layout is saved, and what keeps it there.
     saved: Option<PathBuf>,
-    last_saved: LastSaved,
+    saver: saver::LayoutSaver,
     /// Whether the saved layout outlives the session: it was stopped
     /// (a signal, the machine going down), not ended.
     keep: bool,
@@ -3853,11 +3837,14 @@ impl Session {
         }
         // Moved whole, never deleted before its copy exists (a one-off:
         // a kill between the two lost it); written again at the next save.
+        // A write begun before is done first: never one to the old name
+        // after the move.
+        self.saver.settle();
         if let (Some(saved), Some(moved)) = (self.saved.clone(), to_files.saved)
             && crate::paths::move_new(&saved, &moved).is_ok()
         {
             self.saved = Some(moved);
-            self.last_saved.clear();
+            self.saver.forget();
         }
         let socket = to_files.socket;
         {
@@ -4763,8 +4750,27 @@ impl Session {
     }
 
     /// Writes the layout to its file, when it changed since it was last
-    /// written.
+    /// written: serialised only when something may have changed it
+    /// ([`saver::LayoutSaver::touch`]), written off the session's thread.
     fn persist(&mut self) -> Result<(), String> {
+        // How the writes handed over before went.
+        if let Some(why) = self.saver.heard() {
+            self.tell_unsaved(&why);
+        }
+        // Nothing changed since: not serialised again.
+        if !self.saver.take_changed() {
+            return Ok(());
+        }
+        self.persist_with(Wait::No)
+    }
+
+    /// [`Self::persist`] whether or not anything changed, written before
+    /// it returns: how it went.
+    fn persist_now(&mut self) -> Result<(), String> {
+        self.persist_with(Wait::Yes)
+    }
+
+    fn persist_with(&mut self, wait: Wait) -> Result<(), String> {
         // No pane: nothing that reads back (the session ends, or is about
         // to; the layout before is the one kept).
         if self.saved.is_none() || self.manager.all_panes().is_empty() {
@@ -4772,7 +4778,7 @@ impl Session {
         }
         self.leave_out_gone();
         let state = self.layout();
-        self.write_layout(&state)
+        self.write_layout(&state, wait)
     }
 
     /// The layout to keep: every view, the one in the manager among them.
@@ -4806,40 +4812,48 @@ impl Session {
         state
     }
 
-    /// Writes layout `state` to its file, when it changed since.
-    /// Why not, when it could not be: logged, and told on the bar (once
-    /// for the same reason, until a write works again).
-    fn write_layout(&mut self, state: &ctm::State) -> Result<(), String> {
-        let Some(path) = &self.saved else {
+    /// Writes layout `state` to its file, when it changed since: on the
+    /// saver's thread, waited for when `wait` says. Why not, when it
+    /// could not be (written, or made JSON at all): logged, and told on
+    /// the bar (once for the same reason, until a write works again);
+    /// one not waited for is heard at the next save.
+    fn write_layout(&mut self, state: &ctm::State, wait: Wait) -> Result<(), String> {
+        let Some(path) = self.saved.clone() else {
             return Ok(());
         };
-        let Ok(json) = serde_json::to_string(state) else {
-            return Ok(());
+        let json = match serde_json::to_string_pretty(state) {
+            Ok(json) => json,
+            Err(err) => {
+                let why = format!("{}: the layout is not JSON: {err}", path.display());
+                if let Some(why) = self.saver.failed(why.clone()) {
+                    self.tell_unsaved(&why);
+                }
+                return Err(why);
+            }
         };
-        if json == self.last_saved.json {
-            return Ok(());
-        }
-        match ctm::persist::save(path, state) {
-            Ok(()) => {
-                self.last_saved = LastSaved { json, failed: None };
+        match wait {
+            Wait::No => {
+                self.saver.save(&path, json);
                 Ok(())
             }
-            Err(err) => {
-                let why = format!("{}: {err}", path.display());
-                eprintln!("imux: {why}");
-                if self.last_saved.failed.as_ref() != Some(&why) {
-                    self.last_saved.failed = Some(why.clone());
-                    self.manager.notify(
-                        ctm::Level::Error,
-                        Some("the layout is not saved".to_owned()),
-                        &why,
-                        None,
-                        "imux",
-                    );
+            Wait::Yes => self.saver.save_now(&path, json).inspect_err(|why| {
+                if let Some(why) = self.saver.failed(why.clone()) {
+                    self.tell_unsaved(&why);
                 }
-                Err(why)
-            }
+            }),
         }
+    }
+
+    /// `why` the layout could not be saved: logged, and told on the bar.
+    fn tell_unsaved(&mut self, why: &str) {
+        eprintln!("imux: {why}");
+        self.manager.notify(
+            ctm::Level::Error,
+            Some("the layout is not saved".to_owned()),
+            why,
+            None,
+            "imux",
+        );
     }
 
     /// Ends the session, as `imux kill` and `:kill-session` do: ended on
@@ -4852,7 +4866,7 @@ impl Session {
     fn kill(&mut self, layout: KillLayout) -> Result<(), String> {
         if layout == KillLayout::Keep {
             let kept = if self.saved.is_some() {
-                self.persist()
+                self.persist_now()
             } else {
                 Err("there is no state folder to keep it in".to_owned())
             };
@@ -4895,10 +4909,13 @@ impl Session {
             .filter(|(at, _)| self.stopped && at.elapsed() < ENDS_GRACE * 2);
         // A failure is logged by the write (no bar is left to show it).
         if let Some((_, state)) = before.filter(|_| self.keep) {
-            let _ = self.write_layout(&state);
+            let _ = self.write_layout(&state, Wait::Yes);
         } else if self.keep {
-            let _ = self.persist();
+            let _ = self.persist_now();
         } else {
+            // A write begun before is done first: never one that brings
+            // the file back after it is taken away.
+            self.saver.settle();
             if let Some(path) = &self.saved {
                 let _ = std::fs::remove_file(path);
             }
@@ -7708,6 +7725,16 @@ fn let_go_id(id: &str) {
 }
 
 mod fdc3_host;
+mod saver;
+
+/// Whether a write of the layout is waited for.
+#[derive(Clone, Copy)]
+enum Wait {
+    /// Handed over: the loop goes on.
+    No,
+    /// Written before the call returns: how it went is the caller's.
+    Yes,
+}
 
 #[cfg(test)]
 mod id_tests {
@@ -7891,7 +7918,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         caller: None,
         refused: None,
         saved: restoring.saves_to(options.saved),
-        last_saved: LastSaved::default(),
+        saver: saver::LayoutSaver::new(),
         keep: false,
         socket: options.socket,
         shell: Arc::clone(&shell),
@@ -7970,6 +7997,36 @@ fn data_waker(msgs: mpsc::SyncSender<Msg>) -> (Waker, Arc<AtomicBool>) {
         }
     });
     (waker, data_waiting)
+}
+
+/// Takes `first` and what else waits in `inbox`, for a frame at most:
+/// whether any of it changed the screen (and so, it may be, the layout).
+/// A question (another session's Sessions list asking what this is)
+/// changes neither.
+fn take_waiting(
+    session: &mut Session,
+    first: Option<Msg>,
+    inbox: &mpsc::Receiver<Msg>,
+    data_waiting: &AtomicBool,
+) -> bool {
+    let started = Instant::now();
+    let mut changed = false;
+    for msg in first.into_iter().chain(std::iter::from_fn(|| {
+        (started.elapsed() < FRAME)
+            .then(|| inbox.try_recv().ok())
+            .flatten()
+    })) {
+        if matches!(msg, Msg::Data) {
+            // Output after this wakes the loop again.
+            data_waiting.store(false, Ordering::Release);
+        }
+        changed |= msg.changes_the_screen();
+        let phase = session.metrics.phases.start(msg.phase());
+        session.handle(msg);
+        session.metrics.phases.add(phase);
+    }
+    // Output whose wake did not fit in a full queue.
+    changed | data_waiting.swap(false, Ordering::AcqRel)
 }
 
 pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
@@ -8069,26 +8126,14 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
         // Everything waiting is taken before the next frame: a turn of
         // the architecture's graph, the wait before it left out.
         let turn = ctm::trace::span("imux.turn");
-        let started = Instant::now();
-        for msg in first.into_iter().chain(std::iter::from_fn(|| {
-            (started.elapsed() < FRAME)
-                .then(|| inbox.try_recv().ok())
-                .flatten()
-        })) {
-            if matches!(msg, Msg::Data) {
-                // Output after this wakes the loop again.
-                data_waiting.store(false, Ordering::Release);
-            }
-            dirty |= msg.changes_the_screen();
-            let phase = session.metrics.phases.start(msg.phase());
-            session.handle(msg);
-            session.metrics.phases.add(phase);
+        let heard = take_waiting(&mut session, first, &inbox, &data_waiting);
+        let turned = session.turn_end(&shell, &mut profiled_at);
+        dirty |= heard || turned;
+        // Only what came in, or what the turn changed, changes the layout:
+        // a session left alone is not serialised again.
+        if heard || turned {
+            session.saver.touch();
         }
-        // Output whose wake did not fit in a full queue.
-        if data_waiting.swap(false, Ordering::AcqRel) {
-            dirty = true;
-        }
-        dirty |= session.turn_end(&shell, &mut profiled_at);
         drop(turn);
     }
     session.finish();

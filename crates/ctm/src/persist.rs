@@ -106,6 +106,16 @@ pub fn save(path: &Path, state: &State) -> io::Result<()> {
     let text = state
         .to_json()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the state is not JSON"))?;
+    save_text(path, &text)
+}
+
+/// [`save`] for a state the host made JSON itself (once, to tell whether
+/// it changed): `text` written as [`save`] writes.
+///
+/// # Errors
+///
+/// The folder or the file cannot be written.
+pub fn save_text(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         #[expect(
             clippy::disallowed_methods,
@@ -116,7 +126,7 @@ pub fn save(path: &Path, state: &State) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     let part = path.with_file_name(name);
-    let written = write_part(&part, &text).and_then(|()| fs::rename(&part, path));
+    let written = write_part(&part, text).and_then(|()| fs::rename(&part, path));
     if written.is_err() {
         // A disk that filled, or a rename refused: no half-written file
         // left beside the state.

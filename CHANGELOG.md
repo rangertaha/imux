@@ -104,6 +104,12 @@ version may break things).
   other sessions what they are (two seconds for each that hangs, every
   frame): they are asked on a thread of their own, every two seconds at
   most, and the list shows what they said last.
+- A session's layout is made JSON only when something may have changed
+  it, no longer every two seconds whatever happened, and written (with
+  its `fsync`) on a thread of its own, so a slow disk never holds up
+  the session. A layout that cannot be made JSON is told on the bar and
+  logged, as a write that fails is, instead of left unsaved without a
+  word.
 
 ## [0.0.4] - 2026-12-16
 
