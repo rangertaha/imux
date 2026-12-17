@@ -673,8 +673,7 @@ impl Terminal {
                     // A line for the program: as typed, kept as typed is.
                     let mut bytes = text.replace('\n', "\r").into_bytes();
                     bytes.push(b'\r');
-                    self.shell.typed().key(self.id, &bytes, now_ms());
-                    let _ = self.send(&bytes);
+                    let _ = self.send_keys(&bytes);
                     pane.edit.line.clear();
                 } else {
                     self.run_line(pane, &text);
@@ -747,24 +746,26 @@ impl Terminal {
         if !text.trim().is_empty() {
             *lock(&self.shared.box_sent) = Some(text.to_owned());
         }
-        let bytes = if text.contains('\n') {
+        if text.contains('\n') {
             let bracketed = self.shared.parser().screen().bracketed_paste();
-            self.shell.typed().paste(self.id, text, now_ms());
             let mut bytes = if bracketed {
                 pasted(text, true)
             } else {
                 text.replace('\n', "\r").into_bytes()
             };
             bytes.push(b'\r');
-            self.shell.typed().key(self.id, b"\r", now_ms());
-            bytes
+            // Kept in the input history as a paste and its Enter, once
+            // the shell took them.
+            if self.send(&bytes).is_ok() {
+                let mut typed = self.shell.typed();
+                typed.paste(self.id, text, now_ms());
+                typed.key(self.id, b"\r", now_ms());
+            }
         } else {
             let mut bytes = text.as_bytes().to_vec();
             bytes.push(b'\r');
-            self.shell.typed().key(self.id, &bytes, now_ms());
-            bytes
-        };
-        let _ = self.send(&bytes);
+            let _ = self.send_keys(&bytes);
+        }
     }
 
     /// Tab: the box's own completions of the word under the cursor (a
@@ -1002,8 +1003,7 @@ impl Terminal {
         self.give_up_handoff(&mut pane);
         self.iterm = Some(pane);
         if let Some(pane) = self.iterm.as_mut() {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            pane.edit.line.insert(&text);
+            pane.edit.line.insert(&box_text(text));
             pane.edit.colon = false;
             pane.edit.completing = None;
         }
@@ -1714,6 +1714,19 @@ fn draw_menu(completing: &iterm::Completing, area: Rect, buf: &mut Buffer) {
     }
 }
 
+/// `text` pasted into the box as it may hold it: its line ends as `\n`,
+/// tabs kept, every other control character (an escape, a Ctrl+C) dropped
+/// as a terminal's paste drops them ([`super::pasted`]). The box sends its
+/// line to the shell as typed, so a control kept here would reach the
+/// shell's editor as a key.
+fn box_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1761,6 +1774,27 @@ mod tests {
         // Room again: the box's again.
         assert!(draw(&mut pane, 40, 10));
         assert!(pane.iterm_paste("echo seen"));
+    }
+
+    #[test]
+    fn a_paste_into_the_box_keeps_its_text_tabs_and_lines_and_drops_controls() {
+        use std::sync::Arc;
+        let shell = Arc::new(crate::shell::Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = super::super::Spawn {
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            ..super::super::Spawn::default()
+        };
+        let Ok(mut pane) = super::Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        pane.set_iterm(true);
+        assert!(pane.iterm_paste("echo a\x1b[201~\x03b\tc\r\nd\re\x7f"));
+        let typed = pane.iterm.as_ref().map(|it| it.edit.line.text().to_owned());
+        assert_eq!(typed.as_deref(), Some("echo a[201~b\tc\nd\ne"));
     }
 
     fn cells(text: &str) -> Vec<String> {

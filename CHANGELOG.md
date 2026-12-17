@@ -37,6 +37,20 @@ version may break things).
   than 256 characters or with control characters, as they do a name.
 - Tab in an iterm's box keeps `~/` as home when it completes a path
   under it, instead of escaping it to `\~/`.
+- Text pasted into an iterm's box no longer carries escapes or other
+  control characters to the shell; its tabs and line ends are kept, as a
+  terminal's paste keeps them.
+- A startup script waiting for a slow shell is no longer typed onto a
+  line half typed meanwhile: it waits for that line's Enter.
+- On Linux and the BSDs, a shell's children that `/proc` cannot tell are
+  asked of `pgrep`, as on macOS, so a startup script never goes to a
+  shell still reading its files.
+- Closing a held pane long after its program ended no longer hangs up a
+  process group that may by then be another program's.
+- A found output line beginning with `-f ` is shown whole, no longer
+  read as the flag that floats its pane back.
+- The input history no longer records keys and lines that never reached
+  the program.
 - `pane send` and `pane.type` into a program that has gone say so,
   instead of reporting success.
 

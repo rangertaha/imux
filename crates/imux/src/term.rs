@@ -500,6 +500,9 @@ struct Shared {
     parse_ns: std::sync::atomic::AtomicU64,
     /// The program: waited for once its output ends.
     child: Mutex<Box<dyn Child + Send + Sync>>,
+    /// Its program was waited for (reaped), set while `child` is locked:
+    /// its pid, and its process group's id with it, free to be another's.
+    reaped: AtomicBool,
     /// How it ended: its exit code, once known.
     code: Mutex<Option<u32>>,
     /// A held pane was closed by a key after its program ended.
@@ -624,6 +627,12 @@ struct Shared {
     /// a command ended ([`ended_said`]): an integration saying only ends
     /// says one at every Enter, an empty one too, its last code again.
     line_typed: AtomicBool,
+    /// What a person or a caller last typed left a line unfinished: keys
+    /// after its last Enter (or Ctrl+C). A startup script waiting for the
+    /// shell's editor is not typed then: a line editor reads keys one at a
+    /// time, so `git sta` half typed leaves nothing waiting on the
+    /// terminal, and the script would run glued on after it.
+    line_open: AtomicBool,
 }
 
 impl Shared {
@@ -653,6 +662,7 @@ impl Shared {
             bytes: std::sync::atomic::AtomicU64::new(0),
             parse_ns: std::sync::atomic::AtomicU64::new(0),
             child: Mutex::new(child),
+            reaped: AtomicBool::new(false),
             code: Mutex::new(None),
             closed: AtomicBool::new(false),
             title: Mutex::new(None),
@@ -688,6 +698,7 @@ impl Shared {
             osc_cwd: Mutex::new(None),
             caused: Mutex::new(Caused::default()),
             line_typed: AtomicBool::new(false),
+            line_open: AtomicBool::new(false),
         }
     }
 
@@ -1229,23 +1240,51 @@ impl Terminal {
         }
         self.shared.reached(crate::script::cause_now());
         self.shared.typed_in(bytes);
+        if let Some(&last) = bytes.last() {
+            let open = !matches!(last, b'\r' | b'\n' | 0x03);
+            self.shared.line_open.store(open, Ordering::Release);
+        }
         // Straight in, at once, a startup script waiting or not: a
         // shell's files asking (a passphrase) get the answer, a Ctrl+C
         // stops them.
         write_all(&self.writer, bytes)
     }
 
+    /// The person's own keys, sent: kept in the input history only once
+    /// the program took them, so a key that never reached it (its input
+    /// closed, full) is never recorded as typed.
+    fn send_keys(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.send(bytes)?;
+        self.shell.typed().key(self.id, bytes, now_ms());
+        Ok(())
+    }
+
     /// Typed into the pane by a command (`send`, `key`: a person's or a
     /// caller's): copy mode left first, as tmux does (typing moves the
     /// view to the live screen, which copy mode's lines would not
-    /// follow), and a refusal said.
-    fn typed(&mut self, bytes: &[u8], pane: &mut PaneCtx<'_>) {
+    /// follow), and a refusal said. Whether the program took them.
+    fn typed(&mut self, bytes: &[u8], pane: &mut PaneCtx<'_>) -> bool {
         if self.scrolling {
             self.set_scrolling(false, pane);
         }
-        if let Err(err) = self.send(bytes) {
-            pane.fail(format!("not typed: {err}"));
+        match self.send(bytes) {
+            Ok(()) => true,
+            Err(err) => {
+                pane.fail(format!("not typed: {err}"));
+                false
+            }
         }
+    }
+
+    /// `text` pasted: into an iterm's box, to run when Enter says, else
+    /// typed into the program as every byte for it is (out of copy mode
+    /// first). Whether the program took it now.
+    fn paste_in(&mut self, text: &str, pane: &mut PaneCtx<'_>) -> bool {
+        if self.iterm_paste(text) {
+            return false;
+        }
+        let bracketed = self.shared.parser().screen().bracketed_paste();
+        self.typed(&pasted(text, bracketed), pane)
     }
 
     /// Into SCROLL mode, the cursor where the terminal's is, or out of
@@ -1916,6 +1955,18 @@ impl Terminal {
     }
 }
 
+impl Terminal {
+    /// The process group a closed pane hangs up: its program's, while
+    /// that is not yet reaped. Once it is, its id may be reused by an
+    /// unrelated process, its group then another's (a held pane closed
+    /// long after its program ended). Asked with `child` locked, so it is
+    /// not reaped meanwhile.
+    fn group_to_hang_up(&self) -> Option<u32> {
+        self.pid
+            .filter(|_| !self.shared.reaped.load(Ordering::Acquire))
+    }
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         // A closed pane ends its program, as closing a terminal would.
@@ -1930,7 +1981,7 @@ impl Drop for Terminal {
             // and run on).
             // Its group hung up, as a terminal closing does: what it
             // started in the background ends too, not only its own pid.
-            if let Some(leader) = self.pid {
+            if let Some(leader) = self.group_to_hang_up() {
                 imux_kernel::process::hang_up_group(leader);
             }
             if !matches!(child.try_wait(), Ok(Some(_))) {
@@ -2898,12 +2949,16 @@ fn pane_ended(reading: Reader) {
     // How it ended: its output may end a moment before it does.
     let (mut code, mut signal) = (None, None);
     for _ in 0..500 {
-        let waited = reading
-            .shared
-            .child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .try_wait();
+        let waited = {
+            let mut child = lock(&reading.shared.child);
+            let waited = child.try_wait();
+            // Said under the lock: a pane closing never takes the pid of
+            // a program reaped a moment ago for its own.
+            if matches!(waited, Ok(Some(_))) {
+                reading.shared.reaped.store(true, Ordering::Release);
+            }
+            waited
+        };
         match waited {
             Ok(Some(status)) => {
                 signal = status.signal().map(str::to_owned);
@@ -3779,10 +3834,8 @@ impl Component for Terminal {
         };
         match keys::encode(&chord, modes) {
             Some(bytes) => {
-                // The person's own key: kept in the input history.
-                self.shell.typed().key(self.id, &bytes, now_ms());
                 // A key a program does not read: the person sees it untaken.
-                let _ = self.send(&bytes);
+                let _ = self.send_keys(&bytes);
                 Outcome::Handled
             }
             None => Outcome::Ignored,
@@ -3808,19 +3861,16 @@ impl Component for Terminal {
     /// Text put in by a command, a script, an extension or a pick: typed
     /// into the program, never kept as the person's own.
     fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
-        // An iterm's box takes it, to run when Enter says.
-        if self.iterm_paste(text) {
-            return;
-        }
-        let bracketed = self.shared.parser().screen().bracketed_paste();
-        // Typed as every byte for the program is: out of copy mode first.
-        self.typed(&pasted(text, bracketed), pane);
+        self.paste_in(text, pane);
     }
 
-    /// The person's own paste: kept in the input history, then typed in.
+    /// The person's own paste: typed in, then kept in the input history
+    /// if the program took it. One the iterm's box takes is kept when the
+    /// box sends it ([`Self::run_line`]), or never if it is not sent.
     fn person_pasted(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
-        self.shell.typed().paste(self.id, text, now_ms());
-        Component::paste(self, text, pane);
+        if self.paste_in(text, pane) {
+            self.shell.typed().paste(self.id, text, now_ms());
+        }
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
@@ -4025,10 +4075,7 @@ impl Component for Terminal {
             }
             "edit" => return self.edit(),
             "reveal" => {
-                let (float, text) = match rest.strip_prefix("-f ") {
-                    Some(text) => (true, text),
-                    None => (false, rest),
-                };
+                let (float, text) = reveal_said(rest);
                 self.set_scrolling(true, pane);
                 self.copy.float_back = float;
                 // Searched once the pane is drawn at its new size; its
@@ -4036,7 +4083,9 @@ impl Component for Terminal {
                 self.copy.reveal = Some(text.trim_end().to_owned());
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
-            "send" => self.typed(&unescape(rest), pane),
+            "send" => {
+                self.typed(&unescape(rest), pane);
+            }
             "size" => {
                 let mut words = rest.split_whitespace().map(str::parse::<u16>);
                 let size = match (words.next(), words.next(), words.next()) {
@@ -4328,43 +4377,19 @@ impl Component for Terminal {
             let made = std::thread::Builder::new()
                 .name("imux-startup".to_owned())
                 .spawn(move || {
-                    let since = std::time::Instant::now();
-                    let mut prompted: Option<std::time::Instant> = None;
-                    // The editor reading with nothing waiting for it, for
-                    // a while: a line typed ahead (the person's, as the
-                    // files ran) is read, then run with the terminal
-                    // cooked again, where a Ctrl+V would be the
-                    // terminal's and the tab after it bare.
-                    let mut steady: Option<std::time::Instant> = None;
-                    let ready = |steady: &mut Option<std::time::Instant>| {
-                        if editor_reading(&tty) {
-                            let since = *steady.get_or_insert_with(std::time::Instant::now);
-                            since.elapsed() >= EDITOR_STEADY
-                        } else {
-                            *steady = None;
-                            false
-                        }
-                    };
-                    while since.elapsed() < EDITOR_WAIT
+                    await_editor(&shared, &tty);
+                    // Whatever ended that wait, never onto a line the
+                    // person half typed: their Enter (or Ctrl+C) first,
+                    // however long, then the editor reading again.
+                    let mut held = false;
+                    while shared.line_open.load(Ordering::Acquire)
                         && !shared.exited.load(Ordering::Acquire)
-                        && !ready(&mut steady)
                     {
-                        // A prompt drawn with no editor reading after it
-                        // (editing turned off): its shell reads lines.
-                        if prompted.is_some_and(|at| at.elapsed() >= EDITOR_AFTER_PROMPT) {
-                            break;
-                        }
-                        let prompt = shared.marks.load(Ordering::Acquire) > 0
-                            || lock(&shared.osc_cwd).is_some();
-                        if prompt && prompted.is_none() {
-                            prompted = Some(std::time::Instant::now());
-                        }
-                        // A shell not given the hooks draws no mark: its
-                        // screen gone quiet after it wrote is its prompt.
-                        if !shared.given_hooks && quiet_after_output(&shared, &tty) {
-                            break;
-                        }
-                        std::thread::sleep(EDITOR_LOOK);
+                        held = true;
+                        std::thread::sleep(EDITOR_HELD_LOOK);
+                    }
+                    if held {
+                        await_editor(&shared, &tty);
                     }
                     // An editor that asked for bracketed paste (bash 5.1+,
                     // zsh) takes each tab as a paste of its own: no Ctrl+V
@@ -4449,6 +4474,27 @@ impl ctm::ChooserSource for Buffers {
     }
 }
 
+/// The pane command that shows output `line` in copy mode ([`reveal_said`]
+/// reads it back): `-f` when the pane was floated for it and floats back
+/// after, else `--`. Always one of the two, so a line that itself begins
+/// with `-f ` is never taken for the flag.
+pub(crate) fn reveal_command(float: bool, line: &str) -> String {
+    let flag = if float { "-f" } else { "--" };
+    format!("reveal {flag} {line}")
+}
+
+/// Whether a `reveal` floats back, and its line: [`reveal_command`]'s
+/// flag read off. A line given bare (typed by hand) is the line whole.
+fn reveal_said(rest: &str) -> (bool, &str) {
+    if let Some(line) = rest.strip_prefix("-f ") {
+        (true, line)
+    } else if let Some(line) = rest.strip_prefix("-- ") {
+        (false, line)
+    } else {
+        (false, rest)
+    }
+}
+
 /// What a paste of `text` sends a program: text only, framed by the
 /// bracketed-paste marks when the program asked for them (`bracketed`).
 /// A paste is text: an escape or another control in it (but a tab and a
@@ -4487,6 +4533,49 @@ fn text_key_of(bytes: u64, screen: &vt100::Screen) -> u64 {
     std::hash::Hasher::finish(&key)
 }
 
+/// A startup script's wait for the line editor of the shell on terminal
+/// `tty` to read ([`editor_reading`]), nothing typed ahead and no line
+/// half typed ([`Shared::line_open`]), at most [`EDITOR_WAIT`]; or for a
+/// prompt drawn with no editor after it, as a shell with editing off.
+fn await_editor(shared: &Shared, tty: &Path) {
+    let since = std::time::Instant::now();
+    let mut prompted: Option<std::time::Instant> = None;
+    // The editor reading with nothing waiting for it, for a while: a
+    // line typed ahead (the person's, as the files ran) is read, then
+    // run with the terminal cooked again, where a Ctrl+V would be the
+    // terminal's and the tab after it bare.
+    let mut steady: Option<std::time::Instant> = None;
+    let ready = |steady: &mut Option<std::time::Instant>| {
+        if !shared.line_open.load(Ordering::Acquire) && editor_reading(tty) {
+            let since = *steady.get_or_insert_with(std::time::Instant::now);
+            since.elapsed() >= EDITOR_STEADY
+        } else {
+            *steady = None;
+            false
+        }
+    };
+    while since.elapsed() < EDITOR_WAIT
+        && !shared.exited.load(Ordering::Acquire)
+        && !ready(&mut steady)
+    {
+        // A prompt drawn with no editor reading after it (editing turned
+        // off): its shell reads lines.
+        if prompted.is_some_and(|at| at.elapsed() >= EDITOR_AFTER_PROMPT) {
+            break;
+        }
+        let prompt = shared.marks.load(Ordering::Acquire) > 0 || lock(&shared.osc_cwd).is_some();
+        if prompt && prompted.is_none() {
+            prompted = Some(std::time::Instant::now());
+        }
+        // A shell not given the hooks draws no mark: its screen gone
+        // quiet after it wrote is its prompt.
+        if !shared.given_hooks && quiet_after_output(shared, tty) {
+            break;
+        }
+        std::thread::sleep(EDITOR_LOOK);
+    }
+}
+
 /// The most a startup script with tabs to quote waits for its shell's
 /// line editor to read ([`editor_reading`]): its files may take long
 /// (conda, nvm). Typed then anyway, its tabs quoted for the terminal.
@@ -4497,6 +4586,9 @@ const EDITOR_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const EDITOR_AFTER_PROMPT: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often it looks.
 const EDITOR_LOOK: std::time::Duration = std::time::Duration::from_millis(25);
+/// How often a script held for a person's half-typed line looks for its
+/// end: they may take minutes, and their Enter needs no faster answer.
+const EDITOR_HELD_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
 /// How long the editor reads, nothing waiting for it, before a script is
 /// typed: what was typed ahead is read and run first.
 const EDITOR_STEADY: std::time::Duration = std::time::Duration::from_millis(150);
@@ -4625,21 +4717,29 @@ fn quiet_after_output(shared: &Shared, tty: &Path) -> bool {
 /// `sleep` in a shell's files, which is in the shell's own process group
 /// while job control is off), where the system tells.
 fn runs_a_program(pid: u32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
+    children_said(
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")),
+        pid,
+    )
+}
+
+/// [`runs_a_program`] from its `children` file as read. Where it cannot
+/// be read (macOS and the BSDs have none, a Linux kernel may not keep
+/// it), `pgrep -P` says a child by its exit status: 1 none, 0 one. Not
+/// run, or another status (a loaded machine): taken to run one, on every
+/// system alike, so a script waits on (for the editor, at most
+/// [`EDITOR_WAIT`]) rather than going to a shell still reading its files,
+/// whose terminal would take its quoted tabs bare.
+fn children_said(children: std::io::Result<String>, pid: u32) -> bool {
+    match children {
         Ok(children) => !children.trim().is_empty(),
-        // `pgrep -P` says a child by its exit status: 1 none, 0 one. Not
-        // run, or another status (a loaded machine): taken to run one, so
-        // a script waits on (for the editor, at most EDITOR_WAIT) rather
-        // than going to a shell still reading its files, whose terminal
-        // would take its quoted tabs bare.
-        Err(_) if cfg!(target_os = "macos") => std::process::Command::new("pgrep")
+        Err(_) => std::process::Command::new("pgrep")
             .args(["-P", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
             .map_or(true, |status| status.code() != Some(1)),
-        Err(_) => false,
     }
 }
 
@@ -5127,6 +5227,77 @@ mod tests {
         assert!(took < std::time::Duration::from_secs(6), "{took:?}");
     }
 
+    /// A line half typed while a startup script waits for a slow bash
+    /// (its editor reads keys one at a time: nothing waits on the
+    /// terminal): the script is not glued onto it, but typed after the
+    /// person's Enter, their line run first.
+    #[test]
+    fn a_startup_script_waits_for_a_half_typed_line_to_be_entered() {
+        let Ok(bash) = which_bash() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("imux-startup-half-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let rc = dir.join("slow.rc");
+        let _ = std::fs::write(&rc, "sleep 1\n");
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec![bash, "--rcfile".to_owned(), rc.display().to_string()],
+            cwd: Some(dir.clone()),
+            ..Spawn::default()
+        };
+        let Ok(mut pane) = Terminal::spawn(spawn, &shell) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        let script = "cat > here <<'EOF'\n\tkept\nEOF\necho script >> order\ntouch done";
+        assert!(pane.start(script));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(pane.send(b"echo person >> order").is_ok());
+        // Well past the files' second and the editor's reading.
+        let early = within(std::time::Duration::from_secs(3), || {
+            dir.join("done").exists()
+        });
+        assert!(pane.send(b"\r").is_ok());
+        let done = within(std::time::Duration::from_secs(20), || {
+            dir.join("done").exists()
+                && std::fs::read_to_string(dir.join("order"))
+                    .is_ok_and(|order| order.lines().count() == 2)
+        });
+        let here = std::fs::read_to_string(dir.join("here")).unwrap_or_default();
+        let order = std::fs::read_to_string(dir.join("order")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        let screen = pane.shared.parser().screen().contents();
+        assert!(!early, "typed onto the half line: {screen:?}");
+        assert!(done, "ran: {screen:?}");
+        assert_eq!(order, "person\nscript\n");
+        assert_eq!(here, "\tkept\n");
+    }
+
+    /// A children file that cannot be read (a kernel keeping none, a
+    /// system with no `/proc`) is asked of `pgrep`: a process with a
+    /// child runs a program, as on macOS.
+    #[test]
+    fn a_child_is_found_where_the_children_file_cannot_be_read() {
+        let Ok(mut child) = std::process::Command::new("sleep").arg("5").spawn() else {
+            return;
+        };
+        let unread = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let found = children_said(unread(), std::process::id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found, "this test's own sleep");
+        assert!(children_said(Ok("1234 ".to_owned()), 1));
+        assert!(!children_said(Ok(String::new()), 1));
+    }
+
     /// A bash that never starts its line editor (`--noediting`, or
     /// editing turned off in its files, no hooks to say its prompt) gets
     /// its script in moments, not after the minute's wait.
@@ -5430,6 +5601,91 @@ mod tests {
             ..Spawn::default()
         };
         Terminal::spawn(spawn, &shell).ok()
+    }
+
+    /// A pane whose program was reaped hangs up no process group when
+    /// closed: its pid, the group's id, may be another program's by then.
+    /// One still running has its group hung up.
+    #[test]
+    fn a_pane_whose_program_was_reaped_hangs_up_no_group() {
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec!["true".to_owned()],
+            hold: true,
+            ..Spawn::default()
+        };
+        let Ok(pane) = Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        let reaped = within(std::time::Duration::from_secs(10), || {
+            pane.shared.reaped.load(Ordering::Acquire)
+        });
+        assert!(reaped, "its program ended and was waited for");
+        assert_eq!(pane.group_to_hang_up(), None);
+        let Some(running) = sleeping() else {
+            return;
+        };
+        assert!(running.pid.is_some());
+        assert_eq!(running.group_to_hang_up(), running.pid);
+    }
+
+    /// A found line that begins with `-f ` is the line, not the flag
+    /// that floats the pane back.
+    #[test]
+    fn a_revealed_line_starting_with_a_flag_is_kept_whole() {
+        let read = |float, line| {
+            let command = reveal_command(float, line);
+            let rest = command
+                .strip_prefix("reveal ")
+                .unwrap_or_default()
+                .to_owned();
+            let (float, line) = reveal_said(&rest);
+            (float, line.to_owned())
+        };
+        assert_eq!(read(false, "-f missing"), (false, "-f missing".to_owned()));
+        assert_eq!(read(true, "-f missing"), (true, "-f missing".to_owned()));
+        assert_eq!(read(false, "-- x"), (false, "-- x".to_owned()));
+        assert_eq!(read(true, "error: x"), (true, "error: x".to_owned()));
+        assert_eq!(reveal_said("typed by hand"), (false, "typed by hand"));
+    }
+
+    /// An input that takes nothing: its program gone.
+    struct Refusing;
+
+    impl std::io::Write for Refusing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl crate::streams::Input for Refusing {}
+
+    /// A person's keys the program never took are not kept in the input
+    /// history as typed; those it took are.
+    #[test]
+    fn keys_the_program_never_took_are_not_kept_as_typed() {
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        *lock(&pane.writer) = Box::new(Refusing);
+        assert!(pane.send_keys(b"echo lost\r").is_err());
+        *lock(&pane.writer) = Box::new(Vec::new());
+        assert!(pane.send_keys(b"echo kept\r").is_ok());
+        let typed = pane.shell.typed();
+        let kept: Vec<&str> = typed
+            .search("echo", None, 10)
+            .into_iter()
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(kept, ["echo kept"]);
     }
 
     #[test]

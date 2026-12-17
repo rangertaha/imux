@@ -2838,8 +2838,8 @@ impl Session {
             let _ = self.command("floating toggle");
         }
         let float = !floated_before && self.manager.tree().float(id).is_some();
-        let flag = if float { "-f " } else { "" };
-        self.in_pane(id, &format!("reveal {flag}{line}")).map(drop)
+        self.in_pane(id, &crate::term::reveal_command(float, line))
+            .map(drop)
     }
 
     /// Every pane as the list of panes shows it.
