@@ -26,6 +26,11 @@ teaches the keys as you use it:
 | `$mod+Shift+1` … `9` | send the pane to a workspace |
 | `$mod+Shift+f` | float the pane, or put it back where it was |
 
+With `hints on` in the config, the command line's row lists these keys
+(`Alt+Space menu · Alt+Return new pane · …`), each until you have
+pressed it three times; imux remembers what you have learned. Like every
+hint, it is off by default.
+
 The shell's own Alt keys (`Alt+b`, `Alt+f`, `Alt+d`: back, forward and
 delete a word) are left to it. RESIZE (`$mod+r`) and VISUAL end back in
 typing. With `keys i3` in your config, imux is i3's instead: the four

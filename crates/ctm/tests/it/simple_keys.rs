@@ -167,3 +167,40 @@ fn the_tour_ends_on_the_menu() {
     press(&mut m, "$mod+space");
     assert_eq!(m.tour(), None, "done on the menu");
 }
+
+#[test]
+fn with_hints_on_the_basic_keys_show_until_each_is_learned() {
+    let mut config = Config::default();
+    assert!(config.extend("hints on\n").is_ok());
+    let mut m = ctm::Manager::new(config, Box::new(crate::support::Registry));
+    press(&mut m, "$mod+Return");
+    // The row is the message's while there is one: a key typed into the
+    // pane clears it.
+    let line = |m: &mut ctm::Manager| {
+        press(m, "a");
+        let shown = crate::support::screen(m, 120, 24);
+        shown
+            .split('\n')
+            .nth(23)
+            .unwrap_or_default()
+            .trim_end()
+            .to_owned()
+    };
+    assert_eq!(
+        line(&mut m),
+        " Alt+Space menu · Alt+Return new pane · Alt+arrows to a pane · Alt+x close · Alt+z zoom"
+    );
+    // Pressed three times, a key is learned and its hint goes.
+    press(&mut m, "$mod+z $mod+z $mod+z $mod+z");
+    assert!(!line(&mut m).contains("zoom"), "{}", line(&mut m));
+    press(&mut m, "$mod+Left $mod+Right $mod+Left");
+    assert!(!line(&mut m).contains("arrows"), "{}", line(&mut m));
+    for _ in 0..3 {
+        press(&mut m, "$mod+space Escape");
+    }
+    assert_eq!(line(&mut m), " Alt+Return new pane · Alt+x close");
+    // Off by default, as every hint is.
+    let mut plain = simple_manager();
+    press(&mut plain, "$mod+Return");
+    assert_eq!(line(&mut plain), "");
+}

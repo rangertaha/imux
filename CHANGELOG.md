@@ -28,6 +28,11 @@ version may break things).
   left to it. `keys i3` in the config brings back i3's keys and COMMAND
   first, as before. RESIZE and VISUAL now leave with `mode "home"`, the
   mode a session starts in.
+- With `keys simple` and `hints on`, the command line's row lists the
+  basic keys (`Alt+Space menu · Alt+Return new pane · Alt+arrows to a
+  pane · Alt+x close · Alt+z zoom`), each until it has been pressed three
+  times. It replaces the start hint, which named `Alt+Escape`, a key the
+  simple set leaves unbound.
 - The leader's panel writes each action's own key beside it (`open ·
   Alt+Return`), the `$mod` key with `keys simple`, to learn it by; a new
   `w` group holds the window's actions: close, zoom, float or put back, a

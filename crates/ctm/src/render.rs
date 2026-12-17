@@ -178,6 +178,9 @@ enum Letter {
     Grip(Style),
 }
 
+/// How often a basic key is pressed before its hint goes.
+const LEARNT: u64 = 3;
+
 impl<A: App> Manager<A> {
     /// Draws the whole screen into `frame`, and puts the terminal's
     /// cursor where a line of text is being typed.
@@ -1794,7 +1797,13 @@ impl<A: App> Manager<A> {
     /// What the command line says to someone new, until a first `$mod`
     /// key or the menu: the keys to begin with, as they are bound.
     fn start_hint(&self) -> Option<String> {
-        if self.guide != crate::tour::Guide::Greeting || !self.config().hints {
+        if !self.config().hints {
+            return None;
+        }
+        if self.config().home == crate::config::INPUT_MODE {
+            return self.basic_hints();
+        }
+        if self.guide != crate::tour::Guide::Greeting {
             return None;
         }
         let mut said: Vec<String> = Vec::new();
@@ -1813,6 +1822,56 @@ impl<A: App> Manager<A> {
         }
         said.push(format!("click {} for the menu", self.menu_name()));
         Some(format!(" {}", said.join(" · ")))
+    }
+
+    /// With `keys simple` and `hints on`: the basic keys, each until it
+    /// has been pressed [`LEARNT`] times (the count kept with the rest of
+    /// what is learned of the person, so a key learned stays learned).
+    /// Nothing once all are.
+    fn basic_hints(&self) -> Option<String> {
+        use crate::command::Command;
+        use crate::tree::Direction;
+        let pressed = |command: &Command| {
+            self.config()
+                .home_chord(command)
+                .and_then(|chord| self.model().key_use.0.get(&chord.to_string()))
+                .map_or(0, |usage| usage.uses)
+        };
+        let mut said: Vec<String> = Vec::new();
+        let mut hint = |commands: &[Command], key: Option<String>, what: &str| {
+            let times: u64 = commands.iter().map(pressed).sum();
+            if let Some(key) = key.filter(|_| times < LEARNT) {
+                said.push(format!("{key} {what}"));
+            }
+        };
+        hint(
+            &[Command::Leader],
+            self.direct_key(&Command::Leader),
+            "menu",
+        );
+        hint(
+            &[Command::Open(None)],
+            self.direct_key(&Command::Open(None)),
+            "new pane",
+        );
+        let arrows = [
+            Command::Focus(crate::command::FocusArg::Direction(Direction::Left)),
+            Command::Focus(crate::command::FocusArg::Direction(Direction::Down)),
+            Command::Focus(crate::command::FocusArg::Direction(Direction::Up)),
+            Command::Focus(crate::command::FocusArg::Direction(Direction::Right)),
+        ];
+        let arrows_bound = arrows
+            .iter()
+            .all(|command| self.direct_key(command).is_some());
+        hint(
+            &arrows,
+            arrows_bound.then(|| self.show_keys("$mod+arrows")),
+            "to a pane",
+        );
+        hint(&[Command::Kill], self.direct_key(&Command::Kill), "close");
+        let zoom = [Command::FullscreenToggle];
+        hint(&zoom, self.direct_key(&zoom[0]), "zoom");
+        (!said.is_empty()).then(|| format!(" {}", said.join(" · ")))
     }
 
     /// The panes shown on a screen of `area`, each with where it is, the
