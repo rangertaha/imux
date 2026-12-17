@@ -115,6 +115,9 @@ version may break things).
   longer adds a row each time, some 260,000 over the store's 30 days.
 - The session no longer keeps, for ever, which view each closed pane was
   last worked in: what it kept by a pane goes with the pane.
+- A connection whose frame claims a large length (up to the 64 MiB
+  most) no longer has that much memory taken before its bytes come: the
+  frame grows as they are read.
 
 ## [0.0.4] - 2026-12-16
 

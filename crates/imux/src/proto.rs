@@ -543,7 +543,9 @@ fn write_frame(out: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> 
     out.flush()
 }
 
-/// Reads one frame: none at a clean end of the stream.
+/// Reads one frame: none at a clean end of the stream. Its payload
+/// grows as its bytes come, never to the length its head claims before
+/// they do: a peer that says [`MAX`] and sends nothing costs nothing.
 fn read_frame(input: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut head = [0; 5];
     match input.read_exact(&mut head) {
@@ -555,8 +557,11 @@ fn read_frame(input: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     if len > MAX {
         return Err(io::Error::other("a frame too large"));
     }
-    let mut payload = vec![0; len as usize];
-    input.read_exact(&mut payload)?;
+    let mut payload = Vec::new();
+    let read = input.take(u64::from(len)).read_to_end(&mut payload)?;
+    if read < len as usize {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(Some((head[0], payload)))
 }
 
@@ -621,6 +626,46 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Option<Reply>> {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// A peer whose frame claims the most and sends a few bytes: its
+    /// payload never made that large before they come.
+    #[test]
+    fn a_frame_s_claimed_length_is_not_taken_before_its_bytes_come() {
+        /// Ten bytes after a head claiming [`MAX`]; the largest read asked.
+        struct Claims {
+            sent: Vec<u8>,
+            most: usize,
+        }
+        impl Read for Claims {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.most = self.most.max(buf.len());
+                let n = buf.len().min(self.sent.len());
+                buf[..n].copy_from_slice(&self.sent[..n]);
+                self.sent.drain(..n);
+                Ok(n)
+            }
+        }
+        let mut sent = vec![REQUEST];
+        sent.extend_from_slice(&MAX.to_be_bytes());
+        sent.extend_from_slice(&[b'x'; 10]);
+        let mut claims = Claims { sent, most: 0 };
+        let read = read_frame(&mut claims);
+        assert!(
+            read.as_ref()
+                .is_err_and(|err| err.kind() == io::ErrorKind::UnexpectedEof),
+            "{read:?}"
+        );
+        assert!(claims.most < 1024 * 1024, "asked for {} bytes", claims.most);
+        // One whole is read whole.
+        let mut out = Vec::new();
+        assert!(write_frame(&mut out, REQUEST, b"hello").is_ok());
+        let read = read_frame(&mut out.as_slice()).ok().flatten();
+        assert_eq!(read, Some((REQUEST, b"hello".to_vec())));
+        // Past the most: refused from its head.
+        let mut big = vec![REQUEST];
+        big.extend_from_slice(&(MAX + 1).to_be_bytes());
+        assert!(read_frame(&mut big.as_slice()).is_err());
+    }
 
     #[test]
     fn requests_and_replies_survive_the_wire() {
