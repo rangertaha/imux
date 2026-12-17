@@ -79,6 +79,10 @@ version may break things).
 - `move container to workspace N` keeps a floating pane shown fullscreen
   on the workspace it goes to, as i3 does and as a tiled pane already
   did.
+- A size chosen under a pane's minimum (RESIZE, a border dragged) is
+  kept for each place the pane is shown in: a second place of it (map
+  `y` then `p`) no longer wiped it, which got the next change refused
+  for no room.
 
 ## [0.0.4] - 2026-12-16
 

@@ -460,3 +460,37 @@ fn a_workspace_shown_by_a_place_alone_has_its_pane_s_badge() {
     assert!(m.workspace_has_new(2), "a dot on 2");
     assert_eq!(m.workspace_badges(2).len(), 1);
 }
+
+#[test]
+fn each_place_of_a_pane_keeps_the_size_chosen_for_it() {
+    // Every pane at least 30 across; RESIZE takes the pane's own place
+    // under it, growing its other place. The two shared one size, the
+    // place's (none) written over the pane's: the pane's place was under
+    // its minimum again, and the next change was refused for no room.
+    let mut m = crate::support::manager_with("min_width 30\n");
+    let (pane, place) = pane_and_place(&mut m);
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = screen(&mut m, 80, 24);
+    assert_eq!(m.tree().focused(), Some(place));
+    press(&mut m, "$mod+r");
+    for _ in 0..6 {
+        press(&mut m, "l");
+    }
+    assert_ne!(m.message(), Some("refused: no room"));
+    press(&mut m, "Escape");
+    let width = |m: &Manager, id: PaneId| {
+        m.shown(area)
+            .iter()
+            .find(|(shown, _)| *shown == id)
+            .map_or(0, |(_, area)| area.width)
+    };
+    let kept = width(&m, pane);
+    assert!(kept < 30, "the pane's place is under its minimum: {kept}");
+    // A pane opened under the wide place fits: the narrow one keeps the
+    // size chosen as its minimum.
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "$mod+v $mod+Return");
+    assert_ne!(m.message(), Some("refused: no room"));
+    assert_eq!(m.tree().panes().len(), 3, "{:?}", m.tree().panes());
+    assert_eq!(width(&m, pane), kept);
+}

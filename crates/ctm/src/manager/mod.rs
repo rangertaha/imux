@@ -334,10 +334,6 @@ pub(crate) struct Pane<A: App = NoApp> {
     /// Its line numbers set on or off (`numbers`); none: as the config's
     /// `numbers` says.
     pub(crate) numbers: Option<bool>,
-    /// The size the person resized it to (RESIZE, a border dragged),
-    /// where that is under its minimum: its minimum then, so a layout
-    /// keeps what they chose. None: its own minimum.
-    pub(crate) sized: Option<(u16, u16)>,
     /// The context channel it is on (FDC3's user channel), by id; none:
     /// on none.
     pub(crate) channel: Option<String>,
@@ -416,7 +412,6 @@ impl<A: App> Pane<A> {
             mode,
             bar: None,
             numbers: None,
-            sized: None,
             channel: None,
             own_keys: Vec::new(),
             own_commands: Vec::new(),
@@ -1245,7 +1240,7 @@ impl<A: App> Manager<A> {
             return (1, 1);
         }
         let (w, h) = self.own_min_size(id);
-        match self.panes.get(&id).and_then(|pane| pane.sized) {
+        match self.panes.sized(id) {
             Some((sw, sh)) => (w.min(sw), h.min(sh)),
             None => (w, h),
         }
@@ -1263,8 +1258,8 @@ impl<A: App> Manager<A> {
     /// `change` to the panes' sizes, the person's own (RESIZE, a border
     /// dragged, the settings' size): it may take a pane under its
     /// minimum, down to a cell, and what it leaves under one is that
-    /// pane's minimum from then on ([`Pane::sized`]). Refused, put back,
-    /// only where a pane would have less than a cell.
+    /// place's minimum from then on ([`panes::Panes::sized`]). Refused,
+    /// put back, only where a pane would have less than a cell.
     ///
     /// # Errors
     ///
@@ -1312,10 +1307,10 @@ impl<A: App> Manager<A> {
                 (placed.pane, (kept != (w, h)).then_some(kept))
             })
             .collect();
-        for (pane, size) in sized {
-            if let Some(found) = self.panes.get_mut(&pane) {
-                found.sized = size;
-            }
+        // By the place, never the pane it shows: each place of a pane
+        // has a size of its own.
+        for (place, size) in sized {
+            self.panes.set_sized(place, size);
         }
     }
 }
