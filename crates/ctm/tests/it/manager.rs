@@ -110,7 +110,7 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
     press(&mut m, "z");
     assert_eq!(
         m.message(),
-        Some("z is no key in RESIZE · Alt+? shows them"),
+        Some("z is no key in RESIZE · :help shows them"),
         "a key the mode does not bind says so"
     );
     assert_eq!(
@@ -578,7 +578,7 @@ fn a_note_reads_as_a_sentence_on_the_command_line() {
         ("Space l u", "Unfolded to hsplit"),
         (
             "$mod+a",
-            "Focus: container hsplit (2) · Alt+Shift+a goes back down",
+            "Focus: container hsplit (2) · :focus child goes back down",
         ),
         ("$mod+a", "The workspace: the top of the tree"),
         ("$mod+Shift+h", "The workspace does not move"),

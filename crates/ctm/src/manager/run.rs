@@ -122,9 +122,20 @@ impl<A: App> Manager<A> {
         // than they may go is put back whole and refused, whatever made
         // them: the tree with every pane, place and register it changed,
         // never the tree alone.
+        // Closing by hand asks first, once for the command a person ran
+        // (a chain with a kill in it, whole), never for the kills it runs
+        // itself (`close workspace`'s).
+        if self.running == 0 && self.asks_first(command) {
+            return;
+        }
+        self.running = self.running.saturating_add(1);
         let outer = std::mem::take(&mut self.replaced);
         let (before, nesting) = (Before::of(self), self.tree.nesting());
         self.run_command(command);
+        self.running = self.running.saturating_sub(1);
+        if self.running == 0 {
+            self.kill_confirmed = false;
+        }
         let replaced = std::mem::replace(&mut self.replaced, outer);
         // A session restored is as stored, checked then: a chain it ran in
         // is not put back over it either.
@@ -160,10 +171,6 @@ impl<A: App> Manager<A> {
         // Its action, never its text: arguments are a person's (`pane
         // send …`, a name), and spans are kept ([`crate::trace::span_with`]).
         let _span = crate::trace::span_with("ctm.command", || command.action().to_owned());
-        // Closing by hand asks first: counted once answered, not asked.
-        if matches!(command, Command::Kill) && self.asked_to_kill() {
-            return;
-        }
         if self.action.is_none() {
             self.action = Some(command.action());
         }
@@ -274,7 +281,8 @@ impl<A: App> Manager<A> {
                 let from = self.mode.clone();
                 let pane = self.tree.focused();
                 self.enter_mode(name);
-                let name = crate::config::mode_name(name);
+                let name = self.config.entered(name).to_owned();
+                let name = name.as_str();
                 if self.mode == name && from != name {
                     self.once = Some(super::Once {
                         mode: name.to_owned(),
@@ -1299,17 +1307,25 @@ impl<A: App> Manager<A> {
 
     /// `kill`: closes the focused node, remembering the session as it
     /// was for `undo`.
-    /// Asks before this `kill` when it is closing by hand with
-    /// `confirm_kill on`, and not the kill a `y` answered: whether it
-    /// asked. The kill counts once it is answered, never as it is asked.
-    /// A script's or the API's kill, with no event of a person's behind
-    /// it, never asks.
-    fn asked_to_kill(&mut self) -> bool {
-        let asks = !std::mem::take(&mut self.kill_confirmed)
+    /// Asks before `command` when it closes the focused node (`kill`, a
+    /// chain with one) by hand with `confirm_kill on`, and is not the one
+    /// a `y` answered: whether it asked. It runs, and counts, once
+    /// answered. A script's or the API's, with no event of a person's
+    /// behind it, never asks.
+    fn asks_first(&mut self, command: &Command) -> bool {
+        fn kills(command: &Command) -> bool {
+            match command {
+                Command::Kill => true,
+                Command::Chain(commands) => commands.iter().any(kills),
+                _ => false,
+            }
+        }
+        let asks = !self.kill_confirmed
             && self.config.confirm_kill
-            && self.via.is_some();
+            && self.via.is_some()
+            && kills(command);
         if asks {
-            self.ask_to_kill();
+            self.ask_to_kill(command);
         }
         asks
     }
@@ -1324,21 +1340,36 @@ impl<A: App> Manager<A> {
     }
 
     /// Asks whether to close what `kill` would close: the focused pane by
-    /// its name, or a container by how many panes go with it.
-    fn ask_to_kill(&mut self) {
+    /// its name, or a container (the scope, or the locked group the pane
+    /// is in, which closes whole) by how many panes go with it. `y` runs
+    /// `command` while the focus is still where it was asked.
+    fn ask_to_kill(&mut self, command: &Command) {
         let Some(pane) = self.tree.focused() else {
             return;
         };
-        let what = match self.tree.scoped_container() {
+        let scope = self.tree.scoped_container();
+        let node = match self.tree.focused_lock() {
+            Some(lock)
+                if !scope.is_some_and(|scope| {
+                    scope == lock || self.tree.ancestors(lock).contains(&scope)
+                }) =>
+            {
+                Some(lock)
+            }
+            _ => scope,
+        };
+        let what = match node {
             Some(node) => match self.tree.panes_under(node).len() {
                 1 => "1 pane".to_owned(),
                 n => format!("{n} panes"),
             },
             None => self.pane_caption(pane),
         };
-        self.open_overlay(Box::new(crate::chrome::confirm::Confirm::kill(format!(
-            "Close {what}? y/n"
-        ))));
+        self.open_overlay(Box::new(crate::chrome::confirm::Confirm::kill(
+            format!("Close {what}? y/n"),
+            command.clone(),
+            pane,
+        )));
     }
 
     pub(crate) fn kill(&mut self) -> Option<Note> {

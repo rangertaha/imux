@@ -659,9 +659,13 @@ pub struct Manager<A: App = NoApp> {
     pub(crate) channel_changes: Vec<(PaneId, Option<String>)>,
     /// The overlay that is open, which takes every key.
     pub(crate) overlay: Option<Box<dyn Overlay<A>>>,
-    /// Set by the yes/no question as `y` closes the pane: the kill it runs
-    /// is the one asked about, closed without asking again.
+    /// Set by the yes/no question as `y` runs the command it asked
+    /// about: its kills close without asking again, until it has run.
     pub(crate) kill_confirmed: bool,
+    /// How deep in [`Self::run`] the command running is: 0 outside it,
+    /// 1 for a command a person or the host ran, more for the commands
+    /// it runs (a chain's, `close workspace`'s kills).
+    pub(crate) running: u8,
     /// The last click on a pane, when, which and where: a second soon
     /// after on the same cell of the same pane is a double click.
     last_click: Option<(std::time::Instant, PaneId, Position)>,
@@ -826,6 +830,13 @@ pub struct Manager<A: App = NoApp> {
     /// How far along a place showing a pane bigger than it is panned:
     /// the column it starts at (Shift and the wheel move it).
     pub(crate) pans: HashMap<PaneId, u16>,
+    /// The size the person resized a pane or a place to (RESIZE, a
+    /// border dragged), where that is under its minimum: its minimum
+    /// then, so a layout keeps what they chose. By the place's own id,
+    /// not its pane's: the same pane shown in two places has a size in
+    /// each; and the view's own, as its tiling is (another client's
+    /// resizing never drops it). None there: its own minimum.
+    pub(crate) sized: HashMap<PaneId, (u16, u16)>,
     /// Each place's text cursor on the screen as it was last drawn
     /// there: the focused one's is the terminal's.
     pub(crate) cursors: HashMap<PaneId, Option<Position>>,
@@ -868,6 +879,7 @@ impl<A: App> Manager<A> {
             channel_changes: Vec::new(),
             overlay: None,
             kill_confirmed: false,
+            running: 0,
             last_click: None,
             last_grip: None,
             lifted: None,
@@ -926,6 +938,7 @@ impl<A: App> Manager<A> {
             tiling: None,
             sizing: None,
             pans: HashMap::new(),
+            sized: HashMap::new(),
             cursors: HashMap::new(),
         }
     }
@@ -1240,7 +1253,7 @@ impl<A: App> Manager<A> {
             return (1, 1);
         }
         let (w, h) = self.own_min_size(id);
-        match self.panes.sized(id) {
+        match self.sized.get(&id).copied() {
             Some((sw, sh)) => (w.min(sw), h.min(sh)),
             None => (w, h),
         }
@@ -1310,8 +1323,15 @@ impl<A: App> Manager<A> {
         // By the place, never the pane it shows: each place of a pane
         // has a size of its own.
         for (place, size) in sized {
-            self.panes.set_sized(place, size);
+            match size {
+                Some(size) => self.sized.insert(place, size),
+                None => self.sized.remove(&place),
+            };
         }
+        // A place no longer in this view's tree keeps no size.
+        let tree = &self.tree;
+        self.sized
+            .retain(|id, _| tree.leaf(*id).is_some() || tree.float(*id).is_some());
     }
 }
 
@@ -1872,25 +1892,33 @@ impl<A: App> Manager<A> {
     /// panel shows beside each command, to learn it by.
     #[must_use]
     pub fn direct_key(&self, command: &Command) -> Option<String> {
-        let chords = self.config.chords_of(command);
-        let chord = if self.config.home == INPUT_MODE {
-            chords
-                .iter()
-                .filter(|chord| chord.modifier)
-                .min_by_key(|chord| {
-                    u8::from(chord.shift) + u8::from(chord.ctrl) + u8::from(chord.alt)
-                })
-        } else {
-            chords.first()
-        };
-        chord.map(|chord| self.show_chord(*chord))
+        self.config
+            .home_chord(command)
+            .map(|chord| self.show_chord(chord))
+    }
+
+    /// The key that opens the leader from where a session starts:
+    /// `$mod+Space` with `keys simple` (Space there is typed), Space
+    /// with `keys i3`.
+    #[must_use]
+    pub fn leader_key(&self) -> String {
+        self.direct_key(&Command::Leader)
+            .unwrap_or_else(|| "Space".to_owned())
     }
 
     /// The key that runs `command`: its first in COMMAND (the default
     /// mode), else its key in VISUAL after the one entering it, else its
-    /// place under the leader.
+    /// place under the leader. With `keys simple`, where every plain key
+    /// is typed into the pane, its `$mod` key, else its place under the
+    /// leader.
     #[must_use]
     pub fn key_of(&self, command: &Command) -> Option<String> {
+        if self.config.home == INPUT_MODE {
+            return self.direct_key(command).or_else(|| {
+                leader_path(&self.config.leader, command)
+                    .map(|path| format!("{} {path}", self.leader_key()))
+            });
+        }
         if let Some(chord) = self.config.chords_of(command).first() {
             return Some(self.show_chord(*chord));
         }
@@ -1917,7 +1945,8 @@ impl<A: App> Manager<A> {
                 self.show_chord(*chord)
             ));
         }
-        leader_path(&self.config.leader, command).map(|path| format!("Space {path}"))
+        leader_path(&self.config.leader, command)
+            .map(|path| format!("{} {path}", self.leader_key()))
     }
 
     /// A key sequence as a note names it: its keys, each as bound, one
@@ -1942,21 +1971,27 @@ impl<A: App> Manager<A> {
             .unwrap_or_else(|| ":help".to_owned())
     }
 
-    /// The `$mod` key that runs `command` from any mode: its first key in
-    /// COMMAND (a letter before an arrow) with `$mod` on it, as a note
-    /// names a key.
+    /// The `$mod` key that runs `command` from any mode: a key of
+    /// COMMAND's (a letter before an arrow) with `$mod` on it, as a note
+    /// names a key; only one bound to it (`keys simple` leaves `$mod+f`
+    /// to the shell, `f` fullscreen's).
     #[must_use]
     pub fn mod_key_of(&self, command: &Command) -> Option<String> {
         self.config
             .chords_of(command)
             .into_iter()
-            .min_by_key(|chord| !matches!(chord.key, crate::keys::Key::Char(_)))
-            .map(|chord| {
-                self.show_chord(Chord {
-                    modifier: true,
-                    ..chord
-                })
+            .map(|chord| Chord {
+                modifier: true,
+                ..chord
             })
+            .filter(|chord| self.config.mode_binding(DEFAULT_MODE, chord) == Some(command))
+            .min_by_key(|chord| {
+                (
+                    !matches!(chord.key, crate::keys::Key::Char(_)),
+                    u8::from(chord.shift) + u8::from(chord.ctrl) + u8::from(chord.alt),
+                )
+            })
+            .map(|chord| self.show_chord(chord))
     }
 
     /// The `$mod` keys that move a node, as bound (`Alt+Shift+j k l
@@ -2964,12 +2999,15 @@ impl<A: App> Manager<A> {
 
     /// Whether `chord`, a `$mod` key in INPUT, is the focused program's
     /// by `passthrough` (`passthrough nvim`): never INPUT's own (the way
-    /// out).
+    /// out), nor, with `keys simple` (no way out of INPUT, none needed),
+    /// the leader's, every other action's way in.
     fn passes_through(&self, chord: Chord) -> bool {
         if self.mode != INPUT_MODE
             || !chord.modifier
             || self.config.passthrough.is_empty()
             || self.config.binding(INPUT_MODE, &chord).is_some()
+            || (self.config.home == INPUT_MODE
+                && self.config.mode_binding(DEFAULT_MODE, &chord) == Some(&Command::Leader))
             || !self.focused_takes_raw()
         {
             return false;

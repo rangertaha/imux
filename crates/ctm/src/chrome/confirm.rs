@@ -14,16 +14,27 @@ use crate::layout::Screen;
 use crate::manager::Manager;
 use crate::text::{cells, width};
 use crate::theme::Theme;
+use crate::tree::PaneId;
 
 /// The question, and what `y` runs.
 pub(crate) struct Confirm {
     question: String,
+    /// The command asked about, run whole on `y`.
+    command: Command,
+    /// The pane focused as it was asked: `y` runs it only while the
+    /// focus is still there (a pane that ended, or a popup that took the
+    /// focus, never has another pane closed in its place).
+    pane: PaneId,
 }
 
 impl Confirm {
-    /// Asks `question`; `y` closes what the focus is on.
-    pub(crate) const fn kill(question: String) -> Self {
-        Self { question }
+    /// Asks `question` about `command`, with `pane` focused.
+    pub(crate) const fn kill(question: String, command: Command, pane: PaneId) -> Self {
+        Self {
+            question,
+            command,
+            pane,
+        }
     }
 }
 
@@ -43,9 +54,13 @@ impl<A: App> Overlay<A> for Confirm {
 
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         if yes(&chord) {
-            // Asked once: the kill this runs closes without asking again.
+            if manager.tree().focused() != Some(self.pane) {
+                manager.say("the focus moved: kept".to_owned());
+                return Flow::Close;
+            }
+            // Asked once: the kills this runs close without asking again.
             manager.kill_confirmed = true;
-            return Flow::Run(Command::Kill);
+            return Flow::Run(self.command.clone());
         }
         manager.say("kept".to_owned());
         Flow::Close

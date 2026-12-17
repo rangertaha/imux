@@ -1192,10 +1192,21 @@ fn keys_listed(config: &Config, conflicts: bool) -> String {
             let _ = writeln!(out, "  {:<22} {command}", keys.join(" "));
         }
     }
-    // The third layer: the leader's tree, Space in COMMAND and $mod+o.
+    // The third layer: the leader's tree, from each key bound to it
+    // (`$mod+Space` first with `keys simple`, Space with `keys i3`).
     if !config.leader.is_empty() {
-        let _ = writeln!(out, "LEADER (Space, {})", shown("$mod+o"));
-        leader_listed(&config.leader, "Space", &mut out);
+        let first = config
+            .home_chord(&ctm::Command::Leader)
+            .map_or_else(|| "Space".to_owned(), |chord| shown(&chord.to_string()));
+        let mut keys = vec![first.clone()];
+        for chord in config.chords_of(&ctm::Command::Leader) {
+            let key = shown(&chord.to_string());
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        let _ = writeln!(out, "LEADER ({})", keys.join(", "));
+        leader_listed(&config.leader, &first, &mut out);
     }
     out
 }
@@ -2890,13 +2901,13 @@ mod tests {
             listed.contains("Alt+Shift+e            host detach"),
             "{listed}"
         );
-        assert!(listed.contains("LEADER (Space, Alt+o)\n"), "{listed}");
+        assert!(listed.contains("LEADER (Alt+Space, Space, Alt+o)\n"), "{listed}");
         assert!(
-            listed.contains("  Space f p              host find"),
+            listed.contains("  Alt+Space f p          host find"),
             "{listed}"
         );
         assert!(
-            listed.contains("  Space f a              host panes"),
+            listed.contains("  Alt+Space f a          host panes"),
             "{listed}"
         );
         assert_eq!(

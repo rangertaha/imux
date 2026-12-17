@@ -97,3 +97,73 @@ fn the_menu_shows_each_action_s_own_key_beside_it() {
         "SPC w z zooms"
     );
 }
+
+#[test]
+fn notes_and_menus_name_keys_that_work_while_typing() {
+    let mut m = simple_manager();
+    press(&mut m, "$mod+Return");
+    let key = |m: &ctm::Manager, text: &str| {
+        let command: ctm::Command = text.parse().unwrap_or_else(|_| panic!("{text}"));
+        m.key_of(&command)
+    };
+    // A $mod key, never COMMAND's plain one (typed into the pane here).
+    assert_eq!(key(&m, "kill").as_deref(), Some("Alt+x"));
+    assert_eq!(key(&m, "open").as_deref(), Some("Alt+Return"));
+    // Else its place under the leader, from $mod+Space.
+    assert_eq!(key(&m, "layout cards").as_deref(), Some("Alt+Space l c"));
+    // `$mod+f` is the shell's: fullscreen's $mod key is $mod+z.
+    let fullscreen: ctm::Command = "fullscreen toggle".parse().unwrap_or_else(|_| panic!());
+    assert_eq!(m.mod_key_of(&fullscreen).as_deref(), Some("Alt+z"));
+    // The floats and the tiling, a key away in the window group.
+    let toggle: ctm::Command = "focus mode_toggle".parse().unwrap_or_else(|_| panic!());
+    assert!(
+        m.key_of(&toggle)
+            .is_some_and(|key| key.starts_with("Alt+Space w "))
+    );
+}
+
+#[test]
+fn a_prefix_mod_keeps_i3_s_letters_as_no_shell_key_clashes() {
+    let mut config = Config::default();
+    assert!(config.extend("set $mod Ctrl+b\n").is_ok());
+    for (key, command) in [("$mod+h", "focus left"), ("$mod+f", "fullscreen toggle")] {
+        let chord = key.parse().unwrap_or_else(|_| panic!("{key}"));
+        assert_eq!(
+            config
+                .mode_binding(ctm::DEFAULT_MODE, &chord)
+                .map(ToString::to_string)
+                .as_deref(),
+            Some(command),
+            "{key}"
+        );
+    }
+    assert_eq!(config.home, INPUT_MODE, "still typing first");
+}
+
+#[test]
+fn a_preset_s_keys_bound_again_after_it_are_not_said_twice() {
+    let mut config = Config::default();
+    assert!(
+        config
+            .extend("keys i3\nbindsym $mod+f floating toggle\n")
+            .is_ok()
+    );
+    assert!(config.doubled.is_empty(), "{:?}", config.doubled);
+}
+
+#[test]
+fn home_is_no_mode_of_a_config_s_own() {
+    assert!(Config::parse("mode \"home\" {\n    bindsym x nop\n}\n").is_err());
+}
+
+#[test]
+fn the_tour_ends_on_the_menu() {
+    let mut m = simple_manager();
+    assert!(m.command("tour").is_ok());
+    press(&mut m, "$mod+Return");
+    assert!(m.command("split v").is_ok());
+    press(&mut m, "$mod+Return $mod+Up $mod+2 $mod+1");
+    assert_eq!(m.tour(), Some(4), "the last step");
+    press(&mut m, "$mod+space");
+    assert_eq!(m.tour(), None, "done on the menu");
+}

@@ -218,7 +218,16 @@ impl<A: App> Manager<A> {
             screen
         };
         let bar_span = crate::trace::span("ctm.bar");
-        let drawn = bar::draw(self, screen.bar, !screen.status.is_empty(), &theme, buf);
+        // The bar leaves the mode to the status line only when that line
+        // is drawn and says it (a `statusline` of their own may not).
+        let status_says_mode = !screen.status.is_empty() && {
+            let line = &self.config().statusline;
+            line.left
+                .iter()
+                .chain(&line.right)
+                .any(|segment| *segment == crate::config::Segment::Mode)
+        };
+        let drawn = bar::draw(self, screen.bar, status_says_mode, &theme, buf);
         drop(bar_span);
         for (area, target) in drawn {
             self.hits.put(area, target);

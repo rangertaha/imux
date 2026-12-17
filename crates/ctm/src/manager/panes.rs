@@ -27,12 +27,6 @@ pub(crate) struct Panes<A: App> {
     /// said ([`Panes::set_elsewhere`]): a close here never ends what
     /// one of them still shows.
     elsewhere: BTreeSet<PaneId>,
-    /// The size the person resized a pane or a place to (RESIZE, a
-    /// border dragged), where that is under its minimum: its minimum
-    /// then, so a layout keeps what they chose. By the place's own id,
-    /// not its pane's: the same pane shown in two places has a size in
-    /// each. None there: its own minimum.
-    sized: BTreeMap<PaneId, (u16, u16)>,
 }
 
 /// Which panes ran and where each place pointed, kept before a command
@@ -51,7 +45,6 @@ impl<A: App> Default for Panes<A> {
             places: BTreeMap::new(),
             placeless: BTreeSet::new(),
             elsewhere: BTreeSet::new(),
-            sized: BTreeMap::new(),
         }
     }
 }
@@ -89,22 +82,7 @@ impl<A: App> Panes<A> {
             return false;
         }
         self.places.insert(place, pane);
-        self.sized.remove(&place);
         true
-    }
-
-    /// The size the person chose for place `id` under its minimum, if
-    /// they did: its own, never another place's of the same pane.
-    pub(crate) fn sized(&self, id: PaneId) -> Option<(u16, u16)> {
-        self.sized.get(&id).copied()
-    }
-
-    /// Place `id` keeps `size` as its minimum; none: its own again.
-    pub(crate) fn set_sized(&mut self, id: PaneId, size: Option<(u16, u16)>) {
-        match size {
-            Some(size) => self.sized.insert(id, size),
-            None => self.sized.remove(&id),
-        };
     }
 
     /// Pane `id` runs with no place of its own: its places show it, and
@@ -140,7 +118,6 @@ impl<A: App> Panes<A> {
     pub(crate) fn insert(&mut self, id: PaneId, pane: Pane<A>) -> Option<Pane<A>> {
         self.places.remove(&id);
         self.placeless.remove(&id);
-        self.sized.remove(&id);
         self.own.insert(id, pane)
     }
 
@@ -148,7 +125,6 @@ impl<A: App> Panes<A> {
     /// it, as a pane does whose own place goes while places show it.
     /// The pane given back (to end, dropped) only when no place is left.
     pub(crate) fn remove(&mut self, id: &PaneId) -> Option<Pane<A>> {
-        self.sized.remove(id);
         if let Some(pane) = self.places.remove(id) {
             if self.placeless.contains(&pane) && self.places_of(pane).is_empty() {
                 self.placeless.remove(&pane);
@@ -195,15 +171,7 @@ impl<A: App> Panes<A> {
     /// place showing it gone with it. The pane given back, to drop.
     pub(crate) fn end(&mut self, id: PaneId) -> Option<Pane<A>> {
         let id = self.pane_of(id);
-        let sized = &mut self.sized;
-        self.places.retain(|place, pane| {
-            let kept = *pane != id;
-            if !kept {
-                sized.remove(place);
-            }
-            kept
-        });
-        sized.remove(&id);
+        self.places.retain(|_, pane| *pane != id);
         self.placeless.remove(&id);
         self.own.remove(&id)
     }

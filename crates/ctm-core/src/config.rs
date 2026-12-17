@@ -151,6 +151,20 @@ mode "command" {
     bindsym $mod+space leader
     bindsym $mod+x kill
     bindsym $mod+z fullscreen toggle
+}
+mode "input" {
+    bindsym $mod+Escape nop
+    bindsym $mod+i nop
+}
+"#;
+
+/// The `$mod` keys `keys simple` leaves to the shell while `$mod` is
+/// Alt: readline's and zsh's Alt keys (words: back, forward, delete;
+/// capitalise; a line down, up, right, left in vi's way). A prefix
+/// (`set $mod Ctrl+b`) clashes with none, and keeps i3's
+/// ([`I3_SHELL_KEYS`]).
+pub const SHELL_KEYS_LEFT: &str = r#"
+mode "command" {
     bindsym $mod+b nop
     bindsym $mod+c nop
     bindsym $mod+d nop
@@ -160,9 +174,19 @@ mode "command" {
     bindsym $mod+k nop
     bindsym $mod+l nop
 }
-mode "input" {
-    bindsym $mod+Escape nop
-    bindsym $mod+i nop
+"#;
+
+/// i3's bindings of the keys [`SHELL_KEYS_LEFT`] leaves to the shell.
+pub const I3_SHELL_KEYS: &str = r#"
+mode "command" {
+    bindsym $mod+b split h
+    bindsym $mod+c settings
+    bindsym $mod+d picker launch
+    bindsym $mod+f fullscreen toggle
+    bindsym $mod+h focus left
+    bindsym $mod+j focus down
+    bindsym $mod+k focus up
+    bindsym $mod+l focus right
 }
 "#;
 
@@ -174,14 +198,6 @@ mode "command" {
     bindsym $mod+space focus mode_toggle
     bindsym $mod+x nop
     bindsym $mod+z nop
-    bindsym $mod+b split h
-    bindsym $mod+c settings
-    bindsym $mod+d picker launch
-    bindsym $mod+f fullscreen toggle
-    bindsym $mod+h focus left
-    bindsym $mod+j focus down
-    bindsym $mod+k focus up
-    bindsym $mod+l focus right
 }
 mode "input" {
     bindsym $mod+Escape mode "default"
@@ -642,6 +658,9 @@ pub struct Config {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reading {
     line: usize,
+    /// A `keys` preset's lines are being read: a key they bind is never
+    /// said to be bound twice (by a line of the person's after it).
+    preset: bool,
     bound: Vec<(String, Vec<Chord>, usize)>,
 }
 
@@ -1468,6 +1487,50 @@ impl Config {
         }
     }
 
+    /// Reads a `keys` preset's `texts`, a line at a time, as lines of
+    /// the config where the `keys` line is.
+    fn read_preset(
+        &mut self,
+        texts: &[&str],
+        vars: &mut BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        self.reading.preset = true;
+        let mut read = Ok(());
+        let mut inner = Block::Top;
+        for line in texts.iter().flat_map(|text| text.lines()).map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match self.line(inner, line, &crate::command::words(line), vars) {
+                Ok(block) => inner = block,
+                Err(err) => {
+                    read = Err(err);
+                    break;
+                }
+            }
+        }
+        self.reading.preset = false;
+        read
+    }
+
+    /// The one key that runs `command` straight away from the home
+    /// mode: with `keys simple` (INPUT) a `$mod` key, the fewest keys
+    /// held, as every plain key is typed; with `keys i3` COMMAND's first.
+    #[must_use]
+    pub fn home_chord(&self, command: &Command) -> Option<Chord> {
+        let chords = self.chords_of(command);
+        if self.home == INPUT_MODE {
+            chords
+                .into_iter()
+                .filter(|chord| chord.modifier)
+                .min_by_key(|chord| {
+                    u8::from(chord.shift) + u8::from(chord.ctrl) + u8::from(chord.alt)
+                })
+        } else {
+            chords.first().copied()
+        }
+    }
+
     /// What a key running `mode "NAME"` does, in words: back to COMMAND
     /// (or to the home mode, for `home`), else NAME's mode.
     #[must_use]
@@ -1774,18 +1837,14 @@ impl Config {
         match (block, words) {
             // A preset: its lines read here, as if written in its place.
             (Block::Top, ["keys", preset @ ("simple" | "i3" | "tmux")]) => {
-                let (lines, home) = match *preset {
-                    "simple" => (SIMPLE_KEYS, Some(INPUT_MODE)),
-                    "i3" => (I3_KEYS, Some(DEFAULT_MODE)),
-                    _ => (TMUX_KEYS, None),
+                let alt = self.modkey == ModKey::Alt;
+                let (texts, home): (&[&str], _) = match *preset {
+                    "simple" if alt => (&[SIMPLE_KEYS, SHELL_KEYS_LEFT], Some(INPUT_MODE)),
+                    "simple" => (&[SIMPLE_KEYS, I3_SHELL_KEYS], Some(INPUT_MODE)),
+                    "i3" => (&[I3_KEYS, I3_SHELL_KEYS], Some(DEFAULT_MODE)),
+                    _ => (&[TMUX_KEYS], None),
                 };
-                let mut inner = Block::Top;
-                for line in lines.lines().map(str::trim) {
-                    if line.is_empty() || line.starts_with('#') {
-                        continue;
-                    }
-                    inner = self.line(inner, line, &crate::command::words(line), vars)?;
-                }
+                self.read_preset(texts, vars)?;
                 if let Some(home) = home {
                     home.clone_into(&mut self.home);
                 }
@@ -1798,6 +1857,16 @@ impl Config {
                 self.modkey = value
                     .parse()
                     .map_err(|_| format!("$mod cannot be {value:?}"))?;
+                // `keys simple` leaves Alt's keys to the shell; a prefix
+                // clashes with none of them, and keeps i3's.
+                if self.home == INPUT_MODE {
+                    let shell = if self.modkey == ModKey::Alt {
+                        SHELL_KEYS_LEFT
+                    } else {
+                        I3_SHELL_KEYS
+                    };
+                    self.read_preset(&[shell], vars)?;
+                }
                 Ok(Block::Top)
             }
             (Block::Top, ["set", "$mod", ..]) => {
@@ -1806,6 +1875,12 @@ impl Config {
             (Block::Top, ["set", ..]) if set_var(vars, src, words) => Ok(Block::Top),
             (Block::Top, ["mode", name, options @ .., "{"]) => {
                 let name = mode_name(name.trim_matches('"')).to_owned();
+                if name == HOME_MODE {
+                    return Err(
+                        "\"home\" names the mode a session starts in: give yours another name"
+                            .to_owned(),
+                    );
+                }
                 let options = ModeOptions::parse(options)?;
                 self.modes.entry(name.clone()).or_default();
                 // Option by option, as a later line changes a key: an
@@ -2386,6 +2461,9 @@ impl Config {
     /// binding of them in the same text is said ([`Self::doubled`]).
     /// A `nop` takes a key away rather than binding it.
     fn read_bound(&mut self, mode: &str, keys: Vec<Chord>, nop: bool) {
+        if self.reading.preset {
+            return;
+        }
         let line = self.reading.line;
         // As they will be bound: with `$mod` as Alt, `Mod1+t` is `$mod+t`
         // ([`Self::mod_for_alt`]), the same key a line bound twice.

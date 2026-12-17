@@ -50,10 +50,11 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
         }
         bound.extend(mode_items(manager, name));
         if name == DEFAULT_MODE {
-            let leader = leader_items(config, &config.leader, "Space");
+            let key = manager.leader_key();
+            let leader = leader_items(config, &config.leader, &key);
             if !leader.is_empty() {
                 bound.push(Item::new(
-                    "Leader (Space)",
+                    &format!("Leader ({key})"),
                     String::new(),
                     Does::Open(leader),
                 ));

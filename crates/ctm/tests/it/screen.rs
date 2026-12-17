@@ -121,6 +121,18 @@ fn on_a_screen_too_short_for_the_status_line_the_mode_stays_on_the_bar() {
     assert!(!bar.ends_with(" C"), "the status line says it: {tall}");
 }
 
+#[test]
+fn a_status_line_of_their_own_without_the_mode_leaves_it_on_the_bar() {
+    let Ok(config) = crate::support::parse_i3("statusline path | program\n") else {
+        panic!("it reads")
+    };
+    let mut m = ctm::Manager::new(config, Box::new(crate::support::Registry));
+    press(&mut m, "$mod+Return");
+    let shown = screen(&mut m, 60, 24);
+    let bar = shown.split('\n').next().unwrap_or_default();
+    assert!(bar.ends_with(" C"), "the mode, said somewhere: {shown}");
+}
+
 /// As a person gets it: one status line for the screen at its foot,
 /// the mode written whole on a wide screen, where the focused pane is
 /// in the tiling (`1>2>2`), its program at the right; the command line

@@ -341,3 +341,47 @@ fn a_mod_sequence_is_commands_in_every_mode_and_a_panes_keys_are_one_each() {
         .unwrap_or_default();
     assert!(refused.contains("one key each"), "{refused}");
 }
+
+#[test]
+fn a_size_chosen_in_one_view_is_kept_when_another_view_resizes() {
+    let mut m = manager_with("min_width 30\n");
+    press(&mut m, "$mod+Return $mod+Return");
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "$mod+r");
+    for _ in 0..6 {
+        press(&mut m, "l");
+    }
+    press(&mut m, "Escape");
+    let narrowest = |m: &Manager| {
+        m.shown(area)
+            .iter()
+            .map(|(_, area)| area.width)
+            .min()
+            .unwrap_or(0)
+    };
+    let _ = screen(&mut m, 80, 24);
+    let kept = narrowest(&m);
+    assert!(kept < 30, "under its minimum here: {kept}");
+    // Another client shows the same panes, each at its minimum or more,
+    // and resizes there.
+    let panes = m.tree().panes();
+    let mut bob = m.new_view();
+    m.swap_view(&mut bob);
+    for pane in panes {
+        assert!(m.bring_into_view(pane).is_ok());
+    }
+    let _ = screen(&mut m, 80, 24);
+    press(&mut m, "$mod+r h");
+    press(&mut m, "Escape");
+    let _ = screen(&mut m, 80, 24);
+    m.swap_view(&mut bob);
+    let _ = screen(&mut m, 80, 24);
+    assert_eq!(narrowest(&m), kept, "the size chosen here, kept");
+    // A pane opened here fits beside it, as it did before bob resized:
+    // the size chosen here is this view's minimum, never reset by his.
+    assert!(m.command("split h").is_ok());
+    press(&mut m, "$mod+Return");
+    assert_ne!(m.message(), Some("refused: no room"));
+    assert_eq!(m.tree().panes().len(), 3);
+}

@@ -505,3 +505,27 @@ fn a_pane_s_command_box_closes_with_its_pane() {
     press(&mut m, "Return");
     assert_eq!(m.tree().panes().len(), 1);
 }
+
+#[test]
+fn with_keys_simple_passthrough_keeps_the_menu_imux_s() {
+    // `keys simple` has no way out of INPUT, nor needs one: the leader
+    // is how every other action is reached, never the program's.
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut config = ctm::Config::default();
+    assert!(config.extend("passthrough nano\n").is_ok());
+    let mut m = Manager::new(config, Box::new(Parts(Rc::clone(&seen))));
+    press(&mut m, "$mod+Return $mod+Return");
+    let right = m.tree().focused();
+    seen.borrow_mut().program = Some("nano".to_owned());
+    press(&mut m, "$mod+Left");
+    assert_eq!(m.tree().focused(), right, "nano's, not imux's");
+    press(&mut m, "$mod+space");
+    assert!(m.overlay_open(), "the menu, imux's");
+    press(&mut m, "Escape");
+    assert_eq!(
+        seen.borrow().keys.len(),
+        1,
+        "only $mod+Left: {:?}",
+        seen.borrow().keys
+    );
+}

@@ -716,3 +716,65 @@ fn closing_a_pane_by_hand_asks_y_closes_n_and_esc_keep_it() {
     assert!(m.command("kill").is_ok());
     assert_eq!(m.tree().panes(), Vec::<ctm::PaneId>::new());
 }
+
+#[test]
+fn close_workspace_by_hand_closes_every_pane_without_a_question_each() {
+    let mut m = crate::support::manager_with("confirm_kill on");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    assert_eq!(m.tree().panes().len(), 3);
+    press(&mut m, "colon");
+    crate::support::type_in(&mut m, "tabc");
+    press(&mut m, "Return");
+    assert!(!m.overlay_open(), "no question for each of its kills");
+    assert_eq!(m.tree().panes(), Vec::<ctm::PaneId>::new());
+}
+
+#[test]
+fn y_closes_only_the_pane_asked_about() {
+    let mut m = crate::support::manager_with("confirm_kill on");
+    press(&mut m, "$mod+Return $mod+Return");
+    let asked = m.tree().focused();
+    press(&mut m, "$mod+Shift+q");
+    assert!(m.overlay_open());
+    // The focus moves under the question (a pane ended, a popup).
+    assert!(m.command("focus left").is_ok());
+    assert_ne!(m.tree().focused(), asked);
+    press(&mut m, "y");
+    assert_eq!(
+        m.tree().panes().len(),
+        2,
+        "the pane focused now was never asked about"
+    );
+    assert!(!m.overlay_open());
+}
+
+#[test]
+fn a_chain_with_a_kill_is_asked_about_whole_and_run_whole_on_y() {
+    let mut m = crate::support::manager_with("confirm_kill on\nbindsym $mod+t kill; focus left\n");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    let asked = m.tree().focused();
+    press(&mut m, "$mod+t");
+    assert_eq!(
+        m.tree().focused(),
+        asked,
+        "nothing of it ran before the answer"
+    );
+    assert_eq!(m.tree().panes().len(), 3);
+    press(&mut m, "y");
+    assert_eq!(m.tree().panes().len(), 2, "the pane asked about closed");
+    assert!(asked.is_some_and(|asked| !m.tree().panes().contains(&asked)));
+}
+
+#[test]
+fn the_question_counts_the_locked_group_a_kill_closes_whole() {
+    let mut m = crate::support::manager_with("confirm_kill on");
+    press(&mut m, "$mod+Return $mod+Return");
+    assert!(m.command("split v").is_ok());
+    press(&mut m, "$mod+Return");
+    assert!(m.command("focus parent").is_ok());
+    assert!(m.command("lock").is_ok());
+    assert!(m.command("focus child").is_ok());
+    press(&mut m, "$mod+Shift+q");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("Close 2 panes? y/n"), "{shown}");
+}

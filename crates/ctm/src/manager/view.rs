@@ -51,6 +51,7 @@ pub struct View<A: App = crate::NoApp> {
     // Where its places are panned and their cursors, as its tiling is
     // drawn: another view's draw never takes them away.
     pub(super) pans: HashMap<PaneId, u16>,
+    pub(super) sized: HashMap<PaneId, (u16, u16)>,
     pub(super) cursors: HashMap<PaneId, Option<ratatui::layout::Position>>,
 }
 
@@ -129,6 +130,7 @@ impl<A: App> Manager<A> {
             once: None,
             pass_next: false,
             pans: HashMap::new(),
+            sized: HashMap::new(),
             cursors: HashMap::new(),
         }
     }
@@ -186,6 +188,7 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.once, &mut view.once);
         std::mem::swap(&mut self.pass_next, &mut view.pass_next);
         std::mem::swap(&mut self.pans, &mut view.pans);
+        std::mem::swap(&mut self.sized, &mut view.sized);
         std::mem::swap(&mut self.cursors, &mut view.cursors);
     }
 

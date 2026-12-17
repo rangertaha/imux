@@ -1,7 +1,8 @@
 //! The tour (`tour`): five steps on the command line, each the key to
 //! press as it is bound and the command it runs, the next once it is
-//! done: open, split, focus, a workspace, INPUT mode. `tour stop` ends
-//! it.
+//! done: open, split, focus, a workspace, then INPUT mode (`keys i3`) or
+//! the menu (`keys simple`, where typing is the pane's from the start).
+//! `tour stop` ends it.
 
 use crate::app::App;
 use crate::command::Command;
@@ -50,7 +51,30 @@ pub(crate) const STEPS: [(&str, &str, &str); 5] = [
     ),
 ];
 
+/// The tour's steps with `keys simple`: the last is the menu, where
+/// every other action is, as there is no mode to go into.
+pub(crate) const SIMPLE_STEPS: [(&str, &str, &str); 5] = [
+    STEPS[0],
+    STEPS[1],
+    STEPS[2],
+    STEPS[3],
+    (
+        "the menu: every other action, with its own key",
+        "leader",
+        crate::model::PREFIX,
+    ),
+];
+
 impl<A: App> Manager<A> {
+    /// The tour's steps, as the keys a session starts with have it.
+    fn steps(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        if self.config().home == crate::INPUT_MODE {
+            &SIMPLE_STEPS
+        } else {
+            &STEPS
+        }
+    }
+
     /// The tour's step while it runs (`tour`), from 0.
     #[must_use]
     pub const fn tour(&self) -> Option<usize> {
@@ -68,7 +92,7 @@ impl<A: App> Manager<A> {
         };
         // A step is done by its kind of command (any focus, any
         // workspace), but a mode only by that mode: RESIZE is not INPUT.
-        let done = STEPS.get(step).is_some_and(|(_, text, action)| {
+        let done = self.steps().get(step).is_some_and(|(_, text, action)| {
             command.action() == *action
                 && (!matches!(command, Command::Mode(_) | Command::ModeOnce(_))
                     || text
@@ -78,7 +102,7 @@ impl<A: App> Manager<A> {
         if !done {
             return;
         }
-        if step + 1 < STEPS.len() {
+        if step + 1 < self.steps().len() {
             self.guide = Guide::Touring(step + 1);
         } else {
             self.guide = Guide::Quiet;
@@ -95,7 +119,7 @@ impl<A: App> Manager<A> {
     /// What the command line says while the tour runs.
     pub(crate) fn tour_line(&self) -> Option<String> {
         let step = self.tour()?;
-        let (what, text, _) = STEPS.get(step)?;
+        let (what, text, _) = self.steps().get(step)?;
         let command: Command = text.parse().ok()?;
         let key = self
             .key_of(&command)
@@ -103,7 +127,7 @@ impl<A: App> Manager<A> {
         Some(format!(
             " tour {}/{} · {} · {key}   (:tour stop ends it)",
             step + 1,
-            STEPS.len(),
+            self.steps().len(),
             self.show_keys(what)
                 .replace("{back}", &self.input_way_back())
         ))

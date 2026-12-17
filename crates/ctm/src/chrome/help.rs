@@ -176,7 +176,7 @@ pub(crate) fn rows<A: App>(manager: &Manager<A>, mode: &str) -> Vec<HelpRow> {
         bound(&place, block, false);
         bound(&place, block, true);
     }
-    leader(&config.leader, "Space", &mut out);
+    leader(&config.leader, &manager.leader_key(), &mut out);
     for text in super::picker::CATALOG {
         if let Ok(command) = text.parse::<Command>() {
             out.push(HelpRow {
