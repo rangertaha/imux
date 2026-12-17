@@ -67,6 +67,10 @@ version may break things).
 - A command, key or pane new to a full usage book (500 names) is kept,
   the least used of the others going in its place; when the others were
   all used once or more, the newcomer itself was the one dropped.
+- A `channel` or `intent` block inside an `os` block is read as a block:
+  its `}` no longer ends the `os` block early and gets the config
+  refused, and `:set` no longer takes the block's lines for top-level
+  ones.
 
 ## [0.0.4] - 2026-12-16
 

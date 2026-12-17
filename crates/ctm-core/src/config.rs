@@ -1274,18 +1274,20 @@ impl OsBlock {
 }
 
 /// Whether `words` open a block of the config's own (`mode "x" {`, `bar
-/// {`, `timer {`, `pane NAME {`): a `{` ending another line (`bindsym
-/// $mod+b exec echo {`) opens none.
+/// {`, `timer {`, `pane NAME {`, `channel ID {`, `intent NAME … {`): a
+/// `{` ending another line (`bindsym $mod+b exec echo {`) opens none.
+/// Every block [`Config::line`] opens is here, or an `os` block and a
+/// `:set` would take the block's `}` for their own.
 fn opens_block(words: &[&str]) -> bool {
     matches!(
         words,
-        ["mode", _, .., "{"] | ["bar" | "timer", "{"] | ["pane", _, "{"]
+        ["mode" | "intent", _, .., "{"] | ["bar" | "timer", "{"] | ["pane" | "channel", _, "{"]
     )
 }
 
 /// Whether config line `line` opens a block, as the reading tells one:
-/// `os NAME {`, `mode NAME {`, `bar {`, `timer {`, `pane KIND {`, a
-/// comment after it or not; not a line that only ends in `{`
+/// `os NAME {`, `mode NAME {`, `bar {`, `timer {`, `pane KIND {`,
+/// `channel ID {`, `intent NAME … {`, a comment after it or not; not a line that only ends in `{`
 /// (`bindsym $mod+b exec echo {`). For a writer of the config's text to
 /// tell its top level ([`closes_block`] the other end).
 #[must_use]
@@ -3245,6 +3247,25 @@ mod tests {
             panic!("a bad line in a block's mode is refused")
         };
         assert_eq!(err.line, 3, "{err:?}");
+    }
+
+    #[test]
+    fn a_channel_or_an_intent_block_in_an_os_block_nests() {
+        let text = "os mac {\n    intent ViewChart fdc3.instrument {\n        run open chart\n    }\n    \
+                    channel \"red\" {\n        name Red\n    }\n    bindsym $mod+y kill\n}\n";
+        for os in ["mac", "nix"] {
+            let read = Config::parse(&format!("{text}os {os}\n"));
+            let Ok(config) = read else {
+                panic!("it reads on {os}: {read:?}")
+            };
+            let bound = config
+                .mode_binding(DEFAULT_MODE, &chord("$mod+y"))
+                .map(ToString::to_string);
+            assert_eq!(bound.as_deref(), (os == "mac").then_some("kill"), "{os}");
+        }
+        // A writer of the config's text counts them too.
+        assert!(opens_a_block("intent ViewChart fdc3.instrument {"));
+        assert!(opens_a_block("channel \"red\" {  # trading"));
     }
 
     #[test]
