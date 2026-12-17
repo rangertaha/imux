@@ -30,6 +30,7 @@ version may break things).
 - An upsert refused part way sorts and counts the rows it took.
 - A table fed with no client attached no longer piles up its trend
   cells' flashes: those ended, or of rows gone, are forgotten.
+- `:hide` keeps a table's cursor on a column shown.
 
 ## [0.0.4] - 2026-12-16
 

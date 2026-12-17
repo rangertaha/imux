@@ -608,10 +608,12 @@ impl Component for TablePane {
         let (verb, column) = (words.next(), words.next());
         let mut fed = self.shared.fed();
         let table = &mut fed.table;
-        let model = table.model_mut();
+        let known = column.is_some_and(|key| table.model().column(key).is_some());
+        // Through the table, not its model: the cursor kept on its row
+        // and on a column shown.
         match (verb, column) {
-            (Some("sort"), Some(key)) if model.column(key).is_some() => model.step_sort(key),
-            (Some("hide"), Some(key)) if model.column(key).is_some() => model.toggle_hidden(key),
+            (Some("sort"), Some(key)) if known => table.step_sort(key),
+            (Some("hide"), Some(key)) if known => table.toggle_hidden(key),
             (Some("sort" | "hide"), Some(key)) => pane.say(format!("no column {key}")),
             (Some("menu"), None) => table.open_menu(Tab::Columns),
             (Some("alerts"), None) => table.open_menu(Tab::Alerts),
