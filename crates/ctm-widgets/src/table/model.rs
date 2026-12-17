@@ -14,7 +14,7 @@
 //! `clear` (`"rows"`, `"alerts"`).
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
@@ -283,6 +283,10 @@ pub struct Model {
     pub left_out: LeftOut,
     /// Whether the source sent its schema.
     schema: bool,
+    /// The number the next row sent without a key is keyed by, if no
+    /// row has that key: counted up, never reused, so a new row never
+    /// takes the key of one there (a place would, after a removal).
+    next_key: u64,
 }
 
 impl Model {
@@ -485,8 +489,13 @@ impl Model {
         let mut made = Vec::with_capacity(rows.len());
         let mut index = HashMap::with_capacity(rows.len());
         let trend = self.trend_keys();
-        for (at, row) in rows.iter().enumerate() {
-            let row = row_of(row, at)?;
+        // Every row replaced: rows without a key numbered from 0 again
+        // (the same list sent again pairs up, its trend cells ticking),
+        // past the keys the list names, so none merges into another.
+        let named = named_keys(rows);
+        let mut next = 0;
+        for row in rows {
+            let row = row_of(row, || unused_key(&mut next, |key| named.contains(key)))?;
             if !trend.is_empty()
                 && let Some(&before) = self.index.get(&row.key)
             {
@@ -502,6 +511,7 @@ impl Model {
         }
         self.rows = made;
         self.index = index;
+        self.next_key = next;
         if !self.ticks.is_empty() {
             let index = &self.index;
             self.ticks.retain(|key, _| index.contains_key(key));
@@ -564,10 +574,23 @@ impl Model {
 
     fn upsert(&mut self, rows: &[Value]) -> Result<(), String> {
         let trend = self.trend_keys();
+        // A row without a key is a new row: its key one no row has, nor
+        // any row of this list names.
+        let named = named_keys(rows);
+        let mut refused = Ok(());
         for row in rows {
             // A highlight said (a tone, or null: none) replaces the row's.
             let highlight_said = row.get("highlight").is_some();
-            let row = row_of(row, self.rows.len())?;
+            let (index, next) = (&self.index, &mut self.next_key);
+            let row = match row_of(row, || {
+                unused_key(next, |key| index.contains_key(key) || named.contains(key))
+            }) {
+                Ok(row) => row,
+                Err(why) => {
+                    refused = Err(why);
+                    break;
+                }
+            };
             if let Some(&at) = self.index.get(&row.key) {
                 if !trend.is_empty() {
                     let before = std::mem::take(&mut self.rows[at].cells);
@@ -585,14 +608,17 @@ impl Model {
                 }
             } else {
                 if self.rows.len() >= MOST_ROWS {
-                    return Err(format!("more than {MOST_ROWS} rows"));
+                    refused = Err(format!("more than {MOST_ROWS} rows"));
+                    break;
                 }
                 self.index.insert(row.key.clone(), self.rows.len());
                 self.rows.push(row);
             }
         }
+        // The rows taken before one refused are kept: sorted and counted
+        // as any change is.
         self.changed();
-        Ok(())
+        refused
     }
 
     fn remove(&mut self, keys: &[Value]) {
@@ -736,6 +762,12 @@ impl Model {
             _ => Some((key.to_owned(), true)),
         };
         self.stale_sort = true;
+    }
+
+    /// Whether a row of key `key` is there.
+    #[must_use]
+    pub fn has_row(&self, key: &str) -> bool {
+        self.index.contains_key(key)
     }
 
     /// How many rows there are.
@@ -908,6 +940,33 @@ fn text_of_ref(value: &Value) -> Option<String> {
     }
 }
 
+/// The keys `rows` name, when one of them names none (its key is to be
+/// none of these); else none, nothing looked at.
+fn named_keys(rows: &[Value]) -> HashSet<String> {
+    let keyed = |row: &Value| {
+        row.get("key")
+            .is_some_and(|key| matches!(key, Value::String(_) | Value::Number(_)))
+    };
+    if rows.iter().all(keyed) {
+        return HashSet::new();
+    }
+    rows.iter()
+        .filter_map(|row| row.get("key").and_then(key_of))
+        .collect()
+}
+
+/// A key for a row sent without one: the next number counted from
+/// `next` that `taken` says no row has.
+fn unused_key(next: &mut u64, taken: impl Fn(&str) -> bool) -> String {
+    loop {
+        let key = next.to_string();
+        *next += 1;
+        if !taken(&key) {
+            return key;
+        }
+    }
+}
+
 fn key_of(value: &Value) -> Option<String> {
     match value {
         Value::String(key) => Some(key.clone()),
@@ -927,13 +986,10 @@ pub fn cut(text: &str, most: usize) -> String {
 
 /// A row as its source wrote it: `{key, cells, context}`, or an object
 /// whose fields are its cells (`key` and `context` apart). Without a
-/// key, its place.
-fn row_of(row: &Value, at: usize) -> Result<Row, String> {
+/// key, the one `keyless` gives.
+fn row_of(row: &Value, keyless: impl FnOnce() -> String) -> Result<Row, String> {
     let object = row.as_object().ok_or("a row is an object")?;
-    let key = object
-        .get("key")
-        .and_then(key_of)
-        .unwrap_or_else(|| at.to_string());
+    let key = object.get("key").and_then(key_of).unwrap_or_else(keyless);
     let context = object
         .get("context")
         .filter(|context| !context.is_null())
@@ -1164,6 +1220,47 @@ mod tests {
         assert_eq!(m.apply(&json!({"remove": ["IBM"]}), "12:00:00"), Ok(()));
         assert_eq!(keys(&mut m), ["TSLA", "MSFT", "AAPL"]);
         assert_eq!(m.place_of("AAPL"), Some(2));
+    }
+
+    #[test]
+    fn rows_without_a_key_never_take_the_key_of_a_row_there() {
+        let mut m = model(&[json!({"schema": {"columns": [{"key": "x", "type": "number"}]}})]);
+        let apply = |m: &mut Model, line: Value| assert_eq!(m.apply(&line, "12:00:00"), Ok(()));
+        let xs = |m: &mut Model| {
+            let len = m.len();
+            m.rows(0, len)
+                .iter()
+                .map(|row| shown(row.cells.get("x")))
+                .collect::<Vec<_>>()
+        };
+        apply(&mut m, json!({"upsert": [{"x": 1}, {"x": 2}]}));
+        apply(&mut m, json!({"remove": ["0"]}));
+        // One fewer row: a place's number is the key of the row there.
+        apply(&mut m, json!({"upsert": [{"x": 3}]}));
+        assert_eq!(xs(&mut m), ["2", "3"], "a row of its own");
+        // A list naming the key a row without one would be numbered by.
+        apply(&mut m, json!({"rows": [{"x": 1}, {"key": "0", "x": 2}]}));
+        assert_eq!(xs(&mut m), ["1", "2"]);
+        apply(&mut m, json!({"upsert": [{"x": 5}, {"key": "2", "x": 6}]}));
+        assert_eq!(xs(&mut m), ["1", "2", "5", "6"]);
+    }
+
+    #[test]
+    fn an_upsert_refused_part_way_keeps_the_rows_it_took_sorted() {
+        let mut m = model(&[
+            json!({"schema": {"columns": [{"key": "x", "type": "number"}]}}),
+            json!({"rows": [{"key": "a", "x": 1}, {"key": "b", "x": 2}]}),
+        ]);
+        m.step_sort("x");
+        assert_eq!(keys(&mut m), ["a", "b"]);
+        let generation = m.generation;
+        let refused = m.apply(
+            &json!({"upsert": [{"key": "a", "x": 3}, {"key": "c", "highlight": "plaid"}]}),
+            "12:00:00",
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(keys(&mut m), ["b", "a"], "sorted again with a's new cell");
+        assert_ne!(m.generation, generation, "its numbers worked out again");
     }
 
     #[test]

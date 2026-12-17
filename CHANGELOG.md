@@ -18,6 +18,16 @@ version may break things).
 - The status line's default segments are `mode pane | program position`
   (the new `pane` segment says where the pane is).
 
+### Fixed
+
+- A table's cursor stays on its row when the sort changes (`s` in the
+  menu or on a heading, `:sort`), as it does when rows change.
+- Rows sent without a key no longer merge into another row after a
+  removal, nor into a row named by the key their place would give.
+- An upsert refused part way sorts and counts the rows it took.
+- A table fed with no client attached no longer piles up its trend
+  cells' flashes: those ended, or of rows gone, are forgotten.
+
 ## [0.0.4] - 2026-12-16
 
 The first release whose crates are on crates.io: 0.0.3's publish failed

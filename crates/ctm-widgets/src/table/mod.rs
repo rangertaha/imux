@@ -212,7 +212,12 @@ pub struct Table {
     flashes: HashMap<(String, String), Instant>,
     /// When the soonest flash shown ends: drawn again then.
     flash_ends: Option<Instant>,
+    /// How many flashes before those ended are forgotten ([`Self::flash`]).
+    flashes_kept: usize,
 }
+
+/// The fewest flashes kept before those ended are looked for.
+const FLASHES_KEPT: usize = 64;
 
 impl Table {
     /// An empty table, drawn in `theme`.
@@ -232,6 +237,7 @@ impl Table {
             typing: None,
             flashes: HashMap::new(),
             flash_ends: None,
+            flashes_kept: FLASHES_KEPT,
             bar: true,
             parts: Parts::default(),
         }
@@ -354,15 +360,33 @@ impl Table {
     ///
     /// Why the message does not read ([`Model::apply`]).
     pub fn apply(&mut self, message: &Json, now: &str) -> Result<(), String> {
+        self.keeping_row(|table| {
+            let applied = table.model.apply(message, now);
+            let ticks = table.model.take_ticks();
+            table.flash(ticks);
+            applied
+        })
+    }
+
+    /// Sorts by column `key` as `s` on it does (up, down, then as sent),
+    /// the cursor kept on its row wherever the sort puts it.
+    pub fn step_sort(&mut self, key: &str) {
+        self.keeping_row(|table| table.model.step_sort(key));
+    }
+
+    /// Hides column `key`, or shows it again, the cursor kept on a
+    /// column shown.
+    pub fn toggle_hidden(&mut self, key: &str) {
+        self.model.toggle_hidden(key);
+        self.clamp();
+    }
+
+    /// `change` made, the cursor kept on its row (by the row's key)
+    /// wherever the row went: rows sent, a new sort. Its row gone, the
+    /// cursor stays at its place, on a row there.
+    fn keeping_row<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
         let row = self.row_key();
-        let applied = self.model.apply(message, now);
-        let ticks = self.model.take_ticks();
-        if !ticks.is_empty() {
-            let at = Instant::now();
-            for (row, column, _) in ticks {
-                self.flashes.insert((row, column), at);
-            }
-        }
+        let changed = change(self);
         if let Some(key) = row {
             let len = self.model.len();
             self.cursor.row = self
@@ -371,7 +395,29 @@ impl Table {
                 .or_else(|| (len > 0).then(|| self.cursor.row.unwrap_or(0).min(len - 1)));
         }
         self.clamp();
-        applied
+        changed
+    }
+
+    /// The trend cells that moved, flashing from now. Flashes ended and
+    /// those of rows gone are forgotten as they pile up, not only when
+    /// drawn: a table no one looks at (no client attached) is fed on.
+    fn flash(&mut self, ticks: Vec<(String, String, bool)>) {
+        if ticks.is_empty() {
+            return;
+        }
+        let at = Instant::now();
+        for (row, column, _) in ticks {
+            self.flashes.insert((row, column), at);
+        }
+        if self.flashes.len() > self.flashes_kept {
+            let model = &self.model;
+            self.flashes.retain(|(row, _), began| {
+                at.duration_since(*began) < colours::FLASH && model.has_row(row)
+            });
+            // Looked at again when twice as many: each flash costs the
+            // same, however many come.
+            self.flashes_kept = (self.flashes.len() * 2).max(FLASHES_KEPT);
+        }
     }
 
     /// The cursor to the first row shown whose FDC3 context is
@@ -547,7 +593,7 @@ impl Table {
             .get(self.cursor.col)
             .map(|column| column.key.clone())
         {
-            self.model.step_sort(&key);
+            self.step_sort(&key);
         }
     }
 
@@ -671,13 +717,12 @@ impl Table {
             }
             (Tab::Columns, Key::Enter | Key::Space) => {
                 if let Some(key) = column {
-                    self.model.toggle_hidden(&key);
-                    self.clamp();
+                    self.toggle_hidden(&key);
                 }
             }
             (Tab::Columns, Key::Char('s')) => {
                 if let Some(key) = column {
-                    self.model.step_sort(&key);
+                    self.step_sort(&key);
                 }
             }
             (Tab::Alerts, Key::Enter) => {

@@ -598,3 +598,65 @@ fn contexts_match_on_their_type_and_an_identifier_both_have() {
     ));
     assert!(!same_context(&json!({}), &json!({})));
 }
+
+/// A new sort, from the menu or the holder (`:sort`), keeps the cursor
+/// on the row it was on, as rows sent do; a column hidden keeps it on
+/// a column shown.
+#[test]
+fn a_new_sort_keeps_the_cursor_on_its_row() {
+    let mut table = prices();
+    press(&mut table, "j j");
+    assert_eq!(table.row_key().as_deref(), Some("m"));
+    // Price up: GOOG, AAPL, MSFT.
+    table.step_sort("price");
+    assert_eq!(table.row_key().as_deref(), Some("m"));
+    assert_eq!(table.position(), "3/3");
+    // `s` on the Columns tab: price down, MSFT first.
+    table.open_menu(Tab::Columns);
+    press(&mut table, "j s");
+    assert_eq!(table.model().sort(), Some(("price", false)));
+    assert_eq!(table.row_key().as_deref(), Some("m"));
+    assert_eq!(table.position(), "1/3");
+    press(&mut table, "l");
+    table.toggle_hidden("price");
+    assert_eq!(table.cursor().col, 0, "on the one column shown");
+}
+
+/// Trend cells' flashes are forgotten once ended or their row gone,
+/// drawn or not: a table fed with no client attached never piles them
+/// up.
+#[test]
+fn flashes_ended_or_of_rows_gone_never_pile_up_undrawn() {
+    let mut table = Table::new(Theme::default());
+    let schema = json!({"schema": {"columns": [
+        {"key": "price", "type": "number", "trend": true},
+    ]}});
+    assert_eq!(table.apply(&schema, "09:30:00"), Ok(()));
+    let old = json!({"rows": [{"key": "old", "price": 1}]});
+    assert_eq!(table.apply(&old, "09:30:00"), Ok(()));
+    let Some(long_ago) = std::time::Instant::now().checked_sub(colours::FLASH * 2) else {
+        panic!("a clock that has run past a flash");
+    };
+    let ended = ("old".to_owned(), "price".to_owned());
+    table.flashes.insert(ended.clone(), long_ago);
+    for round in 0..50 {
+        let keys: Vec<String> = (0..20).map(|n| format!("{round}-{n}")).collect();
+        for price in [1, 2] {
+            let rows: Vec<_> = keys
+                .iter()
+                .map(|key| json!({"key": key, "price": price}))
+                .collect();
+            assert_eq!(table.apply(&json!({"upsert": rows}), "09:30:01"), Ok(()));
+        }
+        assert_eq!(table.apply(&json!({"remove": keys}), "09:30:02"), Ok(()));
+    }
+    assert!(
+        table.flashes.len() <= 2 * super::FLASHES_KEPT,
+        "{} flashes kept",
+        table.flashes.len()
+    );
+    assert!(
+        !table.flashes.contains_key(&ended),
+        "an ended one forgotten"
+    );
+}
