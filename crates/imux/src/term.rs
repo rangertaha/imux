@@ -5070,15 +5070,30 @@ mod tests {
 
     /// A startup script typed into `command` (its files a while long, it
     /// may be) in a folder of its own named `name`, with a line typed
-    /// `typed_after` ms after it was asked for (sooner, once the script
-    /// has run): the here-doc it wrote,
-    /// the order its lines and the typed one ran in, how long it took.
+    /// once `typed_when` holds of the folder and the pane: the here-doc
+    /// it wrote, the order its lines and the typed one ran in, how long
+    /// it took.
     fn typed_startup(
         name: &str,
         command: impl FnOnce(&Path) -> Vec<String>,
-        typed_after: u64,
+        typed_when: impl Fn(&Path, &Terminal) -> bool,
     ) -> Option<(String, String, std::time::Duration)> {
-        typed_startup_with(name, command, typed_after, b"echo person >> order\r", 2)
+        typed_startup_with(name, command, typed_when, b"echo person >> order\r", 2)
+    }
+
+    /// Shell files that say they started, then wait for the test's `go`
+    /// (written once the person typed): files as slow as a test needs,
+    /// however loaded the machine, never ended by a clock. They wait in
+    /// a subshell, a program of the shell's own all the while, as a slow
+    /// file's `sleep` is.
+    const FILES_UNTIL_GO: &str = "touch started\n(while [ ! -e go ]; do sleep 0.05; done)\n";
+
+    /// Whether the shell in `pane` runs a program of its own now (its
+    /// files' `sleep`).
+    fn runs_one(pane: &Terminal) -> bool {
+        lock(&pane.shared.child)
+            .process_id()
+            .is_some_and(runs_a_program)
     }
 
     /// [`typed_startup`], `typed` the person's keys, done once `order`
@@ -5086,7 +5101,7 @@ mod tests {
     fn typed_startup_with(
         name: &str,
         command: impl FnOnce(&Path) -> Vec<String>,
-        typed_after: u64,
+        typed_when: impl Fn(&Path, &Terminal) -> bool,
         typed: &[u8],
         lines: usize,
     ) -> Option<(String, String, std::time::Duration)> {
@@ -5107,13 +5122,20 @@ mod tests {
         let since = std::time::Instant::now();
         let script = "cat > here <<'EOF'\n\tkept\nEOF\necho script >> order\ntouch done";
         assert!(pane.start(script));
-        // The person types at `typed_after`, or as soon as the script
-        // has run: a loaded machine's slow shell never makes a test that
-        // expects the script first see the person first.
-        within(std::time::Duration::from_millis(typed_after), || {
-            dir.join("done").exists()
+        // The person types once the test's moment came: a condition,
+        // never a clock a loaded machine outruns.
+        let came = within(std::time::Duration::from_secs(20), || {
+            typed_when(&dir, &pane)
         });
+        assert!(
+            came,
+            "{name}: never came: {:?}",
+            pane.shared.parser().screen().contents()
+        );
         assert!(pane.send(typed).is_ok());
+        // Files waiting for it ([`FILES_UNTIL_GO`]) end now: what was
+        // typed is in before them.
+        let _ = std::fs::write(dir.join("go"), "");
         let done = within(std::time::Duration::from_secs(20), || {
             dir.join("done").exists()
                 && std::fs::read_to_string(dir.join("order"))
@@ -5141,9 +5163,11 @@ mod tests {
         else {
             return;
         };
-        let Some((here, order, took)) =
-            typed_startup("startup-dash", |_| vec![dash.to_owned()], 300)
-        else {
+        let Some((here, order, took)) = typed_startup(
+            "startup-dash",
+            |_| vec![dash.to_owned()],
+            |dir, _| dir.join("done").exists(),
+        ) else {
             return;
         };
         assert_eq!(here, "\tkept\n");
@@ -5163,10 +5187,11 @@ mod tests {
             "startup-slow",
             |dir| {
                 let rc = dir.join("slow.rc");
-                let _ = std::fs::write(&rc, "sleep 4\n");
+                let _ = std::fs::write(&rc, FILES_UNTIL_GO);
                 vec![bash, "--rcfile".to_owned(), rc.display().to_string()]
             },
-            500,
+            // While its files still run.
+            |dir, _| dir.join("started").exists(),
         ) else {
             return;
         };
@@ -5192,7 +5217,16 @@ mod tests {
                 );
                 vec![bash, "--rcfile".to_owned(), rc.display().to_string()]
             },
-            1500,
+            // Once it is asked: its question shown, the terminal no
+            // longer echoing.
+            |_, pane| {
+                pane.shared
+                    .parser()
+                    .screen()
+                    .contents()
+                    .contains("passphrase:")
+                    && tty_of(pane.master.as_ref()).is_some_and(|tty| !echoing(&tty))
+            },
             b"secret\r",
             2,
         ) else {
@@ -5216,7 +5250,8 @@ mod tests {
                 let _ = std::fs::write(&rc, "sleep 8\n");
                 vec![bash, "--rcfile".to_owned(), rc.display().to_string()]
             },
-            800,
+            // While its files' `sleep` runs.
+            |_, pane| runs_one(pane),
             b"\x03",
             1,
         ) else {
@@ -5242,7 +5277,7 @@ mod tests {
             return;
         }
         let rc = dir.join("slow.rc");
-        let _ = std::fs::write(&rc, "sleep 1\n");
+        let _ = std::fs::write(&rc, FILES_UNTIL_GO);
         let shell = Arc::new(Shell::new(
             ctm_data::waker::Waker::default(),
             Vec::new(),
@@ -5259,12 +5294,29 @@ mod tests {
         };
         let script = "cat > here <<'EOF'\n\tkept\nEOF\necho script >> order\ntouch done";
         assert!(pane.start(script));
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(pane.send(b"echo person >> order").is_ok());
-        // Well past the files' second and the editor's reading.
-        let early = within(std::time::Duration::from_secs(3), || {
-            dir.join("done").exists()
+        // Half typed while the files still run, which end once it is.
+        let started = within(std::time::Duration::from_secs(20), || {
+            dir.join("started").exists()
         });
+        assert!(started, "{:?}", pane.shared.parser().screen().contents());
+        assert!(pane.send(b"echo person >> order").is_ok());
+        let _ = std::fs::write(dir.join("go"), "");
+        // The editor reading, the half line taken in (nothing waiting
+        // for it), then a while longer than a script waits for it to
+        // stay so.
+        let tty = tty_of(pane.master.as_ref());
+        let reading = within(std::time::Duration::from_secs(20), || {
+            tty.as_deref().is_none_or(editor_reading)
+                && pane
+                    .shared
+                    .parser()
+                    .screen()
+                    .contents()
+                    .contains("echo person >> order")
+        });
+        assert!(reading, "{:?}", pane.shared.parser().screen().contents());
+        std::thread::sleep(EDITOR_STEADY * 4);
+        let early = dir.join("done").exists();
         assert!(pane.send(b"\r").is_ok());
         let done = within(std::time::Duration::from_secs(20), || {
             dir.join("done").exists()
@@ -5320,7 +5372,7 @@ mod tests {
                     command.extend(["--rcfile".to_owned(), rc.display().to_string()]);
                     command
                 },
-                5000,
+                |dir, _| dir.join("done").exists(),
             ) else {
                 return;
             };
