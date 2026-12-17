@@ -44,7 +44,7 @@ fn i3_s_keys_are_command_s_without_mod_and_with_it_from_any_mode() {
     assert_ne!(m.tree().focused(), right);
     press(&mut m, "Right");
     assert_eq!(m.tree().focused(), right, "Right is COMMAND's");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes().len(), 1, "Shift+q kills");
     // From VISUAL and RESIZE as well, the mode kept.
     press(&mut m, "Return v $mod+h");
@@ -166,7 +166,7 @@ fn yank_and_put_show_the_same_pane_again_delete_and_put_move_it() {
     press(&mut m, "Return i c $mod+Escape");
     assert_eq!(keys_of(&m, first), "abc");
     // Closing the place closes that place alone.
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), [first]);
     assert_eq!(keys_of(&m, first), "abc", "it runs on");
     // Delete takes the pane out; on another workspace, put places it.

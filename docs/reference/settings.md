@@ -23,6 +23,7 @@ with their values now). How the config is read is in
 | `compact` | A pane too small to use drawn compact, not whole | `on`, `off` | `on` |
 | `numbers` | A terminal's line numbers | `on`, `off` | `off` |
 | `node_numbers` | A node's place on its title, tab and corner | `on`, `off` | `off` |
+| `confirm_kill` | Closing a pane by hand asks first: y closes, n or Esc keeps it | `on`, `off` | `on` |
 | `hints` | The start hint and tips on the command line | `on`, `off` | `off` |
 | `operator` | The operator: what you do, learned, to rank and suggest | `on`, `off` | `on` |
 | `speculate` | Your likely next action's work done early | `on`, `off` | `on` |

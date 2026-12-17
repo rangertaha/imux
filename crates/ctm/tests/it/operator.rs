@@ -55,7 +55,7 @@ fn the_next_action_is_predicted_and_shown_in_stats() {
     let mut m = plain_manager();
     press(&mut m, "Return");
     for _ in 0..20 {
-        press(&mut m, "Return Shift+q");
+        press(&mut m, "Return Shift+q y");
     }
     // Fitted while the person pauses, never on a key.
     assert!(

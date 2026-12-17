@@ -475,10 +475,11 @@ pub(crate) fn manager() -> Manager {
 /// test of the focus's lines sets them. The screen has no status line of
 /// its own here (`statusbars off`, the mode on the bar), so a test of
 /// the tiling counts its rows as they were; a test of the status line
-/// turns it on.
+/// turns it on. Closing a pane by hand closes it here, unasked
+/// (`confirm_kill off`); a test of the question turns it on.
 pub(crate) fn manager_with(config: &str) -> Manager {
     let Ok(config) = Config::parse(&format!(
-        "mode_chip off\nfocus_lines thin\nstatusbars off\n{config}"
+        "mode_chip off\nfocus_lines thin\nstatusbars off\nconfirm_kill off\n{config}"
     )) else {
         panic!("the test's config reads");
     };

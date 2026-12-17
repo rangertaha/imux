@@ -490,6 +490,10 @@ pub struct Config {
     /// node's place among its parent's children, the last digit `$mod`
     /// goes to it by (`node_numbers on`; off by default).
     pub node_numbers: bool,
+    /// Whether closing a pane by hand (a key, the `:` line, the menu) asks
+    /// first, `y` to close and `n` or Esc to keep it (`confirm_kill on`,
+    /// the default). A script's or the API's `kill` never asks.
+    pub confirm_kill: bool,
     /// i3's `focus_wrapping`: a focus key past the workspace's edge goes
     /// round to the far side (`yes`), or stays (`no`, the default).
     pub focus_wrapping: bool,
@@ -884,7 +888,7 @@ const ON_OFF: &[&str] = &["on", "off"];
 
 /// The settings: each one's name (its config line's first word), the
 /// values it takes (none listed: any), and what it does.
-const SETTINGS: [(&str, &[&str], &str); 25] = [
+const SETTINGS: [(&str, &[&str], &str); 26] = [
     (
         "theme",
         &THEMES,
@@ -946,6 +950,11 @@ const SETTINGS: [(&str, &[&str], &str); 25] = [
         "node_numbers",
         ON_OFF,
         "a node's place on its title, tab and corner",
+    ),
+    (
+        "confirm_kill",
+        ON_OFF,
+        "closing a pane by hand asks first: y closes, n or Esc keeps it",
     ),
     (
         "hints",
@@ -1045,6 +1054,7 @@ impl Config {
             "compact" => on(self.compact),
             "numbers" => on(self.numbers),
             "node_numbers" => on(self.node_numbers),
+            "confirm_kill" => on(self.confirm_kill),
             "hints" => on(self.hints),
             "operator" => on(self.operator),
             "speculate" => on(self.speculate),
@@ -1360,6 +1370,7 @@ impl Config {
             option_as_alt: false,
             numbers: false,
             node_numbers: false,
+            confirm_kill: true,
             focus_wrapping: false,
             min_width: 1,
             min_height: 1,
@@ -1944,6 +1955,10 @@ impl Config {
             }
             (Block::Top, ["node_numbers", on @ ("on" | "off")]) => {
                 self.node_numbers = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["confirm_kill", on @ ("on" | "off")]) => {
+                self.confirm_kill = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["focus_border", which]) => {

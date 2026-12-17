@@ -665,6 +665,9 @@ pub struct Manager<A: App = NoApp> {
     pub(crate) channel_changes: Vec<(PaneId, Option<String>)>,
     /// The overlay that is open, which takes every key.
     pub(crate) overlay: Option<Box<dyn Overlay<A>>>,
+    /// Set by the yes/no question as `y` closes the pane: the kill it runs
+    /// is the one asked about, closed without asking again.
+    pub(crate) kill_confirmed: bool,
     /// The last click on a pane, when, which and where: a second soon
     /// after on the same cell of the same pane is a double click.
     last_click: Option<(std::time::Instant, PaneId, Position)>,
@@ -869,6 +872,7 @@ impl<A: App> Manager<A> {
             channels_from_host: false,
             channel_changes: Vec::new(),
             overlay: None,
+            kill_confirmed: false,
             last_click: None,
             last_grip: None,
             lifted: None,

@@ -160,6 +160,13 @@ impl<A: App> Manager<A> {
         // Its action, never its text: arguments are a person's (`pane
         // send …`, a name), and spans are kept ([`crate::trace::span_with`]).
         let _span = crate::trace::span_with("ctm.command", || command.action().to_owned());
+        // Closing by hand asks first (`confirm_kill`): the kill counts once
+        // it is answered, never as it is asked. A script's or the API's
+        // kill, with no event of a person's behind it, never asks.
+        if matches!(command, Command::Kill) && self.asks_to_kill() {
+            self.ask_to_kill();
+            return;
+        }
         if self.action.is_none() {
             self.action = Some(command.action());
         }
@@ -1290,6 +1297,30 @@ impl<A: App> Manager<A> {
 
     /// `kill`: closes the focused node, remembering the session as it
     /// was for `undo`.
+    /// Whether this `kill` asks first: closing by hand with
+    /// `confirm_kill on`, and not the kill a `y` answered.
+    fn asks_to_kill(&mut self) -> bool {
+        !std::mem::take(&mut self.kill_confirmed) && self.config.confirm_kill && self.via.is_some()
+    }
+
+    /// Asks whether to close what `kill` would close: the focused pane by
+    /// its name, or a container by how many panes go with it.
+    fn ask_to_kill(&mut self) {
+        let Some(pane) = self.tree.focused() else {
+            return;
+        };
+        let what = match self.tree.scoped_container() {
+            Some(node) => match self.tree.panes_under(node).len() {
+                1 => "1 pane".to_owned(),
+                n => format!("{n} panes"),
+            },
+            None => self.pane_caption(pane),
+        };
+        self.open_overlay(Box::new(crate::chrome::confirm::Confirm::kill(format!(
+            "Close {what}? y/n"
+        ))));
+    }
+
     pub(crate) fn kill(&mut self) -> Option<Note> {
         self.killed(crate::tree::Tree::kill)
     }

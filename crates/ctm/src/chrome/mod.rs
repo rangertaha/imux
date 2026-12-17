@@ -15,6 +15,7 @@ pub(crate) mod bar;
 pub(crate) mod chooser;
 pub(crate) mod cmdline;
 pub(crate) mod colours;
+pub(crate) mod confirm;
 pub(crate) mod explorer;
 pub(crate) mod frame;
 pub mod fuzzy;

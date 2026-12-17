@@ -22,7 +22,7 @@ fn the_pane_s_own_place_closed_its_other_place_shows_it_until_that_closes_too() 
     let (pane, place) = pane_and_place(&mut m);
     // Its own place closed: the pane runs on, the place still shows it.
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), [place]);
     assert!(m.all_panes().contains(&pane), "it runs on");
     assert!(
@@ -34,7 +34,7 @@ fn the_pane_s_own_place_closed_its_other_place_shows_it_until_that_closes_too() 
     press(&mut m, "i b $mod+Escape");
     assert_eq!(keys_of(&m, pane), "ab");
     // The last place closed: the pane ends.
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), Vec::new());
     assert!(
         !m.all_panes().contains(&pane),
@@ -46,7 +46,7 @@ fn the_pane_s_own_place_closed_its_other_place_shows_it_until_that_closes_too() 
 fn closing_a_place_is_undone_the_place_showing_the_same_pane_again() {
     let mut m = plain_manager();
     let (pane, place) = pane_and_place(&mut m);
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), [pane]);
     press(&mut m, "u");
     assert_eq!(m.tree().panes().len(), 2, "{:?}", m.tree().panes());
@@ -79,7 +79,7 @@ fn a_layout_file_carries_a_place_and_a_pane_its_places_alone_show() {
     let (pane, place) = pane_and_place(&mut m);
     // The pane's own place closed: the place alone shows it.
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     let layout = m.layout();
     assert_eq!(layout.places.get(&place), Some(&pane));
     assert!(layout.panes.contains_key(&pane), "kept: a place shows it");
@@ -149,14 +149,14 @@ fn an_undone_place_s_pane_still_ends_with_its_last_place() {
     let mut m = plain_manager();
     let (pane, place) = pane_and_place(&mut m);
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(!m.all_panes().contains(&pane), "ended with its last place");
     ok(m.command("undo"), "undo");
     assert_eq!(m.tree().panes(), [place]);
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(
         !m.all_panes().contains(&pane),
         "ends again with its last place: {:?}",
@@ -181,7 +181,7 @@ fn a_deleted_pane_runs_on_when_its_place_closes_after_a_restore() {
     let (pane, _) = deleted_with_a_place(&mut m);
     let state = m.state();
     assert!(m.restore(state).is_ok());
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(m.all_panes().contains(&pane), "held deleted, it runs on");
     press(&mut m, "$mod+g p Return");
     assert_eq!(m.tree().panes(), [pane], "and is put");
@@ -202,7 +202,7 @@ fn a_deleted_pane_runs_on_when_its_place_closes_after_a_restore_from_a_file() {
     let mut m = plain_manager();
     let (pane, _) = deleted_with_a_place(&mut m);
     through_a_file(&mut m);
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(m.all_panes().contains(&pane), "held deleted, it runs on");
     press(&mut m, "$mod+g p Return");
     assert_eq!(m.tree().panes(), [pane], "and is put");
@@ -224,10 +224,10 @@ fn a_deleted_place_is_put_after_a_restore_from_a_file() {
 fn a_deleted_pane_runs_on_when_its_place_closes_again_after_an_undo() {
     let mut m = plain_manager();
     let (pane, place) = deleted_with_a_place(&mut m);
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     ok(m.command("undo"), "undo");
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(m.all_panes().contains(&pane), "held deleted, it runs on");
 }
 
@@ -253,7 +253,7 @@ fn a_yanked_place_closed_since_still_puts_its_pane() {
     let (pane, place) = pane_and_place(&mut m);
     press(&mut m, "$mod+g y Return");
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(m.all_panes().contains(&pane), "it runs on");
     press(&mut m, "$mod+g p Return");
     assert_eq!(m.tree().panes().len(), 2, "{:?}", m.tree().panes());
@@ -271,9 +271,9 @@ fn a_pane_another_view_shows_runs_on_when_its_places_here_close() {
     m.shown_elsewhere(&[&bob]);
     // Here its own place, then its other place, closed.
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), Vec::new());
     assert!(m.all_panes().contains(&pane), "bob still shows it");
     m.swap_view(&mut bob);
@@ -281,7 +281,7 @@ fn a_pane_another_view_shows_runs_on_when_its_places_here_close() {
     // Closed there, the last that shows it, it ends.
     m.shown_elsewhere(&[&bob]);
     assert!(m.focus_pane(pane), "focus it in bob's view");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(!m.all_panes().contains(&pane), "it ended");
 }
 
@@ -299,7 +299,7 @@ fn a_pane_without_places_another_view_shows_runs_on_when_killed_here() {
     m.take_arrangement(theirs);
     m.swap_view(&mut bob);
     m.shown_elsewhere(&[&bob]);
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), Vec::new());
     assert!(m.all_panes().contains(&pane), "bob still shows it");
     m.swap_view(&mut bob);
@@ -312,7 +312,7 @@ fn a_notice_on_a_pane_shown_only_by_a_place_weighs_on_its_workspace() {
     let (pane, place) = pane_and_place(&mut m);
     // Its own spot closed: the place alone shows it.
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     let ws = some(m.tree().workspace_of(place), "the place's workspace");
     // Told by the pane's own id, as a program's escape tells it.
     m.notify(ctm::Level::Warn, None, "disk 90%", Some(pane), "test");
@@ -337,7 +337,7 @@ fn a_place_another_view_shows_stays_when_closed_here() {
     m.swap_view(&mut bob);
     m.shown_elsewhere(&[&bob]);
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), [pane]);
     assert_eq!(m.state().places.get(&place), Some(&pane), "kept for bob");
     m.swap_view(&mut bob);
@@ -349,7 +349,7 @@ fn a_pane_whose_last_place_is_hidden_is_closed_when_killed() {
     let mut m = plain_manager();
     let (pane, place) = pane_and_place(&mut m);
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert!(m.hide_pane(place));
     assert_eq!(m.unshown(&[]), [pane]);
     assert!(m.kill_pane(pane));
@@ -364,11 +364,11 @@ fn a_pane_shown_again_by_its_own_id_runs_on_when_its_last_place_closes() {
     let (pane, place) = pane_and_place(&mut m);
     // Its own spot closed: the place alone shows it.
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     // Brought back by its own id (as `bring` does).
     assert!(m.show_pane(pane, false), "shown again");
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), [pane]);
     assert!(m.all_panes().contains(&pane), "it runs on where it shows");
 }
@@ -404,7 +404,7 @@ fn a_notice_told_on_a_place_stays_its_pane_s_when_the_place_closes() {
         [Some(pane)]
     );
     assert!(m.focus_pane(place), "focus the place");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     assert_eq!(m.tree().panes(), [pane]);
 }
 
@@ -455,7 +455,7 @@ fn a_workspace_shown_by_a_place_alone_has_its_pane_s_badge() {
     let _ = m.command("move container to workspace 2");
     assert_eq!(m.tree().workspace_of(place), Some(2));
     assert!(m.focus_pane(pane), "focus the pane");
-    press(&mut m, "Shift+q");
+    press(&mut m, "Shift+q y");
     let _ = m.command("workspace 3");
     assert!(m.workspace_has_new(2), "a dot on 2");
     assert_eq!(m.workspace_badges(2).len(), 1);

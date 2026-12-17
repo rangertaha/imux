@@ -680,3 +680,39 @@ fn a_pane_laid_out_by_name_leaves_the_focus_and_fullscreen() {
     );
     assert_eq!(m.tree().check(), Ok(()));
 }
+
+/// Closing a pane by hand asks first: `y` closes it, `n`, Esc and any
+/// other key keep it; a command from a script closes it unasked.
+#[test]
+fn closing_a_pane_by_hand_asks_y_closes_n_and_esc_keep_it() {
+    let mut m = crate::support::manager_with("confirm_kill on");
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(m.tree().panes().len(), 2);
+    for keep in ["n", "Escape", "x"] {
+        press(&mut m, "$mod+Shift+q");
+        let shown = crate::support::screen(&mut m, 80, 24);
+        assert!(shown.contains("Close Table 2? y/n"), "asked: {shown}");
+        press(&mut m, keep);
+        assert_eq!(m.tree().panes().len(), 2, "{keep} keeps it");
+        assert!(!m.overlay_open(), "{keep} answers it");
+    }
+    press(&mut m, "$mod+Shift+q y");
+    assert_eq!(m.tree().panes().len(), 1, "y closes it");
+    // The `:` line asks too.
+    press(&mut m, "colon");
+    crate::support::type_in(&mut m, "kill");
+    press(&mut m, "Return");
+    assert_eq!(m.tree().panes().len(), 1, "asked, not closed yet");
+    press(&mut m, "Escape");
+    assert_eq!(m.tree().panes().len(), 1);
+    // A container asks by how many panes go with it.
+    press(&mut m, "$mod+Return $mod+a $mod+Shift+q");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("Close 2 panes? y/n"), "{shown}");
+    press(&mut m, "y");
+    assert_eq!(m.tree().panes(), Vec::<ctm::PaneId>::new());
+    // A script's kill never asks.
+    press(&mut m, "$mod+Return");
+    assert!(m.command("kill").is_ok());
+    assert_eq!(m.tree().panes(), Vec::<ctm::PaneId>::new());
+}

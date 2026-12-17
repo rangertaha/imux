@@ -7,6 +7,13 @@ version may break things).
 
 ## [Unreleased]
 
+### Added
+
+- Closing a pane by hand asks first: `Close Table 2? y/n` (a container
+  says how many panes go with it). `y` closes it; `n`, Esc and any other
+  key keep it. A script's or the API's `kill` never asks. `confirm_kill
+  off` closes without asking.
+
 ### Changed
 
 - One status line for the screen, as Neovim's `laststatus=3`, right above
