@@ -439,7 +439,7 @@ mod hiding {
     use std::collections::BTreeSet;
     use std::rc::Rc;
 
-    use ctm::{Component, Components, Config, Manager, PaneView};
+    use ctm::{Component, Components, Manager, PaneView};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -480,7 +480,10 @@ mod hiding {
     #[test]
     fn a_tab_stepping_aside_off_screen_leaves_fullscreen_without_focus() {
         let hidden = Rc::new(RefCell::new(BTreeSet::new()));
-        let mut m = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&hidden), 0)));
+        let mut m = Manager::new(
+            crate::support::i3_config(),
+            Box::new(Parts(Rc::clone(&hidden), 0)),
+        );
         crate::support::press(&mut m, "Return Return");
         let _ = m.command("layout tabbed");
         let _ = m.command("focus left");

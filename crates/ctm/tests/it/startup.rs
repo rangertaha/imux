@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use ctm::{Component, Components, Config, Manager, PaneView};
+use ctm::{Component, Components, Manager, PaneView};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -62,7 +62,7 @@ fn manager(ran: &Ran) -> Manager {
 
 /// A manager whose shells are in folder `dir`.
 fn manager_in(ran: &Ran, dir: Option<std::path::PathBuf>) -> Manager {
-    let Ok(config) = Config::parse("") else {
+    let Ok(config) = crate::support::parse_i3("") else {
         panic!("the config reads");
     };
     Manager::new(config, Box::new(Parts(Rc::clone(ran), dir)))

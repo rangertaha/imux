@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use ctm::{Chord, Component, Components, Config, Event, Manager, Outcome, PaneCtx, PaneView};
+use ctm::{Chord, Component, Components, Event, Manager, Outcome, PaneCtx, PaneView};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -120,7 +120,7 @@ fn raw_manager() -> (Manager, Rc<RefCell<Seen>>) {
 
 fn raw_manager_with(config: &str) -> (Manager, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
-    let config = Config::parse(config).unwrap_or_else(|err| panic!("{err}"));
+    let config = crate::support::parse_i3(config).unwrap_or_else(|err| panic!("{err}"));
     let manager = Manager::new(config, Box::new(Parts(Rc::clone(&seen))));
     (manager, seen)
 }
@@ -461,12 +461,12 @@ fn a_reload_leaves_the_mode_as_it_was_while_the_config_has_it() {
     m.set_config(m.config().clone());
     assert_eq!(m.mode(), "input", "typing goes on");
     // A mode the new config has not: COMMAND.
-    let read = Config::parse("mode \"mine\" {\nbindsym x nop\n}\n");
+    let read = crate::support::parse_i3("mode \"mine\" {\nbindsym x nop\n}\n");
     let mine = crate::support::some(read.ok(), "the config reads");
     m.set_config(mine.clone());
     let _ = m.command("mode mine");
     assert_eq!(m.mode(), "mine");
-    m.set_config(Config::default());
+    m.set_config(crate::support::i3_config());
     assert_eq!(m.mode(), "default");
 }
 

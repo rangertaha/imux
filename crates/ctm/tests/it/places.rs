@@ -450,7 +450,7 @@ impl ctm::Components for BadgedParts {
 
 #[test]
 fn a_workspace_shown_by_a_place_alone_has_its_pane_s_badge() {
-    let mut m = Manager::new(ctm::Config::default(), Box::new(BadgedParts));
+    let mut m = Manager::new(crate::support::i3_config(), Box::new(BadgedParts));
     let (pane, place) = pane_and_place(&mut m);
     let _ = m.command("move container to workspace 2");
     assert_eq!(m.tree().workspace_of(place), Some(2));

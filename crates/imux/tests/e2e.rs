@@ -3976,8 +3976,8 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
         "{}",
         client.shown()
     );
-    // Typed into the box (INPUT: i), run with Enter.
-    client.type_in("i");
+    // Typed into the box (typing goes to the pane from the start: `keys
+    // simple`), run with Enter.
     client.type_in("echo imux-$((6*7))\r");
     client.shows("the command's block: its header and output", |shown| {
         shown
@@ -4071,7 +4071,6 @@ fn an_iterm_on_a_shell_without_marks_shows_each_line_sent_and_not_its_prompt() {
     assert!(out.status.success(), "the session starts: {out:?}");
     let mut client = Attached::to(&session, 20, 80);
     client.shows("blocks off", |shown| shown.contains("no command marks"));
-    client.type_in("i");
     for line in [
         "true",
         "echo one-$((1+1))",
@@ -4126,7 +4125,6 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
         "{}",
         client.shown()
     );
-    client.type_in("i");
     // Readline's own keys: Ctrl+A to the line's start, a word put there.
     client.type_in("shell-$((2*3))\x01echo ");
     client.shows("the shell's line in the box", |shown| {

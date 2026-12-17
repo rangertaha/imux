@@ -20,6 +20,14 @@ version may break things).
 
 ### Changed
 
+- New users start with `keys simple`: no mode to learn first. Typing
+  goes to the focused pane from the start and as the focus moves; every
+  action is a `$mod` key (`$mod+Return` new pane, `$mod+arrows`, `$mod+x`
+  close, `$mod+z` zoom, `$mod+1…9`), and `$mod+Space` is a menu of them
+  all with their keys. The shell's Alt word keys (`Alt+b`, `f`, `d`) are
+  left to it. `keys i3` in the config brings back i3's keys and COMMAND
+  first, as before. RESIZE and VISUAL now leave with `mode "home"`, the
+  mode a session starts in.
 - The mode is no longer written in each pane's corner (`mode_chip off` is
   the default): the status line says it. A floating pane's corner is a
   blank chip, in the mode's colour when focused, to drag it by.

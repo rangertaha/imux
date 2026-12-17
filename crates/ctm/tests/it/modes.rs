@@ -104,11 +104,11 @@ fn a_map_line_moves_an_action_to_the_person_s_key() {
 
 #[test]
 fn a_map_line_that_names_no_mode_is_refused() {
-    let Err(err) = ctm::Config::parse("map probe gh kill\n") else {
+    let Err(err) = crate::support::parse_i3("map probe gh kill\n") else {
         panic!("a map without a mode reads");
     };
     assert_eq!(err.line, 1);
-    assert!(ctm::Config::parse("map probe.normal gh\n").is_err());
+    assert!(crate::support::parse_i3("map probe.normal gh\n").is_err());
 }
 
 #[test]
@@ -253,8 +253,8 @@ fn the_config_sets_each_kind_of_pane_s_minimum() {
     let config = m.config();
     assert_eq!(config.pane_min_size("table"), (4, 10));
     assert_eq!(config.pane_min_size("chart"), (30, 1));
-    assert!(ctm::Config::parse("min_width 0\n").is_err());
-    assert!(ctm::Config::parse("min_height lots\n").is_err());
+    assert!(crate::support::parse_i3("min_width 0\n").is_err());
+    assert!(crate::support::parse_i3("min_height lots\n").is_err());
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn a_mod_sequence_is_commands_in_every_mode_and_a_panes_keys_are_one_each() {
         "v[1 2*]",
         "split v ran from INPUT"
     );
-    let refused = ctm::Config::parse("pane \"probe\" {\n  bindsym z q kill\n}\n")
+    let refused = crate::support::parse_i3("pane \"probe\" {\n  bindsym z q kill\n}\n")
         .err()
         .map(|err| err.to_string())
         .unwrap_or_default();

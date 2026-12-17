@@ -584,10 +584,9 @@ pub(crate) fn merged_keys(
     out
 }
 
-fn mode_key_label(command: &Command) -> String {
+fn mode_key_label(config: &Config, command: &Command) -> String {
     match command {
-        Command::Mode(name) if name == DEFAULT_MODE => "back to COMMAND".to_owned(),
-        Command::Mode(name) => format!("{} mode", crate::config::mode_word(name)),
+        Command::Mode(name) => config.mode_label(name),
         command => command.to_string(),
     }
 }
@@ -846,13 +845,14 @@ impl<A: App> Manager<A> {
         let mut tree = Tree::new();
         tree.set_names(&config.workspaces);
         let channels = channels::looks_of(&config);
+        let home = config.home.clone();
         Self {
             config,
             components,
             tree,
             panes: panes::Panes::default(),
             model: Model::default(),
-            mode: DEFAULT_MODE.to_owned(),
+            mode: home,
             prefix_pending: false,
             message: None,
             failure: None,
@@ -1783,7 +1783,7 @@ impl<A: App> Manager<A> {
         // One row a command, its keys joined (`←|h  shrink width`), an
         // arrow first; the mode's own word left off its commands.
         let rows = merged_keys(keys.map(|(key, command)| {
-            let label = mode_key_label(command);
+            let label = mode_key_label(&self.config, command);
             let label = label
                 .strip_prefix(&format!("{} ", self.mode))
                 .map_or(label.clone(), str::to_owned);
@@ -2029,7 +2029,7 @@ impl<A: App> Manager<A> {
             || crate::config::BUILT_IN_MODES.contains(&self.mode.as_str())
             || self.config.modes.contains_key(&self.mode);
         if !known {
-            DEFAULT_MODE.clone_into(&mut self.mode);
+            self.mode.clone_from(&self.config.home);
             self.visual_from = None;
             self.mode_pane = self.tree.focused();
         }
@@ -2062,7 +2062,7 @@ impl<A: App> Manager<A> {
             .get(&self.mode)
             .and_then(|options| options.timeout);
         if timeout.is_some_and(|timeout| self.mode_since.elapsed() >= timeout) {
-            DEFAULT_MODE.clone_into(&mut self.mode);
+            self.mode.clone_from(&self.config.home);
             return true;
         }
         false
@@ -2929,7 +2929,10 @@ impl<A: App> Manager<A> {
         if self.mode != once.mode {
             return;
         }
-        let back = if once.from == INPUT_MODE && self.tree.focused() != once.pane {
+        let back = if once.from == INPUT_MODE
+            && self.tree.focused() != once.pane
+            && self.config.home != INPUT_MODE
+        {
             DEFAULT_MODE.to_owned()
         } else {
             once.from
@@ -3184,7 +3187,9 @@ impl<A: App> Manager<A> {
             return;
         }
         self.mode_pane = now;
-        if !carry && self.mode == INPUT_MODE {
+        // With INPUT the home mode (`keys simple`), typing goes on to the
+        // pane the focus comes to.
+        if !carry && self.mode == INPUT_MODE && self.config.home != INPUT_MODE {
             DEFAULT_MODE.clone_into(&mut self.mode);
             self.mode_since = std::time::Instant::now();
             self.input_ended = Some(std::time::Instant::now());

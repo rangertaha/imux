@@ -67,7 +67,7 @@ impl Components for Parts {
 
 fn manager_with_terminal() -> (Manager, Rc<RefCell<Vec<String>>>) {
     let seen = Rc::new(RefCell::new(Vec::new()));
-    let config = Config::parse("").unwrap_or_else(|err| panic!("{err}"));
+    let config = Config::parse("keys i3").unwrap_or_else(|err| panic!("{err}"));
     let mut m = Manager::new(config, Box::new(Parts(Rc::clone(&seen))));
     for code in [KeyCode::Enter, KeyCode::Char('i')] {
         m.update(Event::Key(KeyEvent::from(code)));

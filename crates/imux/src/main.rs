@@ -2908,6 +2908,13 @@ mod tests {
             conflicts.contains("bound twice: line 2: $mod+t in COMMAND, bound on line 1 too"),
             "{conflicts}"
         );
+        // `keys simple`, the default, leaves the shell its word keys.
+        for key in ["Alt+f", "Alt+b", "Alt+d", "Alt+u"] {
+            assert!(!conflicts.contains(key), "{key} the program's: {conflicts}");
+        }
+        // i3's take two of them.
+        assert_eq!(config.extend("keys i3"), Ok(()));
+        let conflicts = keys_listed(&config, true);
         assert!(
             conflicts
                 .contains("Alt+f: fullscreen toggle here, in INPUT too; readline: forward a word"),

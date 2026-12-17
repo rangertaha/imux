@@ -321,7 +321,7 @@ fn the_focus_s_lines_are_heavy_by_default_or_thin_or_double_as_set() {
             "another's thin: {config}{shown}"
         );
     }
-    assert!(ctm::Config::parse("focus_lines thick\n").is_err());
+    assert!(crate::support::parse_i3("focus_lines thick\n").is_err());
 }
 
 #[test]
@@ -634,7 +634,7 @@ fn every_pane_holds_its_status_line_s_row_whether_it_says_anything_or_not() {
     };
     assert_eq!(quiet_rows, saying_rows, "the same row held by both");
     // `statusbars focused` (off by default) takes a row.
-    let Ok(config) = ctm::Config::parse("mode_chip off\nstatusbars focused\n") else {
+    let Ok(config) = crate::support::parse_i3("mode_chip off\nstatusbars focused\n") else {
         panic!("statusbars focused reads");
     };
     quiet.set_config(config);

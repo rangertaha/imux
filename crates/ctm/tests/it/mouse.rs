@@ -641,7 +641,7 @@ mod gestures {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use ctm::{Component, Components, Config, Event, Manager, PaneView};
+    use ctm::{Component, Components, Event, Manager, PaneView};
     use ratatui::buffer::Buffer;
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::layout::Rect;
@@ -733,7 +733,10 @@ mod gestures {
 
     fn prog_manager() -> (Manager, Rc<RefCell<Seen>>) {
         let seen = Rc::new(RefCell::new(Seen::default()));
-        let manager = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&seen))));
+        let manager = Manager::new(
+            crate::support::i3_config(),
+            Box::new(Parts(Rc::clone(&seen))),
+        );
         (manager, seen)
     }
 

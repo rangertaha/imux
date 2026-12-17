@@ -46,6 +46,7 @@ mod regress_manager;
 mod regress_undo;
 mod screen;
 mod shape;
+mod simple_keys;
 mod startup;
 mod support;
 mod tree;

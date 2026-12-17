@@ -870,7 +870,7 @@ fn colours_kept_stay_when_the_config_is_read_again() {
         "{:?}",
         m.message()
     );
-    m.set_config(ctm::Config::default());
+    m.set_config(crate::support::i3_config());
     assert_eq!(*m.theme(), kept, "a reload keeps it");
 }
 
@@ -1033,7 +1033,7 @@ fn the_menus_current_workspace_does_nothing() {
 mod host_completes {
     use std::borrow::Cow;
 
-    use ctm::{Component, Components, Config, Manager, PaneView};
+    use ctm::{Component, Components, Manager, PaneView};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -1089,7 +1089,7 @@ mod host_completes {
 
     #[test]
     fn tab_completes_a_host_command_s_arguments_as_the_host_says() {
-        let mut m = Manager::new(Config::default(), Box::new(Parts));
+        let mut m = Manager::new(crate::support::i3_config(), Box::new(Parts));
         press(&mut m, "$mod+Return");
         press(&mut m, ":");
         type_in(&mut m, "trigger de");

@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use ctm::{Component, Components, Config, Manager, PaneView};
+use ctm::{Component, Components, Manager, PaneView};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -71,7 +71,7 @@ impl Components for Parts {
 fn jobs(config: &str) -> (Manager, Counts) {
     let counts = Counts::default();
     // The lines alone: no mode's letter on them (`mode_chip off`).
-    let Ok(config) = Config::parse(&format!("mode_chip off\n{config}")) else {
+    let Ok(config) = crate::support::parse_i3(&format!("mode_chip off\n{config}")) else {
         panic!("the test's config reads");
     };
     let mut m = Manager::new(config, Box::new(Parts(Rc::clone(&counts))));

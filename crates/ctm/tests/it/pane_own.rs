@@ -151,7 +151,7 @@ fn a_pane_s_keys_and_commands_are_read_as_its_kind_s_block_reads_them() {
         before + 1,
         "the pane's kill, not ctm's"
     );
-    assert!(ctm::Config::parse("pane \"table\" {\n    command kill split h\n}\n").is_ok());
+    assert!(crate::support::parse_i3("pane \"table\" {\n    command kill split h\n}\n").is_ok());
 }
 
 #[test]

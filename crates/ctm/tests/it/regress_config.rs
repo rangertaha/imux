@@ -29,7 +29,7 @@ fn mod1_binding_fires_when_mod_is_mod1() {
 // Shift, so it silently replaces the lower-case binding.
 #[test]
 fn upper_case_key_does_not_replace_the_lower_case_binding() {
-    let Ok(config) = Config::parse("bindsym $mod+G kill\n") else {
+    let Ok(config) = crate::support::parse_i3("bindsym $mod+G kill\n") else {
         panic!("reads");
     };
     assert_eq!(bound(&config, "$mod+g").as_deref(), Some("map"));
@@ -37,7 +37,7 @@ fn upper_case_key_does_not_replace_the_lower_case_binding() {
 
 #[test]
 fn upper_case_leader_key_does_not_replace_the_find_group() {
-    let Ok(config) = Config::parse("leader F kill\n") else {
+    let Ok(config) = crate::support::parse_i3("leader F kill\n") else {
         panic!("reads");
     };
     assert!(matches!(
@@ -79,7 +79,10 @@ fn a_binding_that_can_never_fire_is_refused() {
         "bindsym $mod+Shift+comma kill\n", // arrives as $mod+<
         "bindsym Shift+question kill\n",   // Shift is dropped from '?'
     ] {
-        assert!(Config::parse(text).is_err(), "{text:?} was taken");
+        assert!(
+            crate::support::parse_i3(text).is_err(),
+            "{text:?} was taken"
+        );
     }
 }
 
@@ -87,12 +90,12 @@ fn a_binding_that_can_never_fire_is_refused() {
 // silently, $mod stays Alt, and the error lands on a later line.
 #[test]
 fn set_mod_with_two_words_is_refused() {
-    assert!(Config::parse("set $mod Ctrl a\n").is_err());
+    assert!(crate::support::parse_i3("set $mod Ctrl a\n").is_err());
 }
 
 #[test]
 fn set_mod_with_two_words_is_named_on_its_own_line() {
-    let err = Config::parse("set $mod Ctrl a\nbindsym $mod+h kill\n");
+    let err = crate::support::parse_i3("set $mod Ctrl a\nbindsym $mod+h kill\n");
     assert_eq!(err.map_err(|err| err.line).err(), Some(1));
 }
 
@@ -107,13 +110,13 @@ fn workspace_beyond_ten_is_refused() {
     ] {
         assert!(text.parse::<Command>().is_err(), "{text:?} was taken");
     }
-    assert!(Config::parse("workspace 11 far\n").is_err());
+    assert!(crate::support::parse_i3("workspace 11 far\n").is_err());
 }
 
 // 6. A colour with `+` signs reads (from_str_radix takes a sign).
 #[test]
 fn colour_with_signs_is_refused() {
-    assert!(Config::parse("client.focused #+1+2+3\n").is_err());
+    assert!(crate::support::parse_i3("client.focused #+1+2+3\n").is_err());
 }
 
 // 7. `mode ""` reads, but its text does not read back.
@@ -135,7 +138,7 @@ fn mode_text_reads_back() {
 // the line that opened it.
 #[test]
 fn an_unclosed_block_is_named_where_it_opens() {
-    let err = Config::parse("mode \"x\" {\n  bindsym h focus left\n\n# end\n\n");
+    let err = crate::support::parse_i3("mode \"x\" {\n  bindsym h focus left\n\n# end\n\n");
     assert_eq!(err.map_err(|err| err.line).err(), Some(1));
 }
 
@@ -143,7 +146,7 @@ fn an_unclosed_block_is_named_where_it_opens() {
 // substituted with its old value.
 #[test]
 fn a_variable_set_with_a_tab_can_be_set_again() {
-    let config = Config::parse("set\t$t table\nset\t$t chart\nbindsym $mod+t open $t\n");
+    let config = crate::support::parse_i3("set\t$t table\nset\t$t chart\nbindsym $mod+t open $t\n");
     let Ok(config) = config else {
         panic!("reads: {config:?}");
     };
@@ -173,7 +176,7 @@ fn odd_input_never_panics() {
         "\r\nbindsym $mod+h kill\r\n".to_owned(),
     ];
     for text in &texts {
-        let _ = Config::parse(text);
+        let _ = crate::support::parse_i3(text);
     }
     for text in ["", "+", "++", "+++", "$mod+", "F", "f0", "F99999", "\u{0}"] {
         let _ = text.parse::<Chord>();
@@ -202,13 +205,14 @@ fn a_config_put_in_place_renames_only_what_it_changed() {
     assert_eq!(name(&m, 1).as_deref(), Some("mine"));
     // A config that renames 2 and drops 1's line: 2 renamed, 1 kept as
     // renamed at runtime.
-    let config = ctm::Config::parse("workspace 2 deux\n").unwrap_or_else(|err| panic!("{err:?}"));
+    let config =
+        crate::support::parse_i3("workspace 2 deux\n").unwrap_or_else(|err| panic!("{err:?}"));
     m.set_config(config);
     assert_eq!(name(&m, 1).as_deref(), Some("mine"));
     // Workspace 2 is made when gone to (empty, it went), named so.
     let _ = m.command("workspace 2");
     assert_eq!(name(&m, 2).as_deref(), Some("deux"));
     // Its line gone, a name the config gave goes with it.
-    m.set_config(ctm::Config::default());
+    m.set_config(crate::support::i3_config());
     assert_eq!(name(&m, 2).as_deref().unwrap_or(""), "", "unnamed");
 }

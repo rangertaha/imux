@@ -8,8 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ctm::{
-    Act, Bind, Chord, Component, Components, Config, DEFAULT_MODE, INPUT_MODE, Keymaps, Manager,
-    ModeMap, Outcome, PaneCtx, PaneView, VISUAL_MODE,
+    Act, Bind, Chord, Component, Components, DEFAULT_MODE, INPUT_MODE, Keymaps, Manager, ModeMap,
+    Outcome, PaneCtx, PaneView, VISUAL_MODE,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -118,7 +118,9 @@ impl Components for Parts {
 
 fn reader() -> (Manager, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
-    let Ok(config) = Config::parse("mode \"visual\" {\n    bindsym Return pane scroll\n}\n") else {
+    let Ok(config) =
+        crate::support::parse_i3("mode \"visual\" {\n    bindsym Return pane scroll\n}\n")
+    else {
         panic!("the test's config reads");
     };
     let mut manager = Manager::new(config, Box::new(Parts(Rc::clone(&seen))));

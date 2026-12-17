@@ -94,6 +94,11 @@ pub const DEFAULT_MODE: &str = "default";
 /// Escapes). Any other `$mod` key is the program's (Alt+b, Alt+f).
 pub const INPUT_MODE: &str = "input";
 
+/// `mode "home"`: not a mode, the name of whichever mode a session starts
+/// in ([`Config::home`]): COMMAND with `keys i3`, INPUT with `keys simple`.
+/// The other modes' way out.
+pub const HOME_MODE: &str = "home";
+
 /// VISUAL (`v`): vim's motions on the tree's nodes, `y`, `d` and `p` on
 /// them, and a pane's own reading mode (a terminal's scrollback) below.
 /// A pane in a mode other than its first is in VISUAL.
@@ -131,6 +136,56 @@ mode "command" {
     bindsym semicolon focus back
     bindsym braceleft move left
     bindsym braceright move right
+}
+"#;
+
+/// `keys simple`, the default: no mode to learn first. Typing goes to the
+/// focused pane, as INPUT does, and stays there as the focus moves; every
+/// action is a `$mod` key, `$mod+Space` the menu of all of them. The
+/// shell's own Alt keys (readline's and zsh's word keys) are left to it,
+/// so a key here never takes one a person types with; the arrows go
+/// where `h j k l` went. The modes still there end back in INPUT (their
+/// way out is `mode "home"`).
+pub const SIMPLE_KEYS: &str = r#"
+mode "command" {
+    bindsym $mod+space leader
+    bindsym $mod+x kill
+    bindsym $mod+z fullscreen toggle
+    bindsym $mod+b nop
+    bindsym $mod+c nop
+    bindsym $mod+d nop
+    bindsym $mod+f nop
+    bindsym $mod+h nop
+    bindsym $mod+j nop
+    bindsym $mod+k nop
+    bindsym $mod+l nop
+}
+mode "input" {
+    bindsym $mod+Escape nop
+    bindsym $mod+i nop
+}
+"#;
+
+/// `keys i3`: the keys [`SIMPLE_KEYS`] changes, as i3's are (the built-in
+/// modes' and the default config's), and COMMAND the mode a session
+/// starts in: i3's keys, and COMMAND's without `$mod`.
+pub const I3_KEYS: &str = r#"
+mode "command" {
+    bindsym $mod+space focus mode_toggle
+    bindsym $mod+x nop
+    bindsym $mod+z nop
+    bindsym $mod+b split h
+    bindsym $mod+c settings
+    bindsym $mod+d picker launch
+    bindsym $mod+f fullscreen toggle
+    bindsym $mod+h focus left
+    bindsym $mod+j focus down
+    bindsym $mod+k focus up
+    bindsym $mod+l focus right
+}
+mode "input" {
+    bindsym $mod+Escape mode "default"
+    bindsym $mod+i mode "default"
 }
 "#;
 
@@ -538,6 +593,10 @@ pub struct Config {
     /// the mode is on the status line). A floating pane shows a blank
     /// chip there when off, the grip it is dragged by.
     pub mode_chip: bool,
+    /// The mode a session starts in and a pane the focus comes to is in:
+    /// INPUT with `keys simple` (typing goes to the pane), COMMAND with
+    /// `keys i3`.
+    pub home: String,
     /// Whether a pane too small to use is drawn compact, its name and
     /// description alone, and the part holding the focus opens up
     /// (`compact on`, the default); `off`, every pane drawn whole.
@@ -1386,6 +1445,7 @@ impl Config {
             focus_lines: FocusLines::Heavy,
             name_chip: true,
             mode_chip: false,
+            home: DEFAULT_MODE.to_owned(),
             compact: true,
             pane_commands: BTreeMap::new(),
             passthrough: Vec::new(),
@@ -1394,6 +1454,28 @@ impl Config {
             added: Vec::new(),
             before_os: None,
             reading: Reading::default(),
+        }
+    }
+
+    /// The mode `mode "NAME"` enters: NAME's, `home` the mode a session
+    /// starts in ([`Config::home`]).
+    #[must_use]
+    pub fn entered<'a>(&'a self, name: &'a str) -> &'a str {
+        if name == HOME_MODE {
+            &self.home
+        } else {
+            mode_name(name)
+        }
+    }
+
+    /// What a key running `mode "NAME"` does, in words: back to COMMAND
+    /// (or to the home mode, for `home`), else NAME's mode.
+    #[must_use]
+    pub fn mode_label(&self, name: &str) -> String {
+        if name == HOME_MODE || mode_name(name) == DEFAULT_MODE {
+            format!("back to {}", mode_word(self.entered(name)))
+        } else {
+            format!("{} mode", mode_word(name))
         }
     }
 
@@ -1691,17 +1773,27 @@ impl Config {
     ) -> Result<Block, String> {
         match (block, words) {
             // A preset: its lines read here, as if written in its place.
-            (Block::Top, ["keys", "tmux"]) => {
+            (Block::Top, ["keys", preset @ ("simple" | "i3" | "tmux")]) => {
+                let (lines, home) = match *preset {
+                    "simple" => (SIMPLE_KEYS, Some(INPUT_MODE)),
+                    "i3" => (I3_KEYS, Some(DEFAULT_MODE)),
+                    _ => (TMUX_KEYS, None),
+                };
                 let mut inner = Block::Top;
-                for line in TMUX_KEYS.lines().map(str::trim) {
+                for line in lines.lines().map(str::trim) {
                     if line.is_empty() || line.starts_with('#') {
                         continue;
                     }
                     inner = self.line(inner, line, &crate::command::words(line), vars)?;
                 }
+                if let Some(home) = home {
+                    home.clone_into(&mut self.home);
+                }
                 Ok(Block::Top)
             }
-            (Block::Top, ["keys", preset]) => Err(format!("keys {preset}: the presets are tmux")),
+            (Block::Top, ["keys", preset]) => Err(format!(
+                "keys {preset}: the presets are simple, i3 and tmux"
+            )),
             (Block::Top, ["set", "$mod", value]) => {
                 self.modkey = value
                     .parse()
@@ -2859,6 +2951,16 @@ fn colour_of(text: &str) -> Result<Rgb, String> {
 }
 
 #[cfg(test)]
+impl Config {
+    /// The default config with `keys i3`: i3's keys, COMMAND first.
+    fn i3() -> Self {
+        let mut config = Self::default();
+        assert_eq!(config.extend("keys i3"), Ok(()));
+        config
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::command::{FocusArg, PickerTab};
@@ -3426,6 +3528,8 @@ mod tests {
         assert_eq!(config.extend(BUILT_IN_CONFIG), Ok(()));
         assert_eq!(config.extend(DEFAULT_CONFIG), Ok(()));
         assert_eq!(config, Config::default());
+        // i3's keys, as the design names them (`keys simple` has its own).
+        assert_eq!(config.extend("keys i3"), Ok(()));
         assert_eq!(config.modkey, ModKey::Alt);
         for (mode, keys, command) in [
             // COMMAND, the default: i3's keys without $mod, and the modes.
@@ -3456,8 +3560,8 @@ mod tests {
             (VISUAL_MODE, "Shift+g", "focus sibling last"),
             (VISUAL_MODE, "Ctrl+u", "scroll up half"),
             (VISUAL_MODE, "PageDown", "scroll down page"),
-            (VISUAL_MODE, "Escape", "mode default"),
-            ("resize", "Escape", "mode default"),
+            (VISUAL_MODE, "Escape", "mode home"),
+            ("resize", "Escape", "mode home"),
         ] {
             let bound = config.binding(mode, &chord(keys)).map(ToString::to_string);
             assert_eq!(bound.as_deref(), Some(command), "{mode} {keys}");
@@ -3711,7 +3815,7 @@ mod tests {
 
     #[test]
     fn the_chords_of_a_command_are_found_for_a_list() {
-        let config = Config::default();
+        let config = Config::i3();
         let chords: Vec<String> = config
             .chords_of(&Command::Kill)
             .iter()
@@ -3935,7 +4039,7 @@ mod tests {
 
     #[test]
     fn the_mod_layer_is_i3_s_keys_and_any_other_mod_key_is_the_program_s() {
-        let config = Config::default();
+        let config = Config::i3();
         for (keys, command) in [
             ("$mod+Return", "open"),
             ("$mod+Shift+q", "kill"),
@@ -4014,7 +4118,7 @@ mod tests {
         for (key, _) in ALT_KEYS {
             assert!(key.parse::<Chord>().is_ok(), "{key}");
         }
-        let shadowed = Config::default().shadowed();
+        let shadowed = Config::i3().shadowed();
         let named = |keys: &str| {
             shadowed
                 .iter()

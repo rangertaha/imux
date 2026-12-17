@@ -50,7 +50,7 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
         }
         bound.extend(mode_items(manager, name));
         if name == DEFAULT_MODE {
-            let leader = leader_items(&config.leader, "Space");
+            let leader = leader_items(config, &config.leader, "Space");
             if !leader.is_empty() {
                 bound.push(Item::new(
                     "Leader (Space)",
@@ -173,10 +173,10 @@ pub(super) fn modes_in_order(config: &crate::config::Config) -> Vec<&String> {
 }
 
 /// Whether `command` enters mode `name`, alone or in a chain.
-fn enters(command: &Command, name: &str) -> bool {
+fn enters(config: &crate::config::Config, command: &Command, name: &str) -> bool {
     match command {
-        Command::Mode(mode) => mode == name,
-        Command::Chain(commands) => commands.iter().any(|command| enters(command, name)),
+        Command::Mode(mode) => config.entered(mode) == name,
+        Command::Chain(commands) => commands.iter().any(|command| enters(config, command, name)),
         _ => false,
     }
 }
@@ -189,7 +189,7 @@ pub(super) fn keys_into<A: App>(manager: &Manager<A>, parent: &str, sub: &str) -
         .get(parent)
         .into_iter()
         .flatten()
-        .filter(|(_, command)| enters(command, sub))
+        .filter(|(_, command)| enters(manager.config(), command, sub))
         .map(|(chord, _)| manager.show_chord(*chord))
         .collect::<Vec<_>>()
         .join(", ")
@@ -235,10 +235,14 @@ fn mode_items<A: App>(manager: &Manager<A>, name: &str) -> Vec<Item> {
         .into_iter()
         .map(|(command, live, given)| {
             let item = if live.is_empty() {
-                Item::new(&label(&command), given.join(", "), Does::Dimmed)
+                Item::new(
+                    &label(manager.config(), &command),
+                    given.join(", "),
+                    Does::Dimmed,
+                )
             } else {
                 Item::new(
-                    &label(&command),
+                    &label(manager.config(), &command),
                     live.join(", "),
                     Does::Run(command.clone()),
                 )
@@ -263,17 +267,25 @@ fn mode_items<A: App>(manager: &Manager<A>, name: &str) -> Vec<Item> {
 }
 
 /// The leader's keys under `path`, a group a submenu.
-fn leader_items(keys: &std::collections::BTreeMap<Key, Leader>, path: &str) -> Vec<Item> {
+fn leader_items(
+    config: &crate::config::Config,
+    keys: &std::collections::BTreeMap<Key, Leader>,
+    path: &str,
+) -> Vec<Item> {
     keys.iter()
         .map(|(key, does)| {
             let keys = format!("{path} {key}");
             match does {
                 Leader::Run(command) => {
-                    Item::new(&label(command), keys, Does::Run(command.clone()))
+                    Item::new(&label(config, command), keys, Does::Run(command.clone()))
                 }
                 Leader::Group(name, inner) => {
                     let name = name.as_deref().map_or_else(|| keys.clone(), capitalised);
-                    Item::new(&name, String::new(), Does::Open(leader_items(inner, &keys)))
+                    Item::new(
+                        &name,
+                        String::new(),
+                        Does::Open(leader_items(config, inner, &keys)),
+                    )
                 }
             }
         })
@@ -282,10 +294,9 @@ fn leader_items(keys: &std::collections::BTreeMap<Key, Leader>, path: &str) -> V
 
 /// What an item running `command` says: the command as the command line
 /// writes it, capitalised; a mode by its word.
-fn label(command: &Command) -> String {
+fn label(config: &crate::config::Config, command: &Command) -> String {
     match command {
-        Command::Mode(name) if name == DEFAULT_MODE => "Back to COMMAND".to_owned(),
-        Command::Mode(name) => format!("{} mode", mode_word(name)),
+        Command::Mode(name) => capitalised(&config.mode_label(name)),
         Command::ModeOnce(name) => format!("{} mode, one key", mode_word(name)),
         command => capitalised(&command.to_string()),
     }

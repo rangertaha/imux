@@ -479,15 +479,41 @@ pub(crate) fn manager() -> Manager {
 /// (`confirm_kill off`); a test of the question turns it on.
 pub(crate) fn manager_with(config: &str) -> Manager {
     let Ok(config) = Config::parse(&format!(
-        "mode_chip off\nfocus_lines thin\nstatusbars off\nconfirm_kill off\n{config}"
+        "keys i3\nmode_chip off\nfocus_lines thin\nstatusbars off\nconfirm_kill off\n{config}"
     )) else {
         panic!("the test's config reads");
     };
     Manager::new(config, Box::new(Registry))
 }
 
-/// A manager over the default config alone, as a person gets it.
+/// A manager over the default config with i3's keys (`keys i3`): what a
+/// person got before `keys simple` was the default, the keys most tests
+/// press. [`simple_manager`] is the default alone.
 pub(crate) fn plain_manager() -> Manager {
+    Manager::new(i3_config(), Box::new(Registry))
+}
+
+/// The default config with i3's keys (`keys i3`), the keys the tests
+/// were written for.
+pub(crate) fn i3_config() -> Config {
+    let mut config = Config::default();
+    if let Err(err) = config.extend("keys i3") {
+        panic!("keys i3 reads: {err}");
+    }
+    config
+}
+
+/// [`i3_config`] with `text` read over it, as `Config::parse` reads it
+/// over the default.
+pub(crate) fn parse_i3(text: &str) -> Result<Config, ctm::ConfigError> {
+    let mut config = i3_config();
+    config.extend(text)?;
+    Ok(config)
+}
+
+/// A manager over the default config alone, as a person gets it: `keys
+/// simple`, typing going to the pane from the start.
+pub(crate) fn simple_manager() -> Manager {
     Manager::new(Config::default(), Box::new(Registry))
 }
 

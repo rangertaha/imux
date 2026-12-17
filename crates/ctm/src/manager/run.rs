@@ -921,7 +921,10 @@ impl<A: App> Manager<A> {
     }
 
     fn enter_mode(&mut self, name: &str) {
-        let name = crate::config::mode_name(name);
+        // `mode "home"`: the mode a session starts in (`keys simple`'s
+        // INPUT, `keys i3`'s COMMAND), the way out of the others.
+        let name = self.config.entered(name).to_owned();
+        let name = name.as_str();
         // `$mod+i` leaves INPUT; pressed just after INPUT ended on its
         // own (a pane opened and took the focus), it was pressed to leave,
         // and goes nowhere.

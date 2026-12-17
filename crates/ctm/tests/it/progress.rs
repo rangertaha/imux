@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use ctm::{Component, Components, Config, Manager, PaneView, Progress};
+use ctm::{Component, Components, Manager, PaneView, Progress};
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -88,7 +88,7 @@ fn on_a_top_line(m: &mut Manager, colour: ratatui::style::Color) -> usize {
 #[test]
 fn a_pane_s_progress_fills_the_line_above_it_in_its_state_s_colour() {
     let going = Rc::new(Cell::new(None));
-    let Ok(config) = Config::parse("") else {
+    let Ok(config) = crate::support::parse_i3("") else {
         panic!("the config reads");
     };
     let mut m = Manager::new(config, Box::new(Parts(Rc::clone(&going))));
@@ -115,7 +115,7 @@ fn a_pane_s_progress_fills_the_line_above_it_in_its_state_s_colour() {
 #[test]
 fn how_long_the_focused_pane_s_command_has_run_is_on_the_bar_before_the_clock() {
     let going = Rc::new(Cell::new(None));
-    let Ok(config) = Config::parse("") else {
+    let Ok(config) = crate::support::parse_i3("") else {
         panic!("the config reads");
     };
     let mut m = Manager::new(config, Box::new(Parts(Rc::clone(&going))));
@@ -131,7 +131,7 @@ fn how_long_the_focused_pane_s_command_has_run_is_on_the_bar_before_the_clock() 
 
 /// Six jobs one above another on an 80 by 12 screen: too short for all.
 fn six_jobs(config: &str, going: &Rc<Cell<Option<Progress>>>) -> Manager {
-    let Ok(config) = Config::parse(config) else {
+    let Ok(config) = crate::support::parse_i3(config) else {
         panic!("the config reads");
     };
     let mut m = Manager::new(config, Box::new(Parts(Rc::clone(going))));
@@ -283,7 +283,10 @@ fn the_monitor_lists_the_host_s_tasks_under_the_panes() {
 #[test]
 fn panes_split_below_one_inside_another_are_each_shown_compact() {
     let going = Rc::new(Cell::new(None));
-    let mut m = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&going))));
+    let mut m = Manager::new(
+        crate::support::i3_config(),
+        Box::new(Parts(Rc::clone(&going))),
+    );
     let _ = m.command("open");
     let _ = m.command("label j0");
     for n in 1..10 {

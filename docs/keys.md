@@ -6,6 +6,34 @@ scrollback, RESIZE, and the keys of lines, finders, the menu and each
 kind of pane. Why each key is where it is: [why the keys are as they
 are](key-design.md).
 
+## The keys you start with
+
+imux starts with `keys simple`: there is no mode to learn first. What
+you type goes to the program in the focused pane, and keeps going to
+whichever pane you move to. Every action is a `$mod` key, and
+`$mod+Space` opens a menu of them all, each with its key, so the menu
+teaches the keys as you use it:
+
+| Key | Does |
+|---|---|
+| `$mod+Space` | the menu: every action, with its key |
+| `$mod+Return` | a new pane |
+| `$mod+arrows` | to the pane that way |
+| `$mod+Shift+arrows` | move the pane that way |
+| `$mod+x` | close the pane (it asks: `y`, or `n`/Esc to keep it) |
+| `$mod+z` | zoom: the pane over the whole screen, and back |
+| `$mod+1` … `9` | a workspace |
+| `$mod+Shift+1` … `9` | send the pane to a workspace |
+| `$mod+Shift+f` | float the pane, or put it back where it was |
+
+The shell's own Alt keys (`Alt+b`, `Alt+f`, `Alt+d`: back, forward and
+delete a word) are left to it. RESIZE (`$mod+r`) and VISUAL end back in
+typing. With `keys i3` in your config, imux is i3's instead: the four
+modes below, COMMAND first, i3's keys without `$mod` in COMMAND and with
+it everywhere. The rest of this page describes those.
+
+## i3's keys
+
 `$mod` is Alt unless the config says otherwise (`set $mod Ctrl+a` makes
 it a prefix); the bar and help show the key it is. Keys are read in one
 of four modes, the bar showing the one you are in by its first letter:
@@ -381,6 +409,8 @@ each desktop and terminal in [Systems and
 terminals](platforms.md#keys-and-your-desktop).
 
 ## Presets
+
+- **`keys simple`** (the default) and **`keys i3`**: above.
 
 - **Prefix (`set $mod Ctrl+b`, `Ctrl+a`, `Ctrl+Space`):** the prefix makes
   the next key a `$mod` key, as tmux does: from INPUT, `Ctrl+b j` is

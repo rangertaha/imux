@@ -2,7 +2,7 @@
 //! language differ from i3 4.25. Each test asserts i3's behaviour; one
 //! ignored names the phase that ports it.
 
-use ctm::{Chord, Command, Config, DEFAULT_MODE, Key};
+use ctm::{Chord, Command, DEFAULT_MODE, Key};
 
 use crate::shape::{now, opened};
 use crate::support::{manager, manager_with, press};
@@ -13,13 +13,13 @@ fn chord(text: &str) -> Chord {
 
 /// What a key runs from COMMAND with the default config.
 fn bound(keys: &str) -> String {
-    Config::default()
+    crate::support::i3_config()
         .mode_binding(DEFAULT_MODE, &chord(keys))
         .map_or_else(|| "(nothing)".to_owned(), ToString::to_string)
 }
 
 fn bound_in(mode: &str, keys: &str) -> String {
-    Config::default()
+    crate::support::i3_config()
         .mode_binding(mode, &chord(keys))
         .map_or_else(|| "(nothing)".to_owned(), ToString::to_string)
 }
@@ -406,7 +406,7 @@ bar {
 }
 exec i3-config-wizard
 "#;
-    if let Err(err) = Config::parse(i3) {
+    if let Err(err) = crate::support::parse_i3(i3) {
         panic!("i3's default config does not read: {err:?}");
     }
 }
@@ -442,7 +442,7 @@ fn i3_config_directives_read() {
         "include ~/.config/i3/more",
         "client.focused #4c7899 #285577 #ffffff #2e9ef4 #285577",
     ] {
-        if Config::parse(line).is_err() {
+        if crate::support::parse_i3(line).is_err() {
             refused.push(line);
         }
     }
@@ -454,7 +454,7 @@ fn i3_config_directives_read() {
 #[test]
 #[ignore = "i3 parity, phase E: the config language"]
 fn workspace_output_line_is_not_a_name() {
-    let Ok(config) = Config::parse("workspace 1 output HDMI-1\n") else {
+    let Ok(config) = crate::support::parse_i3("workspace 1 output HDMI-1\n") else {
         return;
     };
     assert_ne!(
@@ -473,7 +473,7 @@ fn a_bad_line_leaves_the_rest_of_the_config() {
 }
 
 fn manager_with_fallback(config: &str) -> Option<String> {
-    let config = Config::parse(config).ok()?;
+    let config = crate::support::parse_i3(config).ok()?;
     config
         .mode_binding(DEFAULT_MODE, &chord("$mod+x"))
         .map(ToString::to_string)
@@ -483,8 +483,9 @@ fn manager_with_fallback(config: &str) -> Option<String> {
 #[test]
 #[ignore = "i3 parity, phase E: the config language"]
 fn i3_resize_mode_lines_read() {
-    let ok =
-        Config::parse("mode \"resize\" {\n bindsym j resize shrink width 10 px or 10 ppt\n}\n");
+    let ok = crate::support::parse_i3(
+        "mode \"resize\" {\n bindsym j resize shrink width 10 px or 10 ppt\n}\n",
+    );
     assert!(ok.is_ok(), "{ok:?}");
 }
 
@@ -548,11 +549,11 @@ fn nop_takes_a_comment() {
 #[ignore = "i3 parity, phase C: keys, reload, restart, scratchpad"]
 fn bindsym_reload_and_restart_read() {
     assert!(
-        Config::parse("bindsym $mod+Shift+c reload\n").is_ok(),
+        crate::support::parse_i3("bindsym $mod+Shift+c reload\n").is_ok(),
         "reload"
     );
     assert!(
-        Config::parse("bindsym $mod+Shift+r restart\n").is_ok(),
+        crate::support::parse_i3("bindsym $mod+Shift+r restart\n").is_ok(),
         "restart"
     );
 }

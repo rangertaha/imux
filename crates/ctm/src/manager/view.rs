@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{HintsKey, Hits, Jumps, Manager, Shown, Undo};
 use crate::App;
-use crate::config::DEFAULT_MODE;
 use crate::keymap::Reader;
 use crate::tree::{PaneId, Tree};
 
@@ -102,7 +101,7 @@ impl<A: App> Manager<A> {
         tree.set_names(&self.config.workspaces);
         View {
             tree,
-            mode: DEFAULT_MODE.to_owned(),
+            mode: self.config.home.clone(),
             prefix_pending: false,
             message: None,
             mouse_held: None,

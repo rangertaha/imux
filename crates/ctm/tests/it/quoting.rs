@@ -13,7 +13,7 @@ fn bound(config: &Config, keys: &str) -> Option<String> {
 }
 
 fn parsed(text: &str) -> Config {
-    Config::parse(text).unwrap_or_else(|e| panic!("{e}"))
+    crate::support::parse_i3(text).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]

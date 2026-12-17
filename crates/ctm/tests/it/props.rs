@@ -176,7 +176,7 @@ proptest! {
 /// default mode, and the plain keys the modes, the overlays and a
 /// component read.
 fn keys() -> Vec<String> {
-    let config = ctm::Config::default();
+    let config = crate::support::i3_config();
     let mut keys: Vec<String> = config
         .modes
         .get(ctm::DEFAULT_MODE)
