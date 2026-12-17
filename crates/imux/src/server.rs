@@ -6166,10 +6166,16 @@ impl Session {
             let sample = self.sample(true);
             self.publish("metrics.sample", sample, None);
             self.typing_stats();
-            // How each pane, key and command is used, for the store.
+            // How each pane, key and command is used, for the store: when
+            // it changed, never the same again each ten seconds.
             if self.kernel.heard("usage.panes") {
                 let usage = self.manager.usage_report();
-                self.publish("usage.panes", usage, None);
+                if self.seen.usage_changed(&usage) {
+                    self.publish("usage.panes", usage, None);
+                }
+            } else {
+                // Heard again later: told at once.
+                self.seen.forget_usage();
             }
             // The person's actions since the last, for the store: never
             // what is typed into a program.

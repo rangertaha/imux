@@ -110,6 +110,9 @@ version may break things).
   the session. A layout that cannot be made JSON is told on the bar and
   logged, as a write that fails is, instead of left unsaved without a
   word.
+- `usage.panes` is published (and so kept by the store) only when the
+  use it reports changed, not every ten seconds: an idle session no
+  longer adds a row each time, some 260,000 over the store's 30 days.
 
 ## [0.0.4] - 2026-12-16
 

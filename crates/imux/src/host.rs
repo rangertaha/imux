@@ -106,6 +106,24 @@ pub(crate) struct Seen {
     focused: BTreeMap<String, u32>,
     /// The session's retitle count when the titles were last compared.
     retitled: u64,
+    /// The use last published on `usage.panes` ([`usage_used`]).
+    usage: Option<Value>,
+}
+
+/// What a usage report (`usage.panes`) says that only use changes: the
+/// report, its frecency scores left out. Those fall with time alone,
+/// every one at the same rate, their order kept: a report whose use is
+/// the same says nothing new.
+fn usage_used(report: &Value) -> Value {
+    let mut used = report.clone();
+    for list in ["panes", "keys", "commands"] {
+        if let Some(rows) = used.get_mut(list).and_then(Value::as_array_mut) {
+            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                row.remove("score");
+            }
+        }
+    }
+    used
 }
 
 /// What a pane is, for the events.
@@ -116,6 +134,24 @@ pub(crate) struct Now {
 }
 
 impl Seen {
+    /// Whether usage report `report` says something the last published
+    /// did not ([`usage_used`]): kept as the last when it does, so the
+    /// same is never published (and stored) again each ten seconds.
+    pub(crate) fn usage_changed(&mut self, report: &Value) -> bool {
+        let used = usage_used(report);
+        if self.usage.as_ref() == Some(&used) {
+            return false;
+        }
+        self.usage = Some(used);
+        true
+    }
+
+    /// The use published forgotten: no one hears it now, and one who
+    /// does later is told at once.
+    pub(crate) fn forget_usage(&mut self) {
+        self.usage = None;
+    }
+
     /// Publishes what changed since the last look: the panes `now`, the
     /// one `focused` in view `view`. Nothing is compared when no one
     /// listens, and the panes only when one opened or closed (`panes`,
@@ -552,5 +588,24 @@ mod tests {
         );
         assert!(control_of("pane.type", &json!({})).is_err());
         assert!(control_of("nope", &Value::Null).is_err());
+    }
+
+    /// `usage.panes` is published when use changed, not each ten seconds
+    /// as scores fall with time alone.
+    #[test]
+    fn a_usage_report_whose_use_is_the_same_says_nothing_new() {
+        let report = |score: f64, visits: u64| {
+            json!({
+                "panes": [{ "pane": 1, "name": "sh", "workspace": 1, "score": score, "visits": visits, "focus_ms": 5, "keys": 3 }],
+                "keys": [{ "name": "$mod+j", "score": score, "uses": 2 }],
+                "commands": [],
+            })
+        };
+        let mut seen = super::Seen::default();
+        assert!(seen.usage_changed(&report(4.0, 2)), "the first");
+        assert!(!seen.usage_changed(&report(3.5, 2)), "time alone");
+        assert!(seen.usage_changed(&report(3.5, 3)), "used again");
+        seen.forget_usage();
+        assert!(seen.usage_changed(&report(3.5, 3)), "heard anew");
     }
 }

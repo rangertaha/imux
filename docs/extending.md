@@ -187,7 +187,7 @@ segment is an extension's own, so only an extension makes one).
 | `pane.key` | `{"pane", "key"}` | a key was pressed in a feed pane |
 | `metrics.sample` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "rss_kb", "cpu_ms", "panes", ...}` | every ten seconds: what session.metrics answers |
 | `pane.exited` | `{"pane", "terminal", "program", "code", "signal", "title"}` | a terminal's program ended, with its exit code; ended by a signal, `signal` names it (`Killed`) and `code` is 128 and its number (137), as a shell says it |
-| `usage.panes` | `{"panes", "keys", "commands"}` | every ten seconds, while heard: what usage.read answers |
+| `usage.panes` | `{"panes", "keys", "commands"}` | every ten seconds, while heard and the use changed: what usage.read answers |
 | `operator.events` | `{"events": [{"at_ms", "kind", "what", "how", "mode", "ms"}], "next", "accuracy"}` | every ten seconds, while heard and something happened: the person's actions since (kind action, miss, slip, mouse or wait; never what is typed into a program), with the next action predicted; off with operator off |
 | `pane.failed` | `{"pane", "terminal", "program", "code", "from", "errors", "workspace"}` | something a pane runs failed: a command its hooked shell said ended non-zero (from shell), or the program it was opened on (from exit); errors is the pane's weight now |
 | `input.history` | `{"session", "entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}` | each turn, while heard: the input history's entries added or changed (a command's end fills in its status); passwords typed at a prompt too; none with input-history off |

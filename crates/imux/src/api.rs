@@ -516,7 +516,7 @@ pub(crate) const EVENTS: &[Event] = &[
     Event {
         topic: "usage.panes",
         data: r#"{"panes", "keys", "commands"}"#,
-        about: "every ten seconds, while heard: what usage.read answers",
+        about: "every ten seconds, while heard and the use changed: what usage.read answers",
     },
     Event {
         topic: "operator.events",
