@@ -76,13 +76,17 @@ knew the old one has to be told by hand. `imux mesh key rotate` changes
 it without that:
 
 1. It makes a new key and a *handover*: both keys' public halves, the
-   time, and each key's signature over both IDs.
+   time, and each key's signature over both IDs. The new key is written
+   to `node.key.next` in the state folder (beside the file `--key`
+   names, with `.next` added) before any peer hears of it.
 2. The session's node, still running on the old key, gives the handover
    to every peer in its configuration, and again to each one as it
    connects (`mesh.handover`).
-3. The new key is put in place, sealed to the YubiKey when one is set up,
-   as `key import` would. The node goes on with the old key until it
-   restarts.
+3. The new key is put in place: in the file `--key` names, or sealed to
+   the YubiKey when one is set up, as `key import` would. The node goes
+   on with the old key until it restarts. If putting it in place fails
+   (a PIN, a touch), the error names the `.next` file: `imux mesh key
+   import` it, since the peers already follow that key.
 
 A peer takes a handover only from the old key itself, and only while it
 knows a peer by that key. It keeps the handover with its revocations (the
@@ -91,12 +95,12 @@ that peer by the new key, under the same name, with the same role,
 sessions, tags and limits. A handover never gives a peer more than it
 had. The old key is let in beside the new one (named `NAME@` and the end
 of its ID in `mesh.peers`) until the new one first connects, for a week
-at most.
+at most: the week over, the old key is let go at once.
 
 Restart the node once its peers have the handover (`imux mesh stop;
 imux mesh start`). A peer that never took it doesn't know the new key and
 has to be invited again. A second `key rotate` is refused while a
-handover is under way.
+handover is under way, by the node itself too (two run at once).
 
 Revoking the old key revokes the key it handed over to as well: a stolen
 key can't hand itself over to a new key out of reach. Peers admitted by

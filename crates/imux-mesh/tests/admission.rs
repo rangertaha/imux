@@ -322,6 +322,39 @@ async fn certificates_admit_their_peers_and_nothing_else() {
         call(&a_node, "pane.list", json!({})).await.unwrap()["role"],
         "operator"
     );
+    // The CA revokes a person by key, not certificate: the session it
+    // signed, admitted already, goes with it at once.
+    let (bob, bob_laptop) = (Keypair::generate_ecdsa(), Keypair::generate_ed25519());
+    let bob_cert = Cert::sign(
+        &cert::body(Kind::User, "bob", &bob.public(), "operator", now(), 365),
+        &fleet.ca,
+    )
+    .unwrap();
+    let bob_session = Cert::sign(
+        &cert::body(
+            Kind::Session,
+            "bob@laptop",
+            &bob_laptop.public(),
+            "operator",
+            now(),
+            1,
+        ),
+        &bob,
+    )
+    .unwrap();
+    let bob_chain = fleet.chain("bob.chain", &[bob_session, bob_cert]);
+    let (bob_node, _) = node(&to_home(Some(&bob_chain)), bob_laptop).await;
+    assert!(call(&bob_node, "pane.list", json!({})).await.is_ok());
+    let by_key = cert::RevocationList {
+        issued: now(),
+        serials: Vec::new(),
+        keys: vec![bob.public().to_peer_id().to_bytes()],
+    };
+    let by_key = cert::sign_revocations(&by_key, &fleet.ca, &fleet.ca_cert).unwrap();
+    let taken = revoke(by_key).await.unwrap();
+    assert_eq!(taken["closed"], json!(["bob"]), "{taken}");
+    assert!(call(&bob_node, "pane.list", json!({})).await.is_err());
+
     // Kept; an older list is not taken; a forged one is refused.
     assert!(
         heard
@@ -330,8 +363,8 @@ async fn certificates_admit_their_peers_and_nothing_else() {
             .iter()
             .any(|told| told["trust"]["revocations"]
                 .as_array()
-                .is_some_and(|kept| kept.len() == 1)),
-        "the list told to keep"
+                .is_some_and(|kept| kept.len() == 2)),
+        "the lists told to keep"
     );
     assert_eq!(
         revoke(list(now() - 30, Vec::new())).await.unwrap()["taken"],
@@ -355,7 +388,7 @@ async fn certificates_admit_their_peers_and_nothing_else() {
             })
             .count()
     };
-    assert_eq!(said("ok: certificate"), 2, "a and alice: {audit:#?}");
+    assert_eq!(said("ok: certificate"), 3, "a, alice and bob: {audit:#?}");
     assert!(said("another key") >= 1, "{audit:#?}");
     assert!(said("not valid now") >= 1, "{audit:#?}");
     assert!(said("not for this node's tags") >= 1, "{audit:#?}");

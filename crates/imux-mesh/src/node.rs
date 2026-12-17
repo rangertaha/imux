@@ -1097,9 +1097,8 @@ pub struct Node {
     answering: FuturesUnordered<Answering>,
     /// The handovers peers gave, checked, as taken: [`handed_over`].
     handed: Vec<crate::handover::Handover>,
-    /// The new keys of handovers seen connected: the old key let in
-    /// beside each no more.
-    handed_seen: HashSet<PeerId>,
+    /// What ends the handovers' graces.
+    handed_seen: HandedSeen,
     /// This node's own key handed over, while it runs the old one.
     handing: Option<Handing>,
     /// The peers' answers to it.
@@ -1168,8 +1167,9 @@ pub struct Node {
     listeners: HashSet<libp2p::core::transport::ListenerId>,
     /// The CA's revocation list held: the newest that checked out.
     crl: crate::cert::Revocations,
-    /// The serials of each admitted peer's chain: revoking any ends it.
-    chains: HashMap<PeerId, Vec<Vec<u8>>>,
+    /// Each admitted peer's chain, its serials and keys: revoking any
+    /// ends it.
+    chains: HashMap<PeerId, Chain>,
     /// Each admitted peer's chain, as it presented it: checked again
     /// when the configuration changes (`[ca]`'s root, most or tags).
     proofs: HashMap<PeerId, String>,
@@ -1275,7 +1275,7 @@ impl Node {
             waiting: HashMap::new(),
             answering: FuturesUnordered::new(),
             handed: Vec::new(),
-            handed_seen: HashSet::new(),
+            handed_seen: HandedSeen::default(),
             handing: None,
             handing_answers: FuturesUnordered::new(),
             leaving: None,
@@ -1580,11 +1580,16 @@ impl Node {
                     handover.old
                 ));
             }
-            if self
-                .handing
-                .as_ref()
-                .is_none_or(|was| was.new != handover.new)
-            {
+            // One handover a run: peers that took one know this key no
+            // more, so a second (two rotations at once) would leave them
+            // on a key the node never gets.
+            if let Some(was) = self.handing.as_ref().filter(|was| was.new != handover.new) {
+                return Err(format!(
+                    "a handover to {} is under way: restart the node to finish it (imux mesh stop; imux mesh start)",
+                    was.new
+                ));
+            }
+            if self.handing.is_none() {
                 self.handing = Some(Handing {
                     text: text.trim().to_owned(),
                     new: handover.new,
@@ -2023,7 +2028,7 @@ impl Node {
         &self,
         peer: PeerId,
         text: &str,
-    ) -> Result<(crate::cert::Grant, crate::config::Peer, Vec<Vec<u8>>), String> {
+    ) -> Result<(crate::cert::Grant, crate::config::Peer, Chain), String> {
         let ca = self
             .config
             .ca
@@ -2035,10 +2040,18 @@ impl Node {
             crate::cert::check(&chain, &ca.root, &peer, now_ms() / 1000, &|serial, key| {
                 gate.bars(key) || crl.revokes(serial, key)
             })?;
-        let serials = chain
-            .iter()
-            .filter_map(|cert| cert.body().ok().map(|body| body.serial))
-            .collect();
+        let bodies: Vec<_> = chain.iter().filter_map(|cert| cert.body().ok()).collect();
+        let held = Chain {
+            keys: bodies
+                .iter()
+                .filter_map(|body| {
+                    libp2p::identity::PublicKey::try_decode_protobuf(&body.key)
+                        .ok()
+                        .map(|key| key.to_peer_id())
+                })
+                .collect(),
+            serials: bodies.into_iter().map(|body| body.serial).collect(),
+        };
         if !grant.tags.is_empty() && !grant.tags.iter().any(|tag| ca.tags.contains(tag)) {
             return Err(format!(
                 "{}: its certificate is not for this node's tags",
@@ -2063,7 +2076,7 @@ impl Node {
             tags: grant.tags.clone(),
             until: Some(grant.until),
         };
-        Ok((grant, admitted, serials))
+        Ok((grant, admitted, held))
     }
 
     /// Admitted peer `peer` let go: its grant, its chain's serials and the
@@ -2088,9 +2101,9 @@ impl Node {
                 None => Err("its chain is not held".to_owned()),
             };
             match checked {
-                Ok((grant, admitted, serials)) => {
+                Ok((grant, admitted, chain)) => {
                     self.admitted.insert(peer, (grant.name, admitted));
-                    self.chains.insert(peer, serials);
+                    self.chains.insert(peer, chain);
                 }
                 Err(why) => {
                     let name = self.forget(peer).unwrap_or_else(|| "?".to_owned());
@@ -2111,10 +2124,10 @@ impl Node {
     /// allowed with what the certificate grants (at most `[ca] most`),
     /// under the certificate's name; its name.
     fn admit(&mut self, peer: PeerId, text: &str) -> Result<String, String> {
-        let (grant, admitted, serials) = self.checked(peer, text)?;
+        let (grant, admitted, chain) = self.checked(peer, text)?;
         let role = admitted.role;
         self.admitted.insert(peer, (grant.name.clone(), admitted));
-        self.chains.insert(peer, serials);
+        self.chains.insert(peer, chain);
         self.proofs.insert(peer, text.to_owned());
         // Its own admission: its grant changed (narrowed by the
         // certificate, or widened) by its own word, not closed under the
@@ -2570,13 +2583,20 @@ impl Node {
             self.crl.keys.insert(key);
             self.bar(key);
         }
-        // A peer holding a certificate it revokes barred by key, for
-        // good: its chain forgotten (below) or replaced never lets it back.
+        // A peer holding a certificate it revokes, or one a revoked key
+        // signed (a session of a node revoked), barred by key, for good:
+        // its chain forgotten (below) or replaced never lets it back.
         let crl = &self.crl;
         let held: Vec<PeerId> = self
             .chains
             .iter()
-            .filter(|(_, serials)| serials.iter().any(|serial| crl.serials.contains(serial)))
+            .filter(|(_, chain)| {
+                chain
+                    .serials
+                    .iter()
+                    .any(|serial| crl.serials.contains(serial))
+                    || chain.keys.iter().any(|key| crl.keys.contains(key))
+            })
             .map(|(peer, _)| *peer)
             .collect();
         for peer in held {
@@ -2618,6 +2638,17 @@ impl Node {
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
         self.bar(peer);
         self.forget(peer);
+        // The sessions its key signed, admitted already: let go with it.
+        let signed: Vec<PeerId> = self
+            .chains
+            .iter()
+            .filter(|(held, chain)| **held != peer && chain.keys.contains(&peer))
+            .map(|(held, _)| *held)
+            .collect();
+        for session in signed {
+            self.bar(session);
+            self.forget(session);
+        }
         let _ = self.rebuild();
         self.audited(json!({
             "at_ms": now_ms(),
@@ -2690,7 +2721,7 @@ impl Node {
             }
             // A handed-over key in use: the old one let in no more.
             if self.handed.iter().any(|handover| handover.new == peer)
-                && self.handed_seen.insert(peer)
+                && self.handed_seen.keys.insert(peer)
             {
                 let _ = self.rebuild();
             }
@@ -2787,7 +2818,13 @@ impl Node {
         let gate = &self.gate;
         let bars = |id: &PeerId| gate.bars(id);
         let now_s = now_ms() / 1000;
-        let file = handed_over(file.clone(), &self.handed, &self.handed_seen, &bars, now_s);
+        let file = handed_over(
+            file.clone(),
+            &self.handed,
+            &self.handed_seen.keys,
+            &bars,
+            now_s,
+        );
         effective(&file, &self.admitted, &bars, now_s)
     }
 
@@ -2800,7 +2837,15 @@ impl Node {
             .admitted
             .values()
             .any(|(_, granted)| granted.until.is_some_and(|until| now_s > until));
-        if !ended {
+        // A handover's grace over: its old key let in beside no more.
+        let lasting = self
+            .handed
+            .iter()
+            .filter(|handover| handover.lasting(now_s))
+            .count();
+        let graces_ended = lasting < self.handed_seen.lasting;
+        self.handed_seen.lasting = lasting;
+        if !ended && !graces_ended {
             return;
         }
         let ended: Vec<PeerId> = self
@@ -2815,13 +2860,18 @@ impl Node {
         for (name, peer) in self.rebuild() {
             self.forget(peer);
             self.presented.remove(&peer);
+            let status = if self.handed.iter().any(|handover| handover.old == peer) {
+                "its key handed over, its grace ended"
+            } else {
+                "its certificate expired"
+            };
             self.audited(json!({
                 "at_ms": now_ms(),
                 "peer": name,
                 "id": peer.to_string(),
                 "method": "expire",
                 "pane": null,
-                "status": "its certificate expired",
+                "status": status,
             }));
         }
     }
@@ -4931,6 +4981,25 @@ fn handed_over(
         }
     }
     file
+}
+
+/// What ends the old key's grace beside a handover's new one.
+#[derive(Default)]
+struct HandedSeen {
+    /// The new keys seen connected: the old key let in beside each no
+    /// more.
+    keys: HashSet<PeerId>,
+    /// How many handovers still let their old key in, as last made
+    /// ([`Node::expire`]): fewer now, a grace ended, the peers made again.
+    lasting: usize,
+}
+
+/// An admitted peer's chain, as held to end it: its certificates'
+/// serials and keys, the peer's own first.
+#[derive(Debug, Clone, Default)]
+struct Chain {
+    serials: Vec<Vec<u8>>,
+    keys: Vec<PeerId>,
 }
 
 /// This node's own key handed over, while it runs the old one.

@@ -548,7 +548,7 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
         }
         pki::Keys::Import { file } => {
             let key = config::existing_key(file)?;
-            let was = put_key(&place, &key)?;
+            let was = put_node_key(cli, &place, &key)?;
             Ok(json!({
                 "id": key.public().to_peer_id().to_string(),
                 "was": was,
@@ -657,6 +657,39 @@ fn put_key(
     Ok(was)
 }
 
+/// Puts `key` where the node takes its key: the file `--key` names,
+/// written whole, else kept sealed or open ([`put_key`]). The ID of the
+/// key it had, when known.
+fn put_node_key(
+    cli: &Cli,
+    place: &vault::Place,
+    key: &libp2p::identity::Keypair,
+) -> Result<Option<String>, String> {
+    let Some(file) = &cli.key else {
+        return put_key(place, key);
+    };
+    let was = config::existing_key(file)
+        .ok()
+        .map(|was| was.public().to_peer_id().to_string());
+    let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
+    imux_kernel::dirs::write_whole(file, &bytes)
+        .map_err(|err| format!("{}: {err}", file.display()))?;
+    Ok(was)
+}
+
+/// Where a rotation's new key waits, kept, until it is in place: beside
+/// the file `--key` names, else in the state folder.
+fn next_key_file(cli: &Cli, place: &vault::Place) -> PathBuf {
+    match &cli.key {
+        Some(file) => {
+            let mut name = file.file_name().unwrap_or_default().to_os_string();
+            name.push(".next");
+            file.with_file_name(name)
+        }
+        None => place.dir.join("node.key.next"),
+    }
+}
+
 /// How long `key rotate` waits for the peers' answers.
 const ROTATE_WAIT: Duration = Duration::from_secs(40);
 
@@ -664,8 +697,10 @@ const ROTATE_WAIT: Duration = Duration::from_secs(40);
 /// node (running) to its peers, then put in place; the node goes on
 /// with the old key until it restarts, handing over to each peer as it
 /// connects. Handed over first: a node that cannot (not running, on
-/// another key) leaves the key as it was. With `status`, only how far
-/// the handover under way has got.
+/// another key) leaves the key as it was. The new key is kept on disk
+/// before any peer is told of it, so it is never lost once they are
+/// (put in place failing: imported from there). With `status`, only how
+/// far the handover under way has got.
 fn rotate(cli: &Cli, place: &vault::Place, status: bool) -> Result<Value, String> {
     let imux = imux_program(cli.imux.clone());
     let session = cli.session.as_deref();
@@ -689,8 +724,22 @@ fn rotate(cli: &Cli, place: &vault::Place, status: bool) -> Result<Value, String
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let text = crate::handover::make(&old, &new, at_s)?;
-    stored::call(&imux, session, "mesh.rotate", &json!({ "text": text }))?;
-    put_key(place, &new)?;
+    let next = next_key_file(cli, place);
+    let bytes = new.to_protobuf_encoding().map_err(|err| err.to_string())?;
+    imux_kernel::dirs::write_whole(&next, &bytes)
+        .map_err(|err| format!("{}: {err}", next.display()))?;
+    if let Err(err) = stored::call(&imux, session, "mesh.rotate", &json!({ "text": text })) {
+        let _ = std::fs::remove_file(&next);
+        return Err(err);
+    }
+    if let Err(err) = put_node_key(cli, place, &new) {
+        return Err(format!(
+            "the peers are handed {id}, but it was not put in place: {err}; it is kept at {next}: imux mesh key import {next}",
+            id = new.public().to_peer_id(),
+            next = next.display()
+        ));
+    }
+    let _ = std::fs::remove_file(&next);
     // The peers' answers, a while: those not reached have it as they
     // connect, until the node restarts.
     let deadline = Instant::now() + ROTATE_WAIT;
@@ -2566,6 +2615,63 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `key rotate --key FILE` puts the new key in that file, the one the
+    /// node starts with; a handover the node refuses leaves the file as
+    /// it was, and no new key lying about.
+    #[cfg(unix)]
+    #[test]
+    fn a_rotated_key_lands_where_the_node_takes_it_and_a_refused_one_nowhere() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-mesh-rotate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = imux_kernel::dirs::private_dir(&dir);
+        // A stand-in session: no handover until one is given, then none
+        // waiting; or, with REFUSE there, every handover refused.
+        let imux = dir.join("imux");
+        let script = format!(
+            "#!/bin/sh\nparams=$(cat)\ncase \"$params\" in\n*text*) [ -e {d}/REFUSE ] && {{ echo 'another key' >&2; exit 1; }}; touch {d}/given; echo '{{\"new\":\"x\"}}';;\n*) [ -e {d}/given ] && echo '{{\"waiting\":[]}}' || {{ echo 'no handover under way' >&2; exit 1; }};;\nesac\n",
+            d = dir.display()
+        );
+        assert!(std::fs::write(&imux, script).is_ok());
+        assert!(std::fs::set_permissions(&imux, std::fs::Permissions::from_mode(0o700)).is_ok());
+        let file = dir.join("node.key");
+        let old = libp2p::identity::Keypair::generate_ed25519();
+        let bytes = old.to_protobuf_encoding().unwrap_or_default();
+        assert!(imux_kernel::dirs::write_whole(&file, &bytes).is_ok());
+        let cli = Cli::parse_from([
+            "imux-mesh".as_ref(),
+            "--imux".as_ref(),
+            imux.as_os_str(),
+            "--key".as_ref(),
+            file.as_os_str(),
+        ]);
+        let place = vault::Place {
+            imux: imux.clone(),
+            session: None,
+            dir: dir.join("state"),
+            pin: None,
+            ask: false,
+        };
+        let id = |path: &std::path::Path| {
+            config::existing_key(path).map(|key| key.public().to_peer_id().to_string())
+        };
+        let was = id(&file);
+        assert!(std::fs::write(dir.join("REFUSE"), "").is_ok());
+        assert!(rotate(&cli, &place, false).is_err());
+        assert_eq!(id(&file), was, "refused: the key as it was");
+        assert!(!dir.join("node.key.next").exists(), "no new key left");
+        assert!(std::fs::remove_file(dir.join("REFUSE")).is_ok());
+        let said = rotate(&cli, &place, false);
+        assert!(said.is_ok(), "{said:?}");
+        let now = id(&file);
+        assert!(
+            now.is_ok() && now != was,
+            "the new key where the node takes it"
+        );
+        assert!(!dir.join("node.key.next").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn publish_never_tells_the_topics_the_node_acts_on_itself() {
