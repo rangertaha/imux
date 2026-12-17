@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: Rangertaha.imux
-PackageVersion: 0.0.2
+PackageVersion: 0.0.4
 PackageLocale: en-US
 Publisher: Rangertaha
 PublisherUrl: https://github.com/rangertaha
@@ -18,7 +18,7 @@ Tags:
 - terminal
 - tiling
 - tmux
-ReleaseNotesUrl: https://github.com/rangertaha/imux/releases/tag/v0.0.2
+ReleaseNotesUrl: https://github.com/rangertaha/imux/releases/tag/v0.0.4
 Documentations:
 - DocumentLabel: Docs
   DocumentUrl: https://imux.readthedocs.io
