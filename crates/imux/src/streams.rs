@@ -103,6 +103,10 @@ const QUEUED_MOST: usize = 4 * 1024 * 1024;
 pub(crate) struct Queued {
     send: std::sync::mpsc::Sender<Vec<u8>>,
     waiting: Arc<std::sync::atomic::AtomicUsize>,
+    /// A write to the program failed: it is gone, and every write after
+    /// is refused, so `pane send` and a script's typing say so rather
+    /// than reporting what was never read as typed.
+    gone: Arc<AtomicBool>,
 }
 
 impl Queued {
@@ -110,23 +114,36 @@ impl Queued {
     pub(crate) fn new(mut out: Box<dyn Write + Send>, name: String) -> Self {
         let (send, take) = std::sync::mpsc::channel::<Vec<u8>>();
         let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gone = Arc::new(AtomicBool::new(false));
         let left = Arc::clone(&waiting);
+        let ended = Arc::clone(&gone);
         let _ = std::thread::Builder::new().name(name).spawn(move || {
             // Once a write fails the program is gone: the rest is dropped.
-            let mut gone = false;
             for bytes in &take {
-                if !gone {
-                    gone = out.write_all(&bytes).and_then(|()| out.flush()).is_err();
+                if !ended.load(Ordering::Acquire)
+                    && out.write_all(&bytes).and_then(|()| out.flush()).is_err()
+                {
+                    ended.store(true, Ordering::Release);
                 }
                 left.fetch_sub(bytes.len(), std::sync::atomic::Ordering::Relaxed);
             }
         });
-        Self { send, waiting }
+        Self {
+            send,
+            waiting,
+            gone,
+        }
     }
 }
 
 impl Write for Queued {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.gone.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "the program's input is closed",
+            ));
+        }
         let ordering = std::sync::atomic::Ordering::Relaxed;
         let waiting = self.waiting.load(ordering);
         if waiting > 0 && waiting + bytes.len() > QUEUED_MOST {
@@ -932,6 +949,32 @@ mod tests {
         assert!(queued.write_all(&vec![b'x'; QUEUED_MOST + 1]).is_ok());
         assert!(queued.write_all(b"more").is_err());
         drop(unstick);
+    }
+
+    /// Once a write to the program fails (it is gone), the writes after
+    /// are refused, not reported as typed.
+    #[test]
+    fn input_to_a_program_gone_is_refused_once_a_write_failed() {
+        /// A program gone: every write fails.
+        struct Gone;
+        impl Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut queued = Queued::new(Box::new(Gone), "test input".to_owned());
+        // The first is queued before its thread finds the program gone.
+        assert!(queued.write_all(b"first").is_ok());
+        let since = std::time::Instant::now();
+        let mut refused = false;
+        while !refused && since.elapsed() < std::time::Duration::from_secs(5) {
+            refused = queued.write_all(b"more").is_err();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(refused, "said gone");
     }
 
     #[test]

@@ -37,6 +37,8 @@ version may break things).
   than 256 characters or with control characters, as they do a name.
 - Tab in an iterm's box keeps `~/` as home when it completes a path
   under it, instead of escaping it to `\~/`.
+- `pane send` and `pane.type` into a program that has gone say so,
+  instead of reporting success.
 
 ## [0.0.4] - 2026-12-16
 
