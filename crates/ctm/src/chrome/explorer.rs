@@ -81,7 +81,7 @@ type Index = Vec<(String, PathBuf, bool)>;
 /// since makes it stale).
 enum Read {
     Listing(u64, PathBuf, Vec<(PathBuf, bool)>),
-    Index(u64, Index),
+    Index(u64, PathBuf, Index),
 }
 
 /// The disk's reads asked for and come.
@@ -222,7 +222,9 @@ impl Explorer {
                     self.listings.borrow_mut().insert(dir, entries.into());
                     any = true;
                 }
-                Read::Index(read, index) if read == now => {
+                // An index of the root the tree has now: one read before
+                // `-` moved it up is not.
+                Read::Index(read, root, index) if read == now && root == self.root => {
                     self.reading.borrow_mut().index_asked = false;
                     self.index = Some(index);
                     self.last = None;
@@ -363,6 +365,21 @@ impl Explorer {
         rows
     }
 
+    /// `-`: the root's folder becomes the root.
+    fn up(&mut self) {
+        if let Some(up) = self.root.parent().map(Path::to_path_buf) {
+            self.open.insert(up.clone());
+            self.root = up;
+            self.on = 0;
+            self.index = None;
+            // The index is the new root's, asked again: an answer for
+            // the old one is dropped when it comes.
+            self.reading.borrow_mut().index_asked = false;
+            self.last = None;
+            self.refresh();
+        }
+    }
+
     /// Asks for the index a filter searches, on a thread of its own.
     fn ask_index(&self) {
         let mut reading = self.reading.borrow_mut();
@@ -371,7 +388,8 @@ impl Explorer {
         }
         let (sent, read, root) = (reading.sent.clone(), reading.read, self.root.clone());
         std::thread::spawn(move || {
-            let _ = sent.send(Read::Index(read, Self::read_index(&root)));
+            let index = Self::read_index(&root);
+            let _ = sent.send(Read::Index(read, root, index));
         });
     }
 
@@ -679,16 +697,7 @@ impl<A: App> Overlay<A> for Explorer {
                 self.forget();
                 self.refresh();
             }
-            (Key::Char('-') | Key::Backspace, false) => {
-                if let Some(up) = self.root.parent().map(Path::to_path_buf) {
-                    self.open.insert(up.clone());
-                    self.root = up;
-                    self.on = 0;
-                    self.index = None;
-                    self.last = None;
-                    self.refresh();
-                }
-            }
+            (Key::Char('-') | Key::Backspace, false) => self.up(),
             // Enter on no row (a filter that finds nothing): closed, as
             // every finder closes on it.
             (Key::Enter, false) if self.row().is_none() => return Flow::Close,
@@ -940,5 +949,33 @@ mod tests {
         assert_eq!(names(&mut explorer, "rs").len(), 2);
         explorer.forget();
         assert_eq!(names(&mut explorer, "rs").len(), 3);
+    }
+
+    /// `-` while the index of the folder below is still being read: the
+    /// filter searches the new root, never the old one's index.
+    #[test]
+    fn going_up_while_the_index_is_read_searches_the_new_root() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let root = dir.path().to_path_buf();
+        let _ = std::fs::create_dir_all(root.join("sub"));
+        let _ = std::fs::write(root.join("sub/a.rs"), "");
+        let _ = std::fs::write(root.join("b.rs"), "");
+        let sub = root.join("sub");
+        let mut explorer = Explorer::new(sub.clone(), sub, None);
+        // The index of sub asked for, not yet taken in.
+        explorer.found("rs");
+        explorer.up();
+        read_all(&mut explorer);
+        explorer.found("rs");
+        read_all(&mut explorer);
+        let mut names: Vec<String> = explorer
+            .found("rs")
+            .iter()
+            .map(|node| explorer.relative(&node.path).replace('\\', "/"))
+            .collect();
+        names.sort();
+        assert_eq!(names, ["b.rs", "sub/a.rs"]);
     }
 }

@@ -34,6 +34,17 @@ fn fit(text: &str, width: usize, right: bool) -> String {
     }
 }
 
+/// A number in `width` cells, from the right; `#` in each when it does
+/// not fit, as a spreadsheet shows one: a number cut is a wrong number
+/// (`61200.5` in four cells, `6120`).
+fn fit_number(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        fit(text, width, true)
+    } else {
+        "#".repeat(width)
+    }
+}
+
 /// A box of `width` by `height` centred in `area` (as much as fits),
 /// cleared and framed, `title` on its top: its inside.
 fn float(
@@ -186,11 +197,17 @@ impl Table {
                 if here && !matches!(tick, Some((_, true))) {
                     style = on_cursor(style, plain, selected, row.highlight.is_some(), at == col);
                 }
+                let numeric = *kind == ColumnKind::Number;
                 let mut text = model::shown(value);
-                if column.trend {
+                // The arrow goes first when the number alone fits.
+                if column.trend && (!numeric || text.width() < width) {
                     text.push_str(tick.map_or(" ", |(up, _)| colours::arrow(up)));
                 }
-                let cell = fit(&text, width, *kind == ColumnKind::Number);
+                let cell = if numeric {
+                    fit_number(&text, width)
+                } else {
+                    fit(&text, width, false)
+                };
                 buf.set_stringn(x, y, &cell, width, style);
                 let gap = match (here, row.highlight) {
                     (true, _) => Some(selected),
@@ -399,6 +416,11 @@ impl Table {
             self.drawn.tabs.push((each, x, name_width));
             x += name_width + 1;
         }
+        // No room for a body under the tabs and the blank: none drawn,
+        // nothing written past the box (a short pane, a preview).
+        if inside.height < 3 {
+            return;
+        }
         // One cell in from each side, as the tabs' names are.
         let body = Rect::new(
             inside.x + 1,
@@ -514,9 +536,9 @@ impl Table {
                     width.saturating_sub(5 + 4 + 3 * 8 + 5).max(4),
                     false
                 ),
-                fit(cells[3], 8, true),
-                fit(cells[4], 8, true),
-                fit(cells[5], 8, true),
+                fit_number(cells[3], 8),
+                fit_number(cells[4], 8),
+                fit_number(cells[5], 8),
             )
         };
         let heading = line(["Order", "Sort", "Name", "Min", "Max", "Mean"]);
@@ -586,6 +608,9 @@ impl Table {
     }
 
     fn draw_alerts(&mut self, body: Rect, on: usize, buf: &mut Buffer) {
+        if body.height == 0 {
+            return;
+        }
         let width = usize::from(body.width);
         self.drawn.popup_rows = Some(body);
         if self.model.alerts.is_empty() {

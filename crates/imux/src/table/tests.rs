@@ -1,6 +1,6 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{LONGEST_LINE, Partial, read_lines};
+use super::{Fed, LONGEST_LINE, Partial, read_lines};
 
 fn read(line: Option<&Result<Value, String>>) -> Value {
     match line {
@@ -71,4 +71,36 @@ fn a_source_gone_mid_line_leaves_nothing_for_the_next() {
     assert_eq!(partial.waiting(), 0, "its half line dropped");
     let next = partial.read(2, b"{\"title\": \"whole\"}\n");
     assert_eq!(read(next.first())["title"], "whole");
+}
+
+#[test]
+fn a_chunk_s_lines_are_counted_and_the_last_refused_is_said() {
+    let mut fed = Fed {
+        table: ctm_widgets::table::Table::new(ctm::Theme::default()),
+        lines: 0,
+        last_error: None,
+        pane: 0,
+    };
+    fed.apply(vec![
+        Ok(json!({"schema": {"columns": ["a"]}})),
+        Err("a line is not JSON: x".to_owned()),
+        Ok(json!({"rows": [{"key": "r", "a": 1}]})),
+        Ok(json!({"nothing": 1})),
+        Ok(json!({"upsert": [{"key": "s", "a": 2}]})),
+    ]);
+    assert_eq!(fed.lines, 5);
+    assert_eq!(
+        fed.table.model().len(),
+        2,
+        "the lines after one refused taken"
+    );
+    assert!(
+        fed.last_error
+            .as_deref()
+            .is_some_and(|why| why.starts_with("nothing a table takes")),
+        "{:?}",
+        fed.last_error
+    );
+    fed.apply(vec![Ok(json!({"status": "ok"}))]);
+    assert!(fed.last_error.is_some(), "kept till another is refused");
 }

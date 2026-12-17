@@ -11,8 +11,9 @@ edit and delete channels ([the channels pane](fdc3-panes.md#the-channels-pane), 
 the session's list is used and the config's is not. With the store
 running ([extensions](services.md)), that list is kept and given to
 every later session as its store starts; `fdc3.channel.reset` goes back
-to the config's and forgets it. A deleted channel
-loses its contexts, and its panes leave it. A pane is on one
+to the config's and forgets it. A channel gone (deleted, or not among
+the channels a reset or the store's list brings back) loses its
+contexts, and its panes leave it. A pane is on one
 channel or on none. The pane is kept on it with the session, and its
 idle border takes the channel's colour. `$mod+c` opens the pane's
 settings, where a channel is picked from a list.

@@ -168,7 +168,7 @@ unless it names another (`"session": "work"`).
 | method | role | params | answers |
 |---|---|---|---|
 | `store.search` | viewer | `text`, `limit`, `session` | the newest archive chunks holding every word of `text` (its first 64), in any order, case ignored: each `{pane, title, at, lines}`, `lines` the chunk's eight lines with the most of the words |
-| `store.typed` | viewer | `text`, `kind`, `session`, `limit` | the input history, newest first, each text once: `{session, id, kind, text, pane, status, took_ms, at}`. Every session's unless one is named; `kind` as [`typed::kind`](imux-kernel.md#typed-and-kept) reads it |
+| `store.typed` | operator | `text`, `kind`, `session`, `limit` | the input history, newest first, each text once: `{session, id, kind, text, pane, status, took_ms, at}`. Every session's unless one is named; `kind` as [`typed::kind`](imux-kernel.md#typed-and-kept) reads it |
 | `store.notes` | viewer | `text`, `limit` | notes holding every word, newest saved first: `{id, title, text, at}` |
 | `store.chat` | viewer | `text`, `limit` | chat messages holding every word, newest first: `{id, from, name, text, me, to, agent, at}` |
 | `store.events` | viewer | `topic`, `session`, `limit` | events whose topic begins with `topic`, newest first: `{topic, data, at}` |

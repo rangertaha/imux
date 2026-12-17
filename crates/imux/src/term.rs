@@ -995,6 +995,9 @@ pub(crate) struct Terminal {
     cwd: std::cell::RefCell<Option<(std::time::Instant, Option<PathBuf>)>>,
     /// The host its foreground program is on, as last asked, and when.
     host: std::cell::RefCell<Option<(std::time::Instant, Option<Remote>)>>,
+    /// Its foreground program's name as last asked: when, and of which
+    /// process group's leader ([`kept_program`]).
+    program: std::cell::RefCell<KeptProgram>,
     /// The session's side: its paste buffers.
     shell: Arc<Shell>,
     /// Its input box and blocks, while it is shown as an iterm.
@@ -1143,6 +1146,7 @@ impl Terminal {
             gutter: 0,
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
+            program: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
             _scratch: scratch,
         })
@@ -1984,13 +1988,65 @@ impl Drop for Terminal {
             if let Some(leader) = self.group_to_hang_up() {
                 imux_kernel::process::hang_up_group(leader);
             }
-            if !matches!(child.try_wait(), Ok(Some(_))) {
-                let _ = child.kill();
-                let _ = child.try_wait();
+            if !reap(&self.shared, &mut **child) {
+                drop(child);
+                end_hung_up(&self.shared);
             }
         }
         self.shell.streams.remove_terminal(self.id);
         self.shell.typed().forget(self.id);
+    }
+}
+
+/// How long a closed pane's program, hung up, has to end before it is
+/// killed, and how often it is looked at meanwhile.
+const HANG_UP_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+const HANG_UP_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Whether the program `child` (`shared`'s, locked) has ended, waited for
+/// if so and said reaped.
+fn reap(shared: &Shared, child: &mut (dyn Child + Send + Sync)) -> bool {
+    let ended = matches!(child.try_wait(), Ok(Some(_)));
+    if ended {
+        shared.reaped.store(true, Ordering::Release);
+    }
+    ended
+}
+
+/// A closed pane's program, hung up and still running: given
+/// [`HANG_UP_GRACE`] to end, then killed and waited for, on a thread of
+/// its own, so closing panes never waits on their programs (portable-pty's
+/// own kill sleeps up to 200 ms). No thread to be had: killed now.
+fn end_hung_up(shared: &Arc<Shared>) {
+    let kill = |shared: &Shared| {
+        let mut child = lock(&shared.child);
+        if !reap(shared, &mut **child) {
+            // Not reaped, under the lock: its pid is still its own. A
+            // std child is killed at once, not hung up again and slept on.
+            let any: &mut dyn Child = &mut **child;
+            if let Some(child) = any.downcast_mut::<std::process::Child>() {
+                let _ = child.kill();
+            } else {
+                let _ = any.kill();
+            }
+            reap(shared, &mut **child);
+        }
+    };
+    let ending = Arc::clone(shared);
+    let made = std::thread::Builder::new()
+        .name("imux-hang-up".to_owned())
+        .spawn(move || {
+            let since = std::time::Instant::now();
+            while since.elapsed() < HANG_UP_GRACE {
+                std::thread::sleep(HANG_UP_LOOK);
+                if reap(&ending, &mut **lock(&ending.child)) {
+                    return;
+                }
+            }
+            kill(&ending);
+        });
+    if made.is_err() {
+        kill(shared);
     }
 }
 
@@ -3298,6 +3354,33 @@ fn program_of(pid: u32) -> Option<String> {
     (!name.is_empty()).then(|| name.rsplit('/').next().unwrap_or(&name).to_owned())
 }
 
+/// A foreground program's name as last asked: when, the leader of the
+/// process group asked of, and the name.
+type KeptProgram = Option<(std::time::Instant, u32, Option<String>)>;
+
+/// The name of the program leading process group `leader`, as kept in
+/// `kept` while it is the same leader and younger than [`HOST_EVERY`],
+/// else asked again (`ask`) and kept.
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "asked only on unix")
+)]
+fn kept_program(
+    kept: &std::cell::RefCell<KeptProgram>,
+    leader: u32,
+    ask: impl FnOnce(u32) -> Option<String>,
+) -> Option<String> {
+    if let Some((at, was, name)) = &*kept.borrow()
+        && *was == leader
+        && at.elapsed() < HOST_EVERY
+    {
+        return name.clone();
+    }
+    let name = ask(leader);
+    *kept.borrow_mut() = Some((std::time::Instant::now(), leader, name.clone()));
+    name
+}
+
 /// A vt100 colour as ratatui draws it.
 fn color(color: vt100::Color) -> Color {
     match color {
@@ -3798,7 +3881,12 @@ impl Component for Terminal {
                 .master
                 .process_group_leader()
                 .and_then(|leader| u32::try_from(leader).ok())?;
-            program_of(leader)
+            // `/proc` is read at once; elsewhere `ps` is run, not on
+            // every frame.
+            if cfg!(target_os = "linux") {
+                return program_of(leader);
+            }
+            kept_program(&self.program, leader, program_of)
         }
         #[cfg(not(unix))]
         None
@@ -5683,6 +5771,79 @@ mod tests {
         };
         assert!(running.pid.is_some());
         assert_eq!(running.group_to_hang_up(), running.pid);
+    }
+
+    /// A closed pane whose program shrugs off the hang-up closes at
+    /// once: the program is killed after, on a thread of its own, never
+    /// slept on by the session thread.
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_closed_never_waits_for_its_program_to_end() {
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "trap '' HUP; echo ready; exec sleep 30".to_owned(),
+            ],
+            ..Spawn::default()
+        };
+        let Ok(pane) = Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        let ready = within(std::time::Duration::from_secs(10), || {
+            pane.shared.parser().screen().contents().contains("ready")
+        });
+        assert!(ready, "its program started");
+        let shared = Arc::clone(&pane.shared);
+        let since = std::time::Instant::now();
+        drop(pane);
+        let took = since.elapsed();
+        assert!(took < HANG_UP_GRACE / 2, "closing took {took:?}");
+        let ended = within(std::time::Duration::from_secs(5), || {
+            shared.reaped.load(Ordering::Acquire)
+        });
+        assert!(ended, "its program killed and waited for");
+    }
+
+    /// Where asking a foreground program's name runs `ps`, it is asked
+    /// again only after a while or of another process group's leader.
+    #[test]
+    fn a_foreground_program_is_asked_again_only_after_a_while() {
+        let kept = std::cell::RefCell::new(None);
+        let asked = std::cell::Cell::new(0);
+        let ask = |name: &str| {
+            asked.set(asked.get() + 1);
+            Some(name.to_owned())
+        };
+        assert_eq!(
+            kept_program(&kept, 7, |_| ask("vim")).as_deref(),
+            Some("vim")
+        );
+        assert_eq!(
+            kept_program(&kept, 7, |_| ask("less")).as_deref(),
+            Some("vim")
+        );
+        assert_eq!(asked.get(), 1, "kept");
+        assert_eq!(
+            kept_program(&kept, 8, |_| ask("less")).as_deref(),
+            Some("less")
+        );
+        assert_eq!(asked.get(), 2, "another leader asked of");
+        if let Some((at, _, _)) = kept.borrow_mut().as_mut()
+            && let Some(old) = at.checked_sub(HOST_EVERY)
+        {
+            *at = old;
+        }
+        assert_eq!(
+            kept_program(&kept, 8, |_| ask("top")).as_deref(),
+            Some("top")
+        );
+        assert_eq!(asked.get(), 3, "asked again after a while");
     }
 
     /// A found line that begins with `-f ` is the line, not the flag

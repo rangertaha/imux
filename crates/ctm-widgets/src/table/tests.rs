@@ -660,3 +660,71 @@ fn flashes_ended_or_of_rows_gone_never_pile_up_undrawn() {
         "an ended one forgotten"
     );
 }
+
+#[test]
+fn a_menu_in_a_table_too_short_for_it_draws_inside_its_buffer() {
+    // Each tab, each height a table draws at, into a buffer of just the
+    // table's size (as a map preview draws one): nothing past its edge.
+    for tab in [Tab::Input, Tab::Columns, Tab::Alerts] {
+        for bar in [false, true] {
+            for height in 2..=8 {
+                let mut table = prices();
+                table.show_bar(bar);
+                table.open_menu(tab);
+                let (lines, _) = screen(&mut table, 8, height);
+                assert_eq!(lines.len(), usize::from(height));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_number_squeezed_shows_hashes_never_a_prefix_of_its_digits() {
+    let mut table = Table::new(Theme::default());
+    let messages = [
+        json!({"schema": {"columns": [
+            {"key": "ticker", "name": "Ticker"},
+            {"key": "price", "name": "Price", "type": "number"},
+        ]}}),
+        json!({"rows": [{"key": "b", "ticker": "BTC", "price": 61200.5}]}),
+    ];
+    for message in &messages {
+        assert_eq!(table.apply(message, "09:30:00"), Ok(()));
+    }
+    // Room for the ticker and two cells of the price, cut by the edge.
+    let (lines, _) = screen(&mut table, 12, 3);
+    let price: String = lines[1].chars().skip(8).take(2).collect();
+    assert_eq!(price, "##", "{lines:?}");
+    // With room, the number whole, from the right.
+    let (lines, _) = screen(&mut table, 20, 3);
+    assert!(lines[1].contains("61200.5"), "{lines:?}");
+}
+
+#[test]
+fn lines_applied_together_keep_the_cursor_on_its_row_and_say_the_last_refused() {
+    let mut table = prices();
+    press(&mut table, "j j");
+    assert_eq!(table.row_key().as_deref(), Some("m"));
+    table.step_sort("price");
+    let lines = vec![
+        Ok(json!({"upsert": [{"key": "m", "price": 1}]})),
+        Err("a line is not JSON".to_owned()),
+        Ok(json!({"upsert": [{"key": "z", "ticker": "ZZZ", "price": 0.5}]})),
+        Ok(json!({"nothing": 1})),
+        Ok(json!({"upsert": [{"key": "g", "price": 2}]})),
+    ];
+    let refused = table.apply_lines(lines, "09:30:00");
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|why| why.starts_with("nothing a table takes")),
+        "{refused:?}"
+    );
+    assert_eq!(table.model().len(), 4);
+    assert_eq!(table.row_key().as_deref(), Some("m"), "on its row, moved");
+    assert_eq!(table.cursor().row, Some(1));
+    assert_eq!(
+        table.apply_lines(vec![Ok(json!({"status": "ok"}))], "09:30:00"),
+        None
+    );
+}

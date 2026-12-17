@@ -59,7 +59,9 @@ source writes it on one, as the examples further down are.)
 ```
 
 * A column's `type` is `string` (the default), `number` (right-aligned,
-  sorted as numbers, with its min, max and mean in the menu) or `bool`.
+  sorted as numbers, with its min, max and mean in the menu; `###` when
+  a cell is too narrow for its number, never its first digits) or
+  `bool`. Empty cells sort last, up or down.
 * An action's `key` is one letter or digit, but not `j` or `k`. Without
   `fields` it runs at once; with them it opens a form first. A field's
   type is `string`, `text` (lines), `number` (`min`, `max`), `choice`

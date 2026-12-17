@@ -674,6 +674,13 @@ impl Agent {
         self.channels = None;
     }
 
+    /// The contexts of every channel `defined` does not name forgotten:
+    /// a channel gone (deleted, the config's again, the store's loaded)
+    /// keeps none for a channel of its id made later.
+    pub(crate) fn keep_contexts_of(&mut self, defined: &HashSet<&str>) {
+        self.current.retain(|id, _| defined.contains(id.as_str()));
+    }
+
     /// Whether the session's channels are its own (changed, or loaded).
     pub(crate) const fn own_channels(&self) -> bool {
         self.channels.is_some()
@@ -806,6 +813,17 @@ mod tests {
             agent.change_channels(|| vec![channel("red")], ChannelChange::Remove("red".into()));
         assert_eq!(removed.map(ids), Ok(Vec::new()));
         assert_eq!(agent.context("red", None), None);
+    }
+
+    #[test]
+    fn channels_no_longer_defined_keep_no_contexts() {
+        let mut agent = Agent::default();
+        for id in ["red", "desk"] {
+            assert!(agent.broadcast(id, instrument("AAPL")).is_ok());
+        }
+        agent.keep_contexts_of(&HashSet::from(["red", "blue"]));
+        assert!(agent.context("red", None).is_some());
+        assert_eq!(agent.context("desk", None), None, "gone with its channel");
     }
 
     fn instrument(ticker: &str) -> serde_json::Value {

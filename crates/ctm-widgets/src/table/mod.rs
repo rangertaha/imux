@@ -360,12 +360,32 @@ impl Table {
     ///
     /// Why the message does not read ([`Model::apply`]).
     pub fn apply(&mut self, message: &Json, now: &str) -> Result<(), String> {
+        self.keeping_row(|table| table.take(message, now))
+    }
+
+    /// Takes the lines its source sent at `now`, each a message or why it
+    /// did not read, in order: the cursor kept on its row once for them
+    /// all (the rows sorted once, not once a line). What the last line
+    /// that did not read or apply said, if one did not.
+    pub fn apply_lines(
+        &mut self,
+        lines: impl IntoIterator<Item = Result<Json, String>>,
+        now: &str,
+    ) -> Option<String> {
         self.keeping_row(|table| {
-            let applied = table.model.apply(message, now);
-            let ticks = table.model.take_ticks();
-            table.flash(ticks);
-            applied
+            lines
+                .into_iter()
+                .filter_map(|line| line.and_then(|message| table.take(&message, now)).err())
+                .last()
         })
+    }
+
+    /// One message taken, its trend cells that moved flashing.
+    fn take(&mut self, message: &Json, now: &str) -> Result<(), String> {
+        let applied = self.model.apply(message, now);
+        let ticks = self.model.take_ticks();
+        self.flash(ticks);
+        applied
     }
 
     /// Sorts by column `key` as `s` on it does (up, down, then as sent),

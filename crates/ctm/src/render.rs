@@ -651,6 +651,7 @@ impl<A: App> Manager<A> {
         drawn: &std::collections::HashSet<PaneId>,
         recorded: Option<(Vec<Took>, std::time::Instant)>,
     ) {
+        self.shown = placement.panes.iter().map(|placed| placed.pane).collect();
         self.kept
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
         self.pans

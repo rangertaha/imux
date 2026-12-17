@@ -130,13 +130,18 @@ class Instrument:
         return None
 
 
+def ticker(instrument):
+    """Its ticker, one of its own: a currency pair's without the slash
+    (USDCAD), as a pair's base currency is shared (USD/JPY, USD/CAD)."""
+    return instrument.symbol.replace("/", "")
+
+
 def context(instrument):
-    """The FDC3 context of an instrument, sent with a row."""
-    if instrument.kind == "fx":
-        base, quote = instrument.symbol.split("/")
-        return {"type": "fdc3.currency", "id": {"CURRENCY_ISOCODE": base}, "name": instrument.symbol,
-                "quote": quote}
-    return {"type": "fdc3.instrument", "name": instrument.name, "id": {"ticker": instrument.symbol}}
+    """The FDC3 context of an instrument, sent with a row: every one an
+    fdc3.instrument by its own ticker, so a row picked matches its own
+    instrument's rows alone."""
+    name = instrument.symbol if instrument.kind == "fx" else instrument.name
+    return {"type": "fdc3.instrument", "name": name, "id": {"ticker": ticker(instrument)}}
 
 
 QUOTE_COLUMNS = [
@@ -229,6 +234,8 @@ class Market:
         for kind, book in (("equity", EQUITIES), ("crypto", CRYPTO), ("fx", FX)):
             for symbol, (name, price, volatility) in book.items():
                 self.instruments[symbol] = Instrument(symbol, name, price, volatility, kind)
+        # By the ticker its FDC3 context names it.
+        self.by_ticker = {ticker(i): i for i in self.instruments.values()}
         self.tables = {}
         self.positions = {"AAPL": [300, 182.10], "MSFT": [120, 395.40], "NVDA": [500, 101.75],
                          "BTC-USD": [0.5, 61_200.0], "EUR/USD": [100_000, 1.0790]}
@@ -509,9 +516,10 @@ class Market:
                                       "status": why})
 
     def instrument_of(self, context):
-        """The instrument an FDC3 context names: a ticker, or a currency pair's name."""
+        """The instrument an FDC3 context names: by its ticker (USDCAD
+        for a currency pair), else its symbol as the context's name."""
         context = context or {}
-        return (self.instruments.get((context.get("id") or {}).get("ticker") or "")
+        return (self.by_ticker.get((context.get("id") or {}).get("ticker") or "")
                 or self.instruments.get(context.get("name") or ""))
 
     def heard_fdc3(self, table, event):
@@ -554,7 +562,7 @@ class Market:
         if "book" not in self.tables or not joined:
             return False
         subprocess.run(["imux", "fdc3", "-p", self.tables["book"].pane, "add", "fdc3.ViewChart",
-                        "fdc3.instrument", "fdc3.currency"], capture_output=True)
+                        "fdc3.instrument"], capture_output=True)
         return True
 
     def heard(self, table, event):

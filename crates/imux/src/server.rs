@@ -750,6 +750,11 @@ struct Follow {
     typing: bool,
 }
 
+/// The key of client `asker`'s follow question.
+fn follow_key(asker: u64) -> String {
+    format!("Follow:{asker}")
+}
+
 /// A request to follow a view, shown to that view's people to answer.
 struct FollowAsk {
     /// The client asking, its view's name, and whether it would type.
@@ -759,9 +764,10 @@ struct FollowAsk {
 }
 
 impl ctm::ChooserSource for FollowAsk {
-    /// The same question whoever asks: one entry kept, not one an asker.
+    /// The asker's own: closed when they go or ask again, never
+    /// another asker's question.
     fn key(&self) -> String {
-        "Follow".to_owned()
+        follow_key(self.asker)
     }
 
     fn title(&self) -> String {
@@ -1686,6 +1692,11 @@ impl Session {
             }
             "follow" => {
                 let id = by.ok_or("view follow: from a client")?;
+                // An ask of theirs still open (elsewhere, or here) goes:
+                // one question an asker.
+                if let Some(old) = self.pending.remove(&id) {
+                    self.forget_ask(&old.view, id);
+                }
                 let typing = words.next() == Some("type");
                 let from = own.unwrap_or_default();
                 let asked = self.clients.values().any(|client| client.view == name);
@@ -1769,16 +1780,25 @@ impl Session {
         }
     }
 
-    /// Closes the follow question open in `view` when no one asks it any
-    /// more.
-    fn forget_ask(&mut self, view: &str) {
-        let there = self.active == view || self.views.contains_key(view);
-        if !there || self.pending.values().any(|open| open.view == view) {
+    /// Whether a view has something new to draw: the one in the manager,
+    /// or one swapped out (a pane only it shows, its explorer's read).
+    fn stale(&self) -> bool {
+        self.manager.stale()
+            || self
+                .views
+                .values()
+                .any(|view| self.manager.view_stale(view))
+    }
+
+    /// Closes client `asker`'s follow question in `view`, if it is
+    /// still open there: no one asks it any more.
+    fn forget_ask(&mut self, view: &str, asker: u64) {
+        if self.active != view && !self.views.contains_key(view) {
             return;
         }
         let back = self.active.clone();
         self.enter(view);
-        self.manager.close_chooser("Follow");
+        self.manager.close_chooser(&follow_key(asker));
         self.enter(&back);
     }
 
@@ -1931,7 +1951,7 @@ impl Session {
     fn let_go(&mut self, id: u64, last: Option<Reply>) -> bool {
         if let Some(asked) = self.pending.remove(&id) {
             // No one left to answer: the question goes too.
-            self.forget_ask(&asked.view);
+            self.forget_ask(&asked.view, id);
         }
         let Some(client) = self.clients.remove(&id) else {
             return false;
@@ -8140,7 +8160,7 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
         // each frame, not once for each read of it.
         let due = drawn_at.map_or(Duration::ZERO, |at| FRAME.saturating_sub(at.elapsed()));
         let wants = !session.clients.is_empty()
-            && (dirty || session.manager.animating() || session.manager.stale());
+            && (dirty || session.manager.animating() || session.stale());
         if wants && due.is_zero() {
             drawn_at = Some(Instant::now());
             let phase = session.metrics.phases.start("imux.draw");
@@ -8326,6 +8346,20 @@ mod tests {
             panic!("a host's command");
         };
         assert!(said.ends_with(" answer 7 no"), "{said}");
+    }
+
+    /// Each asker's question is its own: one closed as its asker goes
+    /// (or asks again) is never another's still waiting.
+    #[test]
+    fn a_follow_question_is_kept_by_its_asker() {
+        use ctm::ChooserSource as _;
+        let ask = |asker| super::FollowAsk {
+            asker,
+            from: "ann".to_owned(),
+            typing: false,
+        };
+        assert_eq!(ask(7).key(), super::follow_key(7));
+        assert_ne!(ask(7).key(), ask(8).key());
     }
 
     #[cfg(unix)]

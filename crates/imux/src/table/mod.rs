@@ -75,14 +75,15 @@ impl Fed {
         self.table.set_input(lines);
     }
 
-    /// Lines read, applied.
+    /// Lines read, applied: all of a chunk at once, the rows sorted and
+    /// the cursor's row found once for them, not once a line.
     fn apply(&mut self, lines: Vec<Result<Value, String>>) {
         let now = chrono::Local::now().format("%H:%M:%S").to_string();
-        for line in lines {
-            self.lines += 1;
-            if let Err(why) = line.and_then(|line| self.table.apply(&line, &now)) {
-                self.last_error = Some(why);
-            }
+        self.lines = self
+            .lines
+            .saturating_add(u64::try_from(lines.len()).unwrap_or(u64::MAX));
+        if let Some(why) = self.table.apply_lines(lines, &now) {
+            self.last_error = Some(why);
         }
         self.set_input();
     }

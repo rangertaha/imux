@@ -12,7 +12,9 @@
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use crate::client;
 
@@ -24,26 +26,41 @@ fn here() -> Option<(PathBuf, u64)> {
     Some((socket, terminal))
 }
 
-/// Copies `from` to `shown` (wrapped in `colour`, if any) and to
-/// `stream`, until `from` ends.
+/// How long the copies of a program's output may sit idle once it
+/// ended before they are no longer waited for: a program it started in
+/// the background, holding its pipes, keeps them open.
+const DRAIN: Duration = Duration::from_millis(200);
+
+/// Copies `from` to `shown` (wrapped in `colour`, if any, as one write)
+/// and to `stream`, until `from` ends, each chunk counted in `moved`.
+/// `shown` is written with `turn` held, the lock its other stream's copy
+/// takes too, so the two never land inside each other's chunks (stdout
+/// between red and its end).
 fn tee(
     mut from: impl Read,
-    shown: &Mutex<dyn Write + Send>,
+    turn: &Mutex<()>,
+    mut shown: impl Write,
     colour: Option<(&'static [u8], &'static [u8])>,
     mut stream: Option<crate::transport::Stream>,
+    moved: &AtomicU64,
 ) {
+    let mut wrapped = Vec::new();
     let _ = imux_kernel::read::each_chunk(&mut from, 16 * 1024, |chunk| {
+        let bytes = if let Some((on, off)) = colour {
+            wrapped.clear();
+            wrapped.extend_from_slice(on);
+            wrapped.extend_from_slice(chunk);
+            wrapped.extend_from_slice(off);
+            &wrapped[..]
+        } else {
+            chunk
+        };
         {
-            let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some((on, _)) = colour {
-                let _ = shown.write_all(on);
-            }
-            let _ = shown.write_all(chunk);
-            if let Some((_, off)) = colour {
-                let _ = shown.write_all(off);
-            }
+            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = shown.write_all(bytes);
             let _ = shown.flush();
         }
+        moved.fetch_add(1, Ordering::Relaxed);
         if let Some(out) = &mut stream
             && out.write_all(chunk).is_err()
         {
@@ -117,30 +134,18 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
             return ExitCode::from(127);
         }
     };
-    let mut copies = Vec::new();
-    if split {
+    let copies = if split {
         let stream = |name: &str| {
             here.as_ref().and_then(|(socket, terminal)| {
                 client::terminal_stream(socket, *terminal, name, true).ok()
             })
         };
-        let out: Arc<Mutex<dyn Write + Send>> = Arc::new(Mutex::new(io::stdout()));
-        let err: Arc<Mutex<dyn Write + Send>> = Arc::new(Mutex::new(io::stderr()));
-        if let Some(from) = child.stdout.take() {
-            let to = stream("stdout");
-            copies.push(std::thread::spawn(move || tee(from, &*out, None, to)));
-        }
-        if let Some(from) = child.stderr.take() {
-            let to = stream("stderr");
-            copies.push(std::thread::spawn(move || {
-                tee(from, &*err, Some((b"\x1b[31m", b"\x1b[0m")), to);
-            }));
-        }
-    }
+        copy_split(&mut child, stream)
+    } else {
+        Copies::default()
+    };
     let status = child.wait();
-    for copy in copies {
-        let _ = copy.join();
-    }
+    copies.drain(DRAIN);
     let Ok(status) = status else {
         return ExitCode::FAILURE;
     };
@@ -149,6 +154,82 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
         die_of(signal);
     }
     ExitCode::from(code_of(status))
+}
+
+/// The threads copying a program's stdout and stderr: each says on
+/// `done` when its pipe ended, and counts the chunks it copied in
+/// `moved`.
+#[derive(Default)]
+struct Copies {
+    running: usize,
+    done: Option<mpsc::Receiver<()>>,
+    moved: Arc<AtomicU64>,
+}
+
+impl Copies {
+    /// Waits for the copies to end while they copy, until none has
+    /// copied anything for `idle`: those still running then are left
+    /// (the process ends without them).
+    fn drain(self, idle: Duration) {
+        let Some(done) = self.done else {
+            return;
+        };
+        let mut running = self.running;
+        let mut seen = self.moved.load(Ordering::Relaxed);
+        let mut until = Instant::now() + idle;
+        while running > 0 {
+            let left = until.saturating_duration_since(Instant::now());
+            match done.recv_timeout(left) {
+                Ok(()) => running -= 1,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let now = self.moved.load(Ordering::Relaxed);
+                    if now == seen {
+                        return;
+                    }
+                    seen = now;
+                    until = Instant::now() + idle;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+/// `child`'s stdout and stderr (piped) copied to this one's own, its
+/// stderr in red, and to the streams `stream` names give, each on a
+/// thread of its own.
+fn copy_split(
+    child: &mut std::process::Child,
+    stream: impl Fn(&str) -> Option<crate::transport::Stream>,
+) -> Copies {
+    let turn = Arc::new(Mutex::new(()));
+    let moved = Arc::new(AtomicU64::new(0));
+    let (tell, done) = mpsc::channel();
+    let mut running = 0;
+    if let Some(from) = child.stdout.take() {
+        let to = stream("stdout");
+        let (turn, moved, tell) = (Arc::clone(&turn), Arc::clone(&moved), tell.clone());
+        std::thread::spawn(move || {
+            tee(from, &turn, io::stdout(), None, to, &moved);
+            let _ = tell.send(());
+        });
+        running += 1;
+    }
+    if let Some(from) = child.stderr.take() {
+        let to = stream("stderr");
+        let red = Some((&b"\x1b[31m"[..], &b"\x1b[0m"[..]));
+        let counted = Arc::clone(&moved);
+        std::thread::spawn(move || {
+            tee(from, &turn, io::stderr(), red, to, &counted);
+            let _ = tell.send(());
+        });
+        running += 1;
+    }
+    Copies {
+        running,
+        done: Some(done),
+        moved,
+    }
 }
 
 /// Ends this process by `signal`, the one its program was killed by:
@@ -192,6 +273,87 @@ fn code_of(status: std::process::ExitStatus) -> u8 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A program that leaves one running in the background, holding its
+    /// pipes: waited for, its copies not for long.
+    #[test]
+    fn a_split_program_ended_is_not_held_by_its_background_one() {
+        let Ok(mut child) = Command::new("sh")
+            .args(["-c", "sleep 5 &"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        else {
+            return;
+        };
+        let copies = copy_split(&mut child, |_| None);
+        let since = Instant::now();
+        assert!(child.wait().is_ok_and(|status| status.success()));
+        copies.drain(DRAIN);
+        assert!(
+            since.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            since.elapsed()
+        );
+    }
+
+    /// A copy still copying is waited for past the idle time, to its end.
+    #[test]
+    fn a_copy_still_copying_is_waited_for() {
+        let moved = Arc::new(AtomicU64::new(0));
+        let (tell, done) = mpsc::channel();
+        let counting = Arc::clone(&moved);
+        let copy = std::thread::spawn(move || {
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(50));
+                counting.fetch_add(1, Ordering::Relaxed);
+            }
+            let _ = tell.send(());
+        });
+        let copies = Copies {
+            running: 1,
+            done: Some(done),
+            moved,
+        };
+        let since = Instant::now();
+        copies.drain(DRAIN);
+        assert!(
+            since.elapsed() >= Duration::from_millis(400),
+            "{:?}",
+            since.elapsed()
+        );
+        let _ = copy.join();
+    }
+
+    /// Writes kept apart, as they came.
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_red_chunk_is_written_whole_with_its_colour() {
+        let mut shown = Writes(Vec::new());
+        let turn = Mutex::new(());
+        let red = Some((&b"\x1b[31m"[..], &b"\x1b[0m"[..]));
+        tee(
+            &b"oops"[..],
+            &turn,
+            &mut shown,
+            red,
+            None,
+            &AtomicU64::new(0),
+        );
+        assert_eq!(shown.0, [b"\x1b[31moops\x1b[0m".to_vec()]);
+    }
 
     #[test]
     fn a_program_killed_ends_with_128_and_its_signal() {

@@ -21,19 +21,29 @@ pub(crate) struct Confirm {
     question: String,
     /// The command asked about, run whole on `y`.
     command: Command,
-    /// The pane focused as it was asked: `y` runs it only while the
-    /// focus is still there (a pane that ended, or a popup that took the
-    /// focus, never has another pane closed in its place).
-    pane: PaneId,
+    /// The pane focused as it was asked (none): `y` runs it only while
+    /// the focus is still there (a pane that ended, or a popup that took
+    /// the focus, never has another pane closed in its place).
+    pane: Option<PaneId>,
+    /// The pane whose own command it is (`define`), run for that pane
+    /// on `y` as it would have run unasked.
+    owner: Option<PaneId>,
 }
 
 impl Confirm {
-    /// Asks `question` about `command`, with `pane` focused.
-    pub(crate) const fn kill(question: String, command: Command, pane: PaneId) -> Self {
+    /// Asks `question` about `command`, with `pane` focused, one of
+    /// `owner`'s own commands if it says so.
+    pub(crate) const fn kill(
+        question: String,
+        command: Command,
+        pane: Option<PaneId>,
+        owner: Option<PaneId>,
+    ) -> Self {
         Self {
             question,
             command,
             pane,
+            owner,
         }
     }
 }
@@ -54,12 +64,13 @@ impl<A: App> Overlay<A> for Confirm {
 
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         if yes(&chord) {
-            if manager.tree().focused() != Some(self.pane) {
+            if manager.tree().focused() != self.pane {
                 manager.say("the focus moved: kept".to_owned());
                 return Flow::Close;
             }
             // Asked once: the kills this runs close without asking again.
             manager.kill_confirmed = true;
+            manager.kill_owner = self.owner;
             return Flow::Run(self.command.clone());
         }
         manager.say("kept".to_owned());

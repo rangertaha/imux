@@ -665,6 +665,10 @@ pub struct Manager<A: App = NoApp> {
     /// Set by the yes/no question as `y` runs the command it asked
     /// about: its kills close without asking again, until it has run.
     pub(crate) kill_confirmed: bool,
+    /// The pane whose own command (`define`) the close question is
+    /// about, as it is asked and again as `y` runs it: run for that pane,
+    /// as unasked.
+    pub(crate) kill_owner: Option<PaneId>,
     /// How deep in [`Self::run`] the command running is: 0 outside it,
     /// 1 for a command a person or the host ran, more for the commands
     /// it runs (a chain's, `close workspace`'s kills).
@@ -843,6 +847,10 @@ pub struct Manager<A: App = NoApp> {
     /// Each place's text cursor on the screen as it was last drawn
     /// there: the focused one's is the terminal's.
     pub(crate) cursors: HashMap<PaneId, Option<Position>>,
+    /// The panes (places) the view's tiling showed when last drawn: only
+    /// theirs is a change worth a frame ([`Self::stale`]); one hidden is
+    /// drawn as it shows again.
+    pub(crate) shown: std::collections::HashSet<PaneId>,
 }
 
 impl<A: App> Manager<A> {
@@ -883,6 +891,7 @@ impl<A: App> Manager<A> {
             channel_changes: Vec::new(),
             overlay: None,
             kill_confirmed: false,
+            kill_owner: None,
             running: 0,
             last_click: None,
             last_grip: None,
@@ -944,6 +953,7 @@ impl<A: App> Manager<A> {
             pans: HashMap::new(),
             sized: HashMap::new(),
             cursors: HashMap::new(),
+            shown: std::collections::HashSet::new(),
         }
     }
 
@@ -1239,8 +1249,24 @@ impl<A: App> Manager<A> {
             || self.mode_panel_coming()
             || self.sequence.is_some()
             || self.overlay.as_ref().is_some_and(|overlay| overlay.stale())
-            || self.panes.values().any(|pane| pane.instance.stale())
+            || self.shown_stale(&self.shown)
             || self.running_due()
+    }
+
+    /// Whether `view`, swapped out, has something new to draw: a pane it
+    /// shows, or its overlay (an explorer whose read came). The panes are
+    /// the session's, so another view's are as much this one's to draw.
+    #[must_use]
+    pub fn view_stale(&self, view: &View<A>) -> bool {
+        view.overlay.as_ref().is_some_and(|overlay| overlay.stale())
+            || self.shown_stale(&view.shown)
+    }
+
+    /// Whether a pane of `shown` has changed since it was drawn.
+    fn shown_stale(&self, shown: &std::collections::HashSet<PaneId>) -> bool {
+        shown
+            .iter()
+            .any(|id| self.panes.get(id).is_some_and(|pane| pane.instance.stale()))
     }
 
     /// Sets whether a which-key panel rises in steps or shows at once.
@@ -3358,7 +3384,10 @@ impl<A: App> Manager<A> {
             Flow::Close | Flow::Pass => overlay.closed(self),
             Flow::Run(command) => {
                 overlay.closed(self);
-                self.run(&command);
+                match self.kill_owner.take() {
+                    Some(id) => self.pane_run_confirmed(id, &command),
+                    None => self.run(&command),
+                }
             }
             Flow::Focus(pane) => {
                 overlay.closed(self);
@@ -3879,9 +3908,12 @@ impl<A: App> Manager<A> {
         };
         self.tree.set_focus(pane);
         self.run(&Command::FloatingToggle);
-        // Refused (a pane locked in place): nothing lifted, nothing held.
+        // Refused (a pane locked in place): nothing lifted, and the
+        // drag held as nothing, so it neither asks again at each move nor
+        // ends as a click.
         if self.tree.float_of(pane).is_none() {
             self.after();
+            self.mouse_held = Some(Gesture::Ctm);
             return;
         }
         let percent = |cell: u16, from: u16, cells: u16| {
@@ -4845,7 +4877,16 @@ impl<A: App> Manager<A> {
             Command::Pane(line) => self.pane_run_component(id, line),
             // A chain that closes asks once, for the whole of it: `y`
             // runs the rest too, `n` none of it.
-            Command::Chain(_) if self.running == 0 && self.asks_first(command) => Ok(()),
+            Command::Chain(_)
+                if self.running == 0 && {
+                    self.kill_owner = Some(id);
+                    let asks = self.asks_first(command);
+                    self.kill_owner = None;
+                    asks
+                } =>
+            {
+                Ok(())
+            }
             Command::Chain(commands) => commands
                 .iter()
                 .try_for_each(|command| self.pane_run_command(id, command)),
@@ -4857,6 +4898,21 @@ impl<A: App> Manager<A> {
             command => Err(format!(
                 "{command} runs on the focused pane: pane {id} is not"
             )),
+        }
+    }
+
+    /// Runs pane `id`'s own `command` once its close question is
+    /// answered `y`: as [`Self::pane_run_command`] runs it, its kills
+    /// asking nothing again.
+    fn pane_run_confirmed(&mut self, id: PaneId, command: &Command) {
+        self.running = self.running.saturating_add(1);
+        let ran = self.pane_run_command(id, command);
+        self.running = self.running.saturating_sub(1);
+        if self.running == 0 {
+            self.kill_confirmed = false;
+        }
+        if let Err(error) = ran {
+            self.say(error);
         }
     }
 

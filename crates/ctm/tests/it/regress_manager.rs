@@ -808,6 +808,50 @@ fn a_chain_with_a_kill_and_nothing_focused_runs_the_rest() {
     assert_eq!(m.tree().current(), 2);
 }
 
+/// Nothing focused, but a chain that goes where a pane is before its
+/// kill: that pane would close, so it is asked about, and `n` keeps it.
+#[test]
+fn a_chain_that_moves_to_a_pane_then_kills_asks_with_nothing_focused() {
+    let mut m = crate::support::manager_with("confirm_kill on\nbindsym $mod+t workspace 2; kill\n");
+    press(&mut m, "$mod+Return");
+    let there = m.tree().panes();
+    ok(m.command("move container to workspace 2"), "sent to 2");
+    assert!(m.tree().focused().is_none(), "workspace 1 left empty");
+    press(&mut m, "$mod+t");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("Run “workspace 2; kill”, which closes? y/n"),
+        "{shown}"
+    );
+    press(&mut m, "n");
+    assert_eq!(m.tree().current(), 1, "nothing of it ran");
+    press(&mut m, "$mod+t y");
+    assert_eq!(m.tree().current(), 2);
+    assert!(
+        there.iter().all(|pane| !m.tree().panes().contains(pane)),
+        "closed once asked"
+    );
+}
+
+/// A pane's own command that closes, answered `y`, runs as it would
+/// have unasked: the same panes close.
+#[test]
+fn a_pane_s_own_chain_answered_yes_runs_for_that_pane() {
+    let run = |confirm: &str| {
+        let mut m = crate::support::manager_with(&format!(
+            "confirm_kill {confirm}\npane \"table\" {{\n    command x focus right; kill\n}}\n"
+        ));
+        press(&mut m, "$mod+Return $mod+Return");
+        ok(m.command("focus left"), "the left pane");
+        press(&mut m, ": x Return");
+        if confirm == "on" {
+            press(&mut m, "y");
+        }
+        m.tree().panes().len()
+    };
+    assert_eq!(run("on"), run("off"), "asked and answered: as unasked");
+}
+
 /// A question no one asks any more (the person asking a follow has
 /// gone) closes by its list's key, and only it: what the person opened
 /// since is theirs.

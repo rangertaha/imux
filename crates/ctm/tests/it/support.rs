@@ -378,6 +378,8 @@ impl Components for Registry {
 struct Still {
     draws: u64,
     version: u64,
+    /// The version last drawn: a newer one is stale.
+    drawn: u64,
 }
 
 impl Component for Still {
@@ -387,6 +389,7 @@ impl Component for Still {
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, _pane: &PaneView<'_>) {
         self.draws += 1;
+        self.drawn = self.version;
         buf.set_stringn(
             area.x,
             area.y,
@@ -417,6 +420,10 @@ impl Component for Still {
 
     fn drawn_key(&self) -> Option<u64> {
         Some(self.version)
+    }
+
+    fn stale(&self) -> bool {
+        self.drawn != self.version
     }
 }
 

@@ -51,3 +51,24 @@ fn an_overlay_over_a_kept_pane_leaves_no_trace_when_it_closes() {
     assert_eq!(after.lines().nth(2), before.lines().nth(2), "{after}");
     assert!(after.contains("still:") && after.contains(" v0"), "{after}");
 }
+
+/// A pane changed where no one sees it (another workspace) asks for no
+/// frame: the session would draw at its full rate for nothing. Shown
+/// again, it is drawn as it is.
+#[test]
+fn a_change_in_a_hidden_pane_asks_for_no_frame() {
+    let mut m = manager();
+    ok(m.command("open still"), "a still pane");
+    let _ = screen(&mut m, 80, 24);
+    assert!(!m.stale(), "drawn as it is");
+    // A new version, then off to another workspace before a frame.
+    press(&mut m, "i b $mod+Escape");
+    assert!(m.stale(), "its change is worth a frame while shown");
+    ok(m.command("workspace 2"), "workspace 2");
+    let _ = screen(&mut m, 80, 24);
+    assert!(!m.stale(), "hidden: nothing to draw");
+    ok(m.command("workspace 1"), "back");
+    let back = screen(&mut m, 80, 24);
+    assert!(back.contains(" v1"), "{back}");
+    assert!(!m.stale());
+}

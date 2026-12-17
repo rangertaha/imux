@@ -174,14 +174,10 @@ impl super::Session {
             )?),
             other => return Err(format!("no method {other}")),
         };
-        let gone = match &change {
-            ChannelChange::Remove(id) => Some(id.clone()),
-            _ => None,
-        };
         let manager = &self.manager;
         self.fdc3
             .change_channels(|| manager.config().starting_channels(), change)?;
-        self.fdc3_channels_changed(gone.as_deref(), true);
+        self.fdc3_channels_changed(true);
         Ok(self.fdc3_channels())
     }
 
@@ -194,7 +190,7 @@ impl super::Session {
     ) -> Result<Value, String> {
         if method == "fdc3.channel.reset" {
             self.fdc3.reset_channels();
-            self.fdc3_channels_changed(None, true);
+            self.fdc3_channels_changed(true);
             return Ok(self.fdc3_channels());
         }
         let kept: Vec<ctm::ChannelDef> = params["channels"]
@@ -215,16 +211,30 @@ impl super::Session {
         let taken = self.fdc3.load_channels(kept);
         // Not taken (the session changed its own first): its own said
         // again, for the store to keep.
-        self.fdc3_channels_changed(None, !taken);
+        self.fdc3_channels_changed(!taken);
         Ok(json!({ "taken": taken }))
     }
 
-    /// The channels changed: drawn so, the panes on one `gone` off it,
-    /// the channels panes filled, and (`save`) the list said on
-    /// `fdc3.channels.saved` for the store to keep (empty: the config's).
-    fn fdc3_channels_changed(&mut self, gone: Option<&str>, save: bool) {
+    /// The channels changed: drawn so, every pane on one no longer
+    /// defined (deleted, or gone with a reset or a load) off it and its
+    /// contexts forgotten, the channels panes filled, and (`save`) the
+    /// list said on `fdc3.channels.saved` for the store to keep (empty:
+    /// the config's).
+    fn fdc3_channels_changed(&mut self, save: bool) {
         let manager = &self.manager;
         let channels = self.fdc3.channels(|| manager.config().starting_channels());
+        let defined: std::collections::HashSet<&str> =
+            channels.iter().map(|channel| channel.id.as_str()).collect();
+        self.fdc3.keep_contexts_of(&defined);
+        for pane in self.manager.all_panes() {
+            if self
+                .manager
+                .pane_channel(pane)
+                .is_some_and(|on| !defined.contains(on))
+            {
+                self.manager.set_pane_channel(pane, None);
+            }
+        }
         let looks = channels
             .iter()
             .map(|channel| ctm::ChannelLook {
@@ -234,13 +244,6 @@ impl super::Session {
             })
             .collect();
         self.manager.set_channels(looks);
-        if let Some(gone) = gone {
-            for pane in self.manager.all_panes() {
-                if self.manager.pane_channel(pane) == Some(gone) {
-                    self.manager.set_pane_channel(pane, None);
-                }
-            }
-        }
         self.fdc3_view();
         if save && self.kernel.heard("fdc3.channels.saved") {
             let saved: Vec<Value> = if self.fdc3.own_channels() {

@@ -26,8 +26,8 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
 use super::{
-    Events, KEPT_LINES, OutputRows, Shared, Terminal, draw_cells, lock, now_ms, pasted, row_of,
-    rows_of, tty_of,
+    Events, KEPT_LINES, OutputRows, QUOTED_TAB, Shared, Terminal, draw_cells, lock, now_ms, pasted,
+    quotes_tabs, row_of, rows_of, tty_of,
 };
 use crate::iterm::{self, Did, Iterm};
 
@@ -736,7 +736,8 @@ impl Terminal {
     }
 
     /// `text` run from the box: to the shell as typed, a text of several
-    /// lines pasted whole where the shell takes pastes, then Enter.
+    /// lines (or with a tab) pasted whole where the shell takes pastes,
+    /// then Enter ([`box_keys`]).
     fn run_line(&mut self, pane: &mut ItermPane, text: &str) {
         self.empty_shell_line(pane);
         pane.edit.ran(text);
@@ -746,14 +747,9 @@ impl Terminal {
         if !text.trim().is_empty() {
             *lock(&self.shared.box_sent) = Some(text.to_owned());
         }
-        if text.contains('\n') {
-            let bracketed = self.shared.parser().screen().bracketed_paste();
-            let mut bytes = if bracketed {
-                pasted(text, true)
-            } else {
-                text.replace('\n', "\r").into_bytes()
-            };
-            bytes.push(b'\r');
+        let (mut bytes, paste) = self.box_keys(text);
+        bytes.push(b'\r');
+        if paste || text.contains('\n') {
             // Kept in the input history as a paste and its Enter, once
             // the shell took them.
             if self.send(&bytes).is_ok() {
@@ -762,10 +758,14 @@ impl Terminal {
                 typed.key(self.id, b"\r", now_ms());
             }
         } else {
-            let mut bytes = text.as_bytes().to_vec();
-            bytes.push(b'\r');
             let _ = self.send_keys(&bytes);
         }
+    }
+
+    /// What `text` from the box is sent to this shell as ([`box_keys`]).
+    fn box_keys(&self, text: &str) -> (Vec<u8>, bool) {
+        let bracketed = self.shared.parser().screen().bracketed_paste();
+        box_keys(text, bracketed, quotes_tabs(&self.spawn.program()))
     }
 
     /// Tab: the box's own completions of the word under the cursor (a
@@ -815,7 +815,7 @@ impl Terminal {
             (row_of(screen), screen.main_cursor_position().1)
         };
         self.empty_shell_line(pane);
-        let mut bytes = text.as_bytes().to_vec();
+        let (mut bytes, _) = self.box_keys(&text);
         bytes.push(b'\t');
         let _ = self.send(&bytes);
         pane.shell_line_typed = true;
@@ -1727,8 +1727,51 @@ fn box_text(text: &str) -> String {
         .collect()
 }
 
+/// What the box sends a shell for `text` (Enter or Tab sent after it),
+/// and whether it is a paste: whole, in bracketed-paste marks, where the
+/// shell asked for them (`bracketed`) and `text` has several lines or a
+/// tab (typed, a tab would complete); else as typed, a line's end as
+/// Enter and a tab after Ctrl+V where the shell's editor takes that as a
+/// tab put in (`quote_tabs`, [`quotes_tabs`]).
+fn box_keys(text: &str, bracketed: bool, quote_tabs: bool) -> (Vec<u8>, bool) {
+    if bracketed && (text.contains('\n') || text.contains('\t')) {
+        return (pasted(text, true), true);
+    }
+    let typed = text.replace('\n', "\r");
+    let typed = if quote_tabs {
+        typed.replace('\t', QUOTED_TAB)
+    } else {
+        typed
+    };
+    (typed.into_bytes(), false)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_line_with_a_tab_from_the_box_puts_the_tab_in_never_completes() {
+        let keys = |text, bracketed, quote| {
+            let (bytes, paste) = super::box_keys(text, bracketed, quote);
+            (String::from_utf8_lossy(&bytes).into_owned(), paste)
+        };
+        assert_eq!(
+            keys("printf 'a\tb'", true, true),
+            ("\x1b[200~printf 'a\tb'\x1b[201~".to_owned(), true)
+        );
+        assert_eq!(
+            keys("printf 'a\tb'", false, true),
+            ("printf 'a\x16\tb'".to_owned(), false)
+        );
+        assert_eq!(keys("ls\tx", false, false), ("ls\tx".to_owned(), false));
+        // No tab, one line: typed, paste or not.
+        assert_eq!(keys("ls -l", true, true), ("ls -l".to_owned(), false));
+        assert_eq!(
+            keys("a\nb", true, false),
+            ("\x1b[200~a\rb\x1b[201~".to_owned(), true)
+        );
+        assert_eq!(keys("a\nb", false, false), ("a\rb".to_owned(), false));
+    }
+
     #[test]
     fn a_pane_too_small_for_the_box_leaves_what_comes_in_to_the_terminal() {
         use std::sync::Arc;

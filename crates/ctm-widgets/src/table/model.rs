@@ -275,7 +275,7 @@ pub struct Model {
     ticks: HashMap<String, HashMap<String, bool>>,
     /// The trend cells moved since the holder last took them
     /// ([`Model::take_ticks`]): row, column, up.
-    new_ticks: Vec<(String, String, bool)>,
+    new_ticks: VecDeque<(String, String, bool)>,
     /// Red for up and green for down (`"colours": "red-up"`), as markets
     /// in China, Japan and Korea draw them.
     pub red_up: bool,
@@ -554,9 +554,10 @@ impl Model {
                 .or_default()
                 .insert(column.clone(), up);
             if self.new_ticks.len() >= MOST_NEW_TICKS {
-                self.new_ticks.remove(0);
+                self.new_ticks.pop_front();
             }
-            self.new_ticks.push((key.to_owned(), column.clone(), up));
+            self.new_ticks
+                .push_back((key.to_owned(), column.clone(), up));
         }
     }
 
@@ -569,7 +570,7 @@ impl Model {
 
     /// The trend cells moved since last asked: row, column, up.
     pub fn take_ticks(&mut self) -> Vec<(String, String, bool)> {
-        std::mem::take(&mut self.new_ticks)
+        std::mem::take(&mut self.new_ticks).into()
     }
 
     fn upsert(&mut self, rows: &[Value]) -> Result<(), String> {
@@ -817,11 +818,14 @@ impl Model {
         let Some((key, up)) = self.sort.clone() else {
             return;
         };
-        let rows = &self.rows;
-        self.sorted.sort_by(|a, b| {
-            let order = compare(rows[*a].cells.get(&key), rows[*b].cells.get(&key));
-            if up { order } else { order.reverse() }
-        });
+        // Each cell's key worked out once, not at each comparison.
+        let keys: Vec<SortKey> = self
+            .rows
+            .iter()
+            .map(|row| SortKey::of(row.cells.get(&key)))
+            .collect();
+        self.sorted
+            .sort_by(|a, b| compare(&keys[*a], &keys[*b], up));
     }
 
     /// Column `key`'s numbers, over the rows holding one there: none
@@ -901,22 +905,46 @@ pub fn short(number: f64) -> String {
     }
 }
 
-/// Two cells in order: numbers by value, before text; text by its
-/// letters, case aside; empty cells last.
-fn compare(a: Option<&Value>, b: Option<&Value>) -> Ordering {
-    let empty = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
-    match (empty(a), empty(b)) {
-        (true, true) => return Ordering::Equal,
-        (true, false) => return Ordering::Greater,
-        (false, true) => return Ordering::Less,
-        (false, false) => {}
+/// A cell as a sort sees it: its number, its text in lower case, or
+/// nothing.
+enum SortKey {
+    Number(f64),
+    Text(String),
+    Empty,
+}
+
+impl SortKey {
+    /// The key of cell `value`.
+    fn of(value: Option<&Value>) -> Self {
+        match value {
+            None | Some(Value::Null) => Self::Empty,
+            Some(value) => number_of(value).map_or_else(
+                || {
+                    Self::Text(match value {
+                        Value::String(text) => text.to_lowercase(),
+                        other => shown(Some(other)).to_lowercase(),
+                    })
+                },
+                Self::Number,
+            ),
+        }
     }
-    match (a.and_then(number_of), b.and_then(number_of)) {
-        (Some(x), Some(y)) => x.total_cmp(&y),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => shown(a).to_lowercase().cmp(&shown(b).to_lowercase()),
-    }
+}
+
+/// Two cells in order, `up` (least first) or down: numbers by value,
+/// before text; text by its letters, case aside; empty cells last
+/// either way.
+fn compare(a: &SortKey, b: &SortKey, up: bool) -> Ordering {
+    let order = match (a, b) {
+        (SortKey::Empty, SortKey::Empty) => return Ordering::Equal,
+        (SortKey::Empty, _) => return Ordering::Greater,
+        (_, SortKey::Empty) => return Ordering::Less,
+        (SortKey::Number(x), SortKey::Number(y)) => x.total_cmp(y),
+        (SortKey::Number(_), SortKey::Text(_)) => Ordering::Less,
+        (SortKey::Text(_), SortKey::Number(_)) => Ordering::Greater,
+        (SortKey::Text(x), SortKey::Text(y)) => x.cmp(y),
+    };
+    if up { order } else { order.reverse() }
 }
 
 /// A cell's number: a JSON number, or text that reads as one.
@@ -1261,6 +1289,31 @@ mod tests {
         assert!(refused.is_err(), "{refused:?}");
         assert_eq!(keys(&mut m), ["b", "a"], "sorted again with a's new cell");
         assert_ne!(m.generation, generation, "its numbers worked out again");
+    }
+
+    #[test]
+    fn empty_cells_sort_last_up_and_down() {
+        let mut m = model(&[
+            json!({"schema": {"columns": [{"key": "x", "type": "number"}, "t"]}}),
+            json!({"rows": [
+                {"key": "a", "x": 1, "t": "b"},
+                {"key": "none", "x": null},
+                {"key": "c", "x": 3, "t": "A"},
+                {"key": "word", "x": "n/a", "t": "c"},
+            ]}),
+        ]);
+        m.step_sort("x");
+        assert_eq!(keys(&mut m), ["a", "c", "word", "none"]);
+        m.step_sort("x");
+        assert_eq!(
+            keys(&mut m),
+            ["word", "c", "a", "none"],
+            "empties still last"
+        );
+        m.step_sort("t");
+        assert_eq!(keys(&mut m), ["c", "a", "word", "none"], "case aside");
+        m.step_sort("t");
+        assert_eq!(keys(&mut m), ["word", "a", "c", "none"]);
     }
 
     #[test]

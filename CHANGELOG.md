@@ -55,6 +55,50 @@ version may break things).
 
 ### Fixed
 
+- The explorer's filter searched the folder below after `-` moved the
+  root up while its index was still being read; an answer for the old
+  root is now dropped and the new root's read.
+- A chain that goes to a pane before its kill (`workspace 2; kill`) ran
+  unasked when nothing was focused; it is asked about now.
+- A pane's own command that closes, answered `y`, runs for that pane as
+  it would have unasked.
+- Dragging a pane locked in place said its refusal again at each move
+  and ended as a click, putting it in INPUT; the drag now holds nothing.
+- A follow question was left open (or closed) by another asker's
+  leaving; each asker's question is its own, closed as they go or ask
+  again.
+- A pane changing on a hidden workspace (a table fed by a feed) kept
+  the session drawing every frame for nothing; only what a view shows
+  asks for a frame, and a view swapped out (another client's) is drawn
+  when what it shows changes.
+- A table too short for its menu (three rows) wrote past its pane on
+  the Alerts tab, and crashed the session when drawn for the map's
+  preview or a pointer pane; it now draws inside.
+- In the market demo, picking an FX pair sent the other tables to the
+  first pair with the same base currency (USD/CAD to USD/JPY): every row
+  is now an `fdc3.instrument` with a ticker of its own.
+- A pane on a channel that a reset or a load took away stayed on it,
+  unseen, still following; it is taken off, and the channel's contexts
+  forgotten.
+- Sorting a table down put the rows with an empty cell first; they are
+  last both ways.
+- A number too wide for its squeezed column showed its first digits
+  (`6120` for `61200.5`); it shows `#`s now.
+- A table fed many lines at once re-sorted all its rows for each line;
+  a chunk is applied together, and a sort works out each cell's key
+  once.
+- A one-line command with a tab, sent from an iterm's box, had the
+  shell complete on the tab; the tab now goes in as typed.
+- `imux task-wrap --split` never returned while a program it started in
+  the background held its output open; and a red stderr chunk could
+  colour stdout written between its parts.
+- Closing a pane could stall the session for up to 200 ms while its
+  program was killed; the kill is done on a thread of its own.
+- Where there is no `/proc` (macOS), an iterm ran `ps` at every frame
+  while a command ran; the answer is kept for two seconds.
+- The guide's topic pages taught i3's keys (`Space l x`, a pane starting
+  in COMMAND), which do nothing under the default simple keys: they now
+  name `$mod+Space …` and the simple keys, with i3's as the option.
 - A viewer can no longer read back what was typed (passwords at a
   prompt too) through the store's `store.typed`: it needs an operator,
   as `input.history` does.

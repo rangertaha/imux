@@ -53,6 +53,7 @@ pub struct View<A: App = crate::NoApp> {
     pub(super) pans: HashMap<PaneId, u16>,
     pub(super) sized: HashMap<PaneId, (u16, u16)>,
     pub(super) cursors: HashMap<PaneId, Option<ratatui::layout::Position>>,
+    pub(super) shown: std::collections::HashSet<PaneId>,
 }
 
 impl<A: App> View<A> {
@@ -132,6 +133,7 @@ impl<A: App> Manager<A> {
             pans: HashMap::new(),
             sized: HashMap::new(),
             cursors: HashMap::new(),
+            shown: std::collections::HashSet::new(),
         }
     }
 
@@ -190,6 +192,7 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.pans, &mut view.pans);
         std::mem::swap(&mut self.sized, &mut view.sized);
         std::mem::swap(&mut self.cursors, &mut view.cursors);
+        std::mem::swap(&mut self.shown, &mut view.shown);
     }
 
     /// New panes numbered past every pane there is, in any view, and past
