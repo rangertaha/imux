@@ -46,6 +46,23 @@ version may break things).
 
 ### Fixed
 
+- `:tabc` (close workspace) closes every pane again with the close
+  question on: the question is asked once for the command a person ran,
+  never for the kills it runs itself. `y` runs it only while the focus is
+  still on the pane asked about, and a locked group is counted whole.
+- A size chosen for a pane under its minimum is each client's own:
+  another client's resize no longer drops it.
+- A `statusline` of one's own without `mode` leaves the mode on the bar
+  instead of showing it nowhere.
+- With `keys simple`, a `passthrough` program (nano by default) no longer
+  takes `$mod+Space`, the way to every other action; notes, menus, help,
+  the tour and `imux keys` name `$mod` keys and `$mod+Space`, never keys
+  that would be typed into the pane; a prefix `$mod` keeps i3's letter
+  keys; a key a `keys` preset bound and the config binds again is not
+  said to be bound twice; `SPC w SPC` switches the focus between the
+  floating panes and the tiling.
+- A note naming a `$mod` key no longer names one that is not bound
+  (`Alt+?`, `Alt+Shift+a`): it names the command instead.
 - Two programs writing one table, chart or ladder at once no longer
   corrupt each other's lines: each connection's unfinished line is kept
   apart, and dropped when it disconnects.
