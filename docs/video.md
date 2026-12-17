@@ -81,8 +81,9 @@ python3 docs/casts/record.py target/debug tour
   uses a stand-in CLI there. With real Claude Code agents, the video's
   is recorded with OBS by `docs/video/record.py` (`make video
   SCENE=agents`): a terminal window on the display, OBS with a profile of
-  its own (the person's settings put back), cut to an MP4 in
-  `target/video` (the docs hold no video). It needs an unlocked X11
+  its own (the person's settings put back), cut to an MP4,
+  `docs/video/agents.mp4`, that the agents page plays (the one video the
+  docs hold; every other image is an SVG). It needs an unlocked X11
   display, OBS, qterminal, tmux, xdotool and ffmpeg, and Claude Code
   signed in; `NO_OBS=1` rehearses the scene in a detached tmux, nothing
   shown or recorded.

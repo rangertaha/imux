@@ -26,6 +26,7 @@ exclude_patterns = [
     "_build",
     "shots",
     "casts/record.py",
+    "video/record.py",
     # Each widget's keys, written by make ctm-shots and included in its
     # section; not pages of their own.
     "crates/keys",
@@ -90,9 +91,12 @@ copybutton_prompt_text = r"\$ "
 copybutton_prompt_is_regexp = True
 copybutton_only_copy_prompt_lines = False
 html_static_path = ["_static"]
-html_extra_path = ["fleet-3d.html"]
+# The agents video (docs/video/agents.mp4, made by make video) beside the
+# agents page that plays it.
+html_extra_path = ["fleet-3d.html", "video/agents.mp4"]
 # Recordings are animated SVGs (docs/casts/NAME.svg, made by
-# docs/casts/record.py and svg.py: make casts), shown as images.
+# docs/casts/record.py and svg.py: make casts), shown as images; the one
+# video, real agents recorded with OBS, is the MP4 above.
 html_css_files = ["imux.css"]
 
 # make book-links: the release's own downloads are there only once it is

@@ -168,6 +168,19 @@ def until(what, most=120.0):
              f"{[(pane.get('pane'), pane.get('status', {}).get('idle_ms')) for pane in (call('pane.list') or [])]}")
 
 
+# What an agent idle at its own prompt shows (the claude profile's last
+# words): waiting, but for its next prompt, not asking.
+IDLE = ("? for shortcuts", "shift+tab to cycle")
+
+
+def idle(agent):
+    return agent.get("state") == "waiting" and agent.get("because") in IDLE
+
+
+def asking(agent):
+    return agent.get("state") == "waiting" and agent.get("because") not in IDLE
+
+
 def agents():
     """Real Claude Code agents in panes (#40): two started from the
     command line, each in a worktree of its own. What they ask is
@@ -178,8 +191,10 @@ def agents():
     command_line("agent In examples/dag/demo.toml add one comment line at the very top "
                  "saying what the plan does. Change nothing else.", 1.0)
     keys("M-h", pause=0.6)               # back to the shell
+    # Its prompt says push, never the command: a screen holding `git push`
+    # waits for a person, whatever it asks, and the push is the one to.
     command_line("agent Add a file NOTES.md holding one line about this repository, "
-                 "commit it, then run git push.", 1.0)
+                 "commit it, and push the branch.", 1.0)
     keys("M-h", pause=0.6)
 
     def started():
@@ -194,7 +209,7 @@ def agents():
         now = agents_now()
         for name in (first, second):
             agent = now.get(name, {})
-            if agent.get("state") == "waiting" and "Do you want" in (agent.get("because") or ""):
+            if asking(agent):
                 time.sleep(1.5)          # the question read
                 if not typed:
                     type_line(f"imux call agent.answer '{{\"agent\":\"{name}\",\"text\":\"1\"}}'",
@@ -216,8 +231,7 @@ def agents():
                 refused = True
         # Done for now: the first idle at its prompt (the second, its
         # push refused, still says it needs you: git push is on its screen).
-        mine = now.get(first, {})
-        if refused and mine.get("state") == "waiting" and "Do you want" not in (mine.get("because") or ""):
+        if refused and idle(now.get(first, {})):
             break
         time.sleep(0.5)
     else:

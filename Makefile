@@ -58,7 +58,8 @@ ctm-shots: ## Draw the book's ctm pictures and widget keys again
 	$(CARGO) run -q -p ctm-app --example docshots
 
 # The docs' graphics are SVG only: any other image under docs/, or one
-# the README or a page links to, refused.
+# the README or a page links to, refused. The one exception is a video
+# recorded with OBS (make video): an MP4 in docs/video/, played by a page.
 IMAGES := png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov
 docs-check: ## Check every imux command the book shows against the program
 	$(CARGO) build -q -p imux
@@ -69,8 +70,8 @@ cli-reference: ## Write docs/reference/cli.md from imux's own help
 	python3 docs/reference/cli.py target/debug/imux
 
 images: ## Check the docs hold only SVG images, no Mermaid (make diagrams)
-	@found=$$(git ls-files docs README.md | grep -iE '\.($(IMAGES))$$' || true); \
-	linked=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -noiE '(\]\(|src=")[^)"]+\.($(IMAGES))[)"]' || true); \
+	@found=$$(git ls-files docs README.md | grep -iE '\.($(IMAGES))$$' | grep -vE '^docs/video/[^/]+\.mp4$$' || true); \
+	linked=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -noiE '(\]\(|src=")[^)"]+\.($(IMAGES))[)"]' | grep -viE '(\]\(|src=")[^)"/]+\.mp4[)"]' || true); \
 	mermaid=$$(git ls-files README.md 'docs/*.md' 'docs/**/*.md' | xargs grep -nE '^(```|:::)\{?mermaid' || true); \
 	if [ -n "$$found$$linked$$mermaid" ]; then echo "the docs' images are SVG only, drawn by docs/diagrams/make.py:"; echo "$$found"; echo "$$linked"; echo "$$mermaid"; exit 1; fi
 
@@ -170,9 +171,9 @@ cluster-cast: ## Record docs/casts/cluster.svg (a cluster of its own, docker)
 	$(CARGO) build -p imux
 	python3 docs/casts/record.py target/debug cluster
 
-video: ## Record SCENE (agents, tour) with OBS into target/video
+video: ## Record SCENE (agents, tour) with OBS into docs/video
 	$(CARGO) build -p imux
-	python3 docs/video/record.py target/debug $(or $(SCENE),agents)
+	python3 docs/video/record.py target/debug $(or $(SCENE),agents) docs/video
 
 ##@ Install
 

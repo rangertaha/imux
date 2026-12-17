@@ -10,6 +10,17 @@ imux agents enable      # with every session from now (imux agents start: this o
 
 ![imux: agents, recorded](casts/agents.svg)
 
+With real Claude Code agents, recorded with OBS (`make video
+SCENE=agents`): two started from the command line, each in a worktree of
+its own; the first asks to make its edit and is answered as another
+agent would answer it (`agent.answer`), the second gets to `git push`,
+which only a person answers, and is refused; the first's diff read back
+(`agent.result`).
+
+<video src="agents.mp4" controls muted playsinline width="100%">
+<a href="video/agents.mp4">agents.mp4</a>: Claude Code agents in imux, recorded
+</video>
+
 It provides `agent.spawn`, `agent.list`, `agent.read`, `agent.answer`,
 `agent.stop`, `agent.result` and `agent.remove`, the MCP tools
 `spawn_agent`, `list_agents`, `read_agent`, `answer_agent`, `stop_agent`,
