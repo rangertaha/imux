@@ -280,7 +280,7 @@ impl super::Session {
                 Ok(json!({ "handler": handler.json(), "intent": intent }))
             }
             "fdc3.intent.remove" => {
-                let handler = self.fdc3_handler(params)?;
+                let handler = self.fdc3_handler_declared(params)?;
                 let removed = self.fdc3.remove(&handler, text("intent")?.as_deref());
                 if removed > 0 {
                     self.fdc3_view();
@@ -662,6 +662,18 @@ impl super::Session {
         match imux_kernel::params::text(params, "app")? {
             Some(app) if !app.is_empty() => Ok(Handler::App(app)),
             _ => self.fdc3_pane(params).map(|pane| Handler::Pane(pane.get())),
+        }
+    }
+
+    /// The handler a call names as it was declared: `app`, or `pane` by
+    /// its number whether it is open or has closed (its intents, left
+    /// behind, are taken away by it), else as [`Self::fdc3_handler`]
+    /// finds it.
+    fn fdc3_handler_declared(&self, params: &Value) -> Result<Handler, String> {
+        let app = imux_kernel::params::text(params, "app")?;
+        match imux_kernel::params::pane(params.get("pane"))? {
+            Some(pane) if app.is_none_or(|app| app.is_empty()) => Ok(Handler::Pane(pane)),
+            _ => self.fdc3_handler(params),
         }
     }
 

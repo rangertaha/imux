@@ -31,6 +31,10 @@ version may break things).
 - A table fed with no client attached no longer piles up its trend
   cells' flashes: those ended, or of rows gone, are forgotten.
 - `:hide` keeps a table's cursor on a column shown.
+- `fdc3.intent.remove` (and `x` in the channels pane) takes away the
+  intents of a pane that has closed, instead of saying "no pane N".
+- `fdc3.channel.add` and `fdc3.channel.edit` refuse a description of more
+  than 256 characters or with control characters, as they do a name.
 
 ## [0.0.4] - 2026-12-16
 

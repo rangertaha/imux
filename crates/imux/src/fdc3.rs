@@ -207,6 +207,23 @@ fn channel_word(what: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The longest channel description.
+const LONGEST_DESCRIPTION: usize = 256;
+
+/// A channel's description, checked as its name is, but for being
+/// empty: one line, not too long.
+fn channel_description(text: &str) -> Result<(), String> {
+    if text.chars().count() > LONGEST_DESCRIPTION {
+        return Err(format!(
+            "a channel's description is at most {LONGEST_DESCRIPTION} characters"
+        ));
+    }
+    if text.chars().any(char::is_control) {
+        return Err("a channel's description has no control characters".to_owned());
+    }
+    Ok(())
+}
+
 /// A context's type, checked: a JSON object with a `type` string.
 pub(crate) fn type_of(context: &Value) -> Result<&str, String> {
     let kind = context
@@ -586,6 +603,7 @@ impl Agent {
                     channel.name.clone_from(&channel.id);
                 }
                 channel_word("name", &channel.name)?;
+                channel_description(&channel.description)?;
                 if channels.iter().any(|seen| seen.id == channel.id) {
                     return Err(format!("there is a channel {} already", channel.id));
                 }
@@ -603,6 +621,9 @@ impl Agent {
                 let at = found(&channels, &id)?;
                 if let Some(name) = &name {
                     channel_word("name", name)?;
+                }
+                if let Some(description) = &description {
+                    channel_description(description)?;
                 }
                 let channel = &mut channels[at];
                 if let Some(name) = name {
@@ -740,6 +761,33 @@ mod tests {
         assert_eq!(
             (blue.name.as_str(), blue.colour),
             ("Rates", ctm::Rgb(9, 9, 9))
+        );
+        // A description as a name is checked, but that it may be empty.
+        for description in ["two\nlines", &"x".repeat(257)] {
+            let edit = ChannelChange::Edit {
+                id: "blue".to_owned(),
+                name: None,
+                colour: None,
+                description: Some(description.to_owned()),
+            };
+            assert!(
+                agent.change_channels(Vec::new, edit).is_err(),
+                "{description}"
+            );
+        }
+        let edit = ChannelChange::Edit {
+            id: "blue".to_owned(),
+            name: None,
+            colour: None,
+            description: Some(String::new()),
+        };
+        assert!(agent.change_channels(Vec::new, edit).is_ok());
+        let mut long = channel("long");
+        long.description = "x".repeat(257);
+        assert!(
+            agent
+                .change_channels(Vec::new, ChannelChange::Add(long))
+                .is_err()
         );
         let edit = ChannelChange::Edit {
             id: "none".to_owned(),

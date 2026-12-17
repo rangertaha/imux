@@ -4792,6 +4792,29 @@ fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
     });
 }
 
+#[test]
+fn contract_fdc3_the_intents_of_a_pane_closed_are_taken_away_by_its_number() {
+    let session = Session::start("intents-gone");
+    let chart = session.call("pane.open", r#"{"kind":"table","name":"chart"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    session.call(
+        "fdc3.intent.add",
+        &format!(r#"{{"pane":{chart},"intent":"ViewChart"}}"#),
+    );
+    session.call("pane.close", &format!(r#"{{"pane":{chart}}}"#));
+    // Still listed (the channels pane shows it), so taken away as listed.
+    let removed = session.call(
+        "fdc3.intent.remove",
+        &format!(r#"{{"pane":{chart},"intent":"ViewChart"}}"#),
+    );
+    assert_eq!(removed["removed"], 1, "{removed}");
+    assert_eq!(
+        session.call("fdc3.intents", "{}")["handlers"],
+        serde_json::json!([])
+    );
+}
+
 /// Pane `pane`'s text, as `pane.read` gives it.
 fn read_pane(session: &Session, pane: u64) -> String {
     session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#))["text"]

@@ -347,14 +347,14 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"channel", "name"?, "colour"?, "description"?}"#,
         r#"{"channels"}"#,
-        "adds a channel, `channel` its id (unique, at most 64 characters), named by its id unless `name`, grey unless `colour` (`#rrggbb`, or red, orange, ... purple); the session's from then, as the channels pane's are",
+        "adds a channel, `channel` its id (unique, at most 64 characters), named by its id unless `name`, grey unless `colour` (`#rrggbb`, or red, orange, ... purple), its `description` one line of at most 256 characters; the session's from then, as the channels pane's are",
     ),
     method(
         "fdc3.channel.edit",
         Operator,
         r#"{"channel", "name"?, "colour"?, "description"?}"#,
         r#"{"channels"}"#,
-        "changes a channel's name, colour or description, those given; `channel` by its id or name",
+        "changes a channel's name, colour or description, those given; `channel` by its id or name; a description is one line of at most 256 characters",
     ),
     method(
         "fdc3.channel.remove",
@@ -424,7 +424,7 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"intent"?, "app"?, "pane"?, "terminal"?}"#,
         r#"{"handler", "removed"}"#,
-        "a handler no longer takes `intent` (any, unnamed): how many went",
+        "a handler no longer takes `intent` (any, unnamed): how many went; `pane` by its number, open or closed (a closed pane's intents are taken away so)",
     ),
     method(
         "fdc3.intents",
