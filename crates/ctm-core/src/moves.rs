@@ -550,18 +550,30 @@ impl Tree {
 
     /// Floating pane `pane` sent to float over workspace `n`, where it
     /// floats now: focused there, unless a pane there is shown
-    /// fullscreen.
+    /// fullscreen. Shown fullscreen here, it is shown so there, focused,
+    /// over what was (i3's `con_move_to_workspace` keeps a window's
+    /// fullscreen, the target's own fullscreen ended), as a tiled node
+    /// sent is.
     fn send_float(&mut self, pane: PaneId, n: u16) {
         let Some((from, float)) = self.float(pane).map(|(from, float)| (from, *float)) else {
             return;
         };
+        let mut fullscreen = false;
         if let Some(ws) = self.ws_mut(from) {
             ws.floating.retain(|float| float.pane != pane);
+            if ws.fullscreen == Some(pane) {
+                ws.fullscreen = None;
+                fullscreen = true;
+            }
         }
         self.ensure_workspace(n);
         if let Some(ws) = self.ws_mut(n) {
             ws.floating.push(float);
-            if ws.fullscreen.is_none() {
+            if fullscreen {
+                ws.fullscreen = Some(pane);
+                ws.scope = None;
+            }
+            if ws.fullscreen.is_none() || fullscreen {
                 ws.float_focus = Some(pane);
             }
         }

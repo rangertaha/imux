@@ -203,6 +203,34 @@ fn floating_a_fullscreen_pane_keeps_it_fullscreen() {
 }
 
 #[test]
+fn a_fullscreen_float_sent_to_a_workspace_is_shown_fullscreen_there() {
+    // i3 keeps a window's fullscreen when it moves to a workspace, the
+    // one there shown fullscreen before it ending: a floating pane sent
+    // lost it, where a tiled one kept it.
+    let mut tree = opened(1);
+    tree.goto_workspace(2);
+    open(&mut tree);
+    tree.fullscreen_toggle();
+    let theirs = tree.focused();
+    tree.goto_workspace(1);
+    open(&mut tree);
+    tree.toggle_floating();
+    tree.fullscreen_toggle();
+    let float = some(tree.focused(), "the float");
+    assert_eq!(
+        tree.move_to_workspace(2),
+        Some(Note::Sent(ctm::What::Pane, 2))
+    );
+    assert_eq!(tree.check(), Ok(()), "{}", now(&tree));
+    let full = |tree: &Tree, n| tree.workspace(n).and_then(|ws| ws.fullscreen);
+    assert_eq!(full(&tree, 1), None);
+    assert_eq!(full(&tree, 2), Some(float), "{}", now(&tree));
+    assert_ne!(theirs, Some(float));
+    tree.goto_workspace(2);
+    assert_eq!(tree.focused(), Some(float));
+}
+
+#[test]
 fn resize_node_by_a_nan_step_keeps_the_weight_in_bounds() {
     let mut tree = opened(2);
     let leaf = some(tree.scope_node(), "a focused leaf");

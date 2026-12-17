@@ -76,6 +76,9 @@ version may break things).
 - `:set` keeps the indent and the comment after the setting's line it
   changes, and comments out a later line of the same setting where it is
   instead of deleting it.
+- `move container to workspace N` keeps a floating pane shown fullscreen
+  on the workspace it goes to, as i3 does and as a tiled pane already
+  did.
 
 ## [0.0.4] - 2026-12-16
 
