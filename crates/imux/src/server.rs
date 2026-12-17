@@ -8652,10 +8652,13 @@ mod drawn {
 /// Config `text` with setting `name` given `value`: its own line at the
 /// top level (outside every block, as the config's reading tells them:
 /// `os win {` and a `hints on` in it unindented are the block's;
-/// uncommented, the name its first word) changed in place, any later one
-/// of it taken out; none there, the line added at the end. Read as the
-/// config is: a byte-order mark first is no part of the first line, and
-/// is written back as it was; a file of CRLF lines stays one.
+/// uncommented, the name its first word) changed in place, its indent
+/// and a comment after it kept; any later one of it, which would read
+/// over it, commented out where it is rather than deleted, so nothing
+/// the person wrote is lost; none there, the line added at the end.
+/// Read as the config is: a byte-order mark first is no part of the
+/// first line, and is written back as it was; a file of CRLF lines
+/// stays one.
 pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
     let (mark, text) = text
         .strip_prefix('\u{feff}')
@@ -8677,11 +8680,17 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
         // told by its words, a comment after them taken off.
         let words: Vec<&str> = ctm::uncommented(kept).split_whitespace().collect();
         let own = at_top && words.first() == Some(&name) && words.last() != Some(&"{");
+        let indent = &kept[..kept.len() - kept.trim_start().len()];
         if !own {
             out.push(kept.to_owned());
         } else if !placed {
-            out.push(line.clone());
+            // The comment after it, from the space before its `#`: what
+            // the value was for still said beside the new one.
+            let comment = kept[ctm::uncommented(kept).len()..].trim_end();
+            out.push(format!("{indent}{line}{comment}"));
             placed = true;
+        } else {
+            out.push(format!("{indent}# {}", kept.trim_start()));
         }
     }
     if !placed {
@@ -8724,11 +8733,11 @@ mod setting_tests {
     #[test]
     fn a_setting_takes_its_own_line_or_goes_at_the_end() {
         let config = "# hints off\nhints off\nbar {\n    hints x\n}\nhints on\n";
-        // Its line changed in place, the later one gone; a comment and a
-        // block's line kept.
+        // Its line changed in place, the later one commented out; a
+        // comment and a block's line kept.
         assert_eq!(
             with_setting_line(config, "hints", "on"),
-            "# hints off\nhints on\nbar {\n    hints x\n}\n"
+            "# hints off\nhints on\nbar {\n    hints x\n}\n# hints on\n"
         );
         assert_eq!(
             with_setting_line("theme tron\n", "lines", "middle"),
@@ -8754,11 +8763,24 @@ mod setting_tests {
             ),
             "os win {  # keys\n    bindsym $mod+t open\n}\nos mac\n"
         );
-        // A setting's line with a comment after it is its line.
+        // A setting's line with a comment after it is its line, the
+        // comment kept.
         assert_eq!(
             with_setting_line("os win  # at work\n", "os", "mac"),
-            "os mac\n"
+            "os mac  # at work\n"
         );
+    }
+
+    #[test]
+    fn a_setting_s_line_keeps_its_indent_and_comment_and_a_later_one_is_commented_out() {
+        let config = "  theme tron   # the dark one\nhints on\n\ttheme ocean  # tried it\n";
+        assert_eq!(
+            with_setting_line(config, "theme", "paper"),
+            "  theme paper   # the dark one\nhints on\n\t# theme ocean  # tried it\n"
+        );
+        // Set again: the line commented out stays so, nothing doubled.
+        let once = with_setting_line(config, "theme", "paper");
+        assert_eq!(with_setting_line(&once, "theme", "paper"), once);
     }
 
     #[test]
@@ -8819,11 +8841,12 @@ mod setting_tests {
             with_setting_line("os mac {\nmode \"x\" {\n}\nhints off\n}\n", "hints", "on"),
             "os mac {\nmode \"x\" {\n}\nhints off\n}\nhints on\n"
         );
-        // An indented line at the top level is the setting's all the same,
-        // and a line that only ends in `{` opens nothing.
+        // An indented line at the top level is the setting's all the same
+        // (its indent kept), and a line that only ends in `{` opens
+        // nothing.
         assert_eq!(
             with_setting_line("bindsym $mod+b exec echo {\n  hints off\n", "hints", "on"),
-            "bindsym $mod+b exec echo {\nhints on\n"
+            "bindsym $mod+b exec echo {\n  hints on\n"
         );
     }
 

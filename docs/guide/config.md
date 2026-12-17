@@ -21,8 +21,10 @@ its own `workspace N NAME` line changes.
 
 `:set NAME VALUE` changes a setting at once and keeps it in that file:
 its own line at the top level (outside every `os`, `mode`, `bar`,
-`timer` and `pane` block, indented or not) changed in place, or one
-added at the end; the file's byte-order mark and CRLF line ends, if
+`timer`, `pane`, `channel` and `intent` block, indented or not) changed
+in place, its indent and a comment after it kept, or one added at the
+end; a later line of it at the top level, which would read over it, is
+commented out where it is (`# hints off`), never deleted; the file's byte-order mark and CRLF line ends, if
 it has them, are kept. A file over 4 MiB, or one that is no file (a
 device, a FIFO), is refused and left alone. A line read after it that
 sets the same name (in an `os` block, or a file included) is named:

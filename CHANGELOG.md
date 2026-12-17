@@ -73,6 +73,9 @@ version may break things).
   ones.
 - A `set $var` inside an `os` block is read by that block's own lines
   after it, instead of the value set before the block.
+- `:set` keeps the indent and the comment after the setting's line it
+  changes, and comments out a later line of the same setting where it is
+  instead of deleting it.
 
 ## [0.0.4] - 2026-12-16
 
