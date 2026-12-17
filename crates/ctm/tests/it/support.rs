@@ -472,9 +472,14 @@ pub(crate) fn manager() -> Manager {
 /// a test of the lines sees their corners; a test of the letter turns it
 /// on. The focus's lines are thin here (`focus_lines thin`), as every
 /// other line, so a test of what is on a line reads one kind of line; a
-/// test of the focus's lines sets them.
+/// test of the focus's lines sets them. The screen has no status line of
+/// its own here (`statusbars off`, the mode on the bar), so a test of
+/// the tiling counts its rows as they were; a test of the status line
+/// turns it on.
 pub(crate) fn manager_with(config: &str) -> Manager {
-    let Ok(config) = Config::parse(&format!("mode_chip off\nfocus_lines thin\n{config}")) else {
+    let Ok(config) = Config::parse(&format!(
+        "mode_chip off\nfocus_lines thin\nstatusbars off\n{config}"
+    )) else {
         panic!("the test's config reads");
     };
     Manager::new(config, Box::new(Registry))

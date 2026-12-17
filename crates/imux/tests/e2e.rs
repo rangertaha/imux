@@ -4010,10 +4010,7 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     client.shows("the name completed", |shown| shown.contains("❯ printenv"));
     client.type_in("\x03");
     client.shows("the box empty again", |shown| {
-        shown
-            .lines()
-            .last()
-            .is_some_and(|line| line.trim_end() == "❯")
+        shown.lines().any(|line| line.trim_end() == "❯")
     });
     // A program on the alternate screen has the whole pane; the box comes
     // back when it leaves.
@@ -4118,8 +4115,7 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
     client.shows("the shell's line in the box", |shown| {
         shown
             .lines()
-            .last()
-            .is_some_and(|line| line.trim_end().ends_with("echo shell-$((2*3))"))
+            .any(|line| line.trim_end().ends_with("$ echo shell-$((2*3))"))
     });
     client.type_in("\r");
     client.shows("its block: a header and the output", |shown| {
@@ -4133,8 +4129,7 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
     client.shows("bash completing", |shown| {
         shown
             .lines()
-            .last()
-            .is_some_and(|line| line.trim_end().ends_with("echo"))
+            .any(|line| line.trim_end().ends_with("$ echo"))
     });
     client.type_in("\x15: shell-colon\r");
     client.shows("the line ran", |shown| {
@@ -4148,11 +4143,15 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
     client.shows("said so", |shown| shown.contains("imux's line editor"));
     client.type_in("z");
     client.shows("imux's box again", |shown| {
-        shown
-            .lines()
-            .last()
-            .is_some_and(|line| line.trim_end() == "❯ z")
+        box_row(shown).is_some_and(|line| line.trim_end() == "❯ z")
     });
+}
+
+/// The iterm box's row: right above the screen's status line, which is
+/// above the command line's row at the foot.
+fn box_row(shown: &str) -> Option<&str> {
+    let rows: Vec<&str> = shown.lines().collect();
+    rows.len().checked_sub(3).map(|at| rows[at])
 }
 
 /// In an iterm whose last command was a `printf`, after `echo
@@ -4162,17 +4161,11 @@ fn recalls(client: &mut Attached) {
     // commands run before when nothing else completes it.
     client.type_in("\x1b[A");
     client.shows("the last command recalled", |shown| {
-        shown
-            .lines()
-            .last()
-            .is_some_and(|line| line.starts_with("❯ printf"))
+        box_row(shown).is_some_and(|line| line.starts_with("❯ printf"))
     });
     client.type_in("\x03echo imux-\t");
     client.shows("a command completed from the history", |shown| {
-        shown
-            .lines()
-            .last()
-            .is_some_and(|line| line.trim_end() == "❯ echo imux-$((6*7))")
+        box_row(shown).is_some_and(|line| line.trim_end() == "❯ echo imux-$((6*7))")
     });
     client.type_in("\x03");
 }

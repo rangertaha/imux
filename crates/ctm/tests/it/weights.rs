@@ -166,7 +166,8 @@ fn the_weights_show_on_the_workspace_chips_and_the_titles() {
 
 #[test]
 fn a_failing_pane_s_lines_take_its_weight_s_colour_up_to_the_workspace_s_edge() {
-    let (mut m, counts) = jobs("");
+    // The 12 rows' tiling whole: no status line of the screen's own.
+    let (mut m, counts) = jobs("statusbars off");
     // A pane right of pane 2: its right line is its own, apart from the
     // focused pane 1's outline (a pane at the screen's edge has none).
     press(&mut m, "$mod+l Return $mod+h $mod+h");

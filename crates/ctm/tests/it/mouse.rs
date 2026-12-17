@@ -388,8 +388,10 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
 
 #[test]
 fn a_floating_pane_is_dragged_by_its_mode_letter_and_moved_by_keys() {
-    // The mode's letter shown: the grip a pane is moved by.
+    // The mode's letter shown: the grip a pane is moved by. The tiling's
+    // 23 rows under the bar alone: no status line of the screen's own.
     let mut m = crate::support::plain_manager();
+    assert!(m.command("set statusbars off").is_ok());
     press(&mut m, "$mod+Return $mod+Return");
     assert!(m.command("floating toggle").is_ok());
     // Named, so its top line has a title to find it by.

@@ -107,6 +107,66 @@ fn the_map_lists_every_workspace_over_the_tiling() {
     snapshot("map", &mut m);
 }
 
+/// A screen too short for a status line of its own: the mode stays on
+/// the bar, so it shows somewhere.
+#[test]
+fn on_a_screen_too_short_for_the_status_line_the_mode_stays_on_the_bar() {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "$mod+Return");
+    let shown = screen(&mut m, 60, 4);
+    let bar = shown.split('\n').next().unwrap_or_default();
+    assert!(bar.ends_with(" C"), "{shown}");
+    let tall = screen(&mut m, 60, 24);
+    let bar = tall.split('\n').next().unwrap_or_default();
+    assert!(!bar.ends_with(" C"), "the status line says it: {tall}");
+}
+
+/// As a person gets it: one status line for the screen at its foot,
+/// the mode written whole on a wide screen, where the focused pane is
+/// in the tiling (`1>2>2`), its program at the right; the command line
+/// on the row below, `:` typed there with the status line kept above.
+#[test]
+fn the_screen_s_status_line_is_right_above_the_command_line() {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    let shown = screen(&mut m, 120, 24);
+    let rows: Vec<&str> = shown.split('\n').collect();
+    assert!(
+        !rows[0].ends_with(" C"),
+        "the mode is not on the bar: {shown}"
+    );
+    assert!(rows[22].starts_with(" Command  1>2>2 "), "{shown}");
+    assert!(
+        rows[22].ends_with(" Table"),
+        "its program at the right: {shown}"
+    );
+    assert!(
+        !rows[23].starts_with(':'),
+        "the command line idle, a message on it at most: {shown}"
+    );
+    // Narrow, its first letter.
+    let narrow = screen(&mut m, 60, 24);
+    assert!(
+        narrow
+            .split('\n')
+            .nth(22)
+            .is_some_and(|row| row.starts_with(" C  1>2>2 ")),
+        "{narrow}"
+    );
+    press(&mut m, "colon");
+    type_in(&mut m, "zzzz");
+    let typed = screen(&mut m, 120, 24);
+    let rows: Vec<&str> = typed.split('\n').collect();
+    assert!(
+        rows[23].starts_with(":zzzz"),
+        "typed on its own row: {typed}"
+    );
+    assert!(
+        rows[22].contains("1>2>2"),
+        "the status line kept above: {typed}"
+    );
+}
+
 #[test]
 fn the_command_line_takes_the_bar_s_place_with_completions_below() {
     let mut m = manager();

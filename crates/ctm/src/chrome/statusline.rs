@@ -1,12 +1,15 @@
-//! A pane's status line, as lualine draws nvim's, lean by default: the
-//! mode's first letter in its colour at the left end, how far down its
-//! history the pane shows at the right (`statusline mode | percent`).
-//! The config names the segments and their order; more are there (`git
-//! path status | keys program host position`).
+//! The status line, as lualine draws nvim's: the mode in its colour at
+//! the left end, where the pane is in the tiling (`1>1>3`), its program
+//! and where its cursor is at the right (`statusline mode pane | program
+//! position`). The config names the segments and their order; more are
+//! there (`git path status | keys host percent`).
 //!
-//! The focused pane draws it on no colour of its own; every other pane
-//! keeps the row blank. It is the command line too: `:` types over it,
-//! a message shows on it, Esc gives it back.
+//! By default it is the screen's own ([`draw_screen`]), across its foot
+//! on the bar's band, the command line on the row below: the mode written
+//! whole on a wide screen, its first letter on a narrow one. A pane's own
+//! (`statusbars focused`) is drawn on no colour, the mode's first letter
+//! alone; every other pane keeps the row blank. A pane's is the command
+//! line too: `:` types over it, a message shows on it, Esc gives it back.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -25,6 +28,8 @@ pub(crate) struct Parts {
     pub(crate) git: Option<crate::git::Git>,
     /// The directory, home as `~`.
     pub(crate) path: Option<String>,
+    /// Where the pane is in the tiling: `1>1>3`.
+    pub(crate) pane: Option<String>,
     /// What the pane says about itself.
     pub(crate) status: Option<String>,
     /// The keys likely next: key, title.
@@ -43,8 +48,9 @@ pub(crate) struct Parts {
 type Piece = (String, Style);
 
 impl Parts {
-    /// The pieces of one segment, none when it has nothing to show.
-    fn pieces(&self, segment: &Segment, band: Style, theme: &Theme) -> Vec<Piece> {
+    /// The pieces of one segment, none when it has nothing to show; the
+    /// mode `whole` (`Command`), else its first letter.
+    fn pieces(&self, segment: &Segment, band: Style, whole: bool, theme: &Theme) -> Vec<Piece> {
         let chip = self
             .mode
             .as_ref()
@@ -54,7 +60,10 @@ impl Parts {
             Segment::Mode => self
                 .mode
                 .iter()
-                .map(|(word, style)| (format!(" {} ", initials(word)), *style))
+                .map(|(word, style)| {
+                    let word = if whole { titled(word) } else { initials(word) };
+                    (format!(" {word} "), style.add_modifier(Modifier::BOLD))
+                })
                 .collect(),
             Segment::Git => self.git.as_ref().map_or_else(Vec::new, |git| {
                 let mut pieces = vec![(format!("  {} ", git.branch), strong)];
@@ -70,6 +79,7 @@ impl Parts {
                 pieces
             }),
             Segment::Path => one(self.path.as_deref(), band.fg(theme.text)),
+            Segment::Pane => one(self.pane.as_deref(), band.fg(theme.text)),
             Segment::Status => one(self.status.as_deref(), band),
             Segment::Keys => self
                 .keys
@@ -119,6 +129,27 @@ pub(crate) fn initials(word: &str) -> String {
         .join(" ")
 }
 
+/// The mode's word as a wide status line writes it, each word's first
+/// letter alone a capital (`Command`, `Visual › Scroll`).
+pub(crate) fn titled(word: &str) -> String {
+    word.split(' ')
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first
+                    .to_uppercase()
+                    .chain(chars.flat_map(char::to_lowercase))
+                    .collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How wide the screen's status line is at least for the mode to be
+/// written whole.
+pub(crate) const WHOLE_MODE: u16 = 100;
+
 /// A segment of one text, padded; none when there is none.
 fn one(text: Option<&str>, style: Style) -> Vec<Piece> {
     text.filter(|text| !text.is_empty())
@@ -135,26 +166,51 @@ fn wide(pieces: &[Piece]) -> usize {
 /// left out, the right's first segments first, then the left's last
 /// cut short.
 pub(crate) fn draw(buf: &mut Buffer, line: Rect, shows: &StatusLine, parts: &Parts, theme: &Theme) {
-    let line = line.intersection(buf.area);
-    if line.is_empty() {
-        return;
-    }
     // On no colour of its own: the terminal's background shows through.
     let band = Style::default()
         .fg(theme.muted)
         .bg(ratatui::style::Color::Reset);
+    draw_on(buf, line, shows, parts, (band, false), theme);
+}
+
+/// Draws the screen's status line on `line`, as nvim's: on the bar's
+/// band, the mode written whole when the line is [`WHOLE_MODE`] wide.
+pub(crate) fn draw_screen(
+    buf: &mut Buffer,
+    line: Rect,
+    shows: &StatusLine,
+    parts: &Parts,
+    theme: &Theme,
+) {
+    let whole = line.width >= WHOLE_MODE;
+    draw_on(buf, line, shows, parts, (theme.on_bar(), whole), theme);
+}
+
+/// Draws a status line on `line`, on `band`, the mode whole or not.
+fn draw_on(
+    buf: &mut Buffer,
+    line: Rect,
+    shows: &StatusLine,
+    parts: &Parts,
+    (band, whole): (Style, bool),
+    theme: &Theme,
+) {
+    let line = line.intersection(buf.area);
+    if line.is_empty() {
+        return;
+    }
     blank(buf, line, band);
     let total = usize::from(line.width);
     let left: Vec<Vec<Piece>> = shows
         .left
         .iter()
-        .map(|segment| parts.pieces(segment, band, theme))
+        .map(|segment| parts.pieces(segment, band, whole, theme))
         .filter(|pieces| !pieces.is_empty())
         .collect();
     let mut right: Vec<Vec<Piece>> = shows
         .right
         .iter()
-        .map(|segment| parts.pieces(segment, band, theme))
+        .map(|segment| parts.pieces(segment, band, whole, theme))
         .filter(|pieces| !pieces.is_empty())
         .collect();
     // The mode always shows; the right gives way to it and the rest of
@@ -272,17 +328,31 @@ mod tests {
     }
 
     #[test]
-    fn by_default_it_shows_the_mode_s_letter_and_the_percent_alone() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 1));
+    fn the_screen_s_line_writes_the_mode_whole_when_wide_and_where_the_pane_is() {
+        let parts = Parts {
+            pane: Some("1>1>3".to_owned()),
+            position: Some("1:1".to_owned()),
+            ..parts()
+        };
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 120, 1));
         let area = buf.area;
-        draw(
-            &mut buf,
-            area,
-            &StatusLine::default(),
-            &parts(),
-            &Theme::default(),
+        draw_screen(&mut buf, area, &StatusLine::default(), &parts, &theme);
+        let line = text(&buf, 120);
+        assert!(line.starts_with(" Command  1>1>3 "), "{line:?}");
+        assert!(line.ends_with(" zsh  1:1 "), "{line:?}");
+        // On the bar's band, not the terminal's background.
+        assert_eq!(buf[(60, 0)].bg, theme.on_bar().bg.unwrap_or_default());
+        // Narrow: the mode's first letter.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        let area = buf.area;
+        draw_screen(&mut buf, area, &StatusLine::default(), &parts, &theme);
+        assert!(
+            text(&buf, 40).starts_with(" C  1>1>3 "),
+            "{:?}",
+            text(&buf, 40)
         );
-        assert_eq!(text(&buf, 30), format!(" C {}42% ", " ".repeat(23)));
+        assert_eq!(titled("VISUAL › SCROLL"), "Visual › Scroll");
     }
 
     #[test]

@@ -122,8 +122,8 @@ fn how_long_the_focused_pane_s_command_has_run_is_on_the_bar_before_the_clock() 
     press(&mut m, "Return");
     let shown = crate::support::screen(&mut m, 80, 12);
     let bar = shown.lines().next().unwrap_or_default();
-    // No mark, right before the clock (or the mode, with no clock).
-    assert!(bar.contains(" 1m05s "), "{shown}");
+    // No mark, right before the clock (at the right end, with no clock).
+    assert!(bar.contains(" 1m05s"), "{shown}");
     assert!(!shown.contains('⏱'), "{shown}");
     let title = shown.lines().nth(1).unwrap_or_default();
     assert!(!title.contains("1m05s"), "not on its title: {shown}");

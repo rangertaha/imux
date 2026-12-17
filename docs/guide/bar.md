@@ -7,14 +7,20 @@ The bar along the bottom, the `:` command line and the menu: where every command
 The bar at the top is lean and transparent (the terminal's own colour
 shows through; `client.bar #rrggbb` paints it): `M` (the menu), the
 workspaces, the clock (with the notices not seen before it, while there
-are any), and the mode right of the clock by its first letter, in its
-colour (`C` COMMAND, `I` INPUT, `V` VISUAL, `R` RESIZE; a config mode's
-by its own first letter). Boxes and frames have rounded corners
-(`lines`, below).
+are any). Boxes and frames have rounded corners (`lines`, below).
 
-A pane can have a status line on its last row, as lualine draws
-Neovim's; none is shown by default (`statusbars focused` shows the
-focused pane's, `all` every pane's), on no colour of its own: the focused pane's shows the mode by its first
+At the foot of the screen is one status line, as Neovim's global one
+(`laststatus=3`), right above the `:` command line, on the bar's band:
+the mode in its colour, written whole on a wide screen (`Command`,
+`Input`, `Visual`, `Resize`) and by its first letter on a narrow one;
+where the focused pane is in the tiling (`1>1>3`: its workspace, then its
+place at each level down); and its program and position at the right.
+With `statusbars off` the mode goes back to the bar, right of the clock,
+by its first letter.
+
+A pane can instead have a status line on its last row, as lualine draws
+Neovim's (`statusbars focused` shows the focused pane's, `all` every
+pane's), on no colour of its own: the focused pane's shows the mode by its first
 letter (`C`, `I`, `V`, `R`; `V › S` in the scrollback) and how far down
 its history it is (`42%`); every other pane's row stays blank. Every pane
 keeps the row, so the focus moving never resizes a program. More can be
@@ -24,18 +30,20 @@ itself, the keys likely next, the program, its host when it is another,
 and where the cursor is (`42% 120:4`, its line counted from the
 scrollback's first).
 
-The status line is the command line too: `:` types over it, a message
-shows on it, keys pending show on it, and Esc gives the status back. With
-no status line (`statusbars off`) the command line is the screen's last
-row, shown only while in use.
+With the screen's status line, `:` types on the row below it, and the
+status stays in sight. A pane's status line is the command line too: `:`
+types over it, a message shows on it, keys pending show on it, and Esc
+gives the status back. With no status line (`statusbars off`) the
+command line is the screen's last row, shown only while in use.
 
 The config chooses what it shows (`default.config` has these commented
 out):
 
 ```
-statusline mode | percent # the default; all of them:
-                          # mode git path status | keys program host position percent
-statusbars off            # all, focused (the others' rows blank) or off
+statusline mode pane | program position # the default; all of them:
+                          # mode git path pane status | keys program host position percent
+statusbars screen         # screen (one, above the command line), all,
+                          # focused (the others' rows blank) or off
 node_numbers off          # on: a node's place on its title, tab and corner
 lines rounded             # panes', finders' and floats' lines: rounded (the
                           # default), box drawing with rounded corners; middle,

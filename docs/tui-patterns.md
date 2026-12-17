@@ -50,8 +50,17 @@ gives the status back. With no status line the command line is the
 screen's last row, shown only while in use. `chrome/statusline.rs`,
 `render.rs` (the `Screen::line` the focused bar becomes).
 
-**Shown when focused, blank when not, lean.** Off by default (the mode
-is on the bar); with `statusbars focused`, the focused pane's line
+**One for the screen, above the command line.** By default
+(`statusbars screen`) one status line spans the screen's foot, as
+Neovim's `laststatus=3`, with the `:` line on the row below: the mode
+written whole when the screen is wide (`WHOLE_MODE` columns), where the
+focused pane is (`1>1>3`), its program and position. The bar then keeps
+no mode of its own. *Why:* the owner's taste (2026-12-17), from Neovim:
+the mode and where one is read in one place, the command line never
+covering them.
+
+**Pane lines: shown when focused, blank when not, lean.** With
+`statusbars focused`, the focused pane's line
 shows the mode's first letter and how far down its history it is, on no
 colour of its own; every other pane's row is blank. *Why:* the owner's
 taste: where the focus is reads at a glance without chrome competing
@@ -65,8 +74,8 @@ gutter, sized for the most lines there can be so it never widens as the
 scrollback fills.
 
 **Segments are named, so anyone can add one.** The config orders them
-(`statusline mode | percent` by default; `git path status | keys program
-host position` there too); a name
+(`statusline mode pane | program position` by default; `git path status | keys host percent`
+there too); a name
 that is none of ctm's is the host's or a plugin's (`Components::segment`,
 `imux::segment`). What does not fit gives way from the right's first
 segment, the mode last. *Why:* customisable by config and by plugins

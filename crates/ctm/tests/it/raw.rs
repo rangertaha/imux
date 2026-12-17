@@ -346,7 +346,7 @@ fn an_ended_pane_is_reaped() {
 }
 
 #[test]
-fn the_bar_says_input_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s() {
+fn the_status_line_says_input_the_idle_command_line_is_empty_and_the_mouse_is_the_pane_s() {
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let (mut m, seen) = raw_manager();
     // A key clears what opening said: nothing on the command line.
@@ -354,11 +354,21 @@ fn the_bar_says_input_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_
     let drawn = screen(&mut m, 60, 12);
     let bar = drawn.lines().next().unwrap_or_default();
     assert!(
-        bar.trim_end().ends_with(" I") && !bar.contains("pane 1"),
-        "the bar lean, the mode at its right end: {drawn}"
+        !bar.trim_end().ends_with(" I") && !bar.contains("pane 1"),
+        "the bar lean, the mode not on it: {drawn}"
     );
-    let last = drawn.lines().last().unwrap_or_default();
-    assert!(!last.starts_with(':'), "no idle command line: {drawn}");
+    // The screen's status line, above the command line: the mode first.
+    let lines: Vec<&str> = drawn.split('\n').collect();
+    let status = lines
+        .get(lines.len().saturating_sub(2))
+        .copied()
+        .unwrap_or_default();
+    assert!(
+        status.starts_with(" I "),
+        "the mode, on the status line: {drawn}"
+    );
+    let last = lines.last().copied().unwrap_or_default();
+    assert!(last.trim().is_empty(), "no idle command line: {drawn}");
     let Some(inside) = m
         .shown(ratatui::layout::Rect::new(0, 0, 60, 12))
         .first()

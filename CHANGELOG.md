@@ -7,6 +7,17 @@ version may break things).
 
 ## [Unreleased]
 
+### Changed
+
+- One status line for the screen, as Neovim's `laststatus=3`, right above
+  the `:` command line, which now has its own row: the mode written whole
+  on a wide screen (`Command`, `Input`), its first letter on a narrow
+  one; where the focused pane is in the tiling (`1>1>3`); its program and
+  position. It is the new default (`statusbars screen`); the bar keeps no
+  mode of its own with it. `statusbars off` gives back the old look.
+- The status line's default segments are `mode pane | program position`
+  (the new `pane` segment says where the pane is).
+
 ## [0.0.4] - 2026-12-16
 
 The first release whose crates are on crates.io: 0.0.3's publish failed

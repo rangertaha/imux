@@ -30,35 +30,63 @@ pub(crate) struct Screen {
     pub(crate) bar: Rect,
     /// The tiling, with the floating layer over it.
     pub(crate) tiling: Rect,
-    /// The command line: the `:` input, the messages; the tiling's last
-    /// row, drawn over it only while in use (typed in, a message, keys
-    /// pending).
+    /// The command line: the `:` input, the messages. A row of its own
+    /// under the screen's status line when there is one; else the
+    /// tiling's last row, drawn over it only while in use (typed in, a
+    /// message, keys pending).
     pub(crate) line: Rect,
+    /// The screen's status line (`statusbars screen`), right above the
+    /// command line; empty when panes have their own, or the screen is
+    /// too short.
+    pub(crate) status: Rect,
 }
 
 impl Screen {
-    /// The whole screen: the bar and the tiling (the command line over
-    /// its last row).
+    /// The whole screen: the bar, the tiling, the status line and the
+    /// command line.
     pub(crate) fn whole(&self) -> Rect {
-        self.bar.union(self.tiling).union(self.line)
+        self.bar
+            .union(self.tiling)
+            .union(self.line)
+            .union(self.status)
     }
 
+    /// The fewest rows a screen has for a status line of its own: the
+    /// bar, two of the tiling's, the status line and the command line.
+    const STATUS_LEAST: u16 = 5;
+
     /// The parts of `area`: the bar at the top or the foot, as the config
-    /// puts it, the tiling in the rest, the command line over the tiling's
-    /// last row.
-    pub(crate) fn of(area: Rect, bar: BarPosition) -> Self {
+    /// puts it, the tiling in the rest. With a `status` line of the
+    /// screen's own, it and the command line under it are the two rows
+    /// below the tiling (above a bar at the foot); without, the command
+    /// line is over the tiling's last row.
+    pub(crate) fn of(area: Rect, bar: BarPosition, status: bool) -> Self {
         let row = |y: u16, height: u16| Rect::new(area.x, y, area.width, height.min(area.height));
         let last = area.y + area.height.saturating_sub(1);
         let middle = area.height.saturating_sub(1);
-        let (bar, tiling) = match bar {
+        let (bar, rest) = match bar {
             BarPosition::Top => (row(area.y, 1), row(area.y + 1, middle)),
             BarPosition::Bottom => (row(last, 1), row(area.y, middle)),
         };
-        let line = (tiling.y + tiling.height).saturating_sub(1).max(area.y);
+        if status && area.height >= Self::STATUS_LEAST {
+            let tiling = Rect {
+                height: rest.height - 2,
+                ..rest
+            };
+            let below = tiling.y + tiling.height;
+            return Self {
+                bar,
+                tiling,
+                status: row(below, 1),
+                line: row(below + 1, 1),
+            };
+        }
+        let line = (rest.y + rest.height).saturating_sub(1).max(area.y);
         Self {
             bar,
-            tiling,
+            tiling: rest,
             line: row(line, 1),
+            status: Rect::new(area.x, line, area.width, 0),
         }
     }
 }
@@ -1030,12 +1058,12 @@ mod tests {
     #[test]
     fn the_screen_is_the_bar_the_tiling_and_the_command_line() {
         let area = Rect::new(0, 0, 80, 24);
-        let top = Screen::of(area, BarPosition::Top);
+        let top = Screen::of(area, BarPosition::Top, false);
         assert_eq!(
             (top.bar.y, top.tiling.y, top.tiling.height, top.line.y),
             (0, 1, 23, 23)
         );
-        let bottom = Screen::of(area, BarPosition::Bottom);
+        let bottom = Screen::of(area, BarPosition::Bottom, false);
         assert_eq!(
             (
                 bottom.tiling.y,
@@ -1045,6 +1073,38 @@ mod tests {
             ),
             (0, 23, 23, 22)
         );
+    }
+
+    #[test]
+    fn a_status_line_of_the_screen_s_own_is_right_above_the_command_line() {
+        let area = Rect::new(0, 0, 80, 24);
+        let top = Screen::of(area, BarPosition::Top, true);
+        assert_eq!(
+            (
+                top.bar.y,
+                top.tiling.y,
+                top.tiling.height,
+                top.status.y,
+                top.line.y
+            ),
+            (0, 1, 21, 22, 23)
+        );
+        let bottom = Screen::of(area, BarPosition::Bottom, true);
+        assert_eq!(
+            (
+                bottom.tiling.y,
+                bottom.tiling.height,
+                bottom.status.y,
+                bottom.line.y,
+                bottom.bar.y
+            ),
+            (0, 21, 21, 22, 23)
+        );
+        assert_eq!(top.whole(), area);
+        // Too short for it: none, the command line over the tiling.
+        let short = Screen::of(Rect::new(0, 0, 80, 4), BarPosition::Top, true);
+        assert!(short.status.is_empty());
+        assert_eq!((short.tiling.height, short.line.y), (3, 3));
     }
 
     #[test]

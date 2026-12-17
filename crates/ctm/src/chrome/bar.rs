@@ -1,7 +1,8 @@
 //! The bar, lean: the workspace menu's name (`MENU`) at its left end,
 //! then the workspaces, the time near its right end (the notices not
-//! seen before it while there are any), and the mode right of the time,
-//! in its colour. The focused pane and what is said of it are each
+//! seen before it while there are any), and, when the screen has no
+//! status line of its own to say it, the mode right of the time, in its
+//! colour. The focused pane and what is said of it are each
 //! pane's own status line's (`statusline.rs`).
 
 use ratatui::buffer::Buffer;
@@ -56,11 +57,22 @@ fn notices_chip<A: App>(
     wide
 }
 
+/// A mode's first letter, upper case (C, I, V, R; a config mode's own):
+/// the bar's word for it, the colour telling the rest.
+fn first_letter(word: &str) -> String {
+    word.chars()
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
 /// Draws the bar in `area`; gives where each workspace's chip is, for a
 /// click to land on.
 pub(crate) fn draw<A: App>(
     manager: &Manager<A>,
     area: Rect,
+    status_says_mode: bool,
     theme: &Theme,
     buf: &mut Buffer,
 ) -> Vec<(Rect, Target)> {
@@ -84,17 +96,14 @@ pub(crate) fn draw<A: App>(
         Rect::new(area.x, area.y, mark_wide, 1).intersection(area),
         Target::Menu,
     )];
-    // The mode, at the right end, in its colour: its first letter alone
-    // (C, I, V, R; a config mode's own), the colour telling the
-    // rest.
+    // The mode, at the right end, in its colour. None while the
+    // screen's status line says it.
     let word = manager.chip();
-    let letter: String = word
-        .chars()
-        .next()
-        .into_iter()
-        .flat_map(char::to_uppercase)
-        .collect();
-    let mode = format!(" {letter} ");
+    let mode = if status_says_mode {
+        String::new()
+    } else {
+        format!(" {} ", first_letter(&word))
+    };
     let mode_wide = cells(width(&mode)).min(area.width.saturating_sub(mark_wide));
     if mode_wide > 0 {
         crate::text::put(

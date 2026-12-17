@@ -189,7 +189,7 @@ impl<A: App> Manager<A> {
         self.running_drawn.set(ctm_core::usage::now_ms() / 1000);
         let _span = crate::trace::span("ctm.render");
         let theme = *self.theme();
-        let screen = Screen::of(area, self.config().bar);
+        let screen = Screen::of(area, self.config().bar, self.statusbars.screen());
         buf.set_style(area, theme.plain());
         // What the focused pane matched of the watch is seen.
         self.see_matches();
@@ -201,14 +201,20 @@ impl<A: App> Manager<A> {
             self.draw_tiling(screen.tiling, &theme, buf);
         }
         self.draw_monitor(screen.tiling, &theme, buf);
-        // The command line is the focused pane's status line when it has
+        // The screen's status line, right above the command line; else
+        // the command line is the focused pane's status line when it has
         // one: `:` types over it, a message shows on it, Esc gives it back.
-        let screen = Screen {
-            line: self.focus_bar.unwrap_or(screen.line),
-            ..screen
+        let screen = if screen.status.is_empty() {
+            Screen {
+                line: self.focus_bar.unwrap_or(screen.line),
+                ..screen
+            }
+        } else {
+            self.draw_screen_status(screen.status, &theme, buf);
+            screen
         };
         let bar_span = crate::trace::span("ctm.bar");
-        let drawn = bar::draw(self, screen.bar, &theme, buf);
+        let drawn = bar::draw(self, screen.bar, !screen.status.is_empty(), &theme, buf);
         drop(bar_span);
         for (area, target) in drawn {
             self.hits.put(area, target);
@@ -1638,6 +1644,36 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// Draws the screen's status line on `line`: the focused pane's, the
+    /// mode alone when nothing has the focus.
+    fn draw_screen_status(&mut self, line: Rect, theme: &Theme, buf: &mut Buffer) {
+        let parts = if let Some(id) = self.tree().focused() {
+            self.status_parts(id, true, theme)
+        } else {
+            let word = self.chip();
+            let style = crate::chrome::bar::mode_style(self, &word, theme);
+            crate::chrome::statusline::Parts {
+                mode: Some((word, style)),
+                ..crate::chrome::statusline::Parts::default()
+            }
+        };
+        crate::chrome::statusline::draw_screen(buf, line, &self.config().statusline, &parts, theme);
+    }
+
+    /// Where pane `id` is in the tiling, as a status line says it: its
+    /// workspace, then its place at each level down (`1>1>3`); a floating
+    /// one, its workspace and its number (`2>f4`).
+    fn pane_path(&self, id: PaneId) -> Option<String> {
+        let tree = self.tree();
+        if let Some(leaf) = tree.leaf(id) {
+            let path = tree.path_of(leaf)?;
+            let steps: Vec<String> = path.steps().iter().map(ToString::to_string).collect();
+            return Some(steps.join(">"));
+        }
+        let workspace = tree.workspace_of(id)?;
+        Some(format!("{workspace}>f{}", id.get()))
+    }
+
     /// What pane `id`'s whole status line shows: each part as the pane
     /// and its directory give it, the mode when it has the focus, the
     /// host's own segments the config names.
@@ -1705,6 +1741,7 @@ impl<A: App> Manager<A> {
                 .filter(|_| wants(&Segment::Git))
                 .and_then(crate::git::of),
             path: cwd.as_deref().map(crate::git::short_path),
+            pane: wants(&Segment::Pane).then(|| self.pane_path(id)).flatten(),
             status: instance.status(),
             keys,
             program: Some(title),
@@ -1743,7 +1780,7 @@ impl<A: App> Manager<A> {
     /// what is where.
     #[must_use]
     pub fn shown(&self, area: Rect) -> Vec<(PaneId, Rect)> {
-        let screen = Screen::of(area, self.config().bar);
+        let screen = Screen::of(area, self.config().bar, self.statusbars.screen());
         place(self.tree(), self.tree().current(), screen.tiling, self)
             .panes
             .into_iter()

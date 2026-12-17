@@ -625,7 +625,7 @@ bar {
 timer {
     duration -25m
 }
-statusbars focused        # all, focused or off
+statusbars screen         # screen, all, focused or off
 os mac {
     option_as_alt on
 }

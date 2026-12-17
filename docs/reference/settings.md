@@ -10,7 +10,7 @@ with their values now). How the config is read is in
 | setting | does | values | default |
 |---|---|---|---|
 | `theme` | The colours: a built-in palette, or a theme file's | `tron`, `amber`, `mono`, `light` | `tron` |
-| `statusbars` | Which panes show a status bar: every pane's, the focused one's, or none | `all`, `focused`, `off` | `off` |
+| `statusbars` | The status line: one for the screen above the command line, every pane's, the focused one's, or none | `screen`, `all`, `focused`, `off` | `screen` |
 | `lines` | How borders are drawn: rounded corners, square ones (middle), or at the screen's edge | `rounded`, `middle`, `edge` | `rounded` |
 | `os` | The system you type on, for its keys (a client over SSH; IMUX_OS wins) | `nix`, `win`, `mac` | the system imux runs on |
 | `glyphs` | The symbols drawn: Unicode, the Windows console fonts' (basic), or ASCII (IMUX_GLYPHS wins) | `unicode`, `basic`, `ascii` | `unicode`; `basic` on `win` |

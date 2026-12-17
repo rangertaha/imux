@@ -589,6 +589,9 @@ pub enum Segment {
     Git,
     /// The pane's directory, home as `~`.
     Path,
+    /// Where the pane is in the tiling: its workspace, then its place at
+    /// each level down (`1>1>3`).
+    Pane,
     /// What the pane says about itself (a list's rows, a search's matches).
     Status,
     /// The keys likely next, as the pane names its main actions.
@@ -608,10 +611,11 @@ pub enum Segment {
 
 impl Segment {
     /// Every segment, by its name in the config.
-    pub const ALL: [(&'static str, Self); 9] = [
+    pub const ALL: [(&'static str, Self); 10] = [
         ("mode", Self::Mode),
         ("git", Self::Git),
         ("path", Self::Path),
+        ("pane", Self::Pane),
         ("status", Self::Status),
         ("keys", Self::Keys),
         ("program", Self::Program),
@@ -663,8 +667,8 @@ pub struct StatusLine {
 impl Default for StatusLine {
     fn default() -> Self {
         Self {
-            left: vec![Segment::Mode],
-            right: vec![Segment::Percent],
+            left: vec![Segment::Mode, Segment::Pane],
+            right: vec![Segment::Program, Segment::Position],
         }
     }
 }
@@ -728,17 +732,21 @@ impl FocusLines {
     }
 }
 
-/// Which panes show their status line (`statusbars`).
+/// Which status lines show (`statusbars`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Bars {
+    /// One for the screen, as nvim's `laststatus=3`: across its foot, the
+    /// command line on the row below it, saying of the focused pane its
+    /// mode, where it is in the tree (`1>1>3`) and the rest; no pane's
+    /// own but those pinned on (`zS`). The default.
+    #[default]
+    Screen,
     /// Every pane its whole line.
     All,
     /// The focused pane its whole line, every other's hidden: each keeps
     /// the row, so the focus moving never resizes a program.
     Focused,
-    /// None, but those pinned on (`zS`): the default, the mode on the
-    /// bar.
-    #[default]
+    /// None, but those pinned on (`zS`): the mode on the bar.
     Off,
 }
 
@@ -884,8 +892,8 @@ const SETTINGS: [(&str, &[&str], &str); 25] = [
     ),
     (
         "statusbars",
-        &["all", "focused", "off"],
-        "which panes show a status bar: every pane's, the focused one's, or none",
+        &["screen", "all", "focused", "off"],
+        "the status line: one for the screen above the command line, every pane's, the focused one's, or none",
     ),
     (
         "lines",
@@ -1088,16 +1096,18 @@ impl Bars {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Screen => "screen",
             Self::All => "all",
             Self::Focused => "focused",
             Self::Off => "off",
         }
     }
 
-    /// The setting named `name` (`all`, `focused`, `off`).
+    /// The setting named `name` (`screen`, `all`, `focused`, `off`).
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         match name {
+            "screen" => Some(Self::Screen),
             "all" => Some(Self::All),
             "focused" => Some(Self::Focused),
             "off" => Some(Self::Off),
@@ -1111,8 +1121,15 @@ impl Bars {
     pub const fn holds(self, pinned: Option<bool>) -> bool {
         match pinned {
             Some(shown) => shown,
-            None => !matches!(self, Self::Off),
+            None => matches!(self, Self::All | Self::Focused),
         }
+    }
+
+    /// Whether the screen has a status line of its own, across its foot
+    /// above the command line.
+    #[must_use]
+    pub const fn screen(self) -> bool {
+        matches!(self, Self::Screen)
     }
 
     /// Whether a pane that holds the row draws its whole line there (else
@@ -1337,7 +1354,7 @@ impl Config {
             host_words: Vec::new(),
             host_lines: Vec::new(),
             statusline: StatusLine::default(),
-            statusbars: Bars::Off,
+            statusbars: Bars::Screen,
             glyphs: None,
             os: Os::Nix,
             option_as_alt: false,
@@ -1877,8 +1894,9 @@ impl Config {
                 Ok(Block::Top)
             }
             (Block::Top, ["statusbars", which]) => {
-                self.statusbars = Bars::named(which)
-                    .ok_or_else(|| format!("statusbars is all, focused or off, not {which}"))?;
+                self.statusbars = Bars::named(which).ok_or_else(|| {
+                    format!("statusbars is screen, all, focused or off, not {which}")
+                })?;
                 Ok(Block::Top)
             }
             (Block::Top, ["glyphs", which]) => {
@@ -3711,12 +3729,18 @@ mod tests {
         assert!(Config::parse("lines edge\n").is_ok_and(|config| config.lines == Lines::Edge));
         assert!(Config::parse("lines top\n").is_err());
         // The defaults, as the default config shows them commented out.
-        let shown = "statusline mode | percent\n";
+        let shown = "statusline mode pane | program position\n";
         let Ok(shown) = Config::parse(shown) else {
             panic!("the commented-out line reads");
         };
         assert_eq!(shown.statusline, StatusLine::default());
-        assert!(DEFAULT_CONFIG.contains(&format!("# {}", "statusline mode | percent")));
+        assert!(
+            DEFAULT_CONFIG.contains(&format!("# {}", "statusline mode pane | program position"))
+        );
+        assert_eq!(Config::default().statusbars, Bars::Screen);
+        assert!(
+            Config::parse("statusbars screen\n").is_ok_and(|config| config.statusbars.screen())
+        );
     }
 
     #[test]
