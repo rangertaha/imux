@@ -189,7 +189,8 @@ impl Service {
     }
 
     /// Listened on. A socket's path must be free: a file there already
-    /// is never replaced.
+    /// is never replaced, save a socket no one answers on (one left by a
+    /// forward that ended without removing it: killed, its pane closed).
     ///
     /// # Errors
     /// Taken, not allowed, or a socket where this system has none.
@@ -202,8 +203,11 @@ impl Service {
                 .map_err(said),
             #[cfg(unix)]
             Self::Unix(path) => {
-                if std::fs::symlink_metadata(path).is_ok() {
-                    return Err(format!("{}: there is a file there already", self.said()));
+                if let Ok(there) = std::fs::symlink_metadata(path) {
+                    if !left_socket(&there, path) {
+                        return Err(format!("{}: there is a file there already", self.said()));
+                    }
+                    std::fs::remove_file(path).map_err(said)?;
                 }
                 tokio::net::UnixListener::bind(path)
                     .map(|listener| Listener::Unix(listener, path.into()))
@@ -217,6 +221,16 @@ impl Service {
                 .map_err(said),
         }
     }
+}
+
+/// Whether the file at `path` is a socket left behind: a socket, and no
+/// one listening on it (a connection refused, not one that waits).
+#[cfg(unix)]
+fn left_socket(there: &std::fs::Metadata, path: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt as _;
+    there.file_type().is_socket()
+        && std::os::unix::net::UnixStream::connect(path)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
 /// A socket's path: absolute, and nothing a path cannot hold.
@@ -510,7 +524,11 @@ impl Listeners {
             loop {
                 tokio::select! {
                     came = listener.accept() => {
-                        let Ok(conn) = came else { continue };
+                        // Out of files, say: a pause, never a spin.
+                        let Ok(conn) = came else {
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                            continue;
+                        };
                         let kept = {
                             let mut open = self.open();
                             open.by_id.get_mut(&id).is_some_and(|listening| {
@@ -676,6 +694,45 @@ async fn copy_counted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A socket a forward left (its pane closed, it killed) is listened
+    /// on again; a socket someone listens on, or any other file, never.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_socket_left_behind_is_replaced_and_any_other_file_kept() {
+        let dir = std::env::temp_dir().join(format!("imux-left-socket-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("{err}"));
+        let at = |name: &str| Service::Unix(dir.join(name).display().to_string());
+        // Left: listened on, then dropped without removing its file.
+        let left = dir.join("left.sock");
+        drop(std::os::unix::net::UnixListener::bind(&left).unwrap_or_else(|err| panic!("{err}")));
+        assert!(left.exists());
+        let again = at("left.sock").listen().await;
+        assert!(again.is_ok(), "{:?}", again.err());
+        // Listened on now: kept.
+        let live = dir.join("live.sock");
+        let _live =
+            std::os::unix::net::UnixListener::bind(&live).unwrap_or_else(|err| panic!("{err}"));
+        let refused = at("live.sock").listen().await.err().unwrap_or_default();
+        assert!(
+            refused.contains("there is a file there already"),
+            "{refused}"
+        );
+        // A file: kept, never removed.
+        std::fs::write(dir.join("notes"), "mine").unwrap_or_else(|err| panic!("{err}"));
+        let refused = at("notes").listen().await.err().unwrap_or_default();
+        assert!(
+            refused.contains("there is a file there already"),
+            "{refused}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notes")).ok().as_deref(),
+            Some("mine")
+        );
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn tcp(host: &str, port: u16) -> Service {
         Service::Tcp {

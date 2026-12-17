@@ -399,6 +399,9 @@ pub(crate) fn copy(
     copied
 }
 
+/// How long a forward waits after an accept fails before the next.
+const ACCEPT_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// `imux forward`: `here` (a port or a socket) reaching `asked`'s
 /// service through its node, each connection a stream of its own, until
 /// Ctrl+C.
@@ -417,13 +420,19 @@ pub(crate) fn forward(
             asked.service.said()
         );
         let mut going = futures::stream::FuturesUnordered::new();
-        let stop = tokio::signal::ctrl_c();
+        // Ctrl+C, its pane closed (a hangup) or a kill: ended as one, so
+        // a socket listened on here is removed.
+        let stop = interrupted();
         tokio::pin!(stop);
         loop {
             tokio::select! {
                 accepted = listener.accept() => match accepted {
                     Ok(conn) => going.push(forward_one(&link, asked, conn)),
-                    Err(err) => eprintln!("imux forward: {err}"),
+                    // Out of files, say: told once a pause, never a spin.
+                    Err(err) => {
+                        eprintln!("imux forward: {err}");
+                        tokio::time::sleep(ACCEPT_PAUSE).await;
+                    }
                 },
                 Some(()) = going.next(), if !going.is_empty() => {}
                 _ = &mut stop => return Ok(()),
@@ -459,7 +468,9 @@ pub(crate) fn forward_back(
             here.said()
         );
         let mut going = futures::stream::FuturesUnordered::new();
-        let stop = tokio::signal::ctrl_c();
+        // Ctrl+C, its pane closed (a hangup) or a kill: ended as one, so
+        // a socket listened on here is removed.
+        let stop = interrupted();
         tokio::pin!(stop);
         let mut came = [0; 1];
         loop {

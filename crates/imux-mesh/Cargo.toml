@@ -59,6 +59,8 @@ blake3 = "1.8"
 fastcdc = "3"
 
 [dev-dependencies]
+# Time paused in a test: a minute's idle waited for at once.
+tokio = { version = "1", features = ["test-util"] }
 # A slot's certificate made in a test, with a software key.
 x509-cert = { version = "0.3", features = ["builder"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }

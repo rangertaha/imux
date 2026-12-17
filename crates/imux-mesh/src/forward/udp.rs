@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt as _, StreamExt as _};
-use tokio::io::{DuplexStream, ReadHalf};
+use tokio::io::DuplexStream;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -153,46 +153,79 @@ impl Drop for Listen {
 
 /// Each datagram that comes to `socket` passed to its client's
 /// association, a new client's made and handed to `new` (one it has no
-/// room for dropped, as is a datagram past [`MOST_CLIENTS`]).
+/// room for dropped, as is a datagram past [`MOST_CLIENTS`]). Each
+/// association has a writer of its own, handed datagrams without waiting:
+/// one slow or never taken drops its own (as UDP would), never another
+/// client's. An association ends quiet for [`IDLE`] either way, or as its
+/// other end does, so both ends of its stream close and are let go.
 async fn demux(socket: Arc<UdpSocket>, new: mpsc::Sender<Conn>) {
-    type Sink = FramedWrite<tokio::io::WriteHalf<DuplexStream>, LengthDelimitedCodec>;
-    let mut clients: HashMap<SocketAddr, Sink> = HashMap::new();
+    let mut clients: HashMap<SocketAddr, mpsc::Sender<bytes::Bytes>> = HashMap::new();
     let mut buffer = vec![0; MOST_DATAGRAM];
     loop {
+        // A datagram too big, or an error the system said of an earlier
+        // send (ICMP): the next is read.
         let Ok((len, from)) = socket.recv_from(&mut buffer).await else {
             continue;
         };
-        if !clients.contains_key(&from) {
-            if clients.len() >= MOST_CLIENTS {
-                continue;
+        let datagram = bytes::Bytes::copy_from_slice(&buffer[..len]);
+        if let Some(writer) = clients.get(&from) {
+            match writer.try_send(datagram.clone()) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => continue,
+                // Its association ended: this datagram starts another.
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    clients.remove(&from);
+                }
             }
-            let (ours, theirs) = tokio::io::duplex(BUFFER);
-            if new.try_send(Box::new(theirs)).is_err() {
-                continue;
-            }
-            let (from_conn, to_conn) = tokio::io::split(ours);
-            tokio::spawn(replies(socket.clone(), from, from_conn));
-            clients.insert(from, FramedWrite::new(to_conn, codec()));
         }
-        let sent = match clients.get_mut(&from) {
-            Some(sink) => sink
-                .send(bytes::Bytes::copy_from_slice(&buffer[..len]))
-                .await
-                .is_ok(),
-            None => true,
-        };
-        // Its association ended: the next datagram from it starts another.
-        if !sent {
-            clients.remove(&from);
+        clients.retain(|_, writer| !writer.is_closed());
+        if clients.len() >= MOST_CLIENTS {
+            continue;
         }
+        let (ours, theirs) = tokio::io::duplex(BUFFER);
+        if new.try_send(Box::new(theirs)).is_err() {
+            continue;
+        }
+        let (writer, datagrams) = mpsc::channel(WRITER_QUEUE);
+        let _ = writer.try_send(datagram);
+        tokio::spawn(association(socket.clone(), from, ours, datagrams));
+        clients.insert(from, writer);
     }
 }
 
-/// What a client's association answers, sent back to it.
-async fn replies(socket: Arc<UdpSocket>, to: SocketAddr, from_conn: ReadHalf<DuplexStream>) {
+/// Datagrams a writer holds for its association before it drops them.
+const WRITER_QUEUE: usize = 64;
+
+/// One client's association: its datagrams written to its stream, what
+/// the stream answers sent back to it, until either way is quiet for
+/// [`IDLE`] or the stream ends. Ending drops the stream, so the
+/// connection it is ends both ways.
+async fn association(
+    socket: Arc<UdpSocket>,
+    to: SocketAddr,
+    ours: DuplexStream,
+    mut datagrams: mpsc::Receiver<bytes::Bytes>,
+) {
+    let (from_conn, to_conn) = tokio::io::split(ours);
     let mut frames = FramedRead::new(from_conn, codec());
-    while let Some(Ok(datagram)) = frames.next().await {
-        let _ = socket.send_to(&datagram, to).await;
+    let mut sink = FramedWrite::new(to_conn, codec());
+    loop {
+        tokio::select! {
+            datagram = datagrams.recv() => match datagram {
+                Some(datagram) => {
+                    if sink.send(datagram).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
+            frame = frames.next() => match frame {
+                Some(Ok(datagram)) => {
+                    let _ = socket.send_to(&datagram, to).await;
+                }
+                _ => break,
+            },
+            () = tokio::time::sleep(IDLE) => break,
+        }
     }
 }
 
@@ -265,5 +298,95 @@ mod tests {
                 assert_eq!(&back[..len], datagram);
             }
         }
+    }
+
+    /// The port listened on, and a client socket connected to it.
+    async fn listened() -> (Listen, u16) {
+        let listen = Listen::bind("127.0.0.1", 0)
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        let port = listen
+            .at()
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse().ok())
+            .unwrap_or_default();
+        (listen, port)
+    }
+
+    async fn client(port: u16) -> UdpSocket {
+        let client = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        client
+            .connect(("127.0.0.1", port))
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        client
+    }
+
+    /// An association whose stream is never read fills and drops its
+    /// own datagrams; another client's still go through at once.
+    #[tokio::test]
+    async fn a_client_never_read_holds_up_no_other() {
+        let (listen, port) = listened().await;
+        let stuck = client(port).await;
+        let big = vec![1; 60_000];
+        stuck.send(&big).await.unwrap_or_else(|err| panic!("{err}"));
+        let _stuck = listen.accept().await.unwrap_or_else(|err| panic!("{err}"));
+        // Paced, so each is read: well past what its stream holds.
+        for _ in 0..30 {
+            stuck.send(&big).await.unwrap_or_else(|err| panic!("{err}"));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let other = client(port).await;
+        other
+            .send(b"hello")
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        let conn = tokio::time::timeout(Duration::from_secs(5), listen.accept())
+            .await
+            .unwrap_or_else(|_| panic!("the other client waited on the stuck one"))
+            .unwrap_or_else(|err| panic!("{err}"));
+        let mut frames = FramedRead::new(conn, codec());
+        let datagram = tokio::time::timeout(Duration::from_secs(5), frames.next())
+            .await
+            .unwrap_or_else(|_| panic!("no datagram"));
+        assert_eq!(
+            datagram.and_then(Result::ok).as_deref(),
+            Some(&b"hello"[..])
+        );
+    }
+
+    /// Quiet for [`IDLE`], an association ends: its stream closes, so the
+    /// forward carrying it ends too, and is let go.
+    #[tokio::test(start_paused = true)]
+    async fn an_association_quiet_for_its_idle_ends_and_its_stream_closes() {
+        let (listen, port) = listened().await;
+        let one = client(port).await;
+        one.send(b"hi").await.unwrap_or_else(|err| panic!("{err}"));
+        let conn = listen.accept().await.unwrap_or_else(|err| panic!("{err}"));
+        let mut frames = FramedRead::new(conn, codec());
+        let first = frames.next().await.and_then(Result::ok);
+        assert_eq!(first.as_deref(), Some(&b"hi"[..]));
+        // Nothing either way past IDLE: the stream ends (the clock is
+        // paused, and moves on as every task waits).
+        let ended = tokio::time::timeout(IDLE * 2, frames.next())
+            .await
+            .unwrap_or_else(|_| panic!("the association never ended"));
+        assert!(ended.is_none(), "{ended:?}");
+        // The client again: a new association.
+        one.send(b"again")
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        let conn = tokio::time::timeout(Duration::from_secs(5), listen.accept())
+            .await
+            .unwrap_or_else(|_| panic!("no new association"))
+            .unwrap_or_else(|err| panic!("{err}"));
+        let mut frames = FramedRead::new(conn, codec());
+        assert_eq!(
+            frames.next().await.and_then(Result::ok).as_deref(),
+            Some(&b"again"[..])
+        );
     }
 }
