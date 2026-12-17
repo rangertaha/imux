@@ -2901,7 +2901,10 @@ mod tests {
             listed.contains("Alt+Shift+e            host detach"),
             "{listed}"
         );
-        assert!(listed.contains("LEADER (Alt+Space, Space, Alt+o)\n"), "{listed}");
+        assert!(
+            listed.contains("LEADER (Alt+Space, Space, Alt+o)\n"),
+            "{listed}"
+        );
         assert!(
             listed.contains("  Alt+Space f p          host find"),
             "{listed}"
