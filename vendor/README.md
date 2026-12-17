@@ -7,9 +7,11 @@ at the top of its `README.md`) and published to crates.io under those
 names before the crates that use them, so `cargo install imux` builds
 against the patches. Their code keeps the original names (`use vt100::…`).
 The `.patch` files hold the code changes only, not the rename; after an
-update, rename again. libp2p-swarm's patch touches wasm targets only and
-stays a `[patch.crates-io]`: a published `imux-mesh` uses libp2p-swarm
-as released.
+update, rename again. libp2p-swarm is used as released: it pins
+`wasm-bindgen-futures` (wasm targets only) exactly, and so `js-sys` and
+`web-sys` at 0.3.85 for the whole workspace. A patch relaxing it made a
+lock no published `imux-mesh` could have, and `cargo publish` refused
+it; imux builds no wasm target, so the older versions cost nothing.
 
 ## vt100 0.18.1
 
@@ -125,18 +127,6 @@ default (`set $scrollback N` in its config).
 
 To update: copy the new release over `vt100/`, then apply `vt100.patch`
 (regenerate it with `diff -ru` against the registry copy).
-
-## libp2p-swarm 0.48.0
-
-[libp2p-swarm](https://crates.io/crates/libp2p-swarm) (MIT, `libp2p-swarm/LICENSE`, rust-libp2p's own: its crates ship none), patched in
-through `[patch.crates-io]` in the workspace's `Cargo.toml`, for
-`imux-mesh`. The one change is in its `Cargo.toml`
-(`libp2p-swarm.patch`): its dependency on `wasm-bindgen-futures`, used on
-wasm targets only, is pinned exactly (`=0.4.58`, so `js-sys =0.3.85`): one workspace has
-one lock file, so every other crate's `js-sys` (chrono's, at 0.3.107)
-would be held back to it. The pin is relaxed to `0.4.58`. Nothing
-else is changed, and imux builds no wasm target. Drop the patch when a
-libp2p release no longer pins it.
 
 ## libp2p-stream 0.5.0-alpha
 

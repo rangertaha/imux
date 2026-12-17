@@ -341,7 +341,8 @@ jobs:
           sed -i -e "s/^pkgver=.*/pkgver=$version/" -e "s/^pkgrel=.*/pkgrel=1/" \
             -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('$x86')/" \
             -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('$arm')/" contrib/packaging/aur/PKGBUILD
-      - uses: KSXGitHub/github-actions-deploy-aur@v4
+      # Its exact release: the action keeps no moving v4 tag.
+      - uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
         if: env.AUR_SSH_KEY != ''
         with:
           pkgname: imux-bin

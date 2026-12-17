@@ -64,8 +64,7 @@ Windows and macOS from Linux.
 
 On crates.io, imux builds with its own forks of `vt100`, `rune` and
 `libp2p-stream` (`vendor/`), published as `imux-vt100`, `imux-rune` and
-`imux-libp2p-stream`; `libp2p-swarm`'s patch is for wasm only, so a
-published imux uses the released one.
+`imux-libp2p-stream`.
 
 ### In a container
 

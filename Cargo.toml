@@ -1,9 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
-# The patched crates (vt100, libp2p-swarm, libp2p-stream, rune;
-# vendor/README.md): not members. vt100, rune and libp2p-stream are
-# published as imux-vt100, imux-rune and imux-libp2p-stream.
+# The patched crates (vt100, libp2p-stream, rune; vendor/README.md): not
+# members, published as imux-vt100, imux-rune and imux-libp2p-stream.
 exclude = ["vendor"]
 
 [workspace.package]
@@ -96,8 +95,3 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
-[patch.crates-io]
-# libp2p-swarm 0.48.0 pins wasm-bindgen-futures (wasm targets only)
-# exactly, and with it js-sys =0.3.85: every other crate's js-sys (chrono's)
-# held back to it. The pin relaxed (vendor/README.md).
-libp2p-swarm = { path = "vendor/libp2p-swarm" }
