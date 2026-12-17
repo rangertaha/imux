@@ -31,11 +31,16 @@ impl Session {
         session
     }
 
-    /// `imux` with the session's folders, not the person's.
+    /// `imux` with the session's folders, not the person's: its home
+    /// too, so a login shell it starts reads none of the person's files
+    /// (a stray line in `~/.profile` is output a test never typed).
     fn command(&self, args: &[&str]) -> Command {
+        let home = self.dir.join("home");
+        let _ = std::fs::create_dir_all(&home);
         let mut command = Command::new(env!("CARGO_BIN_EXE_imux"));
         command
             .args(args)
+            .env("HOME", home)
             .env("IMUX_DIR", self.dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
@@ -3964,6 +3969,13 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     wait_for("the shell hooked", || {
         session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
     });
+    // Nothing ran before what the test types: no line of the person's
+    // own files.
+    assert!(
+        !client.shown().contains("command not found"),
+        "{}",
+        client.shown()
+    );
     // Typed into the box (INPUT: i), run with Enter.
     client.type_in("i");
     client.type_in("echo imux-$((6*7))\r");
@@ -4109,6 +4121,11 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
     client.shows("the border over the shell's prompt", |shown| {
         shown.contains("──")
     });
+    assert!(
+        !client.shown().contains("command not found"),
+        "{}",
+        client.shown()
+    );
     client.type_in("i");
     // Readline's own keys: Ctrl+A to the line's start, a word put there.
     client.type_in("shell-$((2*3))\x01echo ");
