@@ -664,3 +664,20 @@ fn rename_to_a_numbered_name_renumbers() {
 fn _unused() {
     let _ = manager_with("");
 }
+
+/// i3 `$mod+Shift+space floating toggle`: the focused pane floats, and
+/// the same key puts it back in the tiling, in COMMAND and in INPUT.
+#[test]
+fn key_mod_shift_space_floats_and_unfloats_the_focused_pane() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(now(m.tree()), "h[1 2*]", "setup");
+    press(&mut m, "$mod+Shift+space");
+    assert_eq!(now(m.tree()), "h[1] ~2*", "floated");
+    press(&mut m, "$mod+Shift+space");
+    assert_eq!(now(m.tree()), "h[1 2*]", "back in the tiling");
+    press(&mut m, "i $mod+Shift+space");
+    assert_eq!(now(m.tree()), "h[1] ~2*", "floated from INPUT");
+    press(&mut m, "$mod+Shift+space");
+    assert_eq!(now(m.tree()), "h[1 2*]", "unfloated from INPUT");
+}
