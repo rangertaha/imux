@@ -32,6 +32,9 @@ pub const AVG: u32 = 64 * 1024;
 /// The largest chunk. The same three everywhere: chunks are reused only
 /// between nodes that cut the same way.
 pub const MAX: u32 = 256 * 1024;
+/// The most chunks one file is taken in (a list of about 400 MB held):
+/// at least 128 GiB, cut at its smallest.
+pub const MOST_CHUNKS: usize = 1 << 23;
 
 /// An entry: a file, a folder or a link (JSON).
 pub const ENTRY: u8 = 1;
@@ -573,12 +576,37 @@ pub struct Done {
     pub reused: u64,
     /// Files already as sent: left as they were.
     pub same: u64,
-    /// Entries refused, each with why.
+    /// Entries refused, each with why: the first [`MOST_REFUSED`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<String>,
+    /// How many more were refused, past those said: a tree of thousands
+    /// refused says each of the first, then their count (its answer one
+    /// frame still, as it must be).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refused_more: u64,
+}
+
+/// The most refusals a [`Done`] says each of.
+pub const MOST_REFUSED: usize = 100;
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if"
+)]
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 impl Done {
+    /// Entry refused, `why`: said, or counted past [`MOST_REFUSED`].
+    pub fn refuse(&mut self, why: String) {
+        if self.refused.len() < MOST_REFUSED {
+            self.refused.push(why);
+        } else {
+            self.refused_more += 1;
+        }
+    }
+
     /// In words, for the person.
     #[must_use]
     pub fn said(&self) -> String {
@@ -598,6 +626,9 @@ impl Done {
         }
         for refused in &self.refused {
             let _ = write!(said, "\nrefused: {refused}");
+        }
+        if self.refused_more > 0 {
+            let _ = write!(said, "\nand {} more refused", self.refused_more);
         }
         said
     }
@@ -899,6 +930,45 @@ fn through_no_link(root: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A file's chunks as the side that sends lists them, and how far they
+/// reach. Bounded as they come: chunks no shorter than MIN but the last
+/// (as every node cuts), no more than [`MOST_CHUNKS`], and none kept past
+/// `left`, what this node takes still: never a list held without end.
+async fn listed_chunks<S: AsyncRead + Unpin>(
+    io: &mut S,
+    left: Option<u64>,
+) -> Result<(Vec<Chunk>, u64), String> {
+    let mut chunks = Vec::new();
+    let mut offset = 0u64;
+    let mut short = false;
+    let mut count = 0usize;
+    loop {
+        match next(io).await? {
+            (CHUNKS, listed) if listed.is_empty() => return Ok((chunks, offset)),
+            (CHUNKS, listed) if listed.len() % 36 == 0 => {
+                for one in listed.as_chunks::<36>().0 {
+                    let mut hash = [0; 32];
+                    hash.copy_from_slice(&one[..32]);
+                    let len = u32::from_be_bytes([one[32], one[33], one[34], one[35]]);
+                    if len == 0 || len > MAX || short {
+                        return Err("a chunk's length out of bounds".to_owned());
+                    }
+                    short = len < MIN;
+                    count += 1;
+                    if count > MOST_CHUNKS {
+                        return Err(format!("a file past {MOST_CHUNKS} chunks"));
+                    }
+                    if left.is_none_or(|left| offset < left) {
+                        chunks.push(Chunk { hash, offset, len });
+                    }
+                    offset += u64::from(len);
+                }
+            }
+            (tag, _) => return Err(format!("a frame {tag} where chunks were")),
+        }
+    }
+}
+
 async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     landing: &Landing,
@@ -943,36 +1013,18 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
                     imux_kernel::dirs::their_dir(&path).map_err(|err| err.to_string())
                 });
                 if let Err(why) = made {
-                    done.refused.push(format!("{}: {why}", name.as_str()));
+                    done.refuse(format!("{}: {why}", name.as_str()));
                 }
             }
             Kind::Link => {
                 let target = entry.target.clone().unwrap_or_default();
                 if let Err(why) = safe.and_then(|()| link(&path, &target, landing.force)) {
-                    done.refused.push(format!("{}: {why}", name.as_str()));
+                    done.refuse(format!("{}: {why}", name.as_str()));
                 }
             }
             Kind::File => {
-                let mut chunks = Vec::new();
-                let mut offset = 0u64;
-                loop {
-                    match next(io).await? {
-                        (CHUNKS, listed) if listed.is_empty() => break,
-                        (CHUNKS, listed) if listed.len() % 36 == 0 => {
-                            for one in listed.as_chunks::<36>().0 {
-                                let mut hash = [0; 32];
-                                hash.copy_from_slice(&one[..32]);
-                                let len = u32::from_be_bytes([one[32], one[33], one[34], one[35]]);
-                                if len == 0 || len > MAX {
-                                    return Err("a chunk's length out of bounds".to_owned());
-                                }
-                                chunks.push(Chunk { hash, offset, len });
-                                offset += u64::from(len);
-                            }
-                        }
-                        (tag, _) => return Err(format!("a frame {tag} where chunks were")),
-                    }
-                }
+                let left = landing.most.map(|most| most.saturating_sub(taken));
+                let (chunks, offset) = listed_chunks(io, left).await?;
                 taken = taken.saturating_add(offset);
                 let refusal = safe.err().or_else(|| {
                     landing
@@ -983,7 +1035,7 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
                 covered += offset;
                 if let Some(why) = refusal {
                     send(io, WANT, &[]).await?;
-                    done.refused.push(format!("{}: {why}", name.as_str()));
+                    done.refuse(format!("{}: {why}", name.as_str()));
                     tally_set(&landing.tally, covered);
                     continue;
                 }
@@ -1355,6 +1407,71 @@ fn fill_found(
     Ok((reused, changed))
 }
 
+/// A file being landed on, held while it is written: an exclusive lock
+/// on `.NAME.imux-lock` beside it, the system's (gone with the process,
+/// whatever ends it), its file removed as it is let go.
+struct LandLock {
+    /// Held open, so held: let go as it closes, after its file is removed.
+    _held: std::fs::File,
+    path: PathBuf,
+}
+
+impl Drop for LandLock {
+    fn drop(&mut self) {
+        // Removed while still held: one opened before sees it gone
+        // ([`land_lock`]), and takes a new one.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// `path` held to land on, or none: another copy lands there now. Never
+/// through a link at the lock's place ([`imux_kernel::dirs::private_file`]).
+fn land_lock(path: &Path) -> Result<Option<LandLock>, String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let at = path.with_file_name(format!(".{name}.imux-lock"));
+    if !at.parent().is_some_and(Path::is_dir) {
+        return Err(format!("{}: no folder to land in", path.display()));
+    }
+    for _ in 0..3 {
+        let file = imux_kernel::dirs::private_file(&at, imux_kernel::dirs::Private::Append)
+            .map_err(|err| format!("{}: {err}", at.display()))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(format!("{}: {err}", at.display()));
+            }
+        }
+        // Held, and still the file at its place: not one its holder
+        // removed as this one opened it.
+        if still_at(&file, &at) {
+            return Ok(Some(LandLock {
+                _held: file,
+                path: at,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn still_at(file: &std::fs::File, at: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (file.metadata(), std::fs::symlink_metadata(at)) {
+        (Ok(held), Ok(there)) => held.dev() == there.dev() && held.ino() == there.ino(),
+        _ => false,
+    }
+}
+
+/// Windows removes no file another holds open: the one at its place.
+#[cfg(not(unix))]
+fn still_at(_file: &std::fs::File, at: &Path) -> bool {
+    at.exists()
+}
+
 /// Takes one file, landing as `to` says: what is here already written
 /// where it goes, the rest asked of the side that sends and of `others`
 /// (each a share, at once), what they lacked of the side that sends.
@@ -1366,6 +1483,14 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     done: &mut Done,
 ) -> Result<(), String> {
     let Landed { path, chunks, exec } = to;
+    // One copy lands on a file at a time: a second would rename the
+    // first's part from under it, and one of them publish a file half
+    // written.
+    let Some(_held) = land_lock(path)? else {
+        send(io, WANT, &[]).await?;
+        done.refuse(format!("{}: another copy lands there now", path.display()));
+        return Ok(());
+    };
     let part = part_name(path);
     let old_part = part.with_extension("imux-part-old");
     // A copy cut short before: read from, never written over as it is.
@@ -1378,13 +1503,16 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
         There::Clear => {}
         There::Same => {
             send(io, WANT, &[]).await?;
+            // The content as sent; its mode may not be: made runnable or
+            // not as the copy says (a file there, never a link: in_the_way).
+            set_exec(path, exec)?;
             done.same += 1;
             let _ = std::fs::remove_file(&old_part);
             return Ok(());
         }
         There::Refused(why) => {
             send(io, WANT, &[]).await?;
-            done.refused.push(why);
+            done.refuse(why);
             return Ok(());
         }
     }
@@ -1635,6 +1763,153 @@ mod tests {
                 state.to_le_bytes()[0]
             })
             .collect()
+    }
+
+    /// A file copied again with the same content but made runnable since
+    /// lands runnable: the content left as it was, its mode not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_made_runnable_since_lands_runnable_its_content_left() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-files-exec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir.join("src/run.sh"), &content(5, 70_000));
+        assert!(std::fs::create_dir_all(dir.join("dest")).is_ok());
+        let landing = Landing {
+            dest: dir.join("dest/run.sh"),
+            force: false,
+            most: None,
+            index: None,
+            tally: None,
+        };
+        let runnable = |path: &Path| {
+            std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o100 != 0)
+        };
+        let (sent, taken) = copy(dir.join("src/run.sh"), landing.clone()).await;
+        assert!(sent.is_ok() && taken.is_ok_and(|done| done.files == 1));
+        assert!(!runnable(&dir.join("dest/run.sh")));
+        let chmod = |mode| {
+            std::fs::set_permissions(
+                dir.join("src/run.sh"),
+                std::fs::Permissions::from_mode(mode),
+            )
+        };
+        assert!(chmod(0o755).is_ok());
+        let (sent, taken) = copy(dir.join("src/run.sh"), landing.clone()).await;
+        assert!(sent.is_ok() && taken.is_ok_and(|done| done.same == 1));
+        assert!(runnable(&dir.join("dest/run.sh")), "made runnable");
+        assert!(chmod(0o644).is_ok());
+        let (_, taken) = copy(dir.join("src/run.sh"), landing).await;
+        assert!(taken.is_ok_and(|done| done.same == 1));
+        assert!(!runnable(&dir.join("dest/run.sh")), "made not runnable");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Thousands refused (a tree sent again without --force): each of
+    /// the first said, the rest counted, the answer one frame still.
+    #[test]
+    fn a_tree_of_thousands_refused_is_answered_in_one_frame() {
+        let mut done = Done::default();
+        for at in 0..10_000 {
+            done.refuse(format!(
+                "{}/file-{at}: there already, other content",
+                "deep/".repeat(20)
+            ));
+        }
+        assert_eq!(done.refused.len(), MOST_REFUSED);
+        assert_eq!(done.refused_more, 10_000 - MOST_REFUSED as u64);
+        let said = serde_json::to_vec(&done).unwrap_or_default();
+        assert!(said.len() < crate::wire::MOST_FRAME, "{}", said.len());
+        assert!(
+            done.said().ends_with("and 9900 more refused"),
+            "{}",
+            done.said()
+        );
+    }
+
+    /// A second copy to a file another lands on now is refused, never
+    /// run beside it (each renaming the other's part, one publishing a
+    /// file half written); let go, the file is landed on again.
+    #[tokio::test]
+    async fn a_second_copy_to_a_file_landing_now_is_refused() {
+        let dir = std::env::temp_dir().join(format!("imux-files-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir.join("src/f"), &content(3, 300_000));
+        assert!(std::fs::create_dir_all(dir.join("dest")).is_ok());
+        let landing = Landing {
+            dest: dir.join("dest/f"),
+            force: false,
+            most: None,
+            index: None,
+            tally: None,
+        };
+        let held = land_lock(&dir.join("dest/f")).ok().flatten();
+        assert!(held.is_some());
+        assert!(
+            matches!(land_lock(&dir.join("dest/f")), Ok(None)),
+            "held once"
+        );
+        let (sent, taken) = copy(dir.join("src/f"), landing.clone()).await;
+        let refused = taken
+            .as_ref()
+            .map(|done| done.refused.join(" "))
+            .unwrap_or_default();
+        assert!(
+            sent.is_ok() && refused.contains("another copy lands there now"),
+            "{taken:?}"
+        );
+        assert!(!dir.join("dest/f").exists());
+        drop(held);
+        assert!(!dir.join("dest/.f.imux-lock").exists(), "removed as let go");
+        let (sent, taken) = copy(dir.join("src/f"), landing).await;
+        assert!(sent.is_ok() && taken.is_ok_and(|done| done.files == 1));
+        assert_eq!(
+            std::fs::read(dir.join("dest/f")).ok(),
+            Some(content(3, 300_000))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sender listing chunks without end is stopped as it lists: a
+    /// short chunk (fewer bytes than MIN) is only ever the last, so a
+    /// list of them is refused at its second, never held.
+    #[tokio::test]
+    async fn a_sender_listing_short_chunks_without_end_is_refused_as_it_lists() {
+        use tokio_util::compat::TokioAsyncReadCompatExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-files-endless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let landing = Landing {
+            dest: dir.join("f"),
+            force: false,
+            most: None,
+            index: None,
+            tally: None,
+        };
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let sender = async move {
+            let mut io = a.compat();
+            let entry = serde_json::to_vec(&json!({"name": "f", "kind": "file", "size": u64::MAX}))
+                .unwrap_or_default();
+            send(&mut io, ENTRY, &entry).await?;
+            // One-byte chunks, a frame of them after another, forever.
+            let mut one = [0u8; 36];
+            one[35] = 1;
+            let frame: Vec<u8> = one.repeat(1000);
+            for _ in 0..1_000_000 {
+                send(&mut io, CHUNKS, &frame).await?;
+            }
+            Ok::<(), String>(())
+        };
+        let receiver = async move { receive(&mut b.compat(), landing).await };
+        let (_, taken) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(sender, receiver)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the receiver held the list without end"));
+        let why = taken.err().unwrap_or_default();
+        assert!(why.contains("out of bounds"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn copy(from: PathBuf, landing: Landing) -> (Result<Done, String>, Result<Done, String>) {

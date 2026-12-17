@@ -62,10 +62,23 @@ pub fn call_waiting(
         // Dropped once written: the call reads to its end.
         let _ = stdin.write_all(params.to_string().as_bytes());
     }
+    // Read as it writes: an answer past what a pipe holds (64 KiB) would
+    // otherwise keep the call from ending, and be taken for none.
+    let read_all = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = read_all(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let stderr = read_all(child.stderr.take().map(|pipe| Box::new(pipe) as _));
     let since = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if since.elapsed() < wait => {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -75,12 +88,13 @@ pub fn call_waiting(
                 return Err(format!("{method}: no session answered"));
             }
         }
-    }
-    let out = child.wait_with_output().map_err(|err| err.to_string())?;
-    if out.status.success() {
-        serde_json::from_slice(&out.stdout).map_err(|err| format!("{method}: {err}"))
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if status.success() {
+        serde_json::from_slice(&stdout).map_err(|err| format!("{method}: {err}"))
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        Err(String::from_utf8_lossy(&stderr).trim().to_owned())
     }
 }
 
@@ -283,6 +297,38 @@ pub fn doors(imux: &Path, session: Option<&str>, id: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer bigger than a pipe holds (chunks found for a big file)
+    /// comes back whole, not taken for no session.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_past_what_a_pipe_holds_comes_back_whole() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-stored-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = imux_kernel::dirs::private_dir(&dir);
+        // A stand-in for imux call: the params read, 200 kB of JSON said.
+        let imux = dir.join("imux");
+        let script = "#!/bin/sh\ncat >/dev/null\nprintf '\"'\nhead -c 200000 /dev/zero | tr '\\0' a\nprintf '\"'\n";
+        assert!(std::fs::write(&imux, script).is_ok());
+        assert!(std::fs::set_permissions(&imux, std::fs::Permissions::from_mode(0o700)).is_ok());
+        let answer = call_waiting(
+            &imux,
+            None,
+            "store.chunks.find",
+            &json!({}),
+            Duration::from_secs(10),
+        );
+        assert_eq!(
+            answer
+                .as_ref()
+                .map(|said| said.as_str().map_or(0, str::len)),
+            Ok(200_000),
+            "{:?}",
+            answer.as_ref().err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn with_no_store_the_store_s_last_word_is_taken_until_mesh_toml_changes() {

@@ -78,8 +78,11 @@ What lands, lands safely:
   and nothing is written through a link, one there already or one the
   tree made.
 - Each file is written as `.NAME.imux-part` beside its place and moved
-  over it once whole: never half a file.
+  over it once whole: never half a file. One copy lands on a file at a
+  time (`.NAME.imux-lock` held while it does); a second at once is
+  refused, `another copy lands there now`.
 - A file there with other content is refused unless `--force`; one with
-  the same content is left as it is.
+  the same content is left as it is, its executable bit made as sent.
+- A long list of refusals says the first 100, then how many more.
 - Links are kept as links, never followed; of a file's mode only the
   executable bit is kept.
