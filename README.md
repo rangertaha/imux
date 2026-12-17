@@ -17,16 +17,14 @@ panes, a column as tabs then stacked, a floating pane, `imux dag` running
 a plan a pane a task, a terminal's scrollback searched and selected, the
 pane search, the tree exploded.
 
-- **Tiling as i3 does it, modal as Neovim.** COMMAND, the default
-  mode, holds i3's keys without `$mod`: `Return` opens a terminal,
-  `h j k l` move the focus, `1…0` switch workspaces. `i` types into the
-  terminal, which then keeps every key your shell or Neovim uses but
-  imux's own `$mod` keys (`Alt+f` is the shell's);
-  `$mod+Esc` comes back. imux's other keys are one leader's tree,
-  `Space` in COMMAND and `$mod+o` from any mode, its keys shown as you
-  go. The map (`$mod+g`) yanks, deletes and puts
-  panes across workspaces by vim's keys; VISUAL (`v`) reads back the
-  scrollback.
+- **Simple to start, i3 and Neovim underneath.** What you type goes to
+  the terminal; imux's keys hold `$mod` (Alt): `$mod+Return` opens a
+  terminal, `$mod+arrows` move the focus, `$mod+x` closes, `$mod+1…9`
+  switch workspaces, and `$mod+Space` is a menu of every action with its
+  key. The shell keeps its Alt keys (`Alt+f`, `Alt+b`). `keys i3` gives
+  i3's keys and Neovim's modes instead: COMMAND, `i` to type, VISUAL for
+  the tree and the scrollback. The map (`$mod+g`) yanks, deletes and
+  puts panes across workspaces by vim's keys.
 - **Sessions that last.** Detach, reattach, survive a crash or a reboot
   with the layout and each pane's directory brought back. Each client
   can have a view of its own.
@@ -87,9 +85,10 @@ $ imux attach -t work      # back to it after $mod+Shift+e detaches
 $ imux ls                  # the sessions
 ```
 
-Inside, `$mod` is Alt. You start in COMMAND, where `Return` opens a
-terminal, `s` splits below and `i` types into the terminal (`$mod+Esc`
-back); `?` shows every key, and a click on `M` opens the menu.
+Inside, `$mod` is Alt. You type into the terminal as usual;
+`$mod+Return` opens another, `$mod+m` one below, `$mod+arrows` move
+between them, and `$mod+Space` shows every action with its key (a click
+on `M` opens the same as a menu).
 
 ## Docs
 
