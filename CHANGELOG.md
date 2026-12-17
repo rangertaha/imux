@@ -53,6 +53,14 @@ version may break things).
 - The book: a page a topic in four parts, a Tables and charts chapter,
   pictures and recordings as SVGs drawn from a real session, and the
   keys, commands, settings and MCP tools pages made from the code (#7, #35).
+- Tables on an FDC3 channel follow each other: a row picked in one moves
+  every other table on the channel to the same instrument's row, on any
+  workspace. The market example (`examples/market`) gains Fundamentals
+  and News tables, all on the channel.
+- The agents video: real Claude Code agents recorded with OBS
+  (`make video SCENE=agents`), played on the agents page; and recordings
+  of the trading desk and of a cluster joining a session (`make
+  cluster-cast`) (#40, #41).
 
 ### Changed
 
@@ -69,6 +77,12 @@ version may break things).
 
 ### Fixed
 
+- `imux agents` never saw Claude Code as it is now ask anything: its
+  screen is redrawn every second and blinks, its hints are lower case,
+  and its options wrap in a narrow pane. An agent is now read as asking
+  once its last lines stand still, and one idle at its prompt is waiting.
+- A node whose session ended stayed connected for its peers about 15 s;
+  it now tells them as it ends.
 - A startup script's tabs were sometimes lost on macOS; they go as
   pastes where the shell asks for them (#39).
 - Programs reached the wrong session after a rename.
