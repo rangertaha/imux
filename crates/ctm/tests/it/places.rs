@@ -494,3 +494,31 @@ fn each_place_of_a_pane_keeps_the_size_chosen_for_it() {
     assert_eq!(m.tree().panes().len(), 3, "{:?}", m.tree().panes());
     assert_eq!(width(&m, pane), kept);
 }
+
+#[test]
+fn an_undo_refused_for_room_never_ends_a_pane_another_view_shows() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    // Another view brings the pane in, by its own id.
+    let mut bob = m.new_view();
+    m.swap_view(&mut bob);
+    ok(m.bring_into_view(pane), "brought into bob's view");
+    m.swap_view(&mut bob);
+    m.shown_elsewhere(&[&bob]);
+    // Here its own place closed, a pane opened, then its other place
+    // closed: the pane runs on for bob.
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q y Return");
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q y");
+    assert_eq!(m.tree().panes().len(), 1, "{:?}", m.tree().panes());
+    assert!(m.all_panes().contains(&pane), "bob still shows it");
+    // Room for one pane alone: the place cannot come back. Refused, the
+    // undo let the pane go with the place it had made again.
+    let _ = screen(&mut m, 3, 24);
+    ok(m.command("undo"), "undo");
+    assert_eq!(m.message(), Some("refused: no room"));
+    assert!(m.all_panes().contains(&pane), "bob still shows it");
+    m.swap_view(&mut bob);
+    assert_eq!(m.tree().panes(), [pane], "still in bob's view");
+}

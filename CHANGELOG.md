@@ -83,6 +83,8 @@ version may break things).
   kept for each place the pane is shown in: a second place of it (map
   `y` then `p`) no longer wiped it, which got the next change refused
   for no room.
+- An undo refused for no room no longer ends a pane another view still
+  shows.
 
 ## [0.0.4] - 2026-12-16
 

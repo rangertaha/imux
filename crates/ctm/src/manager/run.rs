@@ -1428,6 +1428,11 @@ impl<A: App> Manager<A> {
             whole,
             ..
         } = undo;
+        // The panes as they are, put back whole when the undo is
+        // refused: what it made ends, and what it changed on a pane that
+        // ran on (made placeless again) is as it was, so a pane another
+        // view shows never ends with a place this undo made.
+        let kept = self.panes.keep();
         let mut made = Vec::new();
         for (id, stored) in &state.panes {
             // Only what the kill closed: a pane closed since another way
@@ -1436,9 +1441,7 @@ impl<A: App> Manager<A> {
                 continue;
             }
             let Some(instance) = self.make(&stored.component, Some(&stored.state)) else {
-                for id in made {
-                    self.panes.remove(&id);
-                }
+                self.panes.put_back(kept);
                 return Err(format!("Cannot undo: no component {}", stored.component));
             };
             self.panes.insert(*id, Pane::restored(stored, instance));
@@ -1496,9 +1499,7 @@ impl<A: App> Manager<A> {
         self.tree.tidy();
         if !self.fits() {
             self.tree = tree;
-            for id in made {
-                self.panes.remove(&id);
-            }
+            self.panes.put_back(kept);
             return Err(Self::NO_ROOM.to_owned());
         }
         // Placed only when its own place came back: one still shown by
