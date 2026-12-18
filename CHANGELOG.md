@@ -9,6 +9,10 @@ version may break things).
 
 ### Added
 
+- The mesh listens on WebSocket (`/ip4/127.0.0.1/tcp/4002/ws`), with
+  the same Noise and Yamux: a browser joins as a peer named by its key,
+  and is called back over its own connection. `/tls/ws` and a private
+  network's key are refused beside it.
 - Closing a pane by hand asks first: `Close Table 2? y/n` (a container
   says how many panes go with it). `y` closes it; `n`, Esc and any other
   key keep it. A script's or the API's `kill` never asks. `confirm_kill

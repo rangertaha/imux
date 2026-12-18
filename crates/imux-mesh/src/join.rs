@@ -141,32 +141,7 @@ fn joining(
     };
     add("bootstrap", &join.bootstrap);
     add("relays", &join.relays);
-    if !join.listen.is_empty() {
-        object.insert("listen".to_owned(), json!(join.listen));
-    } else if join.pnet_key.is_some()
-        && let Some(listen) = object.get_mut("listen").and_then(Value::as_array_mut)
-    {
-        // Kept from before, but QUIC cannot carry a private key: the same
-        // host and port, on TCP.
-        for addr in listen.iter_mut() {
-            if let Some(tcp) = addr.as_str().and_then(quic_to_tcp) {
-                *addr = json!(tcp);
-            }
-        }
-    }
-    // Somewhere to listen: QUIC, unless a private key needs TCP.
-    let listens = object
-        .get("listen")
-        .and_then(Value::as_array)
-        .is_some_and(|listen| !listen.is_empty());
-    if !listens {
-        let default = if join.pnet_key.is_some() {
-            "/ip4/0.0.0.0/tcp/4001"
-        } else {
-            "/ip4/0.0.0.0/udp/4001/quic-v1"
-        };
-        object.insert("listen".to_owned(), json!([default]));
-    }
+    listen(object, join);
     if let Some(on) = join.mdns {
         object.insert("mdns".to_owned(), json!(on));
     }
@@ -295,6 +270,37 @@ fn secret(dir: &Path, kind: &str, text: &str) -> Result<PathBuf, String> {
     imux_kernel::dirs::write_whole(&path, text.as_bytes())
         .map_err(|err| format!("{}: {err}", path.display()))?;
     Ok(path)
+}
+
+/// Where a node joining listens: as `join` says, else as before (QUIC
+/// moved to TCP when a private key comes with it), else port 4001.
+fn listen(object: &mut Map<String, Value>, join: &Join) {
+    if !join.listen.is_empty() {
+        object.insert("listen".to_owned(), json!(join.listen));
+    } else if join.pnet_key.is_some()
+        && let Some(listen) = object.get_mut("listen").and_then(Value::as_array_mut)
+    {
+        // Kept from before, but QUIC cannot carry a private key: the same
+        // host and port, on TCP.
+        for addr in listen.iter_mut() {
+            if let Some(tcp) = addr.as_str().and_then(quic_to_tcp) {
+                *addr = json!(tcp);
+            }
+        }
+    }
+    // Somewhere to listen: QUIC, unless a private key needs TCP.
+    let listens = object
+        .get("listen")
+        .and_then(Value::as_array)
+        .is_some_and(|listen| !listen.is_empty());
+    if !listens {
+        let default = if join.pnet_key.is_some() {
+            "/ip4/0.0.0.0/tcp/4001"
+        } else {
+            "/ip4/0.0.0.0/udp/4001/quic-v1"
+        };
+        object.insert("listen".to_owned(), json!([default]));
+    }
 }
 
 /// QUIC address `addr` (`/ip4/H/udp/P/quic-v1`) as TCP's on the same

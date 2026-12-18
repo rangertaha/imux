@@ -842,9 +842,13 @@ const ACCEPTED: [StreamProtocol; 9] = [
     wire::CHANNEL,
 ];
 
-/// The node's swarm: QUIC and TCP, or TCP alone behind a private
-/// network's key; relays reached either way.
-fn swarm(config: &Config, key: Keypair, gate: &Arc<Gate>) -> Result<Swarm<Behaviour>, String> {
+/// The node's swarm: QUIC, TCP and WebSocket (a browser's), or TCP
+/// alone behind a private network's key; relays reached either way.
+async fn swarm(
+    config: &Config,
+    key: Keypair,
+    gate: &Arc<Gate>,
+) -> Result<Swarm<Behaviour>, String> {
     let (serve, mdns) = (config.relay, config.mdns);
     let gate = Arc::clone(gate);
     let behaviour =
@@ -861,6 +865,13 @@ fn swarm(config: &Config, key: Keypair, gate: &Arc<Gate>) -> Result<Swarm<Behavi
             )
             .map_err(|err| format!("tcp: {err}"))?
             .with_quic()
+            // Names in addresses (`/dns4/…`) resolved as the system does.
+            .with_dns()
+            .map_err(|err| format!("dns: {err}"))?
+            // A browser's way in (`/ws`): the same Noise and Yamux.
+            .with_websocket(noise::Config::new, yamux::Config::default)
+            .await
+            .map_err(|err| format!("websocket: {err}"))?
             .with_relay_client(noise::Config::new, yamux::Config::default)
             .map_err(|err| format!("relays: {err}"))?
             .with_behaviour(behaviour)
@@ -1210,7 +1221,7 @@ impl Node {
             gate.bar(*peer);
         }
         let config = without(config, |id| gate.bars(id));
-        let mut swarm = swarm(&config, key, &gate)?;
+        let mut swarm = swarm(&config, key, &gate).await?;
         let listeners = prepare(&mut swarm, &config, &gate)?;
         // Where it listens (a port of 0 is chosen now): known before
         // anyone is told, each listener up (by its id: a wildcard gives

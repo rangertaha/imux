@@ -182,6 +182,7 @@ see ciphertext), and archive or search on a node stay that node's own.
 ```toml
 # ~/.config/imux/mesh.toml
 listen = ["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4001"]
+# listen += "/ip4/127.0.0.1/tcp/4002/ws"     # a browser's way in (below)
 bootstrap = ["/dns4/hub.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]
 relays = ["/dns4/relay.example.com/tcp/4001/p2p/12D3KooW…"]
 mdns = false
@@ -272,7 +273,15 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    with circuits of an hour and 1 GiB (libp2p's defaults are for hole
    punching only); `mdns = true` takes only allowed peers' addresses;
    `pnet` puts TCP behind the shared key and refuses a QUIC listener,
-   which cannot carry it. Bootstrap nodes and relays connect through the
+   which cannot carry it, and a WebSocket one, whose browsers hold no
+   key. A `/ws` listen address (`/ip4/127.0.0.1/tcp/4002/ws`) takes
+   WebSocket connections with the same Noise and Yamux: a browser,
+   which can dial neither QUIC nor TCP, joins there as a peer named by
+   its key alone (`[peer.firefox]`, no `addr`), and is called back over
+   the connection it opened while it stays connected. TLS's (`/tls/ws`,
+   `/wss`) is refused: it needs a certificate browsers trust, so a
+   browser elsewhere reaches a `/ws` on 127.0.0.1 through a proxy that
+   holds one (Caddy, nginx). Bootstrap nodes and relays connect through the
    allow list like anyone, and `role = "none"` gives them no calls.
 4. Gossipsub events and signed fleet-wide messages (U6), revocations.
    **Built**: gossipsub with strict signing and validation by the node:

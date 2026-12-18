@@ -188,6 +188,43 @@ async fn a_peer_behind_nat_is_reached_through_a_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_node_reached_over_websocket_calls_back_over_the_same_connection() {
+    // As a browser: it dials the node's /ws, listens on nothing, and is
+    // named there by its key alone, no address.
+    let (home_key, browser_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let home = node(
+        &format!(
+            "listen = [\"/ip4/127.0.0.1/tcp/0/ws\"]\n[peer.browser]\nid = \"{}\"\nrole = \"operator\"\n",
+            browser_key.public().to_peer_id()
+        ),
+        home_key,
+        "home",
+    )
+    .await;
+    let ws = home.listening[0].to_string();
+    assert!(ws.ends_with("/ws"), "{ws}");
+    let browser = node(
+        &format!(
+            "[peer.home]\naddr = [\"{ws}\"]\nid = \"{}\"\nrole = \"operator\"\n",
+            home.id
+        ),
+        browser_key,
+        "browser",
+    )
+    .await;
+    assert_eq!(call(&browser, "home").await.unwrap()["session"], "home");
+    // Back: no address to dial, the browser's own connection used.
+    assert_eq!(call(&home, "browser").await.unwrap()["session"], "browser");
+
+    // TLS's would need a certificate browsers trust: refused, as a
+    // private network's key is beside it.
+    for listen in ["/ip4/0.0.0.0/tcp/443/tls/ws", "/ip4/0.0.0.0/tcp/443/wss"] {
+        let refused = Config::parse(&format!("listen = [\"{listen}\"]\n")).unwrap_err();
+        assert!(refused.contains("TLS WebSocket"), "{refused}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_private_network_lets_in_only_those_with_its_key() {
     let dir = std::env::temp_dir().join(format!("imux-mesh-pnet-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -238,6 +275,12 @@ async fn a_private_network_lets_in_only_those_with_its_key() {
         ours.display()
     );
     assert!(Config::parse(&quic).unwrap_err().contains("QUIC"));
+    // Nor a browser, which holds no key: no WebSocket beside one.
+    let ws = format!(
+        "listen = [\"/ip4/127.0.0.1/tcp/0/ws\"]\npnet = '{}'\n",
+        ours.display()
+    );
+    assert!(Config::parse(&ws).unwrap_err().contains("WebSocket"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
