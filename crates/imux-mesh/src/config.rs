@@ -464,6 +464,131 @@ impl Peer {
     }
 }
 
+/// Table `kept` made to say what `now` says, as little of it changed as
+/// can be ([`Config::toml_over`]).
+/// Tables taken out that had comments before them are told in
+/// `orphans`: where each was, and its comments.
+/// The keys added (not tables) are told in `added`, by their path (the
+/// first of the pair is the path to `kept`).
+fn merge_table(
+    kept: &mut toml_edit::Table,
+    now: &toml_edit::Table,
+    orphans: &mut Vec<(isize, String)>,
+    added: &mut (Vec<String>, &mut Vec<Vec<String>>),
+) {
+    let gone: Vec<String> = kept
+        .iter()
+        .map(|(key, _)| key.to_owned())
+        .filter(|key| !now.contains_key(key))
+        .collect();
+    for key in gone {
+        if let Some(toml_edit::Item::Table(table)) = kept.remove(&key) {
+            orphaned(&table, orphans);
+        }
+    }
+    for (key, item) in now {
+        match (kept.get_mut(key), item) {
+            (Some(toml_edit::Item::Table(was)), toml_edit::Item::Table(table)) => {
+                added.0.push(key.to_owned());
+                merge_table(was, table, orphans, added);
+                added.0.pop();
+            }
+            (Some(toml_edit::Item::Value(was)), toml_edit::Item::Value(value)) => {
+                if !same_value(was, value) {
+                    // Its place and the comment before it kept.
+                    let decor = was.decor().clone();
+                    *was = value.clone();
+                    *was.decor_mut() = decor;
+                }
+            }
+            (Some(was), _) => *was = item.clone(),
+            (None, _) => {
+                if item.is_value() {
+                    let mut path = added.0.clone();
+                    path.push(key.to_owned());
+                    added.1.push(path);
+                }
+                kept.insert(key, item.clone());
+            }
+        }
+    }
+}
+
+/// The key at `path` in `table` taken out: whether it was there.
+fn remove_at(table: &mut toml_edit::Table, path: &[String]) -> bool {
+    match path {
+        [] => false,
+        [key] => table.remove(key).is_some(),
+        [first, rest @ ..] => table
+            .get_mut(first)
+            .and_then(toml_edit::Item::as_table_mut)
+            .is_some_and(|inner| remove_at(inner, rest)),
+    }
+}
+
+/// The comments before `table` and its tables, as they go with it.
+fn orphaned(table: &toml_edit::Table, orphans: &mut Vec<(isize, String)>) {
+    let comments: String = table
+        .decor()
+        .prefix()
+        .and_then(toml_edit::RawString::as_str)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    if let Some(at) = table.position()
+        && !comments.is_empty()
+    {
+        orphans.push((at, comments));
+    }
+    for (_, item) in table {
+        if let toml_edit::Item::Table(inner) = item {
+            orphaned(inner, orphans);
+        }
+    }
+}
+
+/// The position of the first table in `table` (at any depth) after
+/// position `at`.
+fn next_after(table: &toml_edit::Table, at: isize) -> Option<isize> {
+    table
+        .iter()
+        .filter_map(|(_, item)| item.as_table())
+        .flat_map(|inner| {
+            let own = inner.position().filter(|its| *its > at);
+            [own, next_after(inner, at)]
+        })
+        .flatten()
+        .min()
+}
+
+/// The table in `table` (at any depth) at position `at`.
+fn table_at(table: &mut toml_edit::Table, at: isize) -> Option<&mut toml_edit::Table> {
+    let holds = |inner: &toml_edit::Table| {
+        inner.position() == Some(at) || next_after(inner, at - 1) == Some(at)
+    };
+    let (_, item) = table
+        .iter_mut()
+        .find(|(_, item)| item.as_table().is_some_and(holds))?;
+    let inner = item.as_table_mut()?;
+    if inner.position() == Some(at) {
+        Some(inner)
+    } else {
+        table_at(inner, at)
+    }
+}
+
+/// Whether two TOML values say the same, however each is written.
+fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    let read = |value: &toml_edit::Value| {
+        format!("v = {}", value.to_string().trim())
+            .parse::<toml::Table>()
+            .ok()
+    };
+    read(a).is_some_and(|a| Some(a) == read(b))
+}
+
 /// The private network key at `path`, for a node listening on `listen`
 /// (QUIC refused: it cannot carry the key).
 fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
@@ -596,6 +721,61 @@ impl Config {
         toml::to_string_pretty(&file).map_err(|err| err.to_string())
     }
 
+    /// What the store keeps, as mesh.toml's text, written over `was`
+    /// (the file as it is): what did not change kept as written, its
+    /// comments (a `# pnet = …` set aside), its order and its spacing
+    /// with it; what changed replaced in its place, its comment kept;
+    /// what is new added at the end of its table; what is gone taken
+    /// out. A file that does not read as TOML is written afresh.
+    pub fn toml_over(was: &str, value: &serde_json::Value) -> Result<String, String> {
+        let fresh = Self::toml_of(value)?;
+        let (Ok(mut kept), Ok(now)) = (
+            was.parse::<toml_edit::DocumentMut>(),
+            fresh.parse::<toml_edit::DocumentMut>(),
+        ) else {
+            return Ok(fresh);
+        };
+        let mut orphans = Vec::new();
+        let mut added = Vec::new();
+        merge_table(
+            kept.as_table_mut(),
+            now.as_table(),
+            &mut orphans,
+            &mut (Vec::new(), &mut added),
+        );
+        // What the serializer writes that the file left to its default
+        // (a peer's role, a rate): not added when the file says the same
+        // without it.
+        let says = |doc: &toml_edit::DocumentMut| {
+            Self::unchecked_value_of(&doc.to_string()).ok().as_ref() == Some(value)
+        };
+        for path in added {
+            let mut without = kept.clone();
+            if remove_at(without.as_table_mut(), &path) && says(&without) {
+                kept = without;
+            }
+        }
+        // The comments before a table taken out (often the last lines of
+        // the table above it): before the table that followed it, else
+        // at the end of the file.
+        for (at, comments) in orphans {
+            let next = next_after(kept.as_table(), at);
+            if let Some(next) = next.and_then(|next| table_at(kept.as_table_mut(), next)) {
+                let was = next
+                    .decor()
+                    .prefix()
+                    .and_then(toml_edit::RawString::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                next.decor_mut().set_prefix(format!("{comments}{was}"));
+            } else {
+                let was = kept.trailing().as_str().unwrap_or_default().to_owned();
+                kept.set_trailing(format!("{was}{comments}"));
+            }
+        }
+        Ok(kept.to_string())
+    }
+
     fn checked(file: File) -> Result<Self, String> {
         let listen = file
             .listen
@@ -624,15 +804,16 @@ impl Config {
             .as_deref()
             .map(|path| pnet_key(path, &listen))
             .transpose()?;
-        if let Some(topic) = file
-            .subscribe
-            .iter()
-            .chain(&file.share)
-            .find(|topic| !is_topic(topic))
-        {
-            return Err(format!(
-                "{topic:?}: a topic is words joined by dots (no patterns)"
-            ));
+        // Gossip's topics are named whole: what a node subscribes to (or
+        // shares) is a topic, never a pattern, which only `publish` (a
+        // peer's, what it may send) takes.
+        for (key, topics) in [("subscribe", &file.subscribe), ("share", &file.share)] {
+            if let Some(topic) = topics.iter().find(|topic| !is_topic(topic)) {
+                return Err(format!(
+                    "{key}: {topic:?}: a topic is words joined by dots, each one named \
+                     (patterns are for a peer's publish)"
+                ));
+            }
         }
         Ok(Self {
             listen,
@@ -816,6 +997,66 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_change_kept_in_mesh_toml_keeps_its_comments_and_order() {
+        let was = "\
+# This node: the office's.
+listen = [\"/ip4/0.0.0.0/udp/4001/quic-v1\"]   # QUIC for now
+# pnet = \"~/.config/imux/mesh/swarm.key\"
+
+# The laptop, Alice's.
+[peer.laptop]
+id = \"12D3KooWLaptop\"
+role = \"viewer\"   # until she needs more
+# reads = 100.0
+
+[peer.old]
+id = \"12D3KooWOld\"
+";
+        let mut value = Config::unchecked_value_of(was).unwrap();
+        value["peer"]["laptop"]["role"] = json!("operator");
+        value["peer"].as_object_mut().unwrap().remove("old");
+        value["peer"]["ci"] = json!({ "id": "12D3KooWCi", "role": "operator" });
+        let text = Config::toml_over(was, &value).unwrap();
+        for kept in [
+            "# This node: the office's.",
+            "# QUIC for now",
+            "# pnet = \"~/.config/imux/mesh/swarm.key\"",
+            "# The laptop, Alice's.",
+            "# reads = 100.0",
+        ] {
+            assert!(text.contains(kept), "{kept:?} lost:\n{text}");
+        }
+        assert!(
+            text.contains("role = \"operator\"   # until she needs more"),
+            "{text}"
+        );
+        assert!(!text.contains("12D3KooWOld"), "{text}");
+        assert!(
+            text.find("[peer.laptop]") < text.find("12D3KooWCi"),
+            "{text}"
+        );
+        // It says what was kept, no more and no less.
+        assert_eq!(Config::unchecked_value_of(&text).unwrap(), value);
+        // Nothing changed: the file as it was.
+        let same = Config::unchecked_value_of(was).unwrap();
+        assert_eq!(Config::toml_over(was, &same).unwrap(), was);
+        // The last table taken out: the comments before it at the end.
+        let mut no_old = Config::unchecked_value_of(was).unwrap();
+        no_old["peer"].as_object_mut().unwrap().remove("old");
+        let text = Config::toml_over(was, &no_old).unwrap();
+        assert!(text.trim_end().ends_with("# reads = 100.0"), "{text}");
+        // A pattern to subscribe to: refused, saying where.
+        let refused = Config::parse("subscribe = [\"browser.*\"]\n").unwrap_err();
+        assert!(refused.starts_with("subscribe: "), "{refused}");
+        // Not TOML: written afresh.
+        assert_eq!(
+            Config::toml_over("not = [toml", &same).unwrap(),
+            Config::toml_of(&same).unwrap()
+        );
+    }
 
     #[test]
     fn peers_are_read_and_checked() {

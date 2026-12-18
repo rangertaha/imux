@@ -59,6 +59,10 @@ version may break things).
 
 ### Fixed
 
+- A mesh change saved with no store running (a peer added, a join)
+  wrote mesh.toml afresh, its comments and order lost: it is now changed
+  in place, what did not change kept as written. A pattern in
+  `subscribe` or `share` says which key it is in.
 - The mesh: a peer putting files could land one through a link it
   planted meanwhile, or read through a link at a part's place; a file
   whose chunks were all somewhere in the old one was kept as "the

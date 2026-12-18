@@ -1611,15 +1611,18 @@ impl Extension {
         }
     }
 
-    /// Configuration `value` written as mesh.toml.
+    /// Configuration `value` written as mesh.toml, over what the file
+    /// says: its comments and order kept ([`Config::toml_over`]).
     fn keep_file(&self, value: &Value) -> Result<(), String> {
-        let text = Config::toml_of(value)?;
+        // Checked before the file is touched: a value that makes no
+        // mesh.toml leaves it as it is.
+        Config::toml_of(value)?;
         if let Some(parent) = self.path.parent() {
             imux_kernel::dirs::own_dir(parent)
                 .map_err(|err| format!("{}: {err}", parent.display()))?;
         }
         // The person's file: where a link points, its mode kept.
-        imux_kernel::dirs::edit_theirs(&self.path, |_| Some(text))
+        imux_kernel::dirs::edit_theirs(&self.path, |was| Config::toml_over(was, value).ok())
             .map(drop)
             .map_err(|err| format!("{}: {err}", self.path.display()))
     }
