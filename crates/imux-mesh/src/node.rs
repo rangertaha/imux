@@ -730,7 +730,8 @@ impl Transfer {
                     dest: self.path,
                     force: self.force,
                     most: self.shares.most,
-                    index: self.index,
+                    // Chunks reused only from what the peer may read.
+                    index: crate::files::within(self.index, &self.shares),
                     tally: Some(self.row.tally()),
                 };
                 crate::files::receive(&mut stream, landing).await
@@ -1125,6 +1126,9 @@ pub struct Node {
     told_connected: HashMap<PeerId, String>,
     /// Chains presented, by their request.
     presenting: HashMap<OutboundRequestId, PeerId>,
+    /// Peers an old chain is being presented to (the chain renewed
+    /// meanwhile): the new one presented once that is answered.
+    stale: HashSet<PeerId>,
     /// Peers connected that are not let in yet: when they connected.
     unproven: HashMap<PeerId, Instant>,
     /// Invitations, by their throwaway key: the peer's name and role, and
@@ -1190,6 +1194,10 @@ impl Node {
     /// Starts a node of `config` with `key`, for the session `here`, on the current Tokio
     /// runtime: it runs until every [`Started::asks`] is dropped. The
     /// session's methods are asked of `local`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a field a line: the node's whole state, made"
+    )]
     pub async fn start(
         config: Config,
         key: Keypair,
@@ -1249,6 +1257,7 @@ impl Node {
             presented: HashMap::new(),
             told_connected: HashMap::new(),
             presenting: HashMap::new(),
+            stale: HashSet::new(),
             unproven: HashMap::new(),
             invites: HashMap::new(),
             renewing: (None, None),
@@ -1483,6 +1492,9 @@ impl Node {
         for text in texts {
             let text = text.trim();
             match crate::handover::check(text) {
+                Ok(handover) if handover.ahead(now_ms() / 1000) => {
+                    eprintln!("imux mesh: a handover kept: dated ahead of this clock");
+                }
                 Ok(handover) => {
                     if !self.here.trust.handovers.iter().any(|held| held == text) {
                         self.here.trust.handovers.push(text.to_owned());
@@ -1532,8 +1544,25 @@ impl Node {
                 return Err(format!("{}: revoked here", handover.new));
             }
             let held = self.handed.contains(&handover);
-            if !held && self.config.name_of(&handover.new).is_some() {
+            if held {
+                return Ok((text, handover, held));
+            }
+            if self.config.name_of(&handover.new).is_some() {
                 return Err(format!("{}: another peer's key here", handover.new));
+            }
+            let now_s = now_ms() / 1000;
+            if handover.ahead(now_s) {
+                return Err("a handover dated ahead of this node's clock".to_owned());
+            }
+            // Each is kept for good: one a key, and a key handed over to
+            // not handed over again for a day, so none piles them up.
+            if self.handed.iter().any(|taken| taken.old == peer) {
+                return Err("this key is handed over already".to_owned());
+            }
+            if self.handed.iter().any(|taken| {
+                taken.new == peer && now_s < taken.at_s.saturating_add(crate::handover::BETWEEN_S)
+            }) {
+                return Err("this key was handed over to within a day: later".to_owned());
             }
             Ok((text, handover, held))
         });
@@ -2000,6 +2029,7 @@ impl Node {
     /// A chain presented was answered (or failed): the other node's own
     /// chain taken, and what waited done.
     fn presented(&mut self, peer: PeerId, answer: Result<String, String>) {
+        let stale = self.stale.remove(&peer);
         let done = answer.is_ok();
         if let Ok(theirs) = answer
             && !theirs.is_empty()
@@ -2007,17 +2037,46 @@ impl Node {
             // Both ways: it may call back.
             let _ = self.admit(peer, &theirs);
         }
-        // Failed (the peer not reached, gone under it): presented again
-        // by the next call, never taken as done.
-        let waiting = if done {
+        // Failed (the peer not reached, gone under it), or an old chain
+        // taken (renewed meanwhile): presented again, never taken as done.
+        let waiting = if done && !stale {
             self.presented.insert(peer, None)
         } else {
             self.presented.remove(&peer)
         }
         .flatten()
         .unwrap_or_default();
+        if done && stale {
+            // What waited goes once the new chain is taken.
+            for then in waiting {
+                self.present(peer, then);
+            }
+            return;
+        }
         for then in waiting {
             then(self);
+        }
+    }
+
+    /// This node's chain changed (renewed, its session certificate too):
+    /// what waits on a chain under way kept, to go once the new one is
+    /// taken, and the new one presented at once to every peer connected
+    /// that took the old one: a peer that never calls this node would
+    /// otherwise hold it until it ends, and let this node go then.
+    fn present_afresh(&mut self) {
+        let mut taken = Vec::new();
+        for (peer, waiting) in &self.presented {
+            if waiting.is_some() {
+                self.stale.insert(*peer);
+            } else {
+                taken.push(*peer);
+            }
+        }
+        for peer in taken {
+            self.presented.remove(&peer);
+            if self.swarm.is_connected(&peer) {
+                self.present(peer, Box::new(|_| ()));
+            }
         }
     }
 
@@ -2468,7 +2527,10 @@ impl Node {
                     .as_ref()
                     .ok_or("this node takes no certificates")?;
                 // Checked once, here: what is taken below is this list.
-                let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
+                let list = crate::cert::check_revocations(text, &ca.root)?;
+                if self.signer_revoked(&list) {
+                    return Err("its CA is revoked".to_owned());
+                }
                 return Ok((author, Some(list)));
             }
             // Made within MOST_AGE, as a call is: one kept and sent again
@@ -2552,8 +2614,20 @@ impl Node {
             .ca
             .as_ref()
             .ok_or("this node takes no certificates")?;
-        let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
+        let list = crate::cert::check_revocations(text, &ca.root)?;
+        if self.signer_revoked(&list) {
+            return Err("its CA is revoked".to_owned());
+        }
         Ok(self.take_checked_revocations(list, text, keep))
+    }
+
+    /// Whether the CA that signed `list` is revoked here (its certificate
+    /// or its key): a CA's key lost and the CA revoked, what it signs
+    /// after is no one's word.
+    fn signer_revoked(&self, list: &crate::cert::Revocations) -> bool {
+        list.signer
+            .as_ref()
+            .is_some_and(|(serial, key)| self.gate.bars(key) || self.crl.revokes(serial, key))
     }
 
     /// Revocation list `list`, checked already (its signature, its time),
@@ -2927,10 +3001,8 @@ impl Node {
         .filter_map(|(name, changed)| changed.then_some(name))
         .collect();
         let chain_of = |config: &Config| config.ca.as_ref().map(|ca| ca.chain.clone());
-        if chain_of(&self.config) != chain_of(&config) {
-            // A new chain (a session renewed): presented afresh.
-            self.presented.clear();
-        }
+        // A new chain (a session renewed): presented afresh, once taken.
+        let afresh = chain_of(&self.config) != chain_of(&config);
         let list_of = |config: &Config| config.ca.as_ref().and_then(|ca| ca.revocations.clone());
         let list = list_of(&config).filter(|list| Some(list) != list_of(&self.config).as_ref());
         self.file = file;
@@ -2947,6 +3019,9 @@ impl Node {
         if self.config.ca.is_some() {
             self.recheck();
             self.rebuild();
+        }
+        if afresh {
+            self.present_afresh();
         }
         json!({
             "peers": self.config.peers.len(),
@@ -3151,13 +3226,16 @@ impl Node {
                 // try again. The node's one loop answers one at a time, so
                 // no second gets through meanwhile.
                 self.use_up(peer);
-                self.tell(Local::Audited(json!({
+                // A certificate issued: in the audit log as every call,
+                // never dropped.
+                self.audited(json!({
                     "at_ms": now_ms(),
-                    "peer": id.to_string(),
+                    "peer": grant.name,
+                    "id": id.to_string(),
                     "method": "mesh.enroll",
-                    "ok": true,
-                    "name": grant.name,
-                })));
+                    "pane": null,
+                    "status": "ok",
+                }));
                 Response {
                     ok: true,
                     result: json!({ "chain": chain, "issuer": me.to_string() }).to_string(),
@@ -3305,7 +3383,7 @@ impl Node {
             Some(Ok(session)) => {
                 own.signing = None;
                 own.session = session;
-                self.presented.clear();
+                self.present_afresh();
                 self.tell(Local::Notice(
                     "mesh: this node's session certificate renewed, for a day".to_owned(),
                 ));
@@ -3361,9 +3439,14 @@ impl Node {
         kept.push('\n');
         imux_kernel::dirs::write_whole(&path, kept.as_bytes())
             .map_err(|err| format!("{}: {err}", path.display()))?;
-        ca.chain = chain;
-        // Each peer is shown the new chain at its next call.
-        self.presented.clear();
+        ca.chain.clone_from(&chain);
+        // The file's too: the configuration is made again from it at each
+        // rebuild, which would present the old chain once more.
+        if let Some(ca) = self.file.ca.as_mut() {
+            ca.chain = chain;
+        }
+        // Each peer is shown the new chain: those connected at once.
+        self.present_afresh();
         Ok(())
     }
 
@@ -3399,7 +3482,17 @@ impl Node {
         match joined {
             Ok((id, addrs)) => {
                 self.use_up(peer);
-                self.tell(Local::Invited(json!({
+                self.audited(json!({
+                    "at_ms": now_ms(),
+                    "peer": name,
+                    "id": id.to_string(),
+                    "method": "mesh.invited",
+                    "pane": null,
+                    "status": "ok",
+                }));
+                // The invitation is spent: the peer it adds must reach the
+                // session, so kept, never dropped with a full queue.
+                self.keep(Local::Invited(json!({
                     "name": name,
                     "id": id.to_string(),
                     "role": role,

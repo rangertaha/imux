@@ -133,8 +133,14 @@ pub(crate) fn config(
             let path = file.as_deref().unwrap_or(default);
             let text = std::fs::read_to_string(path)
                 .map_err(|err| format!("{}: {err}", path.display()))?;
-            stored::call(imux, session, "mesh.configure", &json!({ "toml": text }))
-                .map(|taken| format!("{} kept in the store, and taken: {taken}", path.display()))
+            stored::call_waiting(
+                imux,
+                session,
+                "mesh.configure",
+                &json!({ "toml": text }),
+                CHANGE_WAIT,
+            )
+            .map(|taken| format!("{} kept in the store, and taken: {taken}", path.display()))
         }
     }
 }
@@ -153,7 +159,8 @@ pub(crate) fn peer(imux: &Path, session: Option<&str>, what: &PeerWhat) -> Resul
         } => json!({ "name": name, "id": id, "role": role, "addr": addr, "tags": tag }),
         PeerWhat::Rm { name } => json!({ "name": name, "rm": true }),
     };
-    stored::call(imux, session, "mesh.peer", &params).map(|taken| taken.to_string())
+    stored::call_waiting(imux, session, "mesh.peer", &params, CHANGE_WAIT)
+        .map(|taken| taken.to_string())
 }
 
 /// Peer change `params` (`mesh.peer`) made to configuration `config`:

@@ -143,6 +143,16 @@ fn joining(
     add("relays", &join.relays);
     if !join.listen.is_empty() {
         object.insert("listen".to_owned(), json!(join.listen));
+    } else if join.pnet_key.is_some()
+        && let Some(listen) = object.get_mut("listen").and_then(Value::as_array_mut)
+    {
+        // Kept from before, but QUIC cannot carry a private key: the same
+        // host and port, on TCP.
+        for addr in listen.iter_mut() {
+            if let Some(tcp) = addr.as_str().and_then(quic_to_tcp) {
+                *addr = json!(tcp);
+            }
+        }
     }
     // Somewhere to listen: QUIC, unless a private key needs TCP.
     let listens = object
@@ -166,10 +176,16 @@ fn joining(
         written.push(path);
     }
     if let Some(root) = &join.ca_root {
-        // What the CA had (its tags, wait, revocations) kept; what is
-        // given replaced.
         let ca = object.entry("ca").or_insert_with(|| json!({}));
-        if !ca.is_object() {
+        // The same CA: what it had (its tags, wait, revocations) kept,
+        // what is given replaced. Another root: nothing of the one before
+        // carried over (its `most` would grant the new CA's certificates
+        // as much, its chain be presented to the new network's peers).
+        if !ca.is_object()
+            || ca["root"]
+                .as_str()
+                .is_some_and(|was| was.trim() != root.trim())
+        {
             *ca = json!({});
         }
         ca["root"] = json!(root.trim());
@@ -281,6 +297,16 @@ fn secret(dir: &Path, kind: &str, text: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// QUIC address `addr` (`/ip4/H/udp/P/quic-v1`) as TCP's on the same
+/// host and port; none for any other.
+fn quic_to_tcp(addr: &str) -> Option<String> {
+    let at = addr
+        .strip_suffix("/quic-v1")
+        .or_else(|| addr.strip_suffix("/quic"))?;
+    at.contains("/udp/")
+        .then(|| at.replacen("/udp/", "/tcp/", 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +396,42 @@ mod tests {
         // A file named outside the state folder is the person's: kept.
         let (_, files) = leave(json!({ "pnet": "/etc/imux/network-1.pnet" }), false, &dir);
         assert_eq!(files, Vec::<PathBuf>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_private_key_joined_later_moves_a_quic_listen_to_tcp_and_a_new_root_starts_afresh() {
+        let dir = dir("later");
+        let was = json!({
+            "listen": ["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip6/::/udp/4002/quic-v1"],
+            "ca": { "root": "ed25519:OLD", "most": "admin", "chain": "/old/chain", "issuer": "x" },
+        });
+        let join = Join {
+            pnet_key: Some("/key/swarm/psk/1.0.0/\n/base16/\nabc".to_owned()),
+            ca_root: Some("ed25519:NEW".to_owned()),
+            ..Join::default()
+        };
+        let Ok(joined) = super::join(Some(was), &join, &dir) else {
+            panic!("joined")
+        };
+        assert_eq!(
+            joined.config["listen"],
+            json!(["/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4002"])
+        );
+        assert_eq!(joined.config["ca"], json!({ "root": "ed25519:NEW" }));
+        // The same root again: what it had kept.
+        let same = json!({ "ca": { "root": "ed25519:NEW", "most": "operator" } });
+        let Ok(again) = super::join(
+            Some(same),
+            &Join {
+                pnet_key: None,
+                ..join
+            },
+            &dir,
+        ) else {
+            panic!("joined again")
+        };
+        assert_eq!(again.config["ca"]["most"], "operator");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

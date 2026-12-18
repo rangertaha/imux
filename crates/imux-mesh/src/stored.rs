@@ -122,10 +122,20 @@ pub fn command_config(
 /// fewer.
 pub fn command_trust(imux: &Path, session: Option<&str>) -> Result<Trust, String> {
     let mut trust = Trust::read(crate::config::state_dir().as_deref())?;
-    if let Ok(kept) = call(imux, session, "store.mesh.trust", &json!({})) {
-        trust.join(Trust::from_value(&kept)?);
+    match call(imux, session, "store.mesh.trust", &json!({})) {
+        Ok(kept) => trust.join(Trust::from_value(&kept)?),
+        // No store to ask (none runs, or no session): the folder's alone.
+        Err(err) if absent(&err) || no_session(&err) => {}
+        // One that is there but did not answer (in time, or at all): its
+        // revocations unknown, so none taken for fewer.
+        Err(err) => return Err(format!("the store's revocations: {err}")),
     }
     Ok(trust)
+}
+
+/// Whether `err` says no session runs to ask (imux's own words for it).
+fn no_session(err: &str) -> bool {
+    err.contains("no session ") && err.contains("`imux ls` lists them")
 }
 
 /// The store's configuration's copy in the mesh's state folder: the

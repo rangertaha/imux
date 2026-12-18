@@ -204,6 +204,43 @@ pub trait Index: Send + Sync {
     fn keep(&self, path: &Path, stamp: Stamp, chunks: &[Chunk]);
 }
 
+/// `index` as a peer's copy here may use it: only chunks in files inside
+/// `shares`' folders, as [`serve_chunks`] gives them, never one of a file
+/// kept elsewhere (a peer that knows its hashes would have it written
+/// where it may read it).
+#[must_use]
+pub fn within(index: Indexed, shares: &Shares) -> Indexed {
+    let index = index?;
+    Some(std::sync::Arc::new(Within {
+        index,
+        shares: shares.clone(),
+    }))
+}
+
+/// An index seen through a node's shares ([`within`]).
+struct Within {
+    index: std::sync::Arc<dyn Index>,
+    shares: Shares,
+}
+
+impl Index for Within {
+    fn find(&self, hashes: &[Hash]) -> Vec<(Hash, Place)> {
+        self.index
+            .find(hashes)
+            .into_iter()
+            .filter_map(|(hash, mut place)| {
+                let real = self.shares.resolve(place.path.to_str()?, false).ok()?;
+                place.path = real;
+                Some((hash, place))
+            })
+            .collect()
+    }
+
+    fn keep(&self, path: &Path, stamp: Stamp, chunks: &[Chunk]) {
+        self.index.keep(path, stamp, chunks);
+    }
+}
+
 /// The index the store keeps (`store.chunks.*`), asked through the imux
 /// program for session `session`. No store answering: asked no more.
 pub struct StoreIndex {
@@ -470,6 +507,11 @@ pub struct Chunk {
 /// The chunks of the file at `path`, cut by content, each hashed.
 pub fn chunks_of(path: &Path) -> Result<Vec<Chunk>, String> {
     let file = std::fs::File::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    chunks_in(file, path)
+}
+
+/// The chunks of `file` (at `path`, to say), cut by content, each hashed.
+fn chunks_in(file: std::fs::File, path: &Path) -> Result<Vec<Chunk>, String> {
     let mut chunks = Vec::new();
     for cut in fastcdc::v2020::StreamCDC::new(file, MIN, AVG, MAX) {
         let cut = cut.map_err(|err| format!("{}: {err}", path.display()))?;
@@ -482,16 +524,22 @@ pub fn chunks_of(path: &Path) -> Result<Vec<Chunk>, String> {
     Ok(chunks)
 }
 
+/// A tree walked: its entries, each with where it is here, and why each
+/// left out was.
+pub type Walked = (Vec<(Entry, PathBuf)>, Vec<String>);
+
 /// The tree at `root` (a file, a folder or a link), each entry named
-/// from `root`'s own name, with where it is here. Links are listed, never
+/// from `root`'s own name, with where it is here, and those it cannot
+/// send (a name no [`Name`]), each with why. Links are listed, never
 /// followed; anything else (a socket, a device) is left out.
-pub fn walk(root: &Path) -> Result<Vec<(Entry, PathBuf)>, String> {
+pub fn walk(root: &Path) -> Result<Walked, String> {
     let base = root
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| format!("{}: no name to send it by", root.display()))?;
     Name::parse(base)?;
     let mut found = Vec::new();
+    let mut skipped = Vec::new();
     let mut todo = vec![(base.to_owned(), root.to_path_buf())];
     while let Some((name, path)) = todo.pop() {
         let meta =
@@ -513,15 +561,26 @@ pub fn walk(root: &Path) -> Result<Vec<(Entry, PathBuf)>, String> {
                 path,
             ));
         } else if kind.is_dir() {
-            let mut children: Vec<(String, PathBuf)> = std::fs::read_dir(&path)
+            let mut children: Vec<(String, PathBuf)> = Vec::new();
+            for child in std::fs::read_dir(&path)
                 .map_err(|err| format!("{}: {err}", path.display()))?
                 .flatten()
-                .filter_map(|child| {
-                    let file = child.file_name().to_str()?.to_owned();
-                    Name::parse(&file).ok()?;
-                    Some((format!("{name}/{file}"), child.path()))
-                })
-                .collect();
+            {
+                // Said, not left out unsaid: a copy that skips a file
+                // says so.
+                let Some(file) = child.file_name().to_str().map(str::to_owned) else {
+                    skipped.push(format!(
+                        "{}: not sent: its name is not UTF-8",
+                        child.path().display()
+                    ));
+                    continue;
+                };
+                if let Err(why) = Name::parse(&file) {
+                    skipped.push(format!("{name}/{file}: not sent: {why}"));
+                    continue;
+                }
+                children.push((format!("{name}/{file}"), child.path()));
+            }
             // Taken off the end: sorted backwards, sent in order.
             children.sort_by(|a, b| b.0.cmp(&a.0));
             found.push((
@@ -548,7 +607,7 @@ pub fn walk(root: &Path) -> Result<Vec<(Entry, PathBuf)>, String> {
             ));
         }
     }
-    Ok(found)
+    Ok((found, skipped))
 }
 
 #[cfg(unix)]
@@ -727,7 +786,7 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     index: &Indexed,
     tally: &Tallied,
 ) -> Result<Done, String> {
-    let entries = blocking(move || walk(&root)).await?;
+    let (entries, skipped) = blocking(move || walk(&root)).await?;
     let size: u64 = entries
         .iter()
         .filter(|(entry, _)| entry.kind == Kind::File)
@@ -791,7 +850,13 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?;
     match next(io).await? {
-        (DONE, said) => serde_json::from_slice(&said).map_err(|err| err.to_string()),
+        (DONE, said) => {
+            let mut done: Done = serde_json::from_slice(&said).map_err(|err| err.to_string())?;
+            for why in skipped {
+                done.refuse(why);
+            }
+            Ok(done)
+        }
         (tag, _) => Err(format!("a frame {tag} where the end was")),
     }
 }
@@ -930,6 +995,25 @@ fn through_no_link(root: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `path`'s name is none of those a landing keeps for itself
+/// beside a file (`.NAME.imux-part`, `-old`, `.NAME.imux-lock`): one
+/// sent by that name could stand in for another's part.
+fn not_ours(path: &Path) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let kept = name.starts_with('.')
+        && [".imux-part", ".imux-part-old", ".imux-lock"]
+            .iter()
+            .any(|end| name.ends_with(end));
+    if kept {
+        Err("a name imux keeps for a file landing".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
 /// A file's chunks as the side that sends lists them, and how far they
 /// reach. Bounded as they come: chunks no shorter than MIN but the last
 /// (as every node cuts), no more than [`MOST_CHUNKS`], and none kept past
@@ -1001,7 +1085,7 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
             serde_json::from_slice(&frame).map_err(|err| format!("an entry: {err}"))?;
         let name = Name::parse(&entry.name)?;
         let path = place(landing, into_folder, &name);
-        let safe = through_no_link(&root, &path);
+        let safe = through_no_link(&root, &path).and_then(|()| not_ours(&path));
         match entry.kind {
             Kind::Dir => {
                 let made = safe.and_then(|()| {
@@ -1040,6 +1124,7 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
                     continue;
                 }
                 let to = Landed {
+                    root: &root,
                     path: &path,
                     chunks: &chunks,
                     exec: entry.exec,
@@ -1057,6 +1142,11 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
 /// target replaced only when `force`).
 #[cfg(unix)]
 fn link(path: &Path, target: &str, force: bool) -> Result<(), String> {
+    // Its part is a file's part's name: held as a file landing is, so
+    // neither takes the other's from under it.
+    let Some(_held) = land_lock(path)? else {
+        return Err("another copy lands there now".to_owned());
+    };
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         let same = meta.file_type().is_symlink()
             && std::fs::read_link(path).is_ok_and(|now| now == Path::new(target));
@@ -1090,21 +1180,44 @@ fn part_name(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.imux-part"))
 }
 
-/// The chunks found here for a file landing at `path`: those of what is
-/// there now and of a copy cut short before (`old_part`), each where.
-fn found_here(path: &Path, old_part: &Path) -> HashMap<Hash, (PathBuf, Chunk)> {
+/// Chunks found, by hash: each in what file, where.
+type Found = HashMap<Hash, (PathBuf, Chunk)>;
+
+/// What is here for a file landing at `path`: the chunks of what is
+/// there now and of a copy cut short before (`old_part`), each where;
+/// and the chunks of the file at `path`, in order. Each a file itself,
+/// never one a link there leads to.
+fn found_here(path: &Path, old_part: &Path) -> (Found, Option<Vec<Chunk>>) {
     let mut found = HashMap::new();
+    let mut there = None;
     for source in [path, old_part] {
-        if !std::fs::metadata(source).is_ok_and(|meta| meta.is_file()) {
+        let Ok(file) = open_no_link(source) else {
             continue;
-        }
-        for chunk in chunks_of(source).unwrap_or_default() {
+        };
+        let chunks = chunks_in(file, source).unwrap_or_default();
+        for chunk in &chunks {
             found
                 .entry(chunk.hash)
-                .or_insert_with(|| (source.to_path_buf(), chunk));
+                .or_insert_with(|| (source.to_path_buf(), *chunk));
+        }
+        if source == path {
+            there = Some(chunks);
         }
     }
-    found
+    (found, there)
+}
+
+/// The file at `path` opened, when it is a file there itself: not one a
+/// link at `path` leads to.
+fn open_no_link(path: &Path) -> Result<std::fs::File, String> {
+    let file = std::fs::File::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    // Opened, then looked at without following: the same file, and a
+    // file, or a link (or one swapped in since) was opened.
+    if file.metadata().is_ok_and(|meta| meta.is_file()) && still_at(&file, path) {
+        Ok(file)
+    } else {
+        Err(format!("{}: not a file there", path.display()))
+    }
 }
 
 /// Reads chunk `chunk` of file `path`, checked against its hash.
@@ -1131,23 +1244,24 @@ enum There {
     Refused(String),
 }
 
-/// What is at `path` for a file of `chunks` (`found` what of it is
-/// there): a file with other content replaced only when `force`, a
-/// folder or a link never.
-fn in_the_way(
-    path: &Path,
-    chunks: &[Chunk],
-    found: &HashMap<Hash, (PathBuf, Chunk)>,
-    force: bool,
-) -> There {
+/// What is at `path` for a file of `chunks` (`there` the chunks of the
+/// file at `path`, in order): a file with other content replaced only
+/// when `force`, a folder or a link never.
+fn in_the_way(path: &Path, chunks: &[Chunk], there: Option<&[Chunk]>, force: bool) -> There {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return There::Clear;
     };
+    // The same chunks in the same order, each as long: the same content,
+    // not merely chunks that are somewhere in it.
     let same = meta.is_file()
         && meta.len() == chunks.iter().map(|chunk| u64::from(chunk.len)).sum::<u64>()
-        && chunks
-            .iter()
-            .all(|chunk| found.get(&chunk.hash).is_some_and(|(from, _)| from == path));
+        && there.is_some_and(|there| {
+            there.len() == chunks.len()
+                && there
+                    .iter()
+                    .zip(chunks)
+                    .all(|(here, sent)| here.hash == sent.hash && here.len == sent.len)
+        });
     if same {
         There::Same
     } else if meta.is_dir() || meta.file_type().is_symlink() {
@@ -1195,9 +1309,19 @@ pub async fn serve_chunks<S: AsyncRead + AsyncWrite + Unpin>(
             return Ok(given);
         }
         let (asked, index, shares) = (wanted.clone(), index.clone(), shares.clone());
-        let mut have = blocking(move || Ok(have(index.as_deref(), &shares, &asked))).await?;
+        let places = blocking(move || Ok(have(index.as_deref(), &shares, &asked))).await?;
+        let places = std::sync::Arc::new(places);
         for hash in wanted {
-            match have.remove(&hash) {
+            // Each read as it is sent: a round of a million chunks is
+            // never held whole.
+            let at = places.clone();
+            let read = blocking(move || {
+                Ok(at
+                    .get(&hash)
+                    .and_then(|(real, chunk)| read_chunk(real, *chunk).ok()))
+            })
+            .await?;
+            match read {
                 Some(bytes) => {
                     given += bytes.len() as u64;
                     let mut framed = Vec::with_capacity(32 + bytes.len());
@@ -1211,9 +1335,13 @@ pub async fn serve_chunks<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Of `wanted`, the chunks `index` knows of inside `shares`' folders,
-/// each read and checked: by hash.
-fn have(index: Option<&dyn Index>, shares: &Shares, wanted: &[Hash]) -> HashMap<Hash, Vec<u8>> {
+/// Of `wanted`, where the chunks `index` knows of inside `shares`'
+/// folders are, each file as it was kept: by hash.
+fn have(
+    index: Option<&dyn Index>,
+    shares: &Shares,
+    wanted: &[Hash],
+) -> HashMap<Hash, (PathBuf, Chunk)> {
     let Some(index) = index else {
         return HashMap::new();
     };
@@ -1228,16 +1356,16 @@ fn have(index: Option<&dyn Index>, shares: &Shares, wanted: &[Hash]) -> HashMap<
         if Stamp::of(&real) != Some(place.stamp) {
             continue;
         }
-        if let Ok(bytes) = read_chunk(&real, place.chunk) {
-            have.insert(hash, bytes);
-        }
+        have.insert(hash, (real, place.chunk));
     }
     have
 }
 
-/// A file that lands: where, its content, whether it runs.
+/// A file that lands: under what, where, its content, whether it runs.
 #[derive(Clone, Copy)]
 struct Landed<'a> {
+    /// What it lands under: no link between it and `path`.
+    root: &'a Path,
     path: &'a Path,
     chunks: &'a [Chunk],
     exec: bool,
@@ -1472,6 +1600,21 @@ fn still_at(_file: &std::fs::File, at: &Path) -> bool {
     at.exists()
 }
 
+/// A copy cut short before (`part`) set aside as `old_part`: read from,
+/// never written over as it is. Anything else by its name (a link) is no
+/// copy: let go.
+fn set_aside(part: &Path, old_part: &Path) {
+    match std::fs::symlink_metadata(part) {
+        Ok(meta) if meta.is_file() => {
+            let _ = std::fs::rename(part, old_part);
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(part);
+        }
+        Err(_) => {}
+    }
+}
+
 /// Takes one file, landing as `to` says: what is here already written
 /// where it goes, the rest asked of the side that sends and of `others`
 /// (each a share, at once), what they lacked of the side that sends.
@@ -1482,7 +1625,19 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     landing: &Landing,
     done: &mut Done,
 ) -> Result<(), String> {
-    let Landed { path, chunks, exec } = to;
+    let Landed {
+        root,
+        path,
+        chunks,
+        exec,
+    } = to;
+    // Looked at again: its chunks were listed since, and another stream
+    // may have made a link on its way meanwhile.
+    if let Err(why) = through_no_link(root, path) {
+        send(io, WANT, &[]).await?;
+        done.refuse(format!("{}: {why}", path.display()));
+        return Ok(());
+    }
     // One copy lands on a file at a time: a second would rename the
     // first's part from under it, and one of them publish a file half
     // written.
@@ -1493,13 +1648,10 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let part = part_name(path);
     let old_part = part.with_extension("imux-part-old");
-    // A copy cut short before: read from, never written over as it is.
-    if std::fs::metadata(&part).is_ok() {
-        let _ = std::fs::rename(&part, &old_part);
-    }
+    set_aside(&part, &old_part);
     let (at, old) = (path.to_path_buf(), old_part.clone());
-    let mut found = blocking(move || Ok(found_here(&at, &old))).await?;
-    match in_the_way(path, chunks, &found, landing.force) {
+    let (mut found, there) = blocking(move || Ok(found_here(&at, &old))).await?;
+    match in_the_way(path, chunks, there.as_deref(), landing.force) {
         There::Clear => {}
         There::Same => {
             send(io, WANT, &[]).await?;
@@ -1513,6 +1665,8 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
         There::Refused(why) => {
             send(io, WANT, &[]).await?;
             done.refuse(why);
+            // The copy cut short put back as it was, for the next.
+            let _ = std::fs::rename(&old_part, &part);
             return Ok(());
         }
     }
@@ -1571,20 +1725,49 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     // The empty round: the file's end.
     send(io, WANT, &[]).await?;
     let out = std::sync::Arc::try_unwrap(out).map_err(|_| "the file still in use".to_owned())?;
-    out.sync_all().map_err(|err| err.to_string())?;
-    drop(out);
-    set_exec(&part, exec)?;
-    std::fs::rename(&part, path).map_err(|err| format!("{}: {err}", path.display()))?;
+    if let Err(why) = whole(out, exec, root, &part, path)? {
+        done.refuse(format!("{}: {why}", path.display()));
+        return Ok(());
+    }
     let _ = std::fs::remove_file(&old_part);
     done.files += 1;
     keep_in(&landing.index, path, &laid_out(chunks)).await;
     Ok(())
 }
 
-#[cfg(unix)]
+/// File `path` made runnable or not, when it is a file there itself.
 fn set_exec(path: &Path, exec: bool) -> Result<(), String> {
+    set_exec_of(&open_no_link(path)?, exec)
+}
+
+/// File `out`, written whole at `part`, made to last and runnable or
+/// not, then renamed to `path`: refused (why) when a link is on its way
+/// there by now.
+fn whole(
+    out: std::fs::File,
+    exec: bool,
+    root: &Path,
+    part: &Path,
+    path: &Path,
+) -> Result<Result<(), String>, String> {
+    out.sync_all().map_err(|err| err.to_string())?;
+    // Its mode set on the file written, never on what its name may lead
+    // to now.
+    set_exec_of(&out, exec)?;
+    drop(out);
+    // Looked at a last time before it takes its name: the rounds took
+    // as long as the side that sends liked.
+    if let Err(why) = through_no_link(root, path) {
+        return Ok(Err(why));
+    }
+    std::fs::rename(part, path).map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(Ok(()))
+}
+
+#[cfg(unix)]
+fn set_exec_of(file: &std::fs::File, exec: bool) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
-    let meta = std::fs::metadata(path).map_err(|err| err.to_string())?;
+    let meta = file.metadata().map_err(|err| err.to_string())?;
     let mode = meta.permissions().mode();
     // The executable bit as sent, where reading is let: the rest as the
     // umask made it.
@@ -1593,12 +1776,12 @@ fn set_exec(path: &Path, exec: bool) -> Result<(), String> {
     } else {
         mode & !0o111
     };
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
         .map_err(|err| err.to_string())
 }
 
 #[cfg(not(unix))]
-fn set_exec(_: &Path, _: bool) -> Result<(), String> {
+fn set_exec_of(_: &std::fs::File, _: bool) -> Result<(), String> {
     Ok(())
 }
 
@@ -2292,6 +2475,127 @@ mod tests {
                 "never written through the link"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_with_its_chunks_elsewhere_in_it_is_not_the_same() {
+        let dir = std::env::temp_dir().join(format!("imux-files-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Sent: all zeros. There: as long, half zeros, half not: every
+        // chunk sent is somewhere in it, the content is not the same.
+        let zeros = vec![0; 1 << 20];
+        let mut there = vec![0; 1 << 19];
+        there.extend(content(3, 1 << 19));
+        write(&dir.join("src/disk.img"), &zeros);
+        write(&dir.join("dest/disk.img"), &there);
+        let (_, took) = copy(
+            dir.join("src/disk.img"),
+            Landing {
+                dest: dir.join("dest/disk.img"),
+                force: true,
+                most: None,
+                index: None,
+                tally: None,
+            },
+        )
+        .await;
+        assert!(took.as_ref().is_ok_and(|took| took.same == 0), "{took:?}");
+        assert_eq!(std::fs::read(dir.join("dest/disk.img")).ok(), Some(zeros));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_link_at_a_files_part_is_never_read_from() {
+        let dir = std::env::temp_dir().join(format!("imux-files-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let secret = content(5, 1 << 18);
+        write(&dir.join("secret"), &secret);
+        write(&dir.join("src/f"), &secret);
+        let Ok(()) = std::fs::create_dir_all(dir.join("dest")) else {
+            panic!("dest");
+        };
+        // A part planted as a link to a file the sender may not read.
+        let Ok(()) = std::os::unix::fs::symlink(dir.join("secret"), dir.join("dest/.f.imux-part"))
+        else {
+            panic!("a link");
+        };
+        let (_, took) = copy(
+            dir.join("src/f"),
+            Landing {
+                dest: dir.join("dest/f"),
+                force: false,
+                most: None,
+                index: None,
+                tally: None,
+            },
+        )
+        .await;
+        let took = took.unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(took.reused, 0, "nothing taken from the link's file");
+        assert_eq!(took.sent, secret.len() as u64);
+        assert_eq!(std::fs::read(dir.join("dest/f")).ok(), Some(secret));
+        assert!(dir.join("secret").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_name_that_cannot_be_sent_is_said_not_left_out() {
+        let dir = std::env::temp_dir().join(format!("imux-files-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir.join("logs/plain.log"), b"a");
+        write(&dir.join("logs/at-10:00.log"), b"b");
+        let (sent, _) = copy(
+            dir.join("logs"),
+            Landing {
+                dest: dir.join("dest"),
+                force: false,
+                most: None,
+                index: None,
+                tally: None,
+            },
+        )
+        .await;
+        let sent = sent.unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(sent.files, 1);
+        assert!(
+            sent.refused.iter().any(|why| why.contains("at-10:00.log")),
+            "{sent:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_index_within_shares_finds_only_their_files() {
+        let dir = std::env::temp_dir().join(format!("imux-files-within-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir.join("shared/a"), b"a");
+        write(&dir.join("private/b"), b"b");
+        let memory: std::sync::Arc<Memory> = std::sync::Arc::default();
+        let chunk = |byte: u8| Chunk {
+            hash: [byte; 32],
+            offset: 0,
+            len: 1,
+        };
+        for (path, byte) in [("shared/a", 1), ("private/b", 2)] {
+            let at = dir.join(path);
+            let Some(stamp) = Stamp::of(&at) else {
+                panic!("{path}");
+            };
+            memory.keep(&at, stamp, &[chunk(byte)]);
+        }
+        let shares = Shares {
+            folders: vec![dir.join("shared")],
+            ..Shares::default()
+        };
+        let Some(seen) = within(Some(memory), &shares) else {
+            panic!("an index");
+        };
+        let found = seen.find(&[[1; 32], [2; 32]]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, [1; 32]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

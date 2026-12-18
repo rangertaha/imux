@@ -25,12 +25,30 @@ fn mesh(dir: &Path, args: &Value, method: &str, params: Value) -> Result<Value, 
         },
     )
     .map_err(|why| {
-        if why.contains("no service provides") || why.contains("no method") {
+        // This session's own method missing, not one another node's
+        // answer names (`mesh.call` passes theirs on as it is).
+        if why.contains(&format!("no service provides {method}"))
+            || why.contains(&format!("no method {method}"))
+        {
             format!("{why}: the mesh is not running here (start_service mesh)")
         } else {
             why
         }
     })
+}
+
+/// `spec` as `NODE:PATH`, when it names a node: as `imux mesh cp` reads
+/// it (a name before the first `:`, no `/` or `\` in it, not `.` or `~`
+/// first, a path after it; on Windows a lone letter is a drive).
+fn node_path(spec: &str) -> Option<(&str, &str)> {
+    let (node, path) = spec.split_once(':')?;
+    let drive = cfg!(windows) && node.len() == 1 && node.bytes().all(|b| b.is_ascii_alphabetic());
+    let named = !node.is_empty()
+        && !drive
+        && !node.contains(['/', '\\'])
+        && !node.starts_with(['.', '~'])
+        && !path.is_empty();
+    named.then_some((node, path))
 }
 
 /// `mesh_status`: this node, its peers and its configuration (the files
@@ -163,15 +181,36 @@ pub(super) fn transfers(dir: &Path, args: &Value) -> Result<String, String> {
 pub(super) fn forward(dir: &Path, args: &Value) -> Result<String, String> {
     use imux_kernel::params;
     let to = params::text(args, "to")?.ok_or("to: NODE:PORT or NODE:HOST:PORT")?;
+    let reverse = params::flag(args, "reverse")?;
+    let port = params::count(args, "port")?;
+    let bind = params::text(args, "bind")?;
+    // What `imux forward` refuses, refused here: the pane it runs in
+    // would otherwise be answered as a forward listening.
+    if reverse && bind.is_some() {
+        return Err(
+            "bind is where to listen here; with reverse the node listens, where `to` says"
+                .to_owned(),
+        );
+    }
+    if port.is_some_and(|port| port == 0 || port > u64::from(u16::MAX)) {
+        return Err("port: 1 to 65535".to_owned());
+    }
+    let (_, service) = to
+        .split_once(':')
+        .filter(|(node, service)| !node.is_empty() && !service.is_empty())
+        .ok_or("to: NODE:PORT or NODE:HOST:PORT")?;
+    if port.is_none() && service.starts_with("unix:") {
+        return Err("a socket there: say the port here (port)".to_owned());
+    }
     let mut words = Vec::new();
-    if params::flag(args, "reverse")? {
+    if reverse {
         words.push("-R".to_owned());
     }
     words.push(to);
-    if let Some(port) = params::count(args, "port")? {
+    if let Some(port) = port {
         words.push(port.to_string());
     }
-    if let Some(bind) = params::text(args, "bind")? {
+    if let Some(bind) = bind {
         words.extend(["--bind".to_owned(), bind]);
     }
     Ok(mesh(dir, args, "command.forward", json!({ "args": words }))?.to_string())
@@ -184,11 +223,15 @@ pub(super) fn copy(dir: &Path, args: &Value) -> Result<String, String> {
     use imux_kernel::params;
     let from = params::text(args, "from")?.ok_or("from: a path here, or NODE:PATH")?;
     let to = params::text(args, "to")?.ok_or("to: a path here, or NODE:PATH")?;
-    let here = |spec: &str| !spec.contains(':') || spec.starts_with('/');
+    // Read as `imux mesh cp` reads them: what names no node is a path
+    // here, which must start at /, never the MCP server's own folder.
     for spec in [&from, &to] {
-        if here(spec) && !Path::new(spec).is_absolute() {
-            return Err(format!("{spec}: a path here from /"));
+        if node_path(spec).is_none() && !Path::new(spec).is_absolute() {
+            return Err(format!("{spec}: a path here from /, or NODE:PATH"));
         }
+    }
+    if node_path(&from).is_some() == node_path(&to).is_some() {
+        return Err("one side here, one NODE:PATH".to_owned());
     }
     let timeout = Duration::from_millis(params::count(args, "timeout_ms")?.unwrap_or(600_000))
         .min(super::LONGEST);
@@ -321,6 +364,32 @@ fn tail_of(pipe: &mut impl std::io::Read, most: usize) -> (Vec<u8>, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_and_a_forward_are_refused_as_imux_refuses_them_before_anything_runs() {
+        let dir = Path::new("/nonexistent");
+        // Node to node, or a path here not from /: never a file named
+        // `web2:` in the server's folder.
+        for (from, to) in [
+            ("web1:/srv/app.log", "web2:"),
+            ("web1:/srv/app.log", "out/logs:today"),
+            ("./a:b", "web1:/tmp/b"),
+            ("web1:/a", "web2:/b"),
+        ] {
+            let refused = copy(dir, &json!({ "from": from, "to": to }));
+            assert!(refused.is_err(), "{from} -> {to}: {refused:?}");
+        }
+        for args in [
+            json!({ "to": "db1:5432", "reverse": true, "bind": "0.0.0.0" }),
+            json!({ "to": "db1:unix:/run/x.sock" }),
+            json!({ "to": "db1:5432", "port": 70_000 }),
+            json!({ "to": "db1" }),
+        ] {
+            assert!(forward(dir, &args).is_err(), "{args}");
+        }
+        assert_eq!(node_path("web1:/srv/x"), Some(("web1", "/srv/x")));
+        assert_eq!(node_path("~/x:y"), None);
+    }
 
     #[test]
     fn a_long_output_keeps_its_end_and_counts_the_rest() {

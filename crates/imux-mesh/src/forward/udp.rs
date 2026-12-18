@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt as _, StreamExt as _};
-use tokio::io::DuplexStream;
+use tokio::io::{DuplexStream, WriteHalf};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -72,11 +72,45 @@ async fn address(host: &str, port: u16) -> std::io::Result<SocketAddr> {
         .ok_or_else(|| std::io::Error::other("no address"))
 }
 
+/// A writer of datagrams to `to_conn`, of its own: handed them without
+/// waiting (one it has no room for dropped, as UDP would), so a stream
+/// not read stops neither the other way nor the idle clock. It ends as
+/// its sender goes or a write fails; the handle aborts it.
+fn writer(to_conn: WriteHalf<DuplexStream>) -> (mpsc::Sender<bytes::Bytes>, Aborted) {
+    let (send, mut datagrams) = mpsc::channel::<bytes::Bytes>(WRITER_QUEUE);
+    let task = tokio::spawn(async move {
+        let mut sink = FramedWrite::new(to_conn, codec());
+        while let Some(datagram) = datagrams.recv().await {
+            if sink.send(datagram).await.is_err() {
+                return;
+            }
+        }
+    });
+    (send, Aborted(task))
+}
+
+/// A task aborted as it is let go.
+struct Aborted(tokio::task::JoinHandle<()>);
+
+impl Drop for Aborted {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Hands `datagram` to `writer`: false once it ended.
+fn hand(writer: &mpsc::Sender<bytes::Bytes>, datagram: bytes::Bytes) -> bool {
+    !matches!(
+        writer.try_send(datagram),
+        Err(mpsc::error::TrySendError::Closed(_))
+    )
+}
+
 /// Datagrams both ways between a connected socket and its framed stream.
 async fn relay(socket: UdpSocket, ours: DuplexStream) {
     let (from_conn, to_conn) = tokio::io::split(ours);
     let mut frames = FramedRead::new(from_conn, codec());
-    let mut sink = FramedWrite::new(to_conn, codec());
+    let (sink, _task) = writer(to_conn);
     let mut back = vec![0; MOST_DATAGRAM];
     loop {
         tokio::select! {
@@ -90,7 +124,7 @@ async fn relay(socket: UdpSocket, ours: DuplexStream) {
             },
             got = socket.recv(&mut back) => {
                 if let Ok(len) = got
-                    && sink.send(bytes::Bytes::copy_from_slice(&back[..len])).await.is_err()
+                    && !hand(&sink, bytes::Bytes::copy_from_slice(&back[..len]))
                 {
                     break;
                 }
@@ -207,12 +241,12 @@ async fn association(
 ) {
     let (from_conn, to_conn) = tokio::io::split(ours);
     let mut frames = FramedRead::new(from_conn, codec());
-    let mut sink = FramedWrite::new(to_conn, codec());
+    let (sink, _task) = writer(to_conn);
     loop {
         tokio::select! {
             datagram = datagrams.recv() => match datagram {
                 Some(datagram) => {
-                    if sink.send(datagram).await.is_err() {
+                    if !hand(&sink, datagram) {
                         break;
                     }
                 }
@@ -357,6 +391,30 @@ mod tests {
             datagram.and_then(Result::ok).as_deref(),
             Some(&b"hello"[..])
         );
+    }
+
+    /// An association whose stream is never read still ends quiet for
+    /// [`IDLE`]: its writer stuck is no reason to keep it.
+    #[tokio::test(start_paused = true)]
+    async fn an_association_never_read_still_ends_at_its_idle() {
+        let (listen, port) = listened().await;
+        let stuck = client(port).await;
+        let big = vec![1; 8_000];
+        stuck.send(&big).await.unwrap_or_else(|err| panic!("{err}"));
+        let conn = listen.accept().await.unwrap_or_else(|err| panic!("{err}"));
+        // Past what its stream and its writer's queue hold.
+        for _ in 0..240 {
+            stuck.send(&big).await.unwrap_or_else(|err| panic!("{err}"));
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(IDLE * 2).await;
+        // Read now: what it held, then its end.
+        let mut frames = FramedRead::new(conn, codec());
+        let ended = tokio::time::timeout(IDLE, async {
+            while let Some(Ok(_)) = frames.next().await {}
+        })
+        .await;
+        assert!(ended.is_ok(), "the association never ended");
     }
 
     /// Quiet for [`IDLE`], an association ends: its stream closes, so the

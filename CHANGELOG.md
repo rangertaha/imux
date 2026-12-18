@@ -55,6 +55,17 @@ version may break things).
 
 ### Fixed
 
+- The mesh: a peer putting files could land one through a link it
+  planted meanwhile, or read through a link at a part's place; a file
+  whose chunks were all somewhere in the old one was kept as "the
+  same"; names with `:` were left out of a folder unsaid. A revocation
+  list signed by a CA revoked since was taken, and one dated ahead of a
+  slow clock refused. An issuing CA could sign people; a handover dated
+  ahead kept its old key in for good. A renewed chain was lost at the
+  next rebuild; an accepted invitation could be dropped. `mesh.rotate`
+  with a wrong parameter, or the `:mesh` pane closing, ended the node.
+  `mesh_copy` could write into the MCP server's folder, and
+  `mesh_forward` answered a forward refused as listening.
 - In an iterm, what the shell wrote at its prompt with no command run
   (zsh's `[1] + done sleep 1`, a list of completions) was hidden under
   the box, then taken for the next command's line: zsh's and bash's
