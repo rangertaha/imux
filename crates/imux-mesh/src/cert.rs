@@ -289,6 +289,23 @@ pub fn check(
         if matches!(kind, Kind::User | Kind::Node) {
             lowest = lowest.min(role(&body.role)?);
         }
+        if kind == Kind::Ca {
+            // Nor any certificate more than its CA's, when it says one.
+            if let Some(most) = role(&body.role)? {
+                lowest = lowest.min(Some(most));
+            }
+            // An issuing CA (its key online) signs servers' nodes by
+            // enrollment: never a person, whose certificate is the
+            // fleet CA's alone.
+            if body.name == crate::enroll::ISSUING
+                && at
+                    .checked_sub(1)
+                    .and_then(|below| bodies.get(below))
+                    .is_none_or(|below| below.kind != Kind::Node as i32)
+            {
+                return Err(format!("{what}: an issuing CA signs nodes only"));
+            }
+        }
     }
     // A session's limits are its person's or node's; a node's its own.
     let holder = if leaf_kind == Kind::Session {
@@ -347,6 +364,10 @@ pub struct Revocations {
     pub serials: std::collections::HashSet<Vec<u8>>,
     /// Keys revoked.
     pub keys: std::collections::HashSet<PeerId>,
+    /// The CA that signed it: its certificate's serial and its key. A
+    /// list from a CA revoked since is refused ([`Revocations::revokes`]
+    /// on it), or a CA's key, once lost, could bar the whole fleet.
+    pub signer: Option<(Vec<u8>, PeerId)>,
 }
 
 impl Revocations {
@@ -375,11 +396,12 @@ pub fn sign_revocations(
 
 /// A revocation list as text, checked: signed by a CA under `root` (the
 /// fleet's: never an issuing CA, whose key is online, so one taken from
-/// it bars no one), whose certificate held when the list was signed,
-/// and signed no later than `now`. Held when signed, not now: a list
-/// kept stays in force after the CA that signed it ends, what it
-/// revoked revoked for good.
-pub fn check_revocations(text: &str, root: &PublicKey, now: u64) -> Result<Revocations, String> {
+/// it bars no one), whose certificate held when the list was signed.
+/// Held when signed, not now: a list kept stays in force after the CA
+/// that signed it ends, what it revoked revoked for good. Its date is
+/// never weighed against this machine's clock: a list only adds, so one
+/// refused for a clock behind (or set back) would let revoked peers in.
+pub fn check_revocations(text: &str, root: &PublicKey) -> Result<Revocations, String> {
     let lines = chain_from_text(text)?;
     let [signed, ca_cert] = lines.as_slice() else {
         return Err("a revocation list is two lines: the list, the CA's certificate".to_owned());
@@ -400,15 +422,12 @@ pub fn check_revocations(text: &str, root: &PublicKey, now: u64) -> Result<Revoc
         return Err("the list is not signed by the CA".to_owned());
     }
     let list = RevocationList::decode(signed.body.as_slice()).map_err(|err| err.to_string())?;
-    // Signed while the CA held; never dated ahead of now (a minute's
-    // leeway, as certificates have).
+    // Signed while the CA held.
     if list.issued < ca.not_before || list.issued > ca.not_after {
         return Err("the list was not signed while the CA's certificate held".to_owned());
     }
-    if list.issued > now.saturating_add(60) {
-        return Err("the list is dated ahead".to_owned());
-    }
     Ok(Revocations {
+        signer: Some((ca.serial.clone(), ca_key.to_peer_id())),
         issued: list.issued,
         serials: list.serials.into_iter().collect(),
         keys: list
@@ -528,6 +547,61 @@ mod tests {
         // As text, and back.
         let text: String = chain.iter().map(|cert| cert.to_text() + "\n").collect();
         assert_eq!(chain_from_text(&text).unwrap(), chain);
+    }
+
+    #[test]
+    fn an_issuing_ca_signs_nodes_only_and_no_certificate_passes_its_cas_role() {
+        let fleet = fleet();
+        let online = Keypair::generate_ecdsa();
+        let issuing = |role: &str| {
+            Cert::sign(
+                &body(
+                    Kind::Ca,
+                    crate::enroll::ISSUING,
+                    &online.public(),
+                    role,
+                    NOW,
+                    30,
+                ),
+                &fleet.root,
+            )
+            .unwrap()
+        };
+        let node = Keypair::generate_ed25519();
+        let node_cert = Cert::sign(
+            &body(Kind::Node, "web1", &node.public(), "admin", NOW, 30),
+            &online,
+        )
+        .unwrap();
+        let checked = |chain: &[Cert], peer: &Keypair| {
+            check(
+                chain,
+                &fleet.root.public(),
+                &peer.public().to_peer_id(),
+                NOW,
+                &never,
+            )
+        };
+        // A server's node: as enrolled.
+        let grant = checked(&[node_cert.clone(), issuing("admin")], &node).unwrap();
+        assert_eq!(grant.role, Some(Role::Admin));
+        // Never above the CA's own role.
+        let grant = checked(&[node_cert, issuing("viewer")], &node).unwrap();
+        assert_eq!(grant.role, Some(Role::Viewer));
+        // A person, and the session behind them: the fleet CA's alone.
+        let (mallory, laptop) = (Keypair::generate_ecdsa(), Keypair::generate_ed25519());
+        let user_cert = Cert::sign(
+            &body(Kind::User, "mallory", &mallory.public(), "admin", NOW, 30),
+            &online,
+        )
+        .unwrap();
+        let session_cert = Cert::sign(
+            &body(Kind::Session, "m@laptop", &laptop.public(), "admin", NOW, 1),
+            &mallory,
+        )
+        .unwrap();
+        let refused = checked(&[session_cert, user_cert, issuing("admin")], &laptop).unwrap_err();
+        assert!(refused.contains("signs nodes only"), "{refused}");
     }
 
     #[test]
@@ -713,29 +787,33 @@ mod tests {
             keys: vec![gone.to_bytes()],
         };
         let text = sign_revocations(&list, &fleet.ca, &fleet.ca_cert).unwrap();
-        let revocations = check_revocations(&text, &fleet.root.public(), NOW).unwrap();
+        let revocations = check_revocations(&text, &fleet.root.public()).unwrap();
         assert!(revocations.revokes(&[7; 16], &Keypair::generate_ed25519().public().to_peer_id()));
         assert!(revocations.revokes(&[1; 16], &gone));
         // Signed by another key, or with another root: nothing.
         let impostor = Keypair::generate_ecdsa();
         let forged = sign_revocations(&list, &impostor, &fleet.ca_cert).unwrap();
-        assert!(check_revocations(&forged, &fleet.root.public(), NOW).is_err());
-        assert!(check_revocations(&text, &Keypair::generate_ecdsa().public(), NOW).is_err());
-        // Kept past the CA's end: what it revoked stays revoked.
-        assert!(check_revocations(&text, &fleet.root.public(), NOW + 400 * 86_400).is_ok());
-        // Dated ahead, or outside the CA's time: refused.
+        assert!(check_revocations(&forged, &fleet.root.public()).is_err());
+        assert!(check_revocations(&text, &Keypair::generate_ecdsa().public()).is_err());
+        // Its signer named, for a CA revoked since to be refused.
+        assert_eq!(
+            revocations.signer.as_ref().map(|(_, key)| *key),
+            Some(fleet.ca.public().to_peer_id())
+        );
+        // Dated ahead of this clock (one behind): taken, a list only adds.
         let ahead = RevocationList {
             issued: NOW + 3600,
             ..list.clone()
         };
         let ahead = sign_revocations(&ahead, &fleet.ca, &fleet.ca_cert).unwrap();
-        assert!(check_revocations(&ahead, &fleet.root.public(), NOW).is_err());
+        assert!(check_revocations(&ahead, &fleet.root.public()).is_ok());
+        // Outside the CA's time: refused.
         let after = RevocationList {
             issued: NOW + 400 * 86_400,
             ..list.clone()
         };
         let after = sign_revocations(&after, &fleet.ca, &fleet.ca_cert).unwrap();
-        assert!(check_revocations(&after, &fleet.root.public(), NOW + 400 * 86_400).is_err());
+        assert!(check_revocations(&after, &fleet.root.public()).is_err());
         // An issuing CA, under the same root, revokes nothing.
         let online = Keypair::generate_ecdsa();
         let online_cert = Cert::sign(
@@ -751,7 +829,7 @@ mod tests {
         )
         .unwrap();
         let from_online = sign_revocations(&list, &online, &online_cert).unwrap();
-        assert!(check_revocations(&from_online, &fleet.root.public(), NOW).is_err());
+        assert!(check_revocations(&from_online, &fleet.root.public()).is_err());
     }
 
     #[test]

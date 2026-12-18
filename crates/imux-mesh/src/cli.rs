@@ -282,7 +282,13 @@ fn invitations(cli: &Cli) -> Result<(), String> {
         }) => {
             let imux = imux_program(cli.imux.clone());
             let params = json!({ "name": name, "role": role, "minutes": minutes });
-            let made = stored::call(&imux, cli.session.as_deref(), "mesh.invite", &params)?;
+            let made = stored::call_waiting(
+                &imux,
+                cli.session.as_deref(),
+                "mesh.invite",
+                &params,
+                edit::CHANGE_WAIT,
+            )?;
             eprintln!(
                 "imux mesh: on the other machine, within {} minutes: imux mesh accept CODE",
                 made["minutes"]
@@ -308,7 +314,13 @@ fn invitations(cli: &Cli) -> Result<(), String> {
             let imux = imux_program(cli.imux.clone());
             let params =
                 json!({ "name": name, "role": role, "tags": tags, "count": count, "hours": hours });
-            let made = stored::call(&imux, cli.session.as_deref(), "mesh.enrollment", &params)?;
+            let made = stored::call_waiting(
+                &imux,
+                cli.session.as_deref(),
+                "mesh.enrollment",
+                &params,
+                edit::CHANGE_WAIT,
+            )?;
             eprintln!(
                 "imux mesh: on each server, within {} hours: imux mesh enroll CODE",
                 made["hours"]
@@ -412,7 +424,15 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
     let answer = answer?;
     let added =
         json!({ "name": name, "id": code.from.to_string(), "role": role, "addr": code.addrs });
-    stored::call(&imux, session.as_deref(), "mesh.peer", &added)?;
+    // A change, waited for as one (a store call, a reload, a retrust):
+    // the invitation is spent there, so a slow answer is not a failure.
+    stored::call_waiting(
+        &imux,
+        session.as_deref(),
+        "mesh.peer",
+        &added,
+        edit::CHANGE_WAIT,
+    )?;
     Ok(json!({
         "name": name,
         "id": code.from.to_string(),
@@ -1041,10 +1061,19 @@ impl Extension {
         });
     }
 
-    /// A key pressed in the tree's pane.
-    fn tree_key(&mut self, key: &str) -> Result<(), String> {
+    /// The tree drawn again; one that cannot be (its pane closed, its
+    /// feed gone) let go. The tree is a view: never the node's end.
+    fn redraw_tree(&mut self) {
+        if self.draw_tree().is_err() {
+            self.tree = None;
+        }
+    }
+
+    /// A key pressed in the tree's pane: what it asks refused or failing
+    /// is said there, never the node's end.
+    fn tree_key(&mut self, key: &str) {
         let Some(action) = self.tree.as_mut().and_then(|tree| tree.key(key)) else {
-            return Ok(());
+            return;
         };
         match action {
             tree::Action::Draw => {}
@@ -1064,13 +1093,18 @@ impl Extension {
                 // process's /proc/self/exe.
                 let mut command = crate::command(&["stream", &node]);
                 command.extend(["-p".to_owned(), pane.to_string()]);
-                self.session.call(
+                if let Err(err) = self.session.call(
                     "pane.open",
                     json!({
                         "command": command,
                         "name": format!("{node}:{pane}"),
                     }),
-                )?;
+                ) {
+                    let _ = self.session.call(
+                        "notice.send",
+                        json!({ "level": "error", "text": format!("{node}:{pane}: {err}") }),
+                    );
+                }
             }
             tree::Action::Close => {
                 if let Some(tree) = self.tree.take() {
@@ -1078,10 +1112,10 @@ impl Extension {
                         .session
                         .call("pane.close", json!({ "pane": tree.pane }));
                 }
-                return Ok(());
+                return;
             }
         }
-        self.draw_tree()
+        self.redraw_tree();
     }
 
     /// The configuration taken (the store's, else mesh.toml's: one the
@@ -1854,11 +1888,11 @@ impl Extension {
                     self.ask(|reply| Ask::Revoke { peer, why, reply })
                 })
                 .and_then(|revoked| revoked),
-            "mesh.rotate" => {
-                let text = imux_kernel::params::text(params, "text")?;
-                self.ask(|reply| Ask::Rotate { text, reply })
-                    .and_then(|said| said)
-            }
+            // Its parameter read inside the answer, as every method's: a
+            // wrong one is the caller's error, never the node's end.
+            "mesh.rotate" => imux_kernel::params::text(params, "text")
+                .and_then(|text| self.ask(|reply| Ask::Rotate { text, reply }))
+                .and_then(|said| said),
             "mesh.unlock" => self.unlock(params),
             "mesh.invite" => self.invite(params),
             "mesh.enrollment" => self.enrollment(params),
@@ -1972,18 +2006,18 @@ impl Extension {
                 // A node come or gone: an open tree shows it at once,
                 // no `r` needed. No tree, no work.
                 if self.tree.is_some() {
-                    self.draw_tree()?;
+                    self.redraw_tree();
                 }
             }
             Local::Notice(text) => {
-                let _ = self.session.call("notice", json!({ "text": text }));
+                let _ = self.session.call("notice.send", json!({ "text": text }));
             }
             Local::Invited(peer) => {
                 let name = peer["name"].as_str().unwrap_or("?").to_owned();
                 match self.peer(&peer) {
                     Ok(_) => {
                         let text = format!("mesh: {name} joined by invitation");
-                        let _ = self.session.call("notice", json!({ "text": text }));
+                        let _ = self.session.call("notice.send", json!({ "text": text }));
                     }
                     Err(err) => eprintln!("imux mesh: {name}, invited, not added: {err}"),
                 }
@@ -2015,7 +2049,7 @@ impl Extension {
                 self.events.add(&topic, &data, crate::node::now_ms());
                 self.session.publish(&format!("mesh.event.{topic}"), data)?;
                 if self.tree.is_some() {
-                    self.draw_tree()?;
+                    self.redraw_tree();
                 }
             }
         }
@@ -2134,7 +2168,7 @@ impl Extension {
                 }
             }
             if redraw {
-                self.draw_tree()?;
+                self.redraw_tree();
             }
             match self.session.next(Duration::from_millis(20)) {
                 Some(FromKernel::Call {
@@ -2177,7 +2211,7 @@ impl Extension {
                             .as_ref()
                             .is_some_and(|tree| data["pane"] == tree.pane) =>
                 {
-                    self.tree_key(data["key"].as_str().unwrap_or_default())?;
+                    self.tree_key(data["key"].as_str().unwrap_or_default());
                 }
                 Some(FromKernel::Event { topic, data }) if self.share.contains(&topic) => {
                     // This session's event, to the mesh.
@@ -2544,7 +2578,9 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     }) = &cli.command
     {
         let forwarded = crate::forward::Asked::parse(to).and_then(|asked| {
-            let key = node_key(&cli)?;
+            // As `run` and `cp`: on a token, a key of its own for the
+            // forward, which goes through the session's node.
+            let key = run_key(&cli)?.ok_or("the node's key: locked")?;
             let path = cli
                 .config
                 .clone()

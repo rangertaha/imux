@@ -40,11 +40,27 @@ pub struct Handover {
     pub at_s: u64,
 }
 
+/// How far ahead of this machine's clock a handover may be dated: two
+/// machines' clocks apart. One later is refused, else its old key's
+/// grace would last as long as it says.
+pub const MOST_AHEAD_S: u64 = 300;
+
+/// How long a peer's key, once handed over to, waits before it may be
+/// handed over again: each handover is kept for good, so a peer may not
+/// add them without end.
+pub const BETWEEN_S: u64 = 24 * 3600;
+
 impl Handover {
     /// Whether the old ID is still let in beside the new one at `now_s`.
     #[must_use]
     pub fn lasting(&self, now_s: u64) -> bool {
         now_s < self.at_s.saturating_add(GRACE_S)
+    }
+
+    /// Whether it is dated later than `now_s` allows ([`MOST_AHEAD_S`]).
+    #[must_use]
+    pub fn ahead(&self, now_s: u64) -> bool {
+        self.at_s > now_s.saturating_add(MOST_AHEAD_S)
     }
 }
 
@@ -130,6 +146,8 @@ mod tests {
         assert_eq!(taken.new, new.public().to_peer_id());
         assert!(taken.lasting(1000 + GRACE_S - 1));
         assert!(!taken.lasting(1000 + GRACE_S));
+        assert!(!taken.ahead(1000 - MOST_AHEAD_S));
+        assert!(taken.ahead(1000 - MOST_AHEAD_S - 1));
         // Its time changed: neither signature holds.
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let mut body: Value =

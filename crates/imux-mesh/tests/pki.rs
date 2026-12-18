@@ -74,7 +74,7 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
     let serial = shown[0]["serial"].as_str().unwrap().to_owned();
     mesh(&["ca", "revoke", "--dir", ca, &serial], &dir);
     let text = std::fs::read_to_string(dir.join("ca/revocations")).unwrap();
-    let revocations = imux_mesh::cert::check_revocations(&text, &root, now).unwrap();
+    let revocations = imux_mesh::cert::check_revocations(&text, &root).unwrap();
     let bytes: Vec<u8> = (0..32)
         .step_by(2)
         .map(|at| u8::from_str_radix(&serial[at..at + 2], 16).unwrap())
@@ -104,7 +104,7 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
     let first = revocations.issued;
     mesh(&["ca", "revoke", "--dir", ca, other.trim()], &dir);
     let text = std::fs::read_to_string(dir.join("ca/revocations")).unwrap();
-    let revocations = imux_mesh::cert::check_revocations(&text, &root, now).unwrap();
+    let revocations = imux_mesh::cert::check_revocations(&text, &root).unwrap();
     // Later than the list it replaces, in the same second too: a node
     // holding the first takes the second.
     assert!(revocations.issued > first, "issued goes up");

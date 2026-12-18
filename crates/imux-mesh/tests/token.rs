@@ -212,7 +212,7 @@ fn a_ca_on_a_token_signs_what_checks_out() {
         keys: Vec::new(),
     };
     let text = cert::sign_revocations(&list, &token, &ca_cert).unwrap();
-    let revocations = cert::check_revocations(&text, &root.public(), now).unwrap();
+    let revocations = cert::check_revocations(&text, &root.public()).unwrap();
     assert!(
         cert::check(
             &chain,
