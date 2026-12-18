@@ -18,6 +18,8 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 toml.workspace = true
+# mesh.toml changed in place: its comments and order kept.
+toml_edit = "0.25"
 imux-kernel.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "net", "signal"] }
 # A door's socket (tokio's) joined to a stream between nodes (futures').
