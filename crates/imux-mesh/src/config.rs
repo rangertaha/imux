@@ -481,7 +481,39 @@ fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
             "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
         ));
     }
+    if let Some(ws) = listen.iter().find(|addr| is_websocket(addr)) {
+        return Err(format!(
+            "listen {ws}: a private network takes no WebSocket (a browser's) peers; listen on TCP"
+        ));
+    }
     Ok(key)
+}
+
+/// Whether `addr` is a WebSocket's (`…/tcp/P/ws`): where a browser,
+/// which can dial neither QUIC nor TCP, reaches the node.
+#[must_use]
+pub fn is_websocket(addr: &Multiaddr) -> bool {
+    use libp2p::multiaddr::Protocol;
+    addr.iter()
+        .any(|part| matches!(part, Protocol::Ws(_) | Protocol::Wss(_)))
+}
+
+/// A WebSocket listen address checked: a plain one (`/ws`), never TLS's
+/// (`/tls/ws`, `/wss`), which would need a certificate the browser
+/// trusts: put a proxy that holds one (Caddy, nginx) in front of a
+/// `/ws` on 127.0.0.1 for a browser elsewhere.
+fn websocket_listen(addr: &Multiaddr) -> Result<(), String> {
+    use libp2p::multiaddr::Protocol;
+    let tls = addr
+        .iter()
+        .any(|part| matches!(part, Protocol::Tls | Protocol::Wss(_)));
+    if is_websocket(addr) && tls {
+        return Err(format!(
+            "listen {addr}: a TLS WebSocket needs a certificate browsers trust, which a node \
+             does not hold; listen on /ws (127.0.0.1) behind a proxy that does"
+        ));
+    }
+    Ok(())
 }
 
 /// `path`, `~/` expanded: an error when there is no home folder.
@@ -573,6 +605,9 @@ impl Config {
                     .map_err(|err| format!("listen {addr:?}: {err}"))
             })
             .collect::<Result<Vec<Multiaddr>, String>>()?;
+        for addr in &listen {
+            websocket_listen(addr)?;
+        }
         let mut peers = BTreeMap::new();
         for (name, peer) in file.peer {
             let peer = PeerFile::checked(&name, peer)?;

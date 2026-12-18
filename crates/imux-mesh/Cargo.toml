@@ -29,7 +29,7 @@ bytes = "1"
 signal-hook.workspace = true
 # The mesh: QUIC, and TCP with Noise and Yamux where UDP is blocked;
 # requests and answers over request-response.
-libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "ecdsa", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping", "gossipsub"] }
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "ecdsa", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping", "gossipsub", "websocket", "dns"] }
 futures = "0.3"
 # The terminal made raw for imux-mesh run --tty.
 crossterm.workspace = true
