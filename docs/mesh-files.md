@@ -20,6 +20,7 @@ it names (an admin's unless said):
 folders = ["~/shared", "/srv/app"]  # nothing is shared until listed
 role = "admin"                      # or "operator"
 most = "10G"                        # the most one transfer brings here
+                                    # (each file, folder, link 4 KB more)
 ```
 
 It goes on a stream of its own, `/imux/mesh/file/1`, checked as a call

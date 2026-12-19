@@ -2501,11 +2501,15 @@ impl Node {
                 ..
             } => {
                 if let Some(peer) = self.presenting.remove(&request_id) {
+                    // Refused (a node of no `[ca]`, another CA's): heard,
+                    // and done with until this chain changes; presented
+                    // again on every call, it would be refused again, a
+                    // round trip each time.
                     let theirs = if response.ok {
                         serde_json::from_str::<String>(&response.result)
                             .map_err(|err| err.to_string())
                     } else {
-                        Err(response.result)
+                        Ok(String::new())
                     };
                     self.presented(peer, theirs);
                 } else if let Some(reply) = self.waiting.remove(&request_id) {

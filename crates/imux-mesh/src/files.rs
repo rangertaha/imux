@@ -132,6 +132,10 @@ fn tally_set(tally: &Tallied, done: u64) {
 /// The most hashes one round asks for.
 const MOST_ROUND: usize = 1 << 20;
 
+/// What each entry landed counts against a transfer's most bytes, besides
+/// its content: a block on the disk.
+const ENTRY_COST: u64 = 4096;
+
 /// A stream both ways: the main one, or another node's.
 pub trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
@@ -1096,7 +1100,13 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
             serde_json::from_slice(&frame).map_err(|err| format!("an entry: {err}"))?;
         let name = Name::parse(&entry.name)?;
         let path = place(landing, into_folder, &name);
-        let safe = through_no_link(&root, &path).and_then(|()| not_ours(&path));
+        let mut safe = through_no_link(&root, &path).and_then(|()| not_ours(&path));
+        // Each entry a block of what a transfer may bring: folders, links
+        // and empty files, made by the million, are not free.
+        taken = taken.saturating_add(ENTRY_COST);
+        if let Some(most) = landing.most.filter(|most| taken > *most) {
+            safe = safe.and_then(|()| Err(format!("past the {} this node takes", bytes(most))));
+        }
         match entry.kind {
             Kind::Dir => {
                 let made = safe.and_then(|()| {
@@ -1248,7 +1258,7 @@ fn open_no_link(path: &Path) -> Result<std::fs::File, String> {
 
 /// Reads chunk `chunk` of file `path`, checked against its hash.
 fn read_chunk(path: &Path, chunk: Chunk) -> Result<Vec<u8>, String> {
-    let mut file = std::fs::File::open(path).map_err(|err| err.to_string())?;
+    let mut file = open_no_link(path)?;
     let mut bytes = vec![0; chunk.len as usize];
     file.seek(SeekFrom::Start(chunk.offset))
         .and_then(|_| file.read_exact(&mut bytes))

@@ -51,6 +51,24 @@ fn node_path(spec: &str) -> Option<(&str, &str)> {
     named.then_some((node, path))
 }
 
+/// `node`, a peer of this node's (by its name or ID): one mistyped is
+/// refused here, never answered as a forward or copy under way.
+fn known_node(dir: &Path, args: &Value, node: &str) -> Result<(), String> {
+    let peers = mesh(dir, args, "mesh.peers", json!({}))?;
+    let known = peers["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|peer| peer["peer"] == node || peer["id"] == node);
+    if known {
+        Ok(())
+    } else {
+        Err(format!(
+            "{node}: no peer of that name here (mesh_status lists them)"
+        ))
+    }
+}
+
 /// `mesh_status`: this node, its peers and its configuration (the files
 /// its secrets are kept in named, never the secrets).
 pub(super) fn status(dir: &Path, args: &Value) -> Result<String, String> {
@@ -195,13 +213,14 @@ pub(super) fn forward(dir: &Path, args: &Value) -> Result<String, String> {
     if port.is_some_and(|port| port == 0 || port > u64::from(u16::MAX)) {
         return Err("port: 1 to 65535".to_owned());
     }
-    let (_, service) = to
+    let (node, service) = to
         .split_once(':')
         .filter(|(node, service)| !node.is_empty() && !service.is_empty())
         .ok_or("to: NODE:PORT or NODE:HOST:PORT")?;
     if port.is_none() && service.starts_with("unix:") {
         return Err("a socket there: say the port here (port)".to_owned());
     }
+    known_node(dir, args, node)?;
     let mut words = Vec::new();
     if reverse {
         words.push("-R".to_owned());
@@ -233,6 +252,9 @@ pub(super) fn copy(dir: &Path, args: &Value) -> Result<String, String> {
     if node_path(&from).is_some() == node_path(&to).is_some() {
         return Err("one side here, one NODE:PATH".to_owned());
     }
+    if let Some((node, _)) = node_path(&from).or_else(|| node_path(&to)) {
+        known_node(dir, args, node)?;
+    }
     let timeout = Duration::from_millis(params::count(args, "timeout_ms")?.unwrap_or(600_000))
         .min(super::LONGEST);
     let session = super::socket(dir, args)?
@@ -246,6 +268,7 @@ pub(super) fn copy(dir: &Path, args: &Value) -> Result<String, String> {
     }
     for node in args["also"].as_array().into_iter().flatten() {
         let node = node.as_str().ok_or("also: nodes' names")?;
+        known_node(dir, args, node)?;
         words.extend(["--from".to_owned(), node.to_owned()]);
     }
     words.extend([from, to]);
