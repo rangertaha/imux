@@ -813,8 +813,20 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
             continue;
         }
         files += 1;
+        // Opened once, as walked: a file there itself, never a link
+        // swapped in since (by a put on another stream), read for its
+        // chunks and its bytes alike.
         let at = path.clone();
-        let chunks = blocking(move || chunks_of(&at)).await?;
+        let (chunks, file) = blocking(move || {
+            let file = open_no_link(&at)?;
+            let chunks = chunks_in(
+                file.try_clone()
+                    .map_err(|err| format!("{}: {err}", at.display()))?,
+                &at,
+            )?;
+            Ok::<_, String>((chunks, file))
+        })
+        .await?;
         keep_in(index, &path, &chunks).await;
         for part in chunks.chunks(PER_FRAME) {
             let mut listed = Vec::with_capacity(part.len() * 36);
@@ -827,8 +839,7 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
         send(io, CHUNKS, &[]).await?;
         let by_hash: HashMap<Hash, Chunk> =
             chunks.iter().map(|chunk| (chunk.hash, *chunk)).collect();
-        let mut file =
-            std::fs::File::open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let mut file = file;
         loop {
             let wanted = round_of_wants(io).await?;
             if wanted.is_empty() {
@@ -1209,8 +1220,23 @@ fn found_here(path: &Path, old_part: &Path) -> (Found, Option<Vec<Chunk>>) {
 
 /// The file at `path` opened, when it is a file there itself: not one a
 /// link at `path` leads to.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a file read, never made: no private file to make"
+)]
 fn open_no_link(path: &Path) -> Result<std::fs::File, String> {
-    let file = std::fs::File::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Not through a link, and not held open by a pipe waiting on a writer.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        options.custom_flags(flags.bits().cast_signed());
+    }
+    let file = options
+        .open(path)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
     // Opened, then looked at without following: the same file, and a
     // file, or a link (or one swapped in since) was opened.
     if file.metadata().is_ok_and(|meta| meta.is_file()) && still_at(&file, path) {
@@ -1560,7 +1586,12 @@ fn land_lock(path: &Path) -> Result<Option<LandLock>, String> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let at = path.with_file_name(format!(".{name}.imux-lock"));
-    if !at.parent().is_some_and(Path::is_dir) {
+    // A bare name's folder is the one it is in: here.
+    let folder = at
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !folder.is_dir() {
         return Err(format!("{}: no folder to land in", path.display()));
     }
     for _ in 0..3 {
@@ -1618,6 +1649,10 @@ fn set_aside(part: &Path, old_part: &Path) {
 /// Takes one file, landing as `to` says: what is here already written
 /// where it goes, the rest asked of the side that sends and of `others`
 /// (each a share, at once), what they lacked of the side that sends.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a file's landing, step after step, each checked again"
+)]
 async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     others: &mut Others,
@@ -1657,8 +1692,11 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
             send(io, WANT, &[]).await?;
             // The content as sent; its mode may not be: made runnable or
             // not as the copy says (a file there, never a link: in_the_way).
-            set_exec(path, exec)?;
-            done.same += 1;
+            if let Err(why) = set_exec(path, exec) {
+                done.refuse(format!("{}: {why}", path.display()));
+            } else {
+                done.same += 1;
+            }
             let _ = std::fs::remove_file(&old_part);
             return Ok(());
         }
@@ -1751,6 +1789,9 @@ fn whole(
     path: &Path,
 ) -> Result<Result<(), String>, String> {
     out.sync_all().map_err(|err| err.to_string())?;
+    // A file replaced keeps who may read it: a private one (0600) is not
+    // made readable by all for the umask.
+    keep_mode_of(&out, path)?;
     // Its mode set on the file written, never on what its name may lead
     // to now.
     set_exec_of(&out, exec)?;
@@ -1776,8 +1817,33 @@ fn set_exec_of(file: &std::fs::File, exec: bool) -> Result<(), String> {
     } else {
         mode & !0o111
     };
+    // Left as it is when it already is: a file another owns, the same,
+    // needs no change it may not make.
+    if mode == meta.permissions().mode() {
+        return Ok(());
+    }
     file.set_permissions(std::fs::Permissions::from_mode(mode))
         .map_err(|err| err.to_string())
+}
+
+/// `out` given the read and write bits of the file at `path`, when one
+/// is there itself (never a link's).
+#[cfg(unix)]
+fn keep_mode_of(out: &std::fs::File, path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    match std::fs::symlink_metadata(path) {
+        Ok(was) if was.is_file() => {
+            let mode = was.permissions().mode() & 0o666;
+            out.set_permissions(std::fs::Permissions::from_mode(mode))
+                .map_err(|err| err.to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn keep_mode_of(_: &std::fs::File, _: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -1985,6 +2051,40 @@ mod tests {
         let (_, taken) = copy(dir.join("src/run.sh"), landing).await;
         assert!(taken.is_ok_and(|done| done.same == 1));
         assert!(!runnable(&dir.join("dest/run.sh")), "made not runnable");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A private file replaced (--force) stays private: the copy takes
+    /// its read and write bits, never the umask's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_private_file_replaced_stays_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-files-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir.join("src/key"), &content(6, 5_000));
+        write(&dir.join("dest/key"), &content(7, 5_000));
+        let mode = |path: &Path| {
+            std::fs::metadata(path).map_or(0, |meta| meta.permissions().mode() & 0o777)
+        };
+        assert!(
+            std::fs::set_permissions(dir.join("dest/key"), std::fs::Permissions::from_mode(0o600))
+                .is_ok()
+        );
+        let landing = Landing {
+            dest: dir.join("dest/key"),
+            force: true,
+            most: None,
+            index: None,
+            tally: None,
+        };
+        let (sent, taken) = copy(dir.join("src/key"), landing).await;
+        assert!(sent.is_ok() && taken.is_ok_and(|done| done.files == 1));
+        assert_eq!(
+            std::fs::read(dir.join("dest/key")).ok(),
+            Some(content(6, 5_000))
+        );
+        assert_eq!(mode(&dir.join("dest/key")), 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

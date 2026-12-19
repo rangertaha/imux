@@ -185,7 +185,7 @@ pub struct Peer {
     /// The bytes a second it may type.
     pub typing: f64,
     /// The mesh topics it may publish to this node (`message`, `revoke`,
-    /// `*` for all): none, unless named.
+    /// `*` for all events): none, unless named. `revoke` only by name.
     pub publish: Vec<String>,
     /// The channels kept open to it and bridged to this session (`crew.*`),
     /// each a stream of its own: what is published under them here is
@@ -453,14 +453,19 @@ fn is_topic(topic: &str) -> bool {
 }
 
 impl Peer {
-    /// Whether it may publish `topic` to this node.
+    /// Whether it may publish `topic` to this node. `revoke` (a peer
+    /// barred here for good) only when named: `*`, given for events,
+    /// never lets a peer bar another.
     #[must_use]
     pub fn may_publish(&self, topic: &str) -> bool {
         self.role.is_some()
-            && self
-                .publish
-                .iter()
-                .any(|allowed| imux_kernel::matches(allowed, topic))
+            && self.publish.iter().any(|allowed| {
+                if topic == "revoke" {
+                    allowed == topic
+                } else {
+                    imux_kernel::matches(allowed, topic)
+                }
+            })
     }
 }
 
@@ -481,10 +486,37 @@ fn merge_table(
         .map(|(key, _)| key.to_owned())
         .filter(|key| !now.contains_key(key))
         .collect();
-    for key in gone {
-        if let Some(toml_edit::Item::Table(table)) = kept.remove(&key) {
-            orphaned(&table, orphans);
+    // The comments before a value taken out go to the next value kept
+    // (a commented-out `# pnet = …` above `bootstrap` outlives it); none
+    // after it, to the next table.
+    let mut said = String::new();
+    let order: Vec<String> = kept.iter().map(|(key, _)| key.to_owned()).collect();
+    for key in order {
+        if gone.contains(&key) {
+            if kept.get(&key).is_some_and(toml_edit::Item::is_value) {
+                said.push_str(&comments_of(
+                    kept.key(&key).and_then(|key| key.leaf_decor().prefix()),
+                ));
+            }
+            if let Some(toml_edit::Item::Table(table)) = kept.remove(&key) {
+                orphaned(&table, orphans);
+            }
+        } else if !said.is_empty()
+            && kept.get(&key).is_some_and(toml_edit::Item::is_value)
+            && let Some(mut at) = kept.key_mut(&key)
+        {
+            let was = at
+                .leaf_decor()
+                .prefix()
+                .and_then(toml_edit::RawString::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            at.leaf_decor_mut()
+                .set_prefix(format!("{}{was}", std::mem::take(&mut said)));
         }
+    }
+    if !said.is_empty() {
+        orphans.push((kept.position().unwrap_or(isize::MIN), said));
     }
     for (key, item) in now {
         match (kept.get_mut(key), item) {
@@ -526,17 +558,20 @@ fn remove_at(table: &mut toml_edit::Table, path: &[String]) -> bool {
     }
 }
 
-/// The comments before `table` and its tables, as they go with it.
-fn orphaned(table: &toml_edit::Table, orphans: &mut Vec<(isize, String)>) {
-    let comments: String = table
-        .decor()
-        .prefix()
+/// The comment lines of decor `prefix`, each ending its line.
+fn comments_of(prefix: Option<&toml_edit::RawString>) -> String {
+    prefix
         .and_then(toml_edit::RawString::as_str)
         .unwrap_or_default()
         .lines()
         .filter(|line| line.trim_start().starts_with('#'))
         .flat_map(|line| [line, "\n"])
-        .collect();
+        .collect()
+}
+
+/// The comments before `table` and its tables, as they go with it.
+fn orphaned(table: &toml_edit::Table, orphans: &mut Vec<(isize, String)>) {
+    let comments = comments_of(table.decor().prefix());
     if let Some(at) = table.position()
         && !comments.is_empty()
     {
@@ -599,8 +634,12 @@ fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
         .parse()
         .map_err(|err| format!("pnet {}: {err}", path.display()))?;
     if let Some(quic) = listen.iter().find(|addr| {
-        addr.iter()
-            .any(|part| matches!(part, libp2p::multiaddr::Protocol::QuicV1))
+        addr.iter().any(|part| {
+            matches!(
+                part,
+                libp2p::multiaddr::Protocol::QuicV1 | libp2p::multiaddr::Protocol::Quic
+            )
+        })
     }) {
         return Err(format!(
             "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
@@ -637,6 +676,56 @@ fn websocket_listen(addr: &Multiaddr) -> Result<(), String> {
             "listen {addr}: a TLS WebSocket needs a certificate browsers trust, which a node \
              does not hold; listen on /ws (127.0.0.1) behind a proxy that does"
         ));
+    }
+    Ok(())
+}
+
+/// A listen address the node's transports take: an IP's TCP port (a
+/// WebSocket's, `/ws`, on it), or its UDP port's QUIC (`/quic-v1`).
+/// Anything else would pass here and stop the node as it starts.
+fn listenable(addr: &Multiaddr) -> Result<(), String> {
+    use libp2p::multiaddr::Protocol;
+    let parts: Vec<Protocol<'_>> = addr.iter().collect();
+    let ok = match parts.as_slice() {
+        [Protocol::Ip4(_) | Protocol::Ip6(_), rest @ ..] => matches!(
+            rest,
+            [Protocol::Tcp(_)]
+                | [Protocol::Tcp(_), Protocol::Ws(_)]
+                | [Protocol::Udp(_), Protocol::QuicV1]
+        ),
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "listen {addr}: not an address this node listens on: /ip4/…/tcp/PORT, \
+             /ip4/…/tcp/PORT/ws or /ip4/…/udp/PORT/quic-v1 (or /ip6/…)"
+        ))
+    }
+}
+
+/// TCP's ports and WebSocket's apart: both on one port would split the
+/// connections that come between them (the port is shared), each failing
+/// the other's half.
+fn tcp_apart(listen: &[Multiaddr]) -> Result<(), String> {
+    use libp2p::multiaddr::Protocol;
+    let port = |addr: &Multiaddr| {
+        addr.iter().find_map(|part| match part {
+            // Port 0: each its own, chosen as it listens.
+            Protocol::Tcp(port) if port != 0 => Some(port),
+            _ => None,
+        })
+    };
+    for ws in listen.iter().filter(|addr| is_websocket(addr)) {
+        if let Some(tcp) = listen
+            .iter()
+            .find(|addr| !is_websocket(addr) && port(addr).is_some() && port(addr) == port(ws))
+        {
+            return Err(format!(
+                "listen {ws}: on {tcp}'s port too; give the WebSocket a port of its own"
+            ));
+        }
     }
     Ok(())
 }
@@ -787,7 +876,9 @@ impl Config {
             .collect::<Result<Vec<Multiaddr>, String>>()?;
         for addr in &listen {
             websocket_listen(addr)?;
+            listenable(addr)?;
         }
+        tcp_apart(&listen)?;
         let mut peers = BTreeMap::new();
         for (name, peer) in file.peer {
             let peer = PeerFile::checked(&name, peer)?;
@@ -1048,6 +1139,32 @@ id = \"12D3KooWOld\"
         no_old["peer"].as_object_mut().unwrap().remove("old");
         let text = Config::toml_over(was, &no_old).unwrap();
         assert!(text.trim_end().ends_with("# reads = 100.0"), "{text}");
+        // A value taken out: the comments before it kept, before the next
+        // value, else the next table.
+        let was = "\
+listen = [\"/ip4/0.0.0.0/tcp/4001\"]
+# Office network. To go private again:
+# pnet = \"~/.config/imux/mesh/swarm.key\"
+bootstrap = [\"/ip4/10.0.0.1/tcp/4001\"]
+mdns = false
+
+[peer.laptop]
+id = \"12D3KooWLaptop\"
+";
+        for gone in [&["bootstrap"][..], &["bootstrap", "mdns"]] {
+            let mut left = Config::unchecked_value_of(was).unwrap();
+            for key in gone {
+                left.as_object_mut().unwrap().remove(*key);
+            }
+            let text = Config::toml_over(was, &left).unwrap();
+            assert!(!text.contains("bootstrap"), "{text}");
+            assert!(
+                text.contains("# Office network. To go private again:\n# pnet = "),
+                "{text}"
+            );
+            assert!(text.find("# pnet") < text.find("[peer.laptop]"), "{text}");
+            assert_eq!(Config::unchecked_value_of(&text).unwrap(), left);
+        }
         // A pattern to subscribe to: refused, saying where.
         let refused = Config::parse("subscribe = [\"browser.*\"]\n").unwrap_err();
         assert!(refused.starts_with("subscribe: "), "{refused}");
@@ -1055,6 +1172,48 @@ id = \"12D3KooWOld\"
         assert_eq!(
             Config::toml_over("not = [toml", &same).unwrap(),
             Config::toml_of(&same).unwrap()
+        );
+    }
+
+    /// `revoke` only when named: a pattern for events bars no one.
+    #[test]
+    fn a_pattern_lets_a_peer_publish_events_but_never_revoke() {
+        let id = Keypair::generate_ed25519().public().to_peer_id();
+        let peer = |publish: &[&str]| {
+            let config = Config::parse(&format!(
+                "[peer.p]\nid = \"{id}\"\nrole = \"viewer\"\npublish = {publish:?}\n"
+            ))
+            .unwrap();
+            config.peer("p").unwrap().1.clone()
+        };
+        assert!(peer(&["*"]).may_publish("build.done"));
+        assert!(!peer(&["*"]).may_publish("revoke"));
+        assert!(peer(&["message", "revoke"]).may_publish("revoke"));
+    }
+
+    /// Only what the node's transports listen on is taken; a WebSocket's
+    /// port is its own.
+    #[test]
+    fn a_listen_address_the_node_cannot_listen_on_is_refused() {
+        for addr in [
+            "/ip4/0.0.0.0/udp/4001/quic",
+            "/ip4/0.0.0.0/udp/4001",
+            "/dns4/example.com/tcp/4001",
+            "/ip4/0.0.0.0/tcp/4001/http",
+        ] {
+            let refused = Config::parse(&format!("listen = [\"{addr}\"]\n"));
+            assert!(refused.is_err(), "{addr}");
+        }
+        assert!(
+            Config::parse("listen = [\"/ip4/0.0.0.0/tcp/4001\", \"/ip4/0.0.0.0/tcp/4001/ws\"]\n")
+                .is_err()
+        );
+        assert!(
+            Config::parse(
+                "listen = [\"/ip4/0.0.0.0/tcp/4001\", \"/ip4/127.0.0.1/tcp/4002/ws\", \
+                 \"/ip6/::/udp/4001/quic-v1\"]\n"
+            )
+            .is_ok()
         );
     }
 

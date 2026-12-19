@@ -1617,11 +1617,9 @@ impl Extension {
         // Checked before the file is touched: a value that makes no
         // mesh.toml leaves it as it is.
         Config::toml_of(value)?;
-        if let Some(parent) = self.path.parent() {
-            imux_kernel::dirs::own_dir(parent)
-                .map_err(|err| format!("{}: {err}", parent.display()))?;
-        }
-        // The person's file: where a link points, its mode kept.
+        // The person's file: where a link points (their folder as they
+        // made it, linked or 0755: it is read from there as it is), its
+        // mode kept; its folder made when missing.
         imux_kernel::dirs::edit_theirs(&self.path, |was| Config::toml_over(was, value).ok())
             .map(drop)
             .map_err(|err| format!("{}: {err}", self.path.display()))
@@ -2437,7 +2435,13 @@ fn extension(
         std::sync::Arc::clone(&extension.asked_to_end),
     )
     .map_err(|err| format!("SIGTERM: {err}"))?;
-    extension.begin()?;
+    // A node that cannot start (a joined key's file gone, its address
+    // taken) stays, off and saying why: mesh.leave, mesh.join and
+    // mesh.configure still answer, to put it right.
+    if let Err(why) = extension.begin() {
+        eprintln!("imux mesh: not started: {why}");
+        extension.off = format!("not started: {why}");
+    }
     extension.serve(local)
 }
 

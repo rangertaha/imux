@@ -59,6 +59,33 @@ version may break things).
 
 ### Fixed
 
+- Mesh, a second bug hunt:
+  - A peer can no longer have a shared file swapped for a link while it
+    is sent: each file is sent from the one it walked, opened without
+    following a link.
+  - A file copied over a private one keeps it private (0600 stays 0600);
+    an identical file another user owns is no longer an error; a copy
+    to a bare name (`imux cp node:/a/file name`) lands.
+  - The CA's revocation list spreads to every node, not only those that
+    know who published it. A peer's `revoke` never bars a CA's key, and
+    `publish = ["*"]` no longer lets a peer revoke: only a named
+    `revoke` does.
+  - A peer's new key revoked after a handover no longer lets its old key
+    back in; a backdated handover waits a day as any other; only peers
+    of the file hand their keys over.
+  - Refused events are written to the audit a line a while for each
+    peer, their topics cut short; a chain sent again is not rebuilt nor
+    audited each time; renewals are audited; a run's window sizes are
+    taken a while apart.
+  - A node that cannot start stays up, off and saying why, so `imux
+    mesh leave` and `mesh.join` can put it right.
+  - mesh.toml is saved in a folder that is a link or 0755; the comments
+    before a key taken out are kept.
+  - A listen address the node cannot listen on (old QUIC, no transport,
+    TCP and WebSocket on one port) is refused when written, not when
+    the node starts; `issuer` and `ca_most` are refused without
+    `ca_root`.
+  - `-R` forwards close connections none took within 10 s.
 - A mesh change saved with no store running (a peer added, a join)
   wrote mesh.toml afresh, its comments and order lost: it is now changed
   in place, what did not change kept as written. A pattern in

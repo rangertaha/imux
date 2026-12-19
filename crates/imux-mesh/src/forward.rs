@@ -521,8 +521,18 @@ impl Listeners {
         };
         if told.await.is_ok() {
             let mut ended = [0; 1];
+            // Connections none took in time closed, came another or not.
+            let mut sweep = tokio::time::interval(TAKE_WAIT);
+            sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
+                    _ = sweep.tick() => {
+                        if let Some(listening) = self.open().by_id.get_mut(&id) {
+                            listening
+                                .waiting
+                                .retain(|(came, _)| came.elapsed() <= TAKE_WAIT);
+                        }
+                    }
                     came = listener.accept() => {
                         // Out of files, say: a pause, never a spin.
                         let Ok(conn) = came else {

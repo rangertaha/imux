@@ -562,6 +562,20 @@ fn reach_rank(addr: &Multiaddr) -> u8 {
     }
 }
 
+/// `text` (a topic heard, or why it was refused) cut short for the
+/// audit: a peer's topic may be 64 KiB.
+fn said_topic(text: &str) -> std::borrow::Cow<'_, str> {
+    const MOST: usize = 200;
+    if text.len() <= MOST {
+        return text.into();
+    }
+    let mut end = MOST;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end]).into()
+}
+
 /// The gossipsub topic of mesh topic `topic`.
 fn gossip_topic(topic: &str) -> gossipsub::IdentTopic {
     gossipsub::IdentTopic::new(format!("imux/{topic}"))
@@ -1109,6 +1123,11 @@ pub struct Node {
     answering: FuturesUnordered<Answering>,
     /// The handovers peers gave, checked, as taken: [`handed_over`].
     handed: Vec<crate::handover::Handover>,
+    /// When this node took each handover a peer gave it (by its new
+    /// key), by its own clock: a key handed over to waits
+    /// [`crate::handover::BETWEEN_S`] from then, whatever date the
+    /// handover says. (One kept already, read again, goes by its date.)
+    handed_here: HashMap<PeerId, u64>,
     /// What ends the handovers' graces.
     handed_seen: HandedSeen,
     /// This node's own key handed over, while it runs the old one.
@@ -1295,6 +1314,7 @@ impl Node {
             waiting: HashMap::new(),
             answering: FuturesUnordered::new(),
             handed: Vec::new(),
+            handed_here: HashMap::new(),
             handed_seen: HandedSeen::default(),
             handing: None,
             handing_answers: FuturesUnordered::new(),
@@ -1532,7 +1552,15 @@ impl Node {
             ok: false,
             result: why,
         };
-        let Some(name) = self.config.name_of(&peer).map(str::to_owned) else {
+        // A peer of the file's (or a key one handed over to): an admitted
+        // certificate's key is its CA's to change, and nothing here would
+        // take its handover but keep it.
+        let Some(name) = self
+            .config
+            .name_of(&peer)
+            .filter(|_| !self.chains.contains_key(&peer))
+            .map(str::to_owned)
+        else {
             return refused("mesh.handover: only from a peer known here".to_owned());
         };
         let text = crate::guard::fresh(request.at_ms, now_ms())
@@ -1570,8 +1598,14 @@ impl Node {
             if self.handed.iter().any(|taken| taken.old == peer) {
                 return Err("this key is handed over already".to_owned());
             }
+            // From when it was taken here, too: a handover dated long ago
+            // waits no less.
             if self.handed.iter().any(|taken| {
-                taken.new == peer && now_s < taken.at_s.saturating_add(crate::handover::BETWEEN_S)
+                let since = self
+                    .handed_here
+                    .get(&taken.new)
+                    .map_or(taken.at_s, |here| taken.at_s.max(*here));
+                taken.new == peer && now_s < since.saturating_add(crate::handover::BETWEEN_S)
             }) {
                 return Err("this key was handed over to within a day: later".to_owned());
             }
@@ -1594,6 +1628,7 @@ impl Node {
                 if !held {
                     self.here.trust.handovers.push(text);
                     self.keep_trust();
+                    self.handed_here.insert(handover.new, now_ms() / 1000);
                     self.handed.push(handover.clone());
                     let _ = self.rebuild();
                 }
@@ -2195,6 +2230,13 @@ impl Node {
     /// under the certificate's name; its name.
     fn admit(&mut self, peer: PeerId, text: &str) -> Result<String, String> {
         let (grant, admitted, chain) = self.checked(peer, text)?;
+        // The same chain again, checked again (time, revocations): let in
+        // as it was, never rebuilt nor written each time it is sent.
+        if self.proofs.get(&peer).is_some_and(|held| held == text)
+            && self.admitted.contains_key(&peer)
+        {
+            return Ok(self.config.name_of(&peer).unwrap_or("?").to_owned());
+        }
         let role = admitted.role;
         self.admitted.insert(peer, (grant.name.clone(), admitted));
         self.chains.insert(peer, chain);
@@ -2523,14 +2565,10 @@ impl Node {
             if gossip_topic(&topic).hash() != message.topic {
                 return Err("its topic is not the one it was sent on".to_owned());
             }
-            let peer = self
-                .config
-                .peers
-                .values()
-                .find(|peer| peer.id == author)
-                .ok_or("its author is not allowed here")?;
             if topic == "revocations" {
-                // The CA's signature makes it, whoever passes it on.
+                // The CA's signature makes it, whoever published it: a
+                // node that never admitted the admin's laptop that sent
+                // it still takes it, and passes it on.
                 let text = payload["data"].as_str().unwrap_or_default();
                 let ca = self
                     .config
@@ -2544,6 +2582,12 @@ impl Node {
                 }
                 return Ok((author, Some(list)));
             }
+            let peer = self
+                .config
+                .peers
+                .values()
+                .find(|peer| peer.id == author)
+                .ok_or("its author is not allowed here")?;
             // Made within MOST_AGE, as a call is: one kept and sent again
             // later (by any peer passing gossip on) is refused, as gossip
             // forgets what it has seen after twice that.
@@ -2562,9 +2606,9 @@ impl Node {
             "at_ms": now_ms(),
             "peer": name,
             "id": author.map(|author| author.to_string()),
-            "method": format!("event {topic}"),
+            "method": format!("event {}", said_topic(&topic)),
             "pane": null,
-            "status": judged.as_ref().map_or_else(|why| format!("refused: {why}"), |_| "ok".to_owned()),
+            "status": judged.as_ref().map_or_else(|why| format!("refused: {}", said_topic(why)), |_| "ok".to_owned()),
         });
         let acceptance = if judged.is_ok() {
             gossipsub::MessageAcceptance::Accept
@@ -2576,6 +2620,19 @@ impl Node {
             .events
             .report_message_validation_result(id, from, acceptance);
         let Ok((author, revocations)) = judged else {
+            // A line a while for each author's refused events: a flood of
+            // them never pushes the audit that counts off the disk.
+            // (Unsigned, none: Strict validation drops those before.)
+            let Some(unwritten) = author.and_then(|author| self.audit.refusal(author, "event"))
+            else {
+                return;
+            };
+            if unwritten > 0
+                && let Some(status) = entry.get("status").and_then(Value::as_str)
+            {
+                entry["status"] =
+                    format!("{status} ({unwritten} refusals before not written)").into();
+            }
             self.audited(entry);
             return;
         };
@@ -2591,6 +2648,7 @@ impl Node {
                 .as_str()
                 .and_then(|id| id.parse::<PeerId>().ok())
                 .filter(|revoked| revoked != self.swarm.local_peer_id())
+                .filter(|revoked| !self.is_ca_key(revoked))
             {
                 let why = payload["data"]["why"].as_str().unwrap_or_default();
                 self.revoke(revoked, &format!("revoked by {name}: {why}"));
@@ -2743,6 +2801,34 @@ impl Node {
             "pane": null,
             "status": why,
         }));
+    }
+
+    /// Whether `key` is a CA's this node knows: its own chain's, a held
+    /// chain's, the revocation list's signer. A peer's `revoke` never
+    /// bars one: that would bar every chain under it, for good; a CA is
+    /// revoked by the root's own list.
+    fn is_ca_key(&self, key: &PeerId) -> bool {
+        let own = self
+            .config
+            .ca
+            .as_ref()
+            .and_then(|ca| ca.chain.last())
+            .filter(|_| self.config.ca.as_ref().is_some_and(|ca| ca.chain.len() > 1))
+            .and_then(|cert| cert.body().ok())
+            .and_then(|body| libp2p::identity::PublicKey::try_decode_protobuf(&body.key).ok())
+            .map(|key| key.to_peer_id());
+        let root = self.config.ca.as_ref().map(|ca| ca.root.to_peer_id());
+        own.as_ref() == Some(key)
+            || root.as_ref() == Some(key)
+            || self
+                .crl
+                .signer
+                .as_ref()
+                .is_some_and(|(_, signer)| signer == key)
+            || self
+                .chains
+                .values()
+                .any(|chain| chain.keys.len() > 1 && chain.keys.last() == Some(key))
     }
 
     /// Whether `peer` is barred here: revoked here or by the CA's list.
@@ -3287,6 +3373,26 @@ impl Node {
                     &|serial, key| gate.bars(key) || crl.revokes(serial, key),
                 )
             });
+        // Each certificate signed here leaves its line, as one enrolled
+        // does: a line a while for each peer, asked in a loop or not.
+        if let Some(unwritten) = self.audit.refusal(peer, "renew") {
+            let status = match &renewed {
+                Ok(_) => "ok: renewed".to_owned(),
+                Err(why) => format!("refused: {why}"),
+            };
+            let status = match unwritten {
+                0 => status,
+                more => format!("{status} ({more} lines before not written)"),
+            };
+            self.audited(json!({
+                "at_ms": now_ms(),
+                "peer": self.config.name_of(&peer).unwrap_or("?"),
+                "id": peer.to_string(),
+                "method": "mesh.renew",
+                "pane": null,
+                "status": status,
+            }));
+        }
         match renewed {
             Ok(chain) => Response {
                 ok: true,
@@ -4799,8 +4905,19 @@ impl Ran {
         let typing = self.typing.clone();
         let (local, role, tty) = (self.local.clone(), self.role, self.tty);
         let task = tokio::spawn(async move {
+            // Sizes a while apart at most (a window dragged is many): a
+            // flood of them never fills the session's queue other peers
+            // wait in.
+            const SIZES_APART: std::time::Duration = std::time::Duration::from_millis(50);
+            let mut sized: Option<std::time::Instant> = None;
             while let Ok(Some((tag, bytes))) = wire::frame(&mut back).await {
                 if tag == wire::SIZE {
+                    if let Some(wait) = sized.map(|at| SIZES_APART.saturating_sub(at.elapsed()))
+                        && !wait.is_zero()
+                    {
+                        tokio::time::sleep(wait).await;
+                    }
+                    sized = Some(std::time::Instant::now());
                     // Only a run's with a terminal; its answer not waited
                     // for, so typing goes on as it is sized.
                     let size = serde_json::from_slice(&bytes).ok();
@@ -5057,7 +5174,14 @@ fn handed_over(
     now_s: u64,
 ) -> Config {
     for handover in handed {
-        if bars(&handover.old) || bars(&handover.new) {
+        // Its new key barred: the peer goes, never back to the old key
+        // (a key stolen hands over to the thief's; a machine let go held
+        // both).
+        if bars(&handover.new) {
+            file.peers.retain(|_, peer| peer.id != handover.old);
+            continue;
+        }
+        if bars(&handover.old) {
             continue;
         }
         let Some(name) = file
@@ -5356,6 +5480,43 @@ mod tests {
             tags: Vec::new(),
             until: Some(100),
         }
+    }
+
+    /// A key handed over to, revoked: its peer gone, never let back in
+    /// by the key it was handed over from (stolen, or on the machine let
+    /// go too).
+    #[test]
+    fn a_peer_whose_new_key_is_revoked_is_not_let_in_by_its_old_one() {
+        let [k0, k1, k2] = [(); 3].map(|()| Keypair::generate_ed25519().public().to_peer_id());
+        let file = Config::parse(&format!("[peer.bob]\nid = \"{k0}\"\nrole = \"operator\"\n"))
+            .unwrap_or_else(|err| panic!("{err}"));
+        let handed = [
+            crate::handover::Handover {
+                old: k0,
+                new: k1,
+                at_s: 0,
+            },
+            crate::handover::Handover {
+                old: k1,
+                new: k2,
+                at_s: 0,
+            },
+        ];
+        let seen = HashSet::new();
+        let now_s = 30 * 24 * 3600;
+        let bob = |bars: &dyn Fn(&PeerId) -> bool| {
+            handed_over(file.clone(), &handed, &seen, bars, now_s)
+                .peers
+                .values()
+                .map(|peer| peer.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bob(&|_| false), vec![k2]);
+        assert_eq!(bob(&|key| *key == k2), Vec::<PeerId>::new());
+        assert_eq!(bob(&|key| *key == k1), Vec::<PeerId>::new());
+        // Its first key revoked: no handover from it; the key, barred,
+        // is let in by nothing (`without`).
+        assert_eq!(bob(&|key| *key == k0), vec![k0]);
     }
 
     #[test]
