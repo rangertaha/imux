@@ -207,7 +207,9 @@ sessions with them.
 
 A revocation ends the peer's access at once (its connections closed)
 and for good (kept in the store, else in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
-every node that lets the revoker publish `revoke`. Nothing heard runs a
+every node that lets the revoker publish `revoke` (named so in its
+`publish`: `*` lets a peer publish events, never `revoke`). A CA's key
+is revoked by the CA's own list, never by a peer's `revoke`. Nothing heard runs a
 command by itself: a session reacts to `mesh.event.*` only as its own
 config or extensions say.
 

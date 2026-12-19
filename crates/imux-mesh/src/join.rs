@@ -78,6 +78,15 @@ impl Join {
         if join.chain.is_some() && join.ca_root.is_none() {
             return Err("chain: a chain needs the CA's root key (ca_root)".to_owned());
         }
+        // Taken only with the CA they are of: never answered as joined
+        // and dropped.
+        for (key, given) in [("issuer", &join.issuer), ("ca_most", &join.ca_most)] {
+            if given.is_some() && join.ca_root.is_none() {
+                return Err(format!(
+                    "{key}: given with the CA's root key (ca_root) only"
+                ));
+            }
+        }
         if join == Self::default() {
             return Err(
                 "mesh.join takes the network: bootstrap, relays, pnet_key, ca_root and chain, peers"
