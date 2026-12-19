@@ -86,6 +86,12 @@ version may break things).
     the node starts; `issuer` and `ca_most` are refused without
     `ca_root`.
   - `-R` forwards close connections none took within 10 s.
+  - The backlog: a run on a node too old for one stream reads its
+    output until it goes quiet, not a fixed 200 ms after its exit; a
+    node's chain refused by a peer of no `[ca]` is not presented again
+    on every call; `mesh_forward` and `mesh_copy` refuse a node not
+    known here; each entry a transfer lands counts 4 KB against
+    `[files] most`; a pipe where a file lands is never waited on.
 - A mesh change saved with no store running (a peer added, a join)
   wrote mesh.toml afresh, its comments and order lost: it is now changed
   in place, what did not change kept as written. A pattern in

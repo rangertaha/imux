@@ -942,10 +942,44 @@ async fn ran_in(node: &str, pipe: Pipe, tty: bool) -> Result<i32, String> {
     }
 }
 
+/// How long a step-at-a-time run's output is quiet, after its program's
+/// exit, before its pane is closed (which ends its output).
+const OUTPUT_QUIET_MS: u64 = 500;
+
+/// The longest a step-at-a-time run's output is read after its exit.
+const OUTPUT_DRAIN: Duration = Duration::from_secs(10);
+
+/// A stream read, the time its bytes last came kept.
+struct Heard<R> {
+    inner: R,
+    at_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<R: futures::AsyncRead + Unpin> futures::AsyncRead for Heard<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(read)) = &polled
+            && *read > 0
+        {
+            self.at_ms
+                .store(crate::node::now_ms(), std::sync::atomic::Ordering::Relaxed);
+        }
+        polled
+    }
+}
+
 /// A run a step at a time, for a node that does not take one stream:
 /// pane `pane`'s output read to its exit, after opening its gate.
 async fn by_steps(link: &Link, node: &str, pane: u64, tty: bool) -> Result<i32, String> {
-    let mut output = link.open(node, "output", json!({ "pane": pane })).await?;
+    let heard = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(crate::node::now_ms()));
+    let mut output = Heard {
+        inner: link.open(node, "output", json!({ "pane": pane })).await?,
+        at_ms: std::sync::Arc::clone(&heard),
+    };
     let events = link.open(node, "events", json!({ "pane": pane })).await?;
     // Both read there before the program starts: if they never are, an
     // error, not the gate opened on output nobody reads.
@@ -991,8 +1025,18 @@ async fn by_steps(link: &Link, node: &str, pane: u64, tty: bool) -> Result<i32, 
             let said: Value = serde_json::from_slice(&text).unwrap_or(Value::Null);
             if said["event"] == "exit" {
                 let _ = exited.send(said["code"].as_i64().unwrap_or(1));
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                return;
+                // Its output, on a slow link, may still be on its way:
+                // the pane closed once none came for a while (at most
+                // OUTPUT_DRAIN), never a fixed moment after its exit.
+                let began = std::time::Instant::now();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let quiet = crate::node::now_ms()
+                        .saturating_sub(heard.load(std::sync::atomic::Ordering::Relaxed));
+                    if quiet >= OUTPUT_QUIET_MS || began.elapsed() >= OUTPUT_DRAIN {
+                        return;
+                    }
+                }
             }
         }
     };
