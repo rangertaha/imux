@@ -278,7 +278,11 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    WebSocket connections with the same Noise and Yamux: a browser,
    which can dial neither QUIC nor TCP, joins there as a peer named by
    its key alone (`[peer.firefox]`, no `addr`), and is called back over
-   the connection it opened while it stays connected. TLS's (`/tls/ws`,
+   the connection it opened while it stays connected (tested with
+   Firefox and Chrome: calls and gossip both ways, and its connection
+   made again after the browser puts the extension to sleep). It takes a
+   port of its own: TCP's and a WebSocket's on one port are refused, as
+   they would split the connections between them. TLS's (`/tls/ws`,
    `/wss`) is refused: it needs a certificate browsers trust, so a
    browser elsewhere reaches a `/ws` on 127.0.0.1 through a proxy that
    holds one (Caddy, nginx). Bootstrap nodes and relays connect through the
