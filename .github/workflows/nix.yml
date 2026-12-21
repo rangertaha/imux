@@ -22,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       - run: nix build -L .#imux
       - run: ./result/bin/imux --version
       - run: test -f result/share/imux/nvim/plugin/imux.lua
