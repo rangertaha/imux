@@ -60,7 +60,7 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh"
 blake3 = "1.8"
 # A file sent opened as walked: not through a link, nor held by a pipe.
 rustix = { version = "1", features = ["fs"] }
-fastcdc = "3"
+fastcdc = "5"
 
 [dev-dependencies]
 # Time paused in a test: a minute's idle waited for at once.
