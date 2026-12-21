@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use ctm::{Choice, ChooserSource, Outcome};
+use i3tui_tiles::{Choice, ChooserSource, Outcome};
 
 /// The most rows the finder shows.
 const SHOWN: usize = 200;
@@ -97,7 +97,7 @@ impl Finder {
 
     /// The indexes of the entries matching `text`, best first.
     fn search(&self, text: &str) -> Vec<usize> {
-        let query = ctm::fuzzy::Query::new(text);
+        let query = i3tui_tiles::fuzzy::Query::new(text);
         if query.is_empty() {
             // Nothing typed: the panes, then the newest of the rest.
             let mut all: Vec<usize> = (0..self.entries.len())
@@ -133,8 +133,8 @@ impl Finder {
 }
 
 /// How well `query` matches `text`: ctm's matcher, every finder's
-/// ([`ctm::fuzzy`]: fzf's terms, smart case); none when it does not.
-pub(crate) fn score(query: &ctm::fuzzy::Query, text: &str) -> Option<i64> {
+/// ([`i3tui_tiles::fuzzy`]: fzf's terms, smart case); none when it does not.
+pub(crate) fn score(query: &i3tui_tiles::fuzzy::Query, text: &str) -> Option<i64> {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a score: whole, and far within i64"
@@ -165,7 +165,7 @@ impl ChooserSource for Finder {
                     label: entry.text.clone(),
                     note: entry.note.clone(),
                     ticked: false,
-                    tone: ctm::Tone::Plain,
+                    tone: i3tui_tiles::Tone::Plain,
                     chip: String::new(),
                 }
             })
@@ -321,7 +321,7 @@ impl PaneFinder {
             all.sort_by(|a, b| used(*b).total_cmp(&used(*a)).then(a.cmp(b)));
             return all;
         }
-        let query = ctm::fuzzy::Query::new(text);
+        let query = i3tui_tiles::fuzzy::Query::new(text);
         let mut scored: Vec<(i64, usize)> = self
             .panes
             .iter()
@@ -356,7 +356,7 @@ impl ChooserSource for PaneFinder {
                     label: pane.label(),
                     note: format!("{} · {} · pane {}", pane.program, pane.dir, pane.pane),
                     ticked: false,
-                    tone: ctm::Tone::Plain,
+                    tone: i3tui_tiles::Tone::Plain,
                     chip: String::new(),
                 }
             })
@@ -600,8 +600,8 @@ pub(crate) fn output(pane: u32, title: &str, text: &str) -> Vec<Entry> {
 mod tests {
     use super::*;
 
-    fn chars(text: &str) -> ctm::fuzzy::Query {
-        ctm::fuzzy::Query::new(text)
+    fn chars(text: &str) -> i3tui_tiles::fuzzy::Query {
+        i3tui_tiles::fuzzy::Query::new(text)
     }
 
     fn pane(pane: u32, name: &str, program: &str, screen: &[&str]) -> PaneEntry {
@@ -684,14 +684,14 @@ mod tests {
 
     #[test]
     fn each_word_of_the_query_matches_in_any_order() {
-        let q = |text: &str| ctm::fuzzy::Query::new(text);
+        let q = |text: &str| i3tui_tiles::fuzzy::Query::new(text);
         assert!(score(&q("push git"), "git push origin").is_some());
         assert!(score(&q("push git"), "git pull origin").is_none());
     }
 
     #[test]
     fn runs_and_word_starts_score_higher() {
-        let q = ctm::fuzzy::Query::new("make");
+        let q = i3tui_tiles::fuzzy::Query::new("make");
         let run = score(&q, "make test");
         let spread = score(&q, "my awful kettle exploded");
         assert!(run > spread);

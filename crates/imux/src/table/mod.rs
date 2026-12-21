@@ -1,7 +1,7 @@
 //! A table pane: a table a source fills (a script, a plugin, a service,
 //! any program), drawn and worked in imux. The source writes JSON lines
 //! to the pane's `feed` stream, as it would to a feed pane (the lines
-//! [`ctm_widgets::table::Model::apply`] reads: a schema, rows, upserts,
+//! [`imux_widgets::table::Model::apply`] reads: a schema, rows, upserts,
 //! removals, actions, alerts); what is done in the pane comes back as
 //! JSON lines on its `events` stream: a row picked, an action run with
 //! its form's values, a key the table does not take, its size.
@@ -18,9 +18,9 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ctm::{Chord, Component, Outcome, PaneCtx, PaneView, Theme};
-use ctm_widgets::table::model::{self, Row};
-use ctm_widgets::table::{Event, Source, Tab, Table};
+use i3tui_tiles::{Chord, Component, Outcome, PaneCtx, PaneView, Theme};
+use imux_widgets::table::model::{self, Row};
+use imux_widgets::table::{Event, Source, Tab, Table};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use serde_json::{Map, Value, json};

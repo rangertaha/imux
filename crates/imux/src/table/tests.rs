@@ -76,7 +76,7 @@ fn a_source_gone_mid_line_leaves_nothing_for_the_next() {
 #[test]
 fn a_chunk_s_lines_are_counted_and_the_last_refused_is_said() {
     let mut fed = Fed {
-        table: ctm_widgets::table::Table::new(ctm::Theme::default()),
+        table: imux_widgets::table::Table::new(i3tui_tiles::Theme::default()),
         lines: 0,
         last_error: None,
         pane: 0,

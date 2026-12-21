@@ -1,6 +1,6 @@
 //! A key as a terminal program reads it: the bytes an xterm sends.
 
-use ctm::{Chord, Key};
+use i3tui_tiles::{Chord, Key};
 use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 /// What the terminal's modes change in how keys are sent.
@@ -113,7 +113,7 @@ pub(crate) fn encode(chord: &Chord, modes: Modes) -> Option<Vec<u8>> {
 /// `c` in upper case, as Shift types it: itself where that is more than
 /// one letter (`ß`, whose upper case is `SS`).
 fn upper(c: char) -> char {
-    ctm::keys::upper_of(c).unwrap_or(c)
+    i3tui_tiles::keys::upper_of(c).unwrap_or(c)
 }
 
 /// The control character Ctrl+`c` sends.

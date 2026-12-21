@@ -43,7 +43,7 @@ impl Shared {
 /// `text` written to the layout's file at `path`, whole: why not, when it
 /// could not be.
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    ctm::persist::save_text(path, text).map_err(|err| format!("{}: {err}", path.display()))
+    i3tui_tiles::persist::save_text(path, text).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 /// The writer's loop: the newest write waiting, each in turn, until the

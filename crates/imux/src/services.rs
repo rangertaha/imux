@@ -86,11 +86,11 @@ impl Service {
 
     /// Its state's colour: running green, starting amber, failing and
     /// stopped red.
-    fn tone(&self) -> ctm::Tone {
+    fn tone(&self) -> i3tui_tiles::Tone {
         match self.state() {
-            "running" => ctm::Tone::Ok,
-            "starting" => ctm::Tone::Warning,
-            _ => ctm::Tone::Danger,
+            "running" => i3tui_tiles::Tone::Ok,
+            "starting" => i3tui_tiles::Tone::Warning,
+            _ => i3tui_tiles::Tone::Danger,
         }
     }
 
@@ -203,7 +203,7 @@ fn ordered(mut services: Vec<Service>) -> Vec<Service> {
     services
 }
 
-impl ctm::ChooserSource for Services {
+impl i3tui_tiles::ChooserSource for Services {
     fn title(&self) -> String {
         "Services (Enter: start or stop here)".to_owned()
     }
@@ -216,15 +216,15 @@ impl ctm::ChooserSource for Services {
         self.fresh.lock().is_ok_and(|fresh| fresh.is_some())
     }
 
-    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+    fn rows(&mut self, text: &str) -> Vec<i3tui_tiles::Choice> {
         self.take_fresh();
-        ctm::fuzzy::filter(
+        i3tui_tiles::fuzzy::filter(
             text.trim(),
             self.services.iter().collect(),
             |service: &&Service| service.name.as_str(),
         )
         .into_iter()
-        .map(|(service, _)| ctm::Choice {
+        .map(|(service, _)| i3tui_tiles::Choice {
             id: service.name.clone(),
             label: service.name.clone(),
             note: service.bar(),
@@ -235,9 +235,9 @@ impl ctm::ChooserSource for Services {
         .collect()
     }
 
-    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
-        ids.first().map_or(ctm::Outcome::Handled, |name| {
-            ctm::Outcome::Host(format!("{} {TOGGLE} {name}", crate::server::SERVICES))
+    fn pick(&mut self, ids: Vec<String>) -> i3tui_tiles::Outcome {
+        ids.first().map_or(i3tui_tiles::Outcome::Handled, |name| {
+            i3tui_tiles::Outcome::Host(format!("{} {TOGGLE} {name}", crate::server::SERVICES))
         })
     }
 
@@ -511,7 +511,7 @@ fn log_tail(path: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctm::ChooserSource;
+    use i3tui_tiles::ChooserSource;
 
     fn service(name: &str, own: bool, started: bool, running: bool) -> Service {
         let kind = if own { Kind::Own } else { Kind::Extension };
@@ -568,7 +568,11 @@ mod tests {
         assert_eq!(chips, ["running", "starting", "stopped"]);
         assert_eq!(
             rows.iter().map(|row| row.tone).collect::<Vec<_>>(),
-            [ctm::Tone::Ok, ctm::Tone::Warning, ctm::Tone::Danger]
+            [
+                i3tui_tiles::Tone::Ok,
+                i3tui_tiles::Tone::Warning,
+                i3tui_tiles::Tone::Danger
+            ]
         );
         assert_eq!(rows[0].note, "operator · disabled · up 2m · 10/min");
         assert_eq!(rows[2].note, "operator · disabled");
@@ -586,7 +590,7 @@ mod tests {
         let mut list = Services::new(vec![broken], Fresh::default());
         let rows = list.rows("");
         assert_eq!(rows[0].chip, "failing");
-        assert_eq!(rows[0].tone, ctm::Tone::Danger);
+        assert_eq!(rows[0].tone, i3tui_tiles::Tone::Danger);
         assert_eq!(
             rows[0].note,
             "operator · disabled · ended 3× in a row · next start in 4s · last exit status: 1"
@@ -606,7 +610,7 @@ mod tests {
         let mut list = Services::new(vec![service("mesh", true, true, true)], Fresh::default());
         assert!(matches!(
             list.pick(vec!["mesh".to_owned()]),
-            ctm::Outcome::Host(line) if line == "services toggle mesh"
+            i3tui_tiles::Outcome::Host(line) if line == "services toggle mesh"
         ));
         let preview = list.preview("mesh");
         let has = |start: &str| preview.iter().any(|line| line.starts_with(start));

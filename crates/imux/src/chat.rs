@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
+use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -818,7 +818,7 @@ fn wrapped(text: &str, room: usize) -> Vec<String> {
 /// The chat's pane: the messages, the line typed under them.
 pub(crate) struct ChatPane {
     shell: Arc<Shell>,
-    line: ctm::LineEdit,
+    line: i3tui_tiles::LineEdit,
     /// Lines scrolled back from the newest.
     back: usize,
     /// How many lines of talk it last showed: what a page scrolls.
@@ -838,7 +838,7 @@ impl ChatPane {
         shell.chat().activate(crate::term::now_ms());
         Self {
             shell: Arc::clone(shell),
-            line: ctm::LineEdit::default(),
+            line: i3tui_tiles::LineEdit::default(),
             back: 0,
             page: 10,
             drawn: u64::MAX,
@@ -958,7 +958,7 @@ impl Component for ChatPane {
             }
         }
         let y = area.y + area.height - 1;
-        let (typed, at) = ctm::text::shown(&self.line, width.saturating_sub(2));
+        let (typed, at) = i3tui_tiles::text::shown(&self.line, width.saturating_sub(2));
         let shown = format!("› {typed}");
         self.cursor = u16::try_from(at + 2)
             .ok()
@@ -1021,7 +1021,7 @@ impl Component for ChatPane {
         true
     }
 
-    fn paste(&mut self, text: &str, _pane: &mut ctm::PaneCtx<'_>) {
+    fn paste(&mut self, text: &str, _pane: &mut i3tui_tiles::PaneCtx<'_>) {
         self.line.insert(&text.replace(['\n', '\r'], " "));
         self.drawn = u64::MAX;
     }

@@ -1,6 +1,6 @@
 [package]
 name = "imux"
-description = "An i3-style tiling terminal multiplexer built on ctm"
+description = "An i3-style tiling terminal multiplexer built on i3tui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -76,11 +76,12 @@ imux-agents.workspace = true
 imux-search.workspace = true
 # Extension manifests.
 toml = "1"
-ctm.workspace = true
-# The table pane's table, its menu and forms.
-ctm-widgets = { workspace = true, default-features = false }
+i3tui-tiles.workspace = true
+i3tui-text.workspace = true
+# Tables, charts, the ladder and what a script's render gives.
+imux-widgets = { workspace = true, default-features = false }
 imux-kernel.workspace = true
-ctm-data.workspace = true
+i3tui-data.workspace = true
 ratatui.workspace = true
 # raw_value: a program's call id answered exactly as it was given.
 serde_json = { workspace = true, features = ["raw_value"] }

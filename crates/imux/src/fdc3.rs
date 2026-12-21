@@ -147,7 +147,7 @@ pub(crate) struct Agent {
     next: u64,
     /// The channels, once the session changed them: until then, the
     /// config's.
-    channels: Option<Vec<ctm::ChannelDef>>,
+    channels: Option<Vec<i3tui_tiles::ChannelDef>>,
     /// The handlers started for raises no one took, by the command the
     /// config's `intent` block runs: one each, never a second started
     /// while it starts, nor a pane more for each raise once it failed.
@@ -176,12 +176,12 @@ pub(crate) enum Starting {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ChannelChange {
     /// A channel added, after the others.
-    Add(ctm::ChannelDef),
+    Add(i3tui_tiles::ChannelDef),
     /// A channel's name, colour or description, those given.
     Edit {
         id: String,
         name: Option<String>,
-        colour: Option<ctm::Rgb>,
+        colour: Option<i3tui_tiles::Rgb>,
         description: Option<String>,
     },
     /// A channel deleted, with its contexts.
@@ -577,8 +577,8 @@ impl Agent {
     /// The channels: the session's, once changed, else `starting`'s.
     pub(crate) fn channels(
         &self,
-        starting: impl FnOnce() -> Vec<ctm::ChannelDef>,
-    ) -> Vec<ctm::ChannelDef> {
+        starting: impl FnOnce() -> Vec<i3tui_tiles::ChannelDef>,
+    ) -> Vec<i3tui_tiles::ChannelDef> {
         self.channels.clone().unwrap_or_else(starting)
     }
 
@@ -586,11 +586,11 @@ impl Agent {
     /// none were changed yet): the channels now.
     pub(crate) fn change_channels(
         &mut self,
-        starting: impl FnOnce() -> Vec<ctm::ChannelDef>,
+        starting: impl FnOnce() -> Vec<i3tui_tiles::ChannelDef>,
         change: ChannelChange,
-    ) -> Result<&[ctm::ChannelDef], String> {
+    ) -> Result<&[i3tui_tiles::ChannelDef], String> {
         let mut channels = self.channels(starting);
-        let found = |channels: &[ctm::ChannelDef], id: &str| {
+        let found = |channels: &[i3tui_tiles::ChannelDef], id: &str| {
             channels
                 .iter()
                 .position(|channel| channel.id == id)
@@ -607,8 +607,8 @@ impl Agent {
                 if channels.iter().any(|seen| seen.id == channel.id) {
                     return Err(format!("there is a channel {} already", channel.id));
                 }
-                if channels.len() >= ctm::MOST_CHANNELS {
-                    return Err(format!("at most {} channels", ctm::MOST_CHANNELS));
+                if channels.len() >= i3tui_tiles::MOST_CHANNELS {
+                    return Err(format!("at most {} channels", i3tui_tiles::MOST_CHANNELS));
                 }
                 channels.push(channel);
             }
@@ -647,11 +647,11 @@ impl Agent {
 
     /// `kept` (the store's) as the channels, those that read, when the
     /// session has not changed its own: whether they were taken.
-    pub(crate) fn load_channels(&mut self, kept: Vec<ctm::ChannelDef>) -> bool {
+    pub(crate) fn load_channels(&mut self, kept: Vec<i3tui_tiles::ChannelDef>) -> bool {
         if self.channels.is_some() {
             return false;
         }
-        let mut channels: Vec<ctm::ChannelDef> = Vec::new();
+        let mut channels: Vec<i3tui_tiles::ChannelDef> = Vec::new();
         for channel in kept {
             // One that does not read is left out, the others kept.
             let before = channels.clone();
@@ -723,16 +723,16 @@ mod tests {
     };
     use serde_json::{Value, json};
 
-    fn channel(id: &str) -> ctm::ChannelDef {
-        ctm::ChannelDef {
+    fn channel(id: &str) -> i3tui_tiles::ChannelDef {
+        i3tui_tiles::ChannelDef {
             id: id.to_owned(),
             name: String::new(),
-            colour: ctm::Rgb(1, 2, 3),
+            colour: i3tui_tiles::Rgb(1, 2, 3),
             description: String::new(),
         }
     }
 
-    fn ids(channels: &[ctm::ChannelDef]) -> Vec<&str> {
+    fn ids(channels: &[i3tui_tiles::ChannelDef]) -> Vec<&str> {
         channels.iter().map(|c| c.id.as_str()).collect()
     }
 
@@ -760,14 +760,14 @@ mod tests {
         let edit = ChannelChange::Edit {
             id: "blue".to_owned(),
             name: Some("Rates".to_owned()),
-            colour: Some(ctm::Rgb(9, 9, 9)),
+            colour: Some(i3tui_tiles::Rgb(9, 9, 9)),
             description: None,
         };
         assert!(agent.change_channels(Vec::new, edit).is_ok());
         let blue = &agent.channels(Vec::new)[1];
         assert_eq!(
             (blue.name.as_str(), blue.colour),
-            ("Rates", ctm::Rgb(9, 9, 9))
+            ("Rates", i3tui_tiles::Rgb(9, 9, 9))
         );
         // A description as a name is checked, but that it may be empty.
         for description in ["two\nlines", &"x".repeat(257)] {

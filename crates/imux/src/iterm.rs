@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ctm::{Chord, Key};
+use i3tui_tiles::{Chord, Key};
 
 /// The kind of terminal pane an iterm is, as a pane saves it
 /// (`"kind": "iterm"`), `open` names it (`open iterm`) and the config's
@@ -74,9 +74,9 @@ pub(crate) struct Completing {
 #[derive(Debug, Default)]
 pub(crate) struct Iterm {
     /// What is typed: one line, or several, `\n` between them.
-    pub(crate) line: ctm::LineEdit,
+    pub(crate) line: i3tui_tiles::LineEdit,
     /// Up and Down through the commands run before.
-    recall: ctm::Recall,
+    recall: i3tui_tiles::Recall,
     /// The commands this pane ran from the box, the oldest first.
     sent: Vec<String>,
     /// A `:` typed on an empty box: the next key says whether it is
@@ -97,7 +97,7 @@ impl Iterm {
     #[cfg(test)]
     pub(crate) fn holding(text: &str) -> Self {
         Self {
-            line: ctm::LineEdit::of(text),
+            line: i3tui_tiles::LineEdit::of(text),
             ..Self::default()
         }
     }
@@ -343,7 +343,7 @@ pub(crate) fn continues(text: &str) -> bool {
 /// The line up or down (`up`) in a text of several lines, the cursor at
 /// the same column or the line's end: false on the first line going up,
 /// or the last going down.
-pub(crate) fn move_line(line: &mut ctm::LineEdit, up: bool) -> bool {
+pub(crate) fn move_line(line: &mut i3tui_tiles::LineEdit, up: bool) -> bool {
     let text = line.text();
     let at = line.cursor();
     let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
@@ -374,8 +374,8 @@ pub(crate) fn move_line(line: &mut ctm::LineEdit, up: bool) -> bool {
 
 /// A line holding `text`, the cursor at byte `at` (a character's
 /// boundary): moved there as keys move it.
-fn cursor_at(text: &str, at: usize) -> ctm::LineEdit {
-    let mut edit = ctm::LineEdit::of(text);
+fn cursor_at(text: &str, at: usize) -> i3tui_tiles::LineEdit {
+    let mut edit = i3tui_tiles::LineEdit::of(text);
     for _ in 0..text[at..].chars().count() {
         edit.key(Chord::plain(Key::Left));
     }
@@ -551,12 +551,6 @@ pub(crate) fn common_prefix(words: &[String]) -> String {
     first[..end].to_owned()
 }
 
-/// The git branch of the repository holding `folder`, for the box's
-/// border: as a pane's status line has it ([`ctm::branch_of`]).
-pub(crate) fn branch(folder: &Path) -> Option<String> {
-    ctm::branch_of(folder)
-}
-
 /// A duration in milliseconds as the border says it: `850ms`, `4.2s`,
 /// `3m05s`, `2h04m`.
 pub(crate) fn took(ms: u64) -> String {
@@ -592,7 +586,11 @@ pub(crate) fn box_rows(text: &str, height: u16) -> u16 {
 /// The lines of `line`'s text to show in `rows` rows of `width` cells,
 /// the cursor's among them, and where the cursor is (row, column): each
 /// line cut to the width, the cursor's line shifted to show the cursor.
-pub(crate) fn box_lines(line: &ctm::LineEdit, rows: u16, width: u16) -> (Vec<String>, (u16, u16)) {
+pub(crate) fn box_lines(
+    line: &i3tui_tiles::LineEdit,
+    rows: u16,
+    width: u16,
+) -> (Vec<String>, (u16, u16)) {
     let text = line.text();
     let at = line.cursor();
     let lines: Vec<&str> = text.split('\n').collect();
@@ -608,7 +606,7 @@ pub(crate) fn box_lines(line: &ctm::LineEdit, rows: u16, width: u16) -> (Vec<Str
         if n == on {
             // The cursor where it is in its line.
             let edit = cursor_at(text_line, at - start);
-            let (visible, column) = ctm::text::shown(&edit, width);
+            let (visible, column) = i3tui_tiles::text::shown(&edit, width);
             cursor = (
                 u16::try_from(n - first).unwrap_or(0),
                 u16::try_from(column).unwrap_or(0),
@@ -627,7 +625,7 @@ fn cut(text: &str, width: usize) -> String {
     let mut buf = [0; 4];
     text.chars()
         .take_while(|c| {
-            used += ctm::text::width(c.encode_utf8(&mut buf));
+            used += usize::from(i3tui_text::cells::width(c.encode_utf8(&mut buf)).get());
             used <= width
         })
         .collect()
@@ -903,7 +901,7 @@ mod tests {
 
     #[test]
     fn the_box_shows_the_cursors_line_and_where_it_is() {
-        let line = ctm::LineEdit::of("one\ntwo\nthree");
+        let line = i3tui_tiles::LineEdit::of("one\ntwo\nthree");
         let (lines, cursor) = box_lines(&line, 2, 20);
         assert_eq!(lines, ["two", "three"]);
         assert_eq!(cursor, (1, 5));
@@ -915,16 +913,5 @@ mod tests {
         assert_eq!(took(4_200), "4.2s");
         assert_eq!(took(185_000), "3m05s");
         assert_eq!(took(7_440_000), "2h04m");
-    }
-
-    #[test]
-    fn a_branch_is_read_from_head_up_the_folders() {
-        let dir = std::env::temp_dir().join(format!("imux-iterm-git-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(std::fs::create_dir_all(dir.join(".git")).is_ok());
-        assert!(std::fs::create_dir_all(dir.join("a/b")).is_ok());
-        assert!(std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").is_ok());
-        assert_eq!(branch(&dir.join("a/b")).as_deref(), Some("main"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

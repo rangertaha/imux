@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use ctm::{Choice, ChooserSource, Outcome};
+use i3tui_tiles::{Choice, ChooserSource, Outcome};
 
 use crate::typed::{Entry, Kind};
 
@@ -61,7 +61,7 @@ impl Finder {
 
     /// The entries matching `text`, best first, the newest of equals.
     fn search(&self, text: &str) -> Vec<usize> {
-        let query = ctm::fuzzy::Query::new(text);
+        let query = i3tui_tiles::fuzzy::Query::new(text);
         let mut scored: Vec<(i64, usize)> = (0..self.found.len())
             .filter(|&n| self.in_tab(n))
             .filter_map(|n| {
@@ -131,7 +131,7 @@ impl ChooserSource for Finder {
                     label,
                     note,
                     ticked: false,
-                    tone: ctm::Tone::Plain,
+                    tone: i3tui_tiles::Tone::Plain,
                     chip: String::new(),
                 }
             })

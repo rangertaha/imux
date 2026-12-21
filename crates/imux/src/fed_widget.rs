@@ -13,9 +13,9 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ctm::{Chord, Component, Outcome, PaneCtx, PaneView, Theme};
-use ctm_widgets::candles::{self, CandleChart};
-use ctm_widgets::ladder::{self, Ladder};
+use i3tui_tiles::{Chord, Component, Outcome, PaneCtx, PaneView, Theme};
+use imux_widgets::candles::{self, CandleChart};
+use imux_widgets::ladder::{self, Ladder};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
@@ -110,7 +110,7 @@ impl Fed for CandleChart {
     }
 
     fn run(&mut self, line: &str) -> bool {
-        line.trim() == "newest" && Self::key(self, Chord::plain(ctm::Key::Char('G')))
+        line.trim() == "newest" && Self::key(self, Chord::plain(i3tui_tiles::Key::Char('G')))
     }
 }
 
@@ -175,7 +175,7 @@ impl Fed for Ladder {
     }
 
     fn run(&mut self, line: &str) -> bool {
-        line.trim() == "centre" && Self::key(self, Chord::plain(ctm::Key::Char('c')))
+        line.trim() == "centre" && Self::key(self, Chord::plain(i3tui_tiles::Key::Char('c')))
     }
 }
 
@@ -426,7 +426,7 @@ impl<W: Fed> Component for FedPane<W> {
 #[cfg(test)]
 mod tests {
     use super::{CandleChart, Fed, Ladder};
-    use ctm::{Chord, Key, Theme};
+    use i3tui_tiles::{Chord, Key, Theme};
     use serde_json::json;
 
     #[test]

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use ctm::{Choice, ChooserSource, Outcome};
+use i3tui_tiles::{Choice, ChooserSource, Outcome};
 use serde::Serialize;
 
 /// A note.
@@ -54,7 +54,7 @@ pub(crate) struct Notes {
     told: HashMap<String, SystemTime>,
     /// The editor's pane each note was opened in: opened again, it is
     /// gone to, not a second editor on the file.
-    pub(crate) editors: HashMap<String, ctm::PaneId>,
+    pub(crate) editors: HashMap<String, i3tui_tiles::PaneId>,
 }
 
 impl Notes {
@@ -254,7 +254,7 @@ impl Finder {
         if text.trim().is_empty() {
             return (0..self.notes.len()).collect();
         }
-        let query = ctm::fuzzy::Query::new(text);
+        let query = i3tui_tiles::fuzzy::Query::new(text);
         let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
         let mut scored: Vec<(i64, usize)> = self
             .notes
@@ -305,7 +305,7 @@ impl ChooserSource for Finder {
                         format!("{lines} {word} · {}", self.ago(note.at_ms))
                     },
                     ticked: false,
-                    tone: ctm::Tone::Plain,
+                    tone: i3tui_tiles::Tone::Plain,
                     chip: String::new(),
                 }
             })

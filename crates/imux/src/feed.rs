@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ctm::{Chord, Component, Outcome, PaneCtx, PaneView};
+use i3tui_tiles::{Chord, Component, Outcome, PaneCtx, PaneView};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -184,9 +184,9 @@ impl Component for Feed {
         if let Some(text) = line.trim_start().strip_prefix("send ") {
             for c in String::from_utf8_lossy(&crate::shell::unescape(text)).chars() {
                 let key = match c {
-                    '\r' | '\n' => ctm::Key::Enter,
-                    ' ' => ctm::Key::Space,
-                    c => ctm::Key::Char(c),
+                    '\r' | '\n' => i3tui_tiles::Key::Enter,
+                    ' ' => i3tui_tiles::Key::Space,
+                    c => i3tui_tiles::Key::Char(c),
                 };
                 self.key(Chord::plain(key), pane);
             }

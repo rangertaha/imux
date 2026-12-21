@@ -24,7 +24,11 @@ pub(crate) const SPANS: Duration = Duration::from_secs(1);
 
 /// The `perf.spans` message: session `session`'s spans, each with its
 /// parent, node and path, and how many were let go for want of room.
-pub(crate) fn spans_message(session: &str, spans: &[ctm::trace::Record], dropped: u64) -> Value {
+pub(crate) fn spans_message(
+    session: &str,
+    spans: &[i3tui_tiles::trace::Record],
+    dropped: u64,
+) -> Value {
     let spans: Vec<Value> = spans
         .iter()
         .map(|span| {
@@ -83,7 +87,7 @@ impl Series {
 pub(crate) struct Phase {
     name: &'static str,
     began: Option<Instant>,
-    span: ctm::trace::Span,
+    span: i3tui_tiles::trace::Span,
 }
 
 /// Each phase's recent durations, by name, in debug mode; nothing, and
@@ -107,7 +111,7 @@ impl Phases {
         let asked = std::env::var_os("IMUX_PROFILE").is_some_and(|value| value != "0");
         // The architecture's spans are recorded as the phases are timed:
         // in a debug build or when asked (`:instrument` changes it later).
-        ctm::trace::set_on(cfg!(debug_assertions) || asked);
+        i3tui_tiles::trace::set_on(cfg!(debug_assertions) || asked);
         Self {
             on: cfg!(debug_assertions) || asked,
             shown: asked,
@@ -132,7 +136,7 @@ impl Phases {
         Phase {
             name,
             began: self.on.then(Instant::now),
-            span: ctm::trace::span(name),
+            span: i3tui_tiles::trace::span(name),
         }
     }
 
@@ -262,11 +266,11 @@ impl Metrics {
     /// `perf.spans` carries them (every [`SPANS`], while instrumentation
     /// records): none when it is not time, or there are none.
     pub(crate) fn spans_due(&mut self, session: &str) -> Option<Value> {
-        if !ctm::trace::on() || self.spans_at.elapsed() < SPANS {
+        if !i3tui_tiles::trace::on() || self.spans_at.elapsed() < SPANS {
             return None;
         }
         self.spans_at = Instant::now();
-        let (spans, dropped) = ctm::trace::drain();
+        let (spans, dropped) = i3tui_tiles::trace::drain();
         if spans.is_empty() && dropped == 0 {
             return None;
         }
@@ -381,7 +385,7 @@ mod tests {
 
     #[test]
     fn spans_are_published_with_their_parents_and_paths() {
-        let span = ctm::trace::Record {
+        let span = i3tui_tiles::trace::Record {
             id: 7,
             parent: Some(3),
             node: "ctm.render",

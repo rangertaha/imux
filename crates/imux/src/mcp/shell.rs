@@ -297,8 +297,8 @@ fn several_words(part: &str) -> bool {
 
 /// Whether ctm's `command` only moves the focus, arranges the layout or
 /// scrolls: never types into a pane, closes one, or ends the session.
-fn harmless(command: &ctm::Command) -> bool {
-    use ctm::{Command, ErrorsArg};
+fn harmless(command: &i3tui_tiles::Command) -> bool {
+    use i3tui_tiles::{Command, ErrorsArg};
     match command {
         Command::Focus(_)
         | Command::Move(_)
@@ -329,10 +329,13 @@ fn harmless(command: &ctm::Command) -> bool {
 /// `host …`, a name defined, a line not read here) may write to any
 /// pane or end the session.
 fn harmless_line(line: &str) -> bool {
-    let parts = ctm::command::parts(line);
+    let parts = i3tui_tiles::command::parts(line);
     !parts.is_empty()
         && parts.iter().all(|part| {
-            several_words(part) && part.parse::<ctm::Command>().is_ok_and(|c| harmless(&c))
+            several_words(part)
+                && part
+                    .parse::<i3tui_tiles::Command>()
+                    .is_ok_and(|c| harmless(&c))
         })
 }
 

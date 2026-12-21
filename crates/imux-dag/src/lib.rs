@@ -34,8 +34,8 @@ mod plumbing;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use ctm_core::command::Command;
-use ctm_core::tree::Tree;
+use i3tui_core::command::Command;
+use i3tui_core::tree::Tree;
 use serde::Deserialize;
 
 /// What to do when a task fails.

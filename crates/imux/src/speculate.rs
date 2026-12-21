@@ -1,5 +1,5 @@
 //! Speculation: the work of the person's likely next action done while
-//! they pause, from the operator's model ([`ctm::Components::speculate`]),
+//! they pause, from the operator's model ([`i3tui_tiles::Components::speculate`]),
 //! and thrown away when they do something else.
 //!
 //! What is done early: a shell, started for a pane likely to open (`open`,
@@ -147,7 +147,7 @@ impl Warm {
             return;
         }
         self.hold_until = None;
-        let _span = ctm::trace::span("imux.speculate.shell");
+        let _span = i3tui_tiles::trace::span("imux.speculate.shell");
         let started = Started::now(shell);
         if let Ok(pane) = Terminal::spawn(Spawn::default(), shell) {
             self.spare = Some(Spare {

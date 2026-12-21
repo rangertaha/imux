@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
 
-use ctm_data::waker::Waker;
+use i3tui_data::waker::Waker;
 use imux_kernel::plain::Plain;
 
 /// What a terminal pane tells the session's scripts, from its reader.
@@ -81,7 +81,7 @@ pub(crate) enum TermEvent {
         /// The pane, as its terminal numbers it.
         id: u64,
         /// How much it asks for attention.
-        level: ctm::Level,
+        level: i3tui_tiles::Level,
         /// Its title, when it has one.
         title: Option<String>,
         /// What it says.
@@ -457,7 +457,7 @@ impl Shell {
         for (id, notices) in dropped {
             taken.push(TermEvent::Notice {
                 id,
-                level: ctm::Level::Info,
+                level: i3tui_tiles::Level::Info,
                 title: None,
                 text: format!(
                     "(and {} more notice{} from this pane, not kept)",
@@ -609,7 +609,7 @@ impl Shell {
 
 /// The view's items in every pane's `MENU` menu: hide the pane from this
 /// view, and the panes and views; each shows the key bound to it.
-pub(crate) fn view_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
+pub(crate) fn view_menu() -> Vec<(String, Vec<i3tui_tiles::MenuEntry>)> {
     vec![(
         "View".to_owned(),
         vec![
@@ -622,7 +622,7 @@ pub(crate) fn view_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
 
 /// The session's items in the menu: detach, choose a session, and end
 /// this one; each shows the key bound to it.
-pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
+pub(crate) fn session_menu() -> Vec<(String, Vec<i3tui_tiles::MenuEntry>)> {
     vec![(
         "Session".to_owned(),
         vec![
@@ -635,8 +635,8 @@ pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
 }
 
 /// A menu item running `:host LINE`.
-fn host_entry(label: &str, line: &str) -> ctm::MenuEntry {
-    ctm::MenuEntry {
+fn host_entry(label: &str, line: &str) -> i3tui_tiles::MenuEntry {
+    i3tui_tiles::MenuEntry {
         label: label.to_owned(),
         key: String::new(),
         action: format!(":host {line}"),
@@ -863,7 +863,7 @@ mod tests {
     #[test]
     fn a_flood_of_notices_waits_no_more_than_the_most_and_tells_the_rest_as_one() {
         let shell = Shell::default();
-        let notice = |id: u64, level: ctm::Level| TermEvent::Notice {
+        let notice = |id: u64, level: i3tui_tiles::Level| TermEvent::Notice {
             id,
             level,
             title: None,
@@ -871,9 +871,9 @@ mod tests {
             from: "osc".to_owned(),
         };
         for _ in 0..WATCHED_MOST * 10 {
-            shell.push(notice(1, ctm::Level::Info));
+            shell.push(notice(1, i3tui_tiles::Level::Info));
         }
-        shell.push(notice(2, ctm::Level::Info));
+        shell.push(notice(2, i3tui_tiles::Level::Info));
         let events = shell.take_events();
         // Terminal 1's most, terminal 2's one, and one telling the rest.
         assert_eq!(events.len(), NOTICES_MOST + 2);
@@ -882,22 +882,22 @@ mod tests {
             events.last(),
             Some(&TermEvent::Notice {
                 id: 1,
-                level: ctm::Level::Info,
+                level: i3tui_tiles::Level::Info,
                 title: None,
                 text: format!("(and {left} more notices from this pane, not kept)"),
                 from: "osc".to_owned(),
             })
         );
         // Taken, the next turn's wait again, counted anew.
-        shell.push(notice(1, ctm::Level::Info));
-        assert_eq!(shell.take_events(), [notice(1, ctm::Level::Info)]);
+        shell.push(notice(1, i3tui_tiles::Level::Info));
+        assert_eq!(shell.take_events(), [notice(1, i3tui_tiles::Level::Info)]);
         assert_eq!(shell.take_events(), Vec::new());
     }
 
     #[test]
     fn the_session_s_own_notices_are_never_left_out() {
         let shell = Shell::default();
-        let notice = |level: ctm::Level, text: &str, from: &str| TermEvent::Notice {
+        let notice = |level: i3tui_tiles::Level, text: &str, from: &str| TermEvent::Notice {
             id: 1,
             level,
             title: None,
@@ -905,19 +905,27 @@ mod tests {
             from: from.to_owned(),
         };
         for _ in 0..NOTICES_MOST * 4 {
-            shell.push(notice(ctm::Level::Info, "flood", "osc"));
+            shell.push(notice(i3tui_tiles::Level::Info, "flood", "osc"));
         }
-        shell.push(notice(ctm::Level::Error, "failed (2) after 12s", "shell"));
+        shell.push(notice(
+            i3tui_tiles::Level::Error,
+            "failed (2) after 12s",
+            "shell",
+        ));
         let events = shell.take_events();
         // The program's most, the session's own past them, and the rest
         // told as one.
         assert_eq!(events.len(), NOTICES_MOST + 2, "{events:?}");
-        assert!(events.contains(&notice(ctm::Level::Error, "failed (2) after 12s", "shell")));
+        assert!(events.contains(&notice(
+            i3tui_tiles::Level::Error,
+            "failed (2) after 12s",
+            "shell"
+        )));
         let left = NOTICES_MOST * 4 - NOTICES_MOST;
         assert_eq!(
             events.last(),
             Some(&notice(
-                ctm::Level::Info,
+                i3tui_tiles::Level::Info,
                 &format!("(and {left} more notices from this pane, not kept)"),
                 "osc"
             ))

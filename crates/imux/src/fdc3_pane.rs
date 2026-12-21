@@ -13,8 +13,8 @@ use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
-use ctm_widgets::table::{Event, Table};
+use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
+use imux_widgets::table::{Event, Table};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -323,7 +323,7 @@ impl Component for ChannelsPane {
         }
         let mut tables = self.tables();
         // The tabs, a row of their own.
-        ctm::text::clear(buf, Rect::new(area.x, area.y, area.width, 1));
+        i3tui_tiles::text::clear(buf, Rect::new(area.x, area.y, area.width, 1));
         let mut x = area.x + 1;
         for (n, tab) in TABS.iter().enumerate() {
             let style = if n == tables.tab {

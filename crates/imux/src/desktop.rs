@@ -21,7 +21,7 @@ pub(crate) struct Desktop {
 impl Desktop {
     /// Tells the desktop of a notice at `level`, unless one was told
     /// just now.
-    pub(crate) fn tell(&mut self, level: ctm::Level, title: &str, text: &str) {
+    pub(crate) fn tell(&mut self, level: i3tui_tiles::Level, title: &str, text: &str) {
         if self.told.is_some_and(|told| told.elapsed() < EVERY) {
             self.held += 1;
             return;
@@ -37,7 +37,7 @@ impl Desktop {
 
 /// Sends it, waited for on a thread of its own: a desktop slow to
 /// answer never holds the session.
-fn send(level: ctm::Level, title: &str, text: &str) {
+fn send(level: i3tui_tiles::Level, title: &str, text: &str) {
     let mut command = if cfg!(target_os = "macos") {
         let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let mut command = Command::new("osascript");
@@ -49,8 +49,8 @@ fn send(level: ctm::Level, title: &str, text: &str) {
         command
     } else {
         let urgency = match level {
-            ctm::Level::Info => "normal",
-            ctm::Level::Warn | ctm::Level::Error => "critical",
+            i3tui_tiles::Level::Info => "normal",
+            i3tui_tiles::Level::Warn | i3tui_tiles::Level::Error => "critical",
         };
         // The body is markup to many desktops: what anyone wrote (a
         // peer's chat, a program's output) shown as its text, never as

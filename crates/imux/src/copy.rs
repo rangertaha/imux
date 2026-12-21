@@ -161,7 +161,7 @@ impl Line {
                 let mut end = Self::col_of(starts, found.end() - 1);
                 // A wide character's right half (the cell after it) is the
                 // match's too.
-                if ctm::text::width(self.cell(usize::from(end))) > 1 {
+                if usize::from(i3tui_text::cells::width(self.cell(usize::from(end))).get()) > 1 {
                     end += 1;
                 }
                 (col, end - col + 1)

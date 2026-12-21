@@ -23,7 +23,7 @@ const CHOSEN: &str = "chooser.fdc3";
 struct HandlerChooser {
     id: u64,
     title: String,
-    rows: Vec<ctm::Choice>,
+    rows: Vec<i3tui_tiles::Choice>,
     shell: std::sync::Arc<crate::shell::Shell>,
     /// Whether one was picked: closed without, the raise comes to
     /// nothing.
@@ -40,7 +40,7 @@ impl HandlerChooser {
     }
 }
 
-impl ctm::ChooserSource for HandlerChooser {
+impl i3tui_tiles::ChooserSource for HandlerChooser {
     fn title(&self) -> String {
         self.title.clone()
     }
@@ -49,19 +49,19 @@ impl ctm::ChooserSource for HandlerChooser {
         "FDC3 handler".to_owned()
     }
 
-    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
-        ctm::fuzzy::filter(text.trim(), self.rows.clone(), |row| row.label.as_str())
+    fn rows(&mut self, text: &str) -> Vec<i3tui_tiles::Choice> {
+        i3tui_tiles::fuzzy::filter(text.trim(), self.rows.clone(), |row| row.label.as_str())
             .into_iter()
             .map(|(row, _)| row)
             .collect()
     }
 
-    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
+    fn pick(&mut self, ids: Vec<String>) -> i3tui_tiles::Outcome {
         if let Some(handler) = ids.first().and_then(|id| serde_json::from_str(id).ok()) {
             self.picked = true;
             self.tell(&handler);
         }
-        ctm::Outcome::Handled
+        i3tui_tiles::Outcome::Handled
     }
 }
 
@@ -148,16 +148,16 @@ impl super::Session {
         let text = |key: &str| imux_kernel::params::text(params, key);
         let colour = || {
             text("colour")?
-                .map(|colour| ctm::channel_colour(colour.trim()))
+                .map(|colour| i3tui_tiles::channel_colour(colour.trim()))
                 .transpose()
         };
         let change = match method {
             "fdc3.channel.add" => {
                 let id = text("channel")?.ok_or("fdc3.channel.add needs \"channel\"")?;
-                ChannelChange::Add(ctm::ChannelDef {
+                ChannelChange::Add(i3tui_tiles::ChannelDef {
                     id: id.trim().to_owned(),
                     name: text("name")?.unwrap_or_default().trim().to_owned(),
-                    colour: colour()?.unwrap_or(ctm::Rgb(0x88, 0x88, 0x88)),
+                    colour: colour()?.unwrap_or(i3tui_tiles::Rgb(0x88, 0x88, 0x88)),
                     description: text("description")?.unwrap_or_default(),
                 })
             }
@@ -193,17 +193,17 @@ impl super::Session {
             self.fdc3_channels_changed(true);
             return Ok(self.fdc3_channels());
         }
-        let kept: Vec<ctm::ChannelDef> = params["channels"]
+        let kept: Vec<i3tui_tiles::ChannelDef> = params["channels"]
             .as_array()
             .ok_or("fdc3.channel.load needs \"channels\", a list")?
             .iter()
             .map(|channel| {
                 let text = |key: &str| channel[key].as_str().unwrap_or_default().to_owned();
-                ctm::ChannelDef {
+                i3tui_tiles::ChannelDef {
                     id: text("id"),
                     name: text("name"),
-                    colour: ctm::channel_colour(&text("colour"))
-                        .unwrap_or(ctm::Rgb(0x88, 0x88, 0x88)),
+                    colour: i3tui_tiles::channel_colour(&text("colour"))
+                        .unwrap_or(i3tui_tiles::Rgb(0x88, 0x88, 0x88)),
                     description: text("description"),
                 }
             })
@@ -237,7 +237,7 @@ impl super::Session {
         }
         let looks = channels
             .iter()
-            .map(|channel| ctm::ChannelLook {
+            .map(|channel| i3tui_tiles::ChannelLook {
                 id: channel.id.clone(),
                 name: channel.name.clone(),
                 colour: channel.colour,
@@ -345,7 +345,7 @@ impl super::Session {
             (None, None) => None,
         };
         let alive = self.fdc3_alive();
-        let from = self.fdc3_pane(params).ok().map(ctm::PaneId::get);
+        let from = self.fdc3_pane(params).ok().map(i3tui_tiles::PaneId::get);
         // None takes it: what the config says to start for it, if any.
         let kind = type_of(&context)?;
         if target.is_none()
@@ -434,7 +434,7 @@ impl super::Session {
 
     /// The rows a chooser offers `choices` as: a pane by its title, its
     /// number and channel; an app by its name.
-    fn fdc3_choices(&self, choices: &[Handler]) -> Vec<ctm::Choice> {
+    fn fdc3_choices(&self, choices: &[Handler]) -> Vec<i3tui_tiles::Choice> {
         choices
             .iter()
             .map(|handler| {
@@ -458,12 +458,12 @@ impl super::Session {
                     }
                     Handler::App(app) => (app.clone(), "app".to_owned(), String::new()),
                 };
-                ctm::Choice {
+                i3tui_tiles::Choice {
                     id: handler.json().to_string(),
                     label,
                     note,
                     ticked: false,
-                    tone: ctm::Tone::Plain,
+                    tone: i3tui_tiles::Tone::Plain,
                     chip,
                 }
             })
@@ -549,7 +549,7 @@ impl super::Session {
                     .filter(|pane| self.manager.pane_channel(**pane) == Some(channel.id.as_str()))
                     .map(|pane| pane.get())
                     .collect();
-                let ctm::Rgb(red, green, blue) = channel.colour;
+                let i3tui_tiles::Rgb(red, green, blue) = channel.colour;
                 json!({
                     "id": channel.id,
                     "name": channel.name,
@@ -574,7 +574,7 @@ impl super::Session {
         {
             return;
         }
-        let views: Vec<ctm::PaneId> = self
+        let views: Vec<i3tui_tiles::PaneId> = self
             .manager
             .all_panes()
             .into_iter()
@@ -647,7 +647,7 @@ impl super::Session {
 
     /// The pane a call is about: `pane` by number, else the one running
     /// `terminal` (a program in it, `IMUX_TERMINAL`), else the focused.
-    fn fdc3_pane(&self, params: &Value) -> Result<ctm::PaneId, String> {
+    fn fdc3_pane(&self, params: &Value) -> Result<i3tui_tiles::PaneId, String> {
         if let Some(pane) = imux_kernel::params::pane(params.get("pane"))? {
             return self.pane(Some(pane));
         }
@@ -685,10 +685,10 @@ impl super::Session {
     fn fdc3_deliver(
         &mut self,
         channel: &str,
-        from: Option<ctm::PaneId>,
+        from: Option<i3tui_tiles::PaneId>,
         context: &Value,
     ) -> Vec<u32> {
-        let on: Vec<ctm::PaneId> = self
+        let on: Vec<i3tui_tiles::PaneId> = self
             .manager
             .all_panes()
             .into_iter()
@@ -696,7 +696,7 @@ impl super::Session {
             .collect();
         let told = json!({
             "kind": "context", "channel": channel, "context": context,
-            "from": from.map(ctm::PaneId::get),
+            "from": from.map(i3tui_tiles::PaneId::get),
         });
         for pane in &on {
             self.fdc3_tell(*pane, &told);
@@ -705,7 +705,7 @@ impl super::Session {
         if self.kernel.heard(&topic) {
             self.publish(&topic, told, None);
         }
-        on.into_iter().map(ctm::PaneId::get).collect()
+        on.into_iter().map(i3tui_tiles::PaneId::get).collect()
     }
 
     /// Tells `handler` `told`: a pane as [`Self::fdc3_tell`] does, an
@@ -723,7 +723,7 @@ impl super::Session {
 
     /// Tells pane `pane` `told` (a `kind`: context or intent): on its
     /// `events` stream, its component when it takes them, the bus.
-    fn fdc3_tell(&mut self, pane: ctm::PaneId, told: &Value) {
+    fn fdc3_tell(&mut self, pane: i3tui_tiles::PaneId, told: &Value) {
         let mut event = told.clone();
         event["event"] = json!("fdc3");
         event["pane"] = json!(pane.get());

@@ -28,7 +28,7 @@ pub(crate) enum Osc {
         text: String,
     },
     /// How far it has got; none: no progress shown any more (9;4).
-    Progress(Option<ctm::Progress>),
+    Progress(Option<i3tui_tiles::Progress>),
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -179,10 +179,10 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
                 .min(100);
             let percent = u8::try_from(percent).unwrap_or(100);
             Some(Osc::Progress(match state.first() {
-                Some(b'1') => Some(ctm::Progress::Percent(percent)),
-                Some(b'2') => Some(ctm::Progress::Error(percent)),
-                Some(b'3') => Some(ctm::Progress::Busy),
-                Some(b'4') => Some(ctm::Progress::Paused(percent)),
+                Some(b'1') => Some(i3tui_tiles::Progress::Percent(percent)),
+                Some(b'2') => Some(i3tui_tiles::Progress::Error(percent)),
+                Some(b'3') => Some(i3tui_tiles::Progress::Busy),
+                Some(b'4') => Some(i3tui_tiles::Progress::Paused(percent)),
                 _ => None,
             }))
         }
@@ -385,21 +385,24 @@ mod tests {
         assert_eq!(osc("9; "), None, "nothing told");
         assert_eq!(
             osc("9;4;1;42"),
-            Some(Osc::Progress(Some(ctm::Progress::Percent(42))))
+            Some(Osc::Progress(Some(i3tui_tiles::Progress::Percent(42))))
         );
         assert_eq!(
             osc("9;4;2;80"),
-            Some(Osc::Progress(Some(ctm::Progress::Error(80))))
+            Some(Osc::Progress(Some(i3tui_tiles::Progress::Error(80))))
         );
         // Past 100, past a byte too: all done.
         for past in ["9;4;1;150", "9;4;1;300"] {
             assert_eq!(
                 osc(past),
-                Some(Osc::Progress(Some(ctm::Progress::Percent(100)))),
+                Some(Osc::Progress(Some(i3tui_tiles::Progress::Percent(100)))),
                 "{past}"
             );
         }
-        assert_eq!(osc("9;4;3"), Some(Osc::Progress(Some(ctm::Progress::Busy))));
+        assert_eq!(
+            osc("9;4;3"),
+            Some(Osc::Progress(Some(i3tui_tiles::Progress::Busy)))
+        );
         assert_eq!(osc("9;4;0"), Some(Osc::Progress(None)));
         assert_eq!(osc("9;9;C:\\x"), None, "ConEmu's own");
     }

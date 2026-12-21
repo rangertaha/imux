@@ -5,7 +5,7 @@
 //! `find` (`Space f p`) is built from every pane's output, each line
 //! once, and the shells' history files: read whole each time it opened.
 //! Each pane's lines are kept now by its text's key
-//! ([`ctm::Component::text_key`]: what it wrote and its size), the
+//! ([`i3tui_tiles::Component::text_key`]: what it wrote and its size), the
 //! history by its files' sizes and times. What changed since is read
 //! again; the rest is taken as it was. When `find` is a likely next
 //! action, the history is read on a thread of its own and the panes'

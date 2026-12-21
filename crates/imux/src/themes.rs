@@ -87,11 +87,11 @@ mod tests {
 
     #[test]
     fn every_theme_reads_and_meets_the_contrast_the_built_in_ones_do() {
-        use ctm::config::Role;
+        use i3tui_tiles::config::Role;
         for (name, text) in THEMES {
-            let mut config = ctm::Config::default();
+            let mut config = i3tui_tiles::Config::default();
             assert_eq!(config.extend(text), Ok(()), "{name}");
-            let theme = ctm::Theme::of(&config);
+            let theme = i3tui_tiles::Theme::of(&config);
             for role in [
                 Role::Focused,
                 Role::Selected,
@@ -107,11 +107,14 @@ mod tests {
                 assert_eq!(theme.contrast_issue(role), None, "{name} {role:?}");
             }
             // A chip's text on the focus, as every palette's.
-            let chip = ctm::Theme::chip(theme.focused);
+            let chip = i3tui_tiles::Theme::chip(theme.focused);
             let (Some(fg), Some(bg)) = (chip.fg, chip.bg) else {
                 panic!("{name}: a chip has colours");
             };
-            assert!(ctm::contrast(fg, bg) >= 4.5, "{name}: a chip's text");
+            assert!(
+                i3tui_tiles::contrast(fg, bg) >= 4.5,
+                "{name}: a chip's text"
+            );
         }
     }
 
@@ -127,7 +130,7 @@ mod tests {
         assert!(config.starts_with("set $mod Mod1\n"), "{config}");
         assert!(config.contains("# include themes/ocean"), "{config}");
         // Read as it is, it changes nothing: every include commented out.
-        let mut read = ctm::Config::default();
+        let mut read = i3tui_tiles::Config::default();
         assert_eq!(read.extend(&config), Ok(()));
         // A theme changed stays changed, the config not listed again.
         assert!(std::fs::write(dir.join("themes/ocean"), "theme amber\n").is_ok());
@@ -158,16 +161,19 @@ mod tests {
         assert!(matches!(install(&dir), Ok(true)));
         let config = dir.join("config");
         assert!(std::fs::write(&config, "include themes/ocean\nclient.text #ffffff\n").is_ok());
-        let Ok(read) = ctm::include::expand(&config, None) else {
+        let Ok(read) = i3tui_tiles::include::expand(&config, None) else {
             panic!("it reads");
         };
-        let mut settings = ctm::Config::default();
+        let mut settings = i3tui_tiles::Config::default();
         assert_eq!(settings.extend(&read.text), Ok(()));
-        let theme = ctm::Theme::of(&settings);
-        assert_eq!(theme.focused, ratatui::style::Color::Rgb(0xff, 0xd1, 0x66));
+        let theme = i3tui_tiles::Theme::of(&settings);
+        assert_eq!(
+            theme.focused,
+            i3tui_tiles::theme::Fg::new(ratatui::style::Color::Rgb(0xff, 0xd1, 0x66))
+        );
         assert_eq!(
             theme.text,
-            ratatui::style::Color::Rgb(0xff, 0xff, 0xff),
+            i3tui_tiles::theme::Fg::new(ratatui::style::Color::Rgb(0xff, 0xff, 0xff)),
             "after it"
         );
         let _ = std::fs::remove_dir_all(&dir);

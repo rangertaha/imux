@@ -267,9 +267,9 @@ pub fn edit_theirs(
 }
 
 /// The most bytes a person's file [`edit_theirs`] changes may hold: a
-/// config's cap ([`ctm_core::include::LARGEST`]), none of theirs imux
+/// config's cap ([`i3tui_core::include::LARGEST`]), none of theirs imux
 /// writes being bigger.
-pub const THEIRS_LARGEST: u64 = ctm_core::include::LARGEST;
+pub const THEIRS_LARGEST: u64 = i3tui_core::include::LARGEST;
 
 /// What person's file `real` (a link's end) holds, and its mode: a file,
 /// opened without waiting (a FIFO refused, never waited on), of at most

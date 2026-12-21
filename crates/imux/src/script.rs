@@ -47,7 +47,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ctm::{Chord, Component, Outcome, PaneCtx, PaneView};
+use i3tui_tiles::{Chord, Component, Outcome, PaneCtx, PaneView};
 use imux_kernel::Role;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -2534,13 +2534,13 @@ pub(crate) fn run_timers() {
 }
 
 /// The waker of the session's loop: a program's lines wake it.
-pub(crate) fn set_waker(waker: ctm_data::waker::Waker) {
+pub(crate) fn set_waker(waker: i3tui_data::waker::Waker) {
     WAKER.with(|kept| *kept.borrow_mut() = Some(waker));
 }
 
 thread_local! {
     /// What wakes the session's loop as a program's lines come.
-    static WAKER: RefCell<Option<ctm_data::waker::Waker>> = const { RefCell::new(None) };
+    static WAKER: RefCell<Option<i3tui_data::waker::Waker>> = const { RefCell::new(None) };
 }
 
 /// Why the role in effect may not start a program, if it may not: a
@@ -3577,7 +3577,7 @@ fn host_as(line: &str) -> Option<Result<(), String>> {
 /// The text of the status-line segment `name` a script registered, for
 /// `pane`: none when no script registered it, or it gave none (`()`, an
 /// empty text).
-pub(crate) fn segment_text(name: &str, pane: &ctm::SegmentPane<'_>) -> Option<String> {
+pub(crate) fn segment_text(name: &str, pane: &i3tui_tiles::SegmentPane<'_>) -> Option<String> {
     /// The segment running before, put back however it ends.
     struct Back(Option<String>);
     impl Drop for Back {
@@ -3857,11 +3857,11 @@ pub(crate) struct ScriptPane {
     name: String,
     title: String,
     lines: Vec<String>,
-    /// What `render` gave as widgets (`ctm_widgets::spec`), in place of
+    /// What `render` gave as widgets (`imux_widgets::spec`), in place of
     /// text; and where its clickable parts went, from the pane's
     /// top-left.
     widgets: Option<serde_json::Value>,
-    hits: ctm_widgets::spec::Drawn,
+    hits: imux_widgets::spec::Drawn,
     /// When it last asked its script what to draw, and how large.
     drawn: Option<(Instant, u16, u16)>,
     /// When it last painted (what its script gave, again or anew).
@@ -3883,7 +3883,7 @@ impl ScriptPane {
             title: def.title,
             lines: Vec::new(),
             widgets: None,
-            hits: ctm_widgets::spec::Drawn::default(),
+            hits: imux_widgets::spec::Drawn::default(),
             drawn: None,
             painted: None,
             changed: true,
@@ -3902,7 +3902,7 @@ fn def_of(name: &str) -> Option<PaneDef> {
 }
 
 impl Component for ScriptPane {
-    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+    fn menu(&self) -> Vec<(String, Vec<i3tui_tiles::MenuEntry>)> {
         crate::shell::view_menu()
     }
 
@@ -3956,11 +3956,11 @@ impl Component for ScriptPane {
             self.lines = text.lines().map(str::to_owned).collect();
             self.widgets = widgets;
         }
-        self.hits = ctm_widgets::spec::Drawn::default();
+        self.hits = imux_widgets::spec::Drawn::default();
         self.painted = Some(Instant::now());
         if let Some(widgets) = &self.widgets {
-            let theme = ctm::Theme::default();
-            let mut drawn = ctm_widgets::spec::draw(widgets, area, &theme, Instant::now(), buf);
+            let theme = i3tui_tiles::Theme::default();
+            let mut drawn = imux_widgets::spec::draw(widgets, area, &theme, Instant::now(), buf);
             for hit in &mut drawn.hits {
                 hit.area.x -= area.x;
                 hit.area.y -= area.y;
@@ -4167,10 +4167,10 @@ mod tests {
             }
         "#);
         assert_eq!(take_errors().len(), 1, "mode is ctm's");
-        let Ok(id) = serde_json::from_value::<ctm::PaneId>(serde_json::json!(7)) else {
+        let Ok(id) = serde_json::from_value::<i3tui_tiles::PaneId>(serde_json::json!(7)) else {
             panic!("a pane's number reads");
         };
-        let mut pane = ctm::SegmentPane {
+        let mut pane = i3tui_tiles::SegmentPane {
             id,
             title: "zsh",
             component: "terminal",
@@ -4198,10 +4198,10 @@ mod tests {
             }
         "#);
         let _ = take_errors();
-        let Ok(id) = serde_json::from_value::<ctm::PaneId>(serde_json::json!(1)) else {
+        let Ok(id) = serde_json::from_value::<i3tui_tiles::PaneId>(serde_json::json!(1)) else {
             panic!("a pane's number reads");
         };
-        let pane = ctm::SegmentPane {
+        let pane = i3tui_tiles::SegmentPane {
             id,
             title: "zsh",
             component: "terminal",
@@ -4251,10 +4251,10 @@ mod tests {
             }
         "#);
         let _ = take_errors();
-        let Ok(id) = serde_json::from_value::<ctm::PaneId>(serde_json::json!(1)) else {
+        let Ok(id) = serde_json::from_value::<i3tui_tiles::PaneId>(serde_json::json!(1)) else {
             panic!("a pane's number reads");
         };
-        let pane = ctm::SegmentPane {
+        let pane = i3tui_tiles::SegmentPane {
             id,
             title: "zsh",
             component: "terminal",
@@ -4416,10 +4416,10 @@ mod tests {
         };
         let area = Rect::new(0, 0, 30, 3);
         let mut buf = Buffer::empty(area);
-        let model = ctm::Table::default();
-        let book = ctm::metrics::Book::default();
+        let model = i3tui_tiles::Table::default();
+        let book = i3tui_tiles::metrics::Book::default();
         let view = PaneView {
-            id: ctm::Tree::new().new_pane(),
+            id: i3tui_tiles::Tree::new().new_pane(),
             name: "counter",
             focused: true,
             model: &model,
@@ -4463,10 +4463,10 @@ mod tests {
         };
         let area = Rect::new(2, 1, 30, 4);
         let mut buf = Buffer::empty(Rect::new(0, 0, 40, 6));
-        let model = ctm::Table::default();
-        let book = ctm::metrics::Book::default();
+        let model = i3tui_tiles::Table::default();
+        let book = i3tui_tiles::metrics::Book::default();
         let view = PaneView {
-            id: ctm::Tree::new().new_pane(),
+            id: i3tui_tiles::Tree::new().new_pane(),
             name: "deploy",
             focused: true,
             model: &model,
@@ -4643,10 +4643,10 @@ mod tests {
         };
         let area = Rect::new(0, 0, 60, 12);
         let mut buf = Buffer::empty(area);
-        let model = ctm::Table::default();
-        let book = ctm::metrics::Book::default();
+        let model = i3tui_tiles::Table::default();
+        let book = i3tui_tiles::metrics::Book::default();
         let view = PaneView {
-            id: ctm::Tree::new().new_pane(),
+            id: i3tui_tiles::Tree::new().new_pane(),
             name: "tasks",
             focused: true,
             model: &model,
@@ -5228,10 +5228,10 @@ mod tests {
             // The pane open, no longer defined: says so.
             let area = Rect::new(0, 0, 80, 1);
             let mut buf = Buffer::empty(area);
-            let model = ctm::Table::default();
-            let book = ctm::metrics::Book::default();
+            let model = i3tui_tiles::Table::default();
+            let book = i3tui_tiles::metrics::Book::default();
             let view = PaneView {
-                id: ctm::Tree::new().new_pane(),
+                id: i3tui_tiles::Tree::new().new_pane(),
                 name: "p",
                 focused: true,
                 model: &model,

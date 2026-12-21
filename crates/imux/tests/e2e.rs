@@ -1253,7 +1253,8 @@ fn imux_call_answers_the_host_s_methods_as_an_extension_s_call_is() {
         "keys.bind",
         r#"{"keys":"$mod+F9","command":"notify bound # 9"}"#,
     );
-    assert_eq!(bound["command"], "notify info bound # 9", "{bound}");
+    // Written back as it reads again: the words with a `#` quoted.
+    assert_eq!(bound["command"], r#"notify info "bound # 9""#, "{bound}");
     // A line the command line runs binds: imux's own `reload` too.
     let bound = session.call("keys.bind", r#"{"keys":"$mod+F8","command":"reload"}"#);
     assert_eq!(bound["command"], "host reload", "{bound}");

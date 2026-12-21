@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
+use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -326,7 +326,7 @@ fn chosen_text(seen: &BTreeMap<LineKey, Vec<String>>, a: Spot, b: Spot) -> Strin
             if std::mem::take(&mut skip) {
                 continue;
             }
-            skip = ctm::text::width(cell) > 1;
+            skip = usize::from(i3tui_text::cells::width(cell).get()) > 1;
             // Chosen by either half: a drag from its right half keeps it,
             // as one ending there does.
             let chosen = (first..=last).contains(&col)
@@ -615,7 +615,8 @@ impl Terminal {
             return cwd.clone().map(|cwd| (cwd, branch.clone()));
         }
         let cwd = self.cwd();
-        let branch = cwd.as_deref().and_then(iterm::branch);
+        // As git last said it: nothing read while the frame is drawn.
+        let branch = cwd.as_deref().and_then(i3tui_tiles::branch_seen);
         *pane.branch.borrow_mut() = Some((Instant::now(), cwd.clone(), branch.clone()));
         cwd.map(|cwd| (cwd, branch))
     }
@@ -1059,7 +1060,7 @@ impl Terminal {
     /// A drag in the iterm (or a Shift+click, to move the chosen end):
     /// what it went over chosen, kept to the output. None when it is not
     /// the iterm's (none shown, a full-screen program, reading back).
-    pub(super) fn iterm_select(&mut self, at: Position, how: ctm::Pick) -> Option<Outcome> {
+    pub(super) fn iterm_select(&mut self, at: Position, how: i3tui_tiles::Pick) -> Option<Outcome> {
         if self.iterm_hidden() {
             return None;
         }
@@ -1071,17 +1072,17 @@ impl Terminal {
             .get(usize::from(at.y))
             .map_or((last, u16::MAX), |key| (*key, at.x));
         match how {
-            ctm::Pick::Drag => {
+            i3tui_tiles::Pick::Drag => {
                 let from = pane.press.unwrap_or(spot);
                 pane.chosen = Some((from, spot));
             }
-            ctm::Pick::Extend => {
+            i3tui_tiles::Pick::Extend => {
                 let Some((from, _)) = pane.chosen else {
                     return Some(Outcome::Handled);
                 };
                 pane.chosen = Some((from, spot));
             }
-            ctm::Pick::Toggle => return Some(Outcome::Ignored),
+            i3tui_tiles::Pick::Toggle => return Some(Outcome::Ignored),
         }
         self.shared.dirty.store(true, Ordering::Release);
         Some(Outcome::Handled)
@@ -1232,7 +1233,7 @@ impl Terminal {
         self.shared.dirty.store(true, Ordering::Release);
         // Its keys are typed: into INPUT, where the pane has them.
         "mode input"
-            .parse::<ctm::Command>()
+            .parse::<i3tui_tiles::Command>()
             .map_or(Outcome::Handled, Outcome::Run)
     }
 }
@@ -1330,7 +1331,7 @@ fn past_columns(line: &str, cols: usize) -> &str {
             return &line[at..];
         }
         let mut one = [0; 4];
-        taken += ctm::text::width(c.encode_utf8(&mut one));
+        taken += usize::from(i3tui_text::cells::width(c.encode_utf8(&mut one)).get());
     }
     ""
 }
@@ -1394,7 +1395,7 @@ fn waits_bare(pane: &ItermPane, parser: &vt100::Parser<Events>) -> bool {
 
 /// A line sent to a shell without marks, as a header would say it.
 fn draw_sent(line: &str, at: Rect, buf: &mut Buffer) {
-    ctm::text::clear(buf, at);
+    i3tui_tiles::text::clear(buf, at);
     let mark = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
@@ -1543,7 +1544,7 @@ fn draw_header(
         Style::default()
     };
     let row = Rect::new(x, y, width, 1);
-    ctm::text::clear(buf, row);
+    i3tui_tiles::text::clear(buf, row);
     buf.set_style(row, base);
     let (mark, colour) = match said.ended {
         None => ("…", Color::Yellow),
@@ -1574,7 +1575,8 @@ fn draw_header(
     } else {
         format!(" {place}  {status} ")
     };
-    let right_wide = u16::try_from(ctm::text::width(&right)).unwrap_or(width);
+    let right_wide =
+        u16::try_from(usize::from(i3tui_text::cells::width(&right).get())).unwrap_or(width);
     let fold = if folded { "▸ " } else { "❯ " };
     let room = usize::from(width.saturating_sub(right_wide).saturating_sub(2));
     buf.set_stringn(
@@ -1602,7 +1604,7 @@ fn draw_header(
 fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf: &mut Buffer) {
     let dim = Style::default().fg(Color::DarkGray);
     let row = Rect::new(x, y, width, 1);
-    ctm::text::clear(buf, row);
+    i3tui_tiles::text::clear(buf, row);
     for col in x..x + width {
         buf[(col, y)].set_symbol("─").set_style(dim);
     }
@@ -1610,7 +1612,7 @@ fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf
     let mut room = usize::from(width.saturating_sub(2));
     if !right.is_empty() {
         let right = format!(" {right} ");
-        let wide = ctm::text::width(&right).min(room);
+        let wide = usize::from(i3tui_text::cells::width(&right).get()).min(room);
         let at = x + width - 1 - u16::try_from(wide).unwrap_or(0);
         buf.set_stringn(at, y, &right, wide, dim);
         room = room.saturating_sub(wide + 1);
@@ -1625,7 +1627,7 @@ fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf
 /// reads), its later lines indented; hidden while the terminal does not
 /// echo. Where the cursor is.
 fn draw_box(pane: &ItermPane, running: bool, echo: bool, area: Rect, buf: &mut Buffer) -> Position {
-    ctm::text::clear(buf, area);
+    i3tui_tiles::text::clear(buf, area);
     let prompt = if running { "↳ " } else { "❯ " };
     let prompt_style = Style::default().fg(if running { Color::Yellow } else { Color::Cyan });
     buf.set_stringn(
@@ -1681,7 +1683,7 @@ fn draw_menu(completing: &iterm::Completing, area: Rect, buf: &mut Buffer) {
         .min(completing.list.len() - rows);
     let widest = completing.list[first..first + rows]
         .iter()
-        .map(|word| ctm::text::width(word))
+        .map(|word| usize::from(i3tui_text::cells::width(word).get()))
         .max()
         .unwrap_or(0);
     let wide = u16::try_from(widest + 2)
@@ -1694,7 +1696,7 @@ fn draw_menu(completing: &iterm::Completing, area: Rect, buf: &mut Buffer) {
         wide,
         height,
     );
-    ctm::text::clear(buf, menu);
+    i3tui_tiles::text::clear(buf, menu);
     for (y, (n, word)) in (menu.y..).zip(completing.list.iter().enumerate().skip(first).take(rows))
     {
         let style = if n == completing.at {
@@ -1776,7 +1778,7 @@ mod tests {
     fn a_pane_too_small_for_the_box_leaves_what_comes_in_to_the_terminal() {
         use std::sync::Arc;
         let shell = Arc::new(crate::shell::Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -1788,11 +1790,14 @@ mod tests {
             return;
         };
         pane.set_iterm(true);
-        let Ok(id) = serde_json::from_str::<ctm::PaneId>("1") else {
+        let Ok(id) = serde_json::from_str::<i3tui_tiles::PaneId>("1") else {
             panic!("a pane id");
         };
-        let (table, book) = (ctm::Table::default(), ctm::metrics::Book::default());
-        let view = ctm::PaneView {
+        let (table, book) = (
+            i3tui_tiles::Table::default(),
+            i3tui_tiles::metrics::Book::default(),
+        );
+        let view = i3tui_tiles::PaneView {
             id,
             name: "t",
             focused: true,
@@ -1823,7 +1828,7 @@ mod tests {
     fn a_paste_into_the_box_keeps_its_text_tabs_and_lines_and_drops_controls() {
         use std::sync::Arc;
         let shell = Arc::new(crate::shell::Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -1844,7 +1849,7 @@ mod tests {
         // A wide character's second cell is blank, as a buffer has it.
         text.chars()
             .flat_map(|c| {
-                let wide = ctm::text::width(&c.to_string()) > 1;
+                let wide = usize::from(i3tui_text::cells::width(&c.to_string()).get()) > 1;
                 std::iter::once(c.to_string()).chain(wide.then(String::new))
             })
             .collect()

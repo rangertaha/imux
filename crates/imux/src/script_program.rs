@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
-use ctm_data::waker::Waker;
+use i3tui_data::waker::Waker;
 use serde_json::Value;
 
 /// The longest line read from a program: the rest of a longer one is

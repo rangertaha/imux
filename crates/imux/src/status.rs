@@ -4,7 +4,7 @@
 //! a pane; Tab ticks several and Enter brings them here as a deck of
 //! cards (the bring list brings even one).
 
-use ctm::{Choice, ChooserSource, Outcome};
+use i3tui_tiles::{Choice, ChooserSource, Outcome};
 use serde_json::Value;
 
 /// Output within this long makes a pane active.
@@ -24,7 +24,7 @@ pub(crate) struct Row {
     pub(crate) focused: bool,
     /// It shows now.
     pub(crate) shown: bool,
-    /// What its component reports ([`ctm::Component::report`]).
+    /// What its component reports ([`i3tui_tiles::Component::report`]).
     pub(crate) report: Option<Value>,
     /// The views that show it, by name: none, shown nowhere.
     pub(crate) views: Vec<String>,
@@ -165,7 +165,7 @@ impl ChooserSource for Panes {
     }
 
     fn rows(&mut self, text: &str) -> Vec<Choice> {
-        let query = ctm::fuzzy::Query::new(text);
+        let query = i3tui_tiles::fuzzy::Query::new(text);
         let mut found: Vec<(i64, usize)> = self
             .rows
             .iter()
@@ -188,7 +188,7 @@ impl ChooserSource for Panes {
                     label: format!("{:>3}  {} · {}", row.pane, row.title, row.status()),
                     note: row.note(),
                     ticked: false,
-                    tone: ctm::Tone::Plain,
+                    tone: i3tui_tiles::Tone::Plain,
                     chip: String::new(),
                 }
             })

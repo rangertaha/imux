@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
+members = ["crates/imux-widgets", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
 # The patched crates (vt100, libp2p-stream, rune; vendor/README.md): not
 # members, published as imux-vt100, imux-rune and imux-libp2p-stream.
 exclude = ["vendor"]
@@ -14,10 +14,14 @@ repository = "https://github.com/rangertaha/imux"
 authors = ["Rangertaha"]
 
 [workspace.dependencies]
-ctm-core = { path = "crates/ctm-core", version = "0.0.4" }
-ctm = { path = "crates/ctm", version = "0.0.4", package = "imux-ctm" }
-ctm-data = { path = "crates/ctm-data", version = "0.0.4" }
-ctm-widgets = { path = "crates/ctm-widgets", version = "0.0.4" }
+# i3tui, the framework imux draws with, by path while it's moved over;
+# published to crates.io before imux's next release.
+i3tui-core = { path = "../i3tui/crates/i3tui-core" }
+i3tui-tiles = { path = "../i3tui/crates/i3tui-tiles" }
+i3tui-data = { path = "../i3tui/crates/i3tui-data" }
+i3tui-app = { path = "../i3tui/crates/i3tui-app" }
+i3tui-text = { path = "../i3tui/crates/i3tui-text" }
+imux-widgets = { path = "crates/imux-widgets", version = "0.0.4" }
 imux-kernel = { path = "crates/imux-kernel", version = "0.0.4" }
 imux-fleet = { path = "crates/imux-fleet", version = "0.0.4" }
 imux-mesh = { path = "crates/imux-mesh", version = "0.0.4" }

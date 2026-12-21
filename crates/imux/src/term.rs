@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ctm::{
+use i3tui_tiles::{
     Act, Bind, Border, Chord, Component, Keymaps, ModeMap, Outcome, PaneCtx, PaneView, Pick,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -515,13 +515,13 @@ struct Shared {
     bell: AtomicBool,
     /// How many times what it runs failed: a command its shell said
     /// ended non-zero, or the program it was opened on (not a shell
-    /// hooked to say so) exiting non-zero ([`ctm::Component::failures`]).
+    /// hooked to say so) exiting non-zero ([`i3tui_tiles::Component::failures`]).
     failures: std::sync::atomic::AtomicU64,
     /// The pattern its output is watched for (`:/ ERROR`), read by its
     /// reader as lines end.
     watch: Mutex<Option<crate::copy::Pattern>>,
     /// How many lines it showed matching the watch
-    /// ([`ctm::Component::matches`]).
+    /// ([`i3tui_tiles::Component::matches`]).
     matches: std::sync::atomic::AtomicU64,
     /// When the command its shell said started began (OSC 133;C), until
     /// it ends.
@@ -617,7 +617,7 @@ struct Shared {
     /// said or its prompt mark, whichever came last), and its numbering.
     prompt_row: Mutex<Option<(u64, (u64, u64))>>,
     /// Its progress, as it says (OSC 9;4).
-    progress: Mutex<Option<ctm::Progress>>,
+    progress: Mutex<Option<i3tui_tiles::Progress>>,
     /// The folder it says it is in (OSC 7): trusted over its process's,
     /// which a remote shell's is not.
     osc_cwd: Mutex<Option<PathBuf>>,
@@ -1043,10 +1043,10 @@ struct Copy {
     /// The last search.
     search: Option<LastSearch>,
     /// A search being typed: its text, and whether it goes up.
-    typing: Option<(ctm::LineEdit, bool)>,
+    typing: Option<(i3tui_tiles::LineEdit, bool)>,
     /// Up and Down through the searches typed before, as every line
     /// typed in steps through its own.
-    recall: ctm::Recall,
+    recall: i3tui_tiles::Recall,
     /// The finder floated the pane to show a line: leaving copy mode
     /// puts it back in the tiling.
     float_back: bool,
@@ -1631,14 +1631,14 @@ impl Terminal {
         };
         self.shared.dirty.store(true, Ordering::Relaxed);
         match chord.key {
-            ctm::Key::Up | ctm::Key::Down if !chord.alt && !chord.modifier => {
+            i3tui_tiles::Key::Up | i3tui_tiles::Key::Down if !chord.alt && !chord.modifier => {
                 let history = self.shell.searches();
                 self.copy
                     .recall
-                    .step(text, chord.key == ctm::Key::Up, &history);
+                    .step(text, chord.key == i3tui_tiles::Key::Up, &history);
                 return;
             }
-            ctm::Key::Enter => {
+            i3tui_tiles::Key::Enter => {
                 let (text, backward) = (text.text().to_owned(), *backward);
                 self.shell.searched(&text);
                 self.copy.recall.reset();
@@ -1648,9 +1648,9 @@ impl Terminal {
                 }
                 self.search_next(false, pane);
             }
-            ctm::Key::Esc => self.copy.typing = None,
+            i3tui_tiles::Key::Esc => self.copy.typing = None,
             // Ctrl+c leaves as Esc, as in every line typed in.
-            ctm::Key::Char('c') if chord.ctrl => self.copy.typing = None,
+            i3tui_tiles::Key::Char('c') if chord.ctrl => self.copy.typing = None,
             // Backspace with nothing typed gives up, as vim's does.
             _ if chord.erases() && text.is_empty() => self.copy.typing = None,
             _ => {
@@ -1745,7 +1745,8 @@ impl Terminal {
             }
         }
         if let Some((text, backward)) = &self.copy.typing {
-            let (typed, at) = ctm::text::shown(text, usize::from(area.width).saturating_sub(1));
+            let (typed, at) =
+                i3tui_tiles::text::shown(text, usize::from(area.width).saturating_sub(1));
             let prompt = format!("{}{typed}", if *backward { '?' } else { '/' });
             let y = area.bottom() - 1;
             let style = Style::default().add_modifier(Modifier::REVERSED);
@@ -2122,7 +2123,7 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
             let mut parser = reading.shared.parser();
             let bells = parser.callbacks().bells;
             let parsing = std::time::Instant::now();
-            let span = ctm::trace::span_with("imux.term.parse", || {
+            let span = i3tui_tiles::trace::span_with("imux.term.parse", || {
                 format!("{} ({n} bytes)", reading.program)
             });
             while let Some(slice) = slices.next() {
@@ -2883,7 +2884,7 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
         Osc::Progress(progress) => *lock(&shared.progress) = progress,
         Osc::Notify { title, text } => reading.shell.push(TermEvent::Notice {
             id: reading.id,
-            level: ctm::Level::Info,
+            level: i3tui_tiles::Level::Info,
             title,
             text,
             from: "osc".to_owned(),
@@ -2953,9 +2954,9 @@ fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: Ma
     }
     if let Some(took) = took.filter(|took| *took >= LONG_COMMAND) {
         let level = if code.is_some_and(|code| code != 0) {
-            ctm::Level::Error
+            i3tui_tiles::Level::Error
         } else {
-            ctm::Level::Info
+            i3tui_tiles::Level::Info
         };
         let text = match code {
             Some(0) => format!("done after {}", took_text(took)),
@@ -3815,7 +3816,10 @@ impl Component for Terminal {
         }
         match act.action.as_str() {
             "search" | "search-back" => {
-                self.copy.typing = Some((ctm::LineEdit::default(), act.action == "search-back"));
+                self.copy.typing = Some((
+                    i3tui_tiles::LineEdit::default(),
+                    act.action == "search-back",
+                ));
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
             // A count stops at the first search that finds nothing: each
@@ -3858,7 +3862,7 @@ impl Component for Terminal {
                 let back = std::mem::take(&mut self.copy.float_back);
                 self.set_scrolling(false, pane);
                 if back {
-                    return Outcome::Run(ctm::Command::FloatingToggle);
+                    return Outcome::Run(i3tui_tiles::Command::FloatingToggle);
                 }
             }
             _ => return Outcome::Ignored,
@@ -3866,7 +3870,7 @@ impl Component for Terminal {
         Outcome::Handled
     }
 
-    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+    fn menu(&self) -> Vec<(String, Vec<i3tui_tiles::MenuEntry>)> {
         crate::shell::view_menu()
     }
 
@@ -3901,7 +3905,7 @@ impl Component for Terminal {
         if self.shared.exited.load(Ordering::Acquire) {
             if matches!(
                 chord.key,
-                ctm::Key::Char('q') | ctm::Key::Enter | ctm::Key::Esc
+                i3tui_tiles::Key::Char('q') | i3tui_tiles::Key::Enter | i3tui_tiles::Key::Esc
             ) {
                 self.shared.closed.store(true, Ordering::Release);
                 self.shared.dirty.store(true, Ordering::Release);
@@ -4045,7 +4049,11 @@ impl Component for Terminal {
             let modes = Modes {
                 application_cursor: self.shared.parser().screen().application_cursor(),
             };
-            let arrow = Chord::plain(if down { ctm::Key::Down } else { ctm::Key::Up });
+            let arrow = Chord::plain(if down {
+                i3tui_tiles::Key::Down
+            } else {
+                i3tui_tiles::Key::Up
+            });
             if let Some(bytes) = keys::encode(&arrow, modes) {
                 // Wheel lines a program does not read are lost, as a terminal's.
                 let _ = self.send(&bytes.repeat(lines));
@@ -4136,7 +4144,7 @@ impl Component for Terminal {
             "search" => {
                 self.set_scrolling(true, pane);
                 if rest.is_empty() {
-                    self.copy.typing = Some((ctm::LineEdit::default(), true));
+                    self.copy.typing = Some((i3tui_tiles::LineEdit::default(), true));
                 } else {
                     self.copy.search =
                         Pattern::typed(rest).map(|pattern| LastSearch::new(pattern, true));
@@ -4409,7 +4417,7 @@ impl Component for Terminal {
         self.shared.matches.load(Ordering::Acquire)
     }
 
-    fn progress(&self) -> Option<ctm::Progress> {
+    fn progress(&self) -> Option<i3tui_tiles::Progress> {
         *lock(&self.shared.progress)
     }
 
@@ -4518,27 +4526,27 @@ struct Buffers {
     shell: Arc<Shell>,
 }
 
-impl ctm::ChooserSource for Buffers {
+impl i3tui_tiles::ChooserSource for Buffers {
     fn title(&self) -> String {
         "Paste buffers".to_owned()
     }
 
-    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
-        let rows: Vec<ctm::Choice> = self
+    fn rows(&mut self, text: &str) -> Vec<i3tui_tiles::Choice> {
+        let rows: Vec<i3tui_tiles::Choice> = self
             .buffers
             .iter()
             .enumerate()
-            .map(|(n, buffer)| ctm::Choice {
+            .map(|(n, buffer)| i3tui_tiles::Choice {
                 id: n.to_string(),
                 label: buffer.split_whitespace().collect::<Vec<_>>().join(" "),
                 note: format!("{n}: {} chars", buffer.chars().count()),
                 ticked: false,
-                tone: ctm::Tone::Plain,
+                tone: i3tui_tiles::Tone::Plain,
                 chip: String::new(),
             })
             .collect();
         // Found as every list finds, by what each row shows.
-        ctm::fuzzy::filter(text.trim(), rows, |row| &row.label)
+        i3tui_tiles::fuzzy::filter(text.trim(), rows, |row| &row.label)
             .into_iter()
             .map(|(row, _)| row)
             .collect()
@@ -4557,7 +4565,7 @@ impl ctm::ChooserSource for Buffers {
             return Outcome::Handled;
         };
         format!("pane paste {n}")
-            .parse::<ctm::Command>()
+            .parse::<i3tui_tiles::Command>()
             .map_or(Outcome::Handled, Outcome::Run)
     }
 }
@@ -5130,7 +5138,7 @@ mod tests {
             return;
         }
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -5197,7 +5205,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).ok()?;
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -5367,7 +5375,7 @@ mod tests {
         let rc = dir.join("slow.rc");
         let _ = std::fs::write(&rc, FILES_UNTIL_GO);
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -5732,7 +5740,7 @@ mod tests {
     /// program cannot start.
     fn sleeping() -> Option<Terminal> {
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -5749,7 +5757,7 @@ mod tests {
     #[test]
     fn a_pane_whose_program_was_reaped_hangs_up_no_group() {
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -5780,7 +5788,7 @@ mod tests {
     #[test]
     fn a_pane_closed_never_waits_for_its_program_to_end() {
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -5947,7 +5955,7 @@ mod tests {
         // Grown, the cursor stayed on a number that held other text; and
         // a fix that restored the view first left the places unmoved.
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -5986,7 +5994,7 @@ mod tests {
     #[test]
     fn a_drag_selects_from_its_press_and_a_shift_click_extends_it() {
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -6042,7 +6050,7 @@ mod tests {
     #[test]
     fn copy_mode_s_places_never_outlive_a_cleared_scrollback_or_a_reset() {
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));
@@ -6497,7 +6505,7 @@ mod tests {
         shared.given_hooks = token.is_some();
         shared.hook_token = token.map(str::to_owned);
         let shell = Arc::new(Shell::new(
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
             Vec::new(),
             100,
         ));

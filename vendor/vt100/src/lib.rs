@@ -66,9 +66,7 @@ pub use attrs::Color;
 pub use callbacks::Callbacks;
 pub use cell::Cell;
 pub use parser::Parser;
-pub use screen::{
-    CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
-};
+pub use screen::{CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen};
 
 #[cfg(test)]
 mod imux_tests {
@@ -367,8 +365,7 @@ mod imux_tests {
         let screen = parser.screen();
         assert_eq!(screen.main_scrollback_len(), 3);
         assert_eq!(screen.scrolled(), 3);
-        let rows: alloc::vec::Vec<_> =
-            screen.main_rows(0, 10).map(|(text, _)| text).collect();
+        let rows: alloc::vec::Vec<_> = screen.main_rows(0, 10).map(|(text, _)| text).collect();
         assert_eq!(rows, ["1", "2", "3", "4", "5", "6"]);
         assert_eq!(screen.main_cursor_position(), (2, 1));
     }

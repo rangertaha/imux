@@ -59,7 +59,7 @@ use std::process::{ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use ctm::Config;
+use i3tui_tiles::Config;
 
 use crate::term::Spawn;
 
@@ -797,9 +797,9 @@ pub(crate) fn key_name(word: &str) -> Option<String> {
         other => other,
     };
     name.push_str(key);
-    let chord: ctm::Chord = name.parse().ok()?;
+    let chord: i3tui_tiles::Chord = name.parse().ok()?;
     // A named key, or a key with a modifier: `ls` or `a+b` is text.
-    (!matches!(chord.key, ctm::Key::Char(_)) || name.contains('+')).then_some(name)
+    (!matches!(chord.key, i3tui_tiles::Key::Char(_)) || name.contains('+')).then_some(name)
 }
 
 /// Sends `words` to a pane: keys by name, the rest as text, in turn.
@@ -882,7 +882,7 @@ const OWN_WORDS: [&str; 4] = ["exec-service", "service", "$scrollback", "$unshow
 /// What imux's own lines (`exec-service`, `service`, its variables), as
 /// ctm read them ([`Config::host_lines`]), say, from imux's defaults;
 /// refused as ctm refuses a line, by its number.
-fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, ctm::ConfigError> {
+fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, i3tui_tiles::ConfigError> {
     let mut own = Own::default();
     own_lines_over(lines, &mut own)?;
     Ok(own)
@@ -890,9 +890,12 @@ fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, ctm::ConfigError> {
 
 /// [`own_lines`] over `own`, what came before (the file, under a
 /// script's lines): each line taking over what it says.
-fn own_lines_over(lines: &[(usize, Vec<String>)], own: &mut Own) -> Result<(), ctm::ConfigError> {
+fn own_lines_over(
+    lines: &[(usize, Vec<String>)],
+    own: &mut Own,
+) -> Result<(), i3tui_tiles::ConfigError> {
     for (at, line) in lines {
-        let refused = |why: String| ctm::ConfigError { line: *at, why };
+        let refused = |why: String| i3tui_tiles::ConfigError { line: *at, why };
         let mut words = line.iter().map(String::as_str);
         match words.next() {
             Some("exec-service") => {
@@ -1101,7 +1104,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         // Its includes put in where they are (`include themes/ocean`, as
         // i3's), each line's file and number kept for what it says.
         let home = imux_kernel::dirs::home();
-        let read = ctm::include::expand(&path, home.as_deref())?;
+        let read = i3tui_tiles::include::expand(&path, home.as_deref())?;
         settings.warnings.extend(read.warnings.iter().cloned());
         let at = |line: usize| {
             read.origin(line).map_or_else(
@@ -1155,8 +1158,8 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
 fn keys_listed(config: &Config, conflicts: bool) -> String {
     use std::fmt::Write as _;
     let shown = |keys: &str| match config.modkey {
-        ctm::ModKey::Alt => keys.replace("$mod", "Alt"),
-        ctm::ModKey::Prefix(prefix) => keys.replace("$mod+", &format!("{prefix} ")),
+        i3tui_tiles::ModKey::Alt => keys.replace("$mod", "Alt"),
+        i3tui_tiles::ModKey::Prefix(prefix) => keys.replace("$mod+", &format!("{prefix} ")),
     };
     let mut out = String::new();
     if conflicts {
@@ -1180,7 +1183,7 @@ fn keys_listed(config: &Config, conflicts: bool) -> String {
         if keys.is_empty() && config.sequences.get(mode).is_none_or(Vec::is_empty) {
             continue;
         }
-        let _ = writeln!(out, "{}", ctm::config::mode_word(mode));
+        let _ = writeln!(out, "{}", i3tui_tiles::config::mode_word(mode));
         for (chord, command) in keys {
             let _ = writeln!(out, "  {:<22} {command}", shown(&chord.to_string()));
         }
@@ -1196,10 +1199,10 @@ fn keys_listed(config: &Config, conflicts: bool) -> String {
     // (`$mod+Space` first with `keys simple`, Space with `keys i3`).
     if !config.leader.is_empty() {
         let first = config
-            .home_chord(&ctm::Command::Leader)
+            .home_chord(&i3tui_tiles::Command::Leader)
             .map_or_else(|| "Space".to_owned(), |chord| shown(&chord.to_string()));
         let mut keys = vec![first.clone()];
-        for chord in config.chords_of(&ctm::Command::Leader) {
+        for chord in config.chords_of(&i3tui_tiles::Command::Leader) {
             let key = shown(&chord.to_string());
             if !keys.contains(&key) {
                 keys.push(key);
@@ -1214,7 +1217,7 @@ fn keys_listed(config: &Config, conflicts: bool) -> String {
 /// Each key of the leader's tree under `path`, with what it runs; a
 /// group's name, then its keys.
 fn leader_listed(
-    keys: &std::collections::BTreeMap<ctm::Key, ctm::Leader>,
+    keys: &std::collections::BTreeMap<i3tui_tiles::Key, i3tui_tiles::Leader>,
     path: &str,
     out: &mut String,
 ) {
@@ -1222,10 +1225,10 @@ fn leader_listed(
     for (key, does) in keys {
         let at = format!("{path} {key}");
         match does {
-            ctm::Leader::Run(command) => {
+            i3tui_tiles::Leader::Run(command) => {
                 let _ = writeln!(out, "  {at:<22} {command}");
             }
-            ctm::Leader::Group(name, inner) => {
+            i3tui_tiles::Leader::Group(name, inner) => {
                 let _ = writeln!(out, "  {at:<22} +{}", name.as_deref().unwrap_or("…"));
                 leader_listed(inner, &at, out);
             }
@@ -2869,7 +2872,7 @@ mod tests {
 
     #[test]
     fn terminals_and_tables_are_given_40_cells_across_unless_the_config_says_another() {
-        let mut config = ctm::Config::default();
+        let mut config = i3tui_tiles::Config::default();
         assert_eq!(config.extend(DEFAULTS), Ok(()));
         assert_eq!(config.pane_min_size("terminal"), (40, 1));
         assert_eq!(config.pane_min_size("table"), (40, 1));
@@ -2891,7 +2894,7 @@ mod tests {
 
     #[test]
     fn keys_lists_the_modes_and_conflicts_what_may_get_in_the_way() {
-        let mut config = ctm::Config::default();
+        let mut config = i3tui_tiles::Config::default();
         assert_eq!(config.extend(DEFAULTS), Ok(()));
         assert!(config.doubled.is_empty(), "{:?}", config.doubled);
         // imux's own keys: i3's $mod+Shift+e detaches, the leader holds
@@ -2926,24 +2929,19 @@ mod tests {
         for key in ["Alt+f", "Alt+b", "Alt+d", "Alt+u"] {
             assert!(!conflicts.contains(key), "{key} the program's: {conflicts}");
         }
-        // i3's take two of them.
+        // With i3's keys too: a shell pane keeps readline's word keys
+        // whatever the preset, so none is taken from it.
         assert_eq!(config.extend("keys i3"), Ok(()));
         let conflicts = keys_listed(&config, true);
-        assert!(
-            conflicts
-                .contains("Alt+f: fullscreen toggle here, in INPUT too; readline: forward a word"),
-            "{conflicts}"
-        );
-        assert!(
-            conflicts.contains("Alt+b: split h here, in INPUT too; readline: back a word"),
-            "{conflicts}"
-        );
+        for key in ["Alt+f:", "Alt+b:"] {
+            assert!(!conflicts.contains(key), "{key} the shell's: {conflicts}");
+        }
         assert!(!conflicts.contains("Alt+u"), "the program's: {conflicts}");
     }
 
     #[test]
     fn imux_s_defaults_read_and_give_a_terminal_noh() {
-        let mut config = ctm::Config::default();
+        let mut config = i3tui_tiles::Config::default();
         assert!(config.extend(DEFAULTS).is_ok(), "the defaults read");
         let commands = config
             .pane_commands
@@ -2961,7 +2959,7 @@ mod tests {
             ("$mod+m", "split v; open terminal"),
             ("$mod+n", "split h; open terminal"),
         ] {
-            let Ok(chord) = keys.parse::<ctm::Chord>() else {
+            let Ok(chord) = keys.parse::<i3tui_tiles::Chord>() else {
                 panic!("{keys} reads");
             };
             assert_eq!(

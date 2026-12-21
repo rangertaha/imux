@@ -19,8 +19,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
-use ctm_widgets::table::{Event, Table};
+use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
+use imux_widgets::table::{Event, Table};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -779,7 +779,7 @@ fn draw_blocks(
     area: Rect,
     buf: &mut Buffer,
 ) {
-    ctm::text::clear(buf, area);
+    i3tui_tiles::text::clear(buf, area);
     let heights: Vec<usize> = blocks
         .list
         .iter()
@@ -847,7 +847,7 @@ fn draw_block(
             Some(cwd) => format!("{} · {said}", iterm::shown_path(std::path::Path::new(cwd))),
             None => said,
         };
-        let right_wide = ctm::text::width(&right);
+        let right_wide = usize::from(i3tui_text::cells::width(&right).get());
         buf.set_stringn(
             area.x,
             y,
@@ -941,7 +941,7 @@ fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf
     let mut room = usize::from(width.saturating_sub(2));
     if !right.is_empty() {
         let right = format!(" {right} ");
-        let wide = ctm::text::width(&right).min(room);
+        let wide = usize::from(i3tui_text::cells::width(&right).get()).min(room);
         let at = x + width - 1 - u16::try_from(wide).unwrap_or(0);
         buf.set_stringn(at, y, &right, wide, dim);
         room = room.saturating_sub(wide + 1);
@@ -959,7 +959,7 @@ fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf
 
 /// The box: what is typed after its prompt. Where the cursor is.
 fn draw_box(edit: &Iterm, area: Rect, buf: &mut Buffer) -> Position {
-    ctm::text::clear(buf, area);
+    i3tui_tiles::text::clear(buf, area);
     let prompt = Style::default()
         .fg(Color::Green)
         .add_modifier(Modifier::BOLD);

@@ -76,7 +76,7 @@ pub(crate) fn text() -> String {
 #
 {imux}{themes}",
         own = own(),
-        ctm = commented(ctm::DEFAULT_CONFIG),
+        ctm = commented(i3tui_tiles::DEFAULT_CONFIG),
         imux = commented(crate::DEFAULTS),
         themes = crate::themes::listed(),
     )
@@ -111,13 +111,13 @@ mod tests {
     fn the_example_changes_nothing_and_shows_every_default() {
         let example = text();
         // Read as it is, it reads and changes nothing.
-        let mut read = ctm::Config::default();
+        let mut read = i3tui_tiles::Config::default();
         assert_eq!(read.extend(crate::DEFAULTS), Ok(()));
-        let before = format!("{:?}", ctm::Theme::of(&read));
+        let before = format!("{:?}", i3tui_tiles::Theme::of(&read));
         assert_eq!(read.extend(&example), Ok(()));
-        assert_eq!(format!("{:?}", ctm::Theme::of(&read)), before);
+        assert_eq!(format!("{:?}", i3tui_tiles::Theme::of(&read)), before);
         // Every line of ctm's and imux's defaults is in it, commented.
-        for line in ctm::DEFAULT_CONFIG
+        for line in i3tui_tiles::DEFAULT_CONFIG
             .lines()
             .chain(crate::DEFAULTS.lines())
             .filter(|line| !line.trim().is_empty())

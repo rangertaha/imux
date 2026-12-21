@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ctm::{Component, Components, Config, Effect, Manager};
-use ctm_data::waker::Waker;
+use i3tui_data::waker::Waker;
+use i3tui_tiles::{Component, Components, Config, Effect, Manager};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{Event, KeyEventKind};
 use ratatui::layout::Rect;
@@ -152,7 +152,7 @@ fn keys_of_call(keys: &[String]) -> Result<Vec<String>, String> {
 /// shell's to read.
 fn exec_line(line: &str) -> &str {
     // The one rule of a quoted whole, the command line's own.
-    ctm::unquoted(line)
+    i3tui_tiles::unquoted(line)
 }
 
 /// Whether a caller of role `role` may run command line `line`: the one
@@ -199,7 +199,7 @@ fn needed_line(call: &imux_kernel::HostCall, key: &str) -> Result<String, String
 }
 
 /// Setting `name`'s value in `config`, as `:set NAME` says it.
-fn setting_value(config: &ctm::Config, name: &str) -> Option<String> {
+fn setting_value(config: &i3tui_tiles::Config, name: &str) -> Option<String> {
     config
         .settings()
         .into_iter()
@@ -213,18 +213,18 @@ fn setting_value(config: &ctm::Config, name: &str) -> Option<String> {
 ///
 /// Every kind of command is named here, none by a wildcard: a kind added
 /// later does not compile until it is said here whether it runs one.
-fn runs_host(command: &ctm::Command) -> bool {
-    use ctm::Command as C;
+fn runs_host(command: &i3tui_tiles::Command) -> bool {
+    use i3tui_tiles::Command as C;
     match command {
         // A pane's own command (`pane NAME`, as `define` made it) may be
         // a host line.
         C::Host(_) | C::Pane(_) => true,
         // A timer's own line, run when it is done as `host exec LINE`;
         // without one, the config's (the owner's).
-        C::Timer(ctm::TimerArg::Start { exec, .. }) => exec.is_some(),
+        C::Timer(i3tui_tiles::TimerArg::Start { exec, .. }) => exec.is_some(),
         C::Chain(commands) => commands.iter().any(runs_host),
         C::PaneBind(_, command) | C::PaneDefine(_, command) => runs_host(command),
-        C::Timer(ctm::TimerArg::Cancel)
+        C::Timer(i3tui_tiles::TimerArg::Cancel)
         | C::Focus(_)
         | C::Move(_)
         | C::MoveToWorkspace(_)
@@ -258,6 +258,7 @@ fn runs_host(command: &ctm::Command) -> bool {
         | C::Picker(_)
         | C::Map
         | C::Settings
+        | C::ConfigIssues
         | C::Explode(_)
         | C::Set(_)
         | C::Help
@@ -291,25 +292,24 @@ fn runs_host(command: &ctm::Command) -> bool {
 /// [`may_run`] for a command as parsed, the way it will run: each `host`
 /// line in it (its chain walked) checked, so what is checked is what
 /// runs, not the text it was made from.
-fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(), String> {
+fn may_run_parsed(role: imux_kernel::Role, command: &i3tui_tiles::Command) -> Result<(), String> {
     match command {
-        ctm::Command::Host(said) => may_run(role, said),
-        ctm::Command::Chain(commands) => commands
+        i3tui_tiles::Command::Host(said) => may_run(role, said),
+        i3tui_tiles::Command::Chain(commands) => commands
             .iter()
             .try_for_each(|command| may_run_parsed(role, command)),
         // What a pane's key or name will run later, with no caller to
         // hold it to: held to this one's role now.
-        ctm::Command::PaneBind(_, command) | ctm::Command::PaneDefine(_, command) => {
-            may_run_parsed(role, command)
-        }
+        i3tui_tiles::Command::PaneBind(_, command)
+        | i3tui_tiles::Command::PaneDefine(_, command) => may_run_parsed(role, command),
         // Ends the session as kill-session does.
-        ctm::Command::Exit if role < imux_kernel::Role::Admin => {
+        i3tui_tiles::Command::Exit if role < imux_kernel::Role::Admin => {
             Err("exit needs the admin role".to_owned())
         }
         // Keeps a value in the owner's config (`editor`: a command run
         // as the owner), as `setting` does.
         // Read (`set hints`, no value), anyone may.
-        ctm::Command::Set(setting)
+        i3tui_tiles::Command::Set(setting)
             if role < imux_kernel::Role::Admin && setting.split_whitespace().nth(1).is_some() =>
         {
             Err("set needs the admin role".to_owned())
@@ -320,24 +320,26 @@ fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(),
 
 /// The steps `command` runs now, a chain's walked: what a pane's key or
 /// name will run later is not among them.
-fn flat_steps<'a>(command: &'a ctm::Command, steps: &mut Vec<&'a ctm::Command>) {
+fn flat_steps<'a>(command: &'a i3tui_tiles::Command, steps: &mut Vec<&'a i3tui_tiles::Command>) {
     match command {
-        ctm::Command::Chain(commands) => {
+        i3tui_tiles::Command::Chain(commands) => {
             for command in commands {
                 flat_steps(command, steps);
             }
         }
-        ctm::Command::PaneBind(..) | ctm::Command::PaneDefine(..) => {}
+        i3tui_tiles::Command::PaneBind(..) | i3tui_tiles::Command::PaneDefine(..) => {}
         step => steps.push(step),
     }
 }
 
 /// Whether ctm's command `step` closes panes: the last of them closed,
 /// the session ends.
-const fn closes_panes(step: &ctm::Command) -> bool {
+const fn closes_panes(step: &i3tui_tiles::Command) -> bool {
     matches!(
         step,
-        ctm::Command::Kill | ctm::Command::CloseWorkspace | ctm::Command::Delete
+        i3tui_tiles::Command::Kill
+            | i3tui_tiles::Command::CloseWorkspace
+            | i3tui_tiles::Command::Delete
     )
 }
 
@@ -409,13 +411,13 @@ fn layout_or_nothing(text: &str) -> bool {
 /// layout keeps them: it is private (0600), its owner's, and a pane
 /// brought back by it runs as it did. No gate either: a pane imported
 /// runs its program, nothing being there to open its gate.
-fn shareable(layout: &mut ctm::state::State) {
+fn shareable(layout: &mut i3tui_tiles::state::State) {
     shareable_panes(layout.panes.values_mut());
 }
 
 /// Each of `panes` that is a terminal, its environment and its gate left
 /// out ([`shareable`], [`ungated_panes`]).
-fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut ctm::PaneState>) {
+fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneState>) {
     for pane in panes {
         if pane.component == term::NAME
             && let Some(saved) = pane.state.as_object_mut()
@@ -430,12 +432,12 @@ fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut ctm::PaneState>) {
 /// `layout`'s terminal panes with no gate (`import-layout`): nothing
 /// that would open one opened them, so each runs its program as it
 /// starts, never waiting for ever.
-fn ungated(layout: &mut ctm::state::State) {
+fn ungated(layout: &mut i3tui_tiles::state::State) {
     ungated_panes(layout.panes.values_mut());
 }
 
 /// Each of `panes` that is a terminal, its gate left out ([`ungated`]).
-fn ungated_panes<'a>(panes: impl Iterator<Item = &'a mut ctm::PaneState>) {
+fn ungated_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneState>) {
     for pane in panes {
         if pane.component == term::NAME
             && let Some(saved) = pane.state.as_object_mut()
@@ -558,11 +560,11 @@ impl Components for Parts {
         "M".to_owned()
     }
 
-    fn segment(&self, name: &str, pane: &ctm::SegmentPane<'_>) -> Option<String> {
+    fn segment(&self, name: &str, pane: &i3tui_tiles::SegmentPane<'_>) -> Option<String> {
         script::segment_text(name, pane)
     }
 
-    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+    fn menu(&self) -> Vec<(String, Vec<i3tui_tiles::MenuEntry>)> {
         crate::shell::session_menu()
     }
 
@@ -763,7 +765,7 @@ struct FollowAsk {
     typing: bool,
 }
 
-impl ctm::ChooserSource for FollowAsk {
+impl i3tui_tiles::ChooserSource for FollowAsk {
     /// The asker's own: closed when they go or ask again, never
     /// another asker's question.
     fn key(&self) -> String {
@@ -779,25 +781,25 @@ impl ctm::ChooserSource for FollowAsk {
         format!("{} asks to follow your view ({how})", self.from)
     }
 
-    fn rows(&mut self, _: &str) -> Vec<ctm::Choice> {
+    fn rows(&mut self, _: &str) -> Vec<i3tui_tiles::Choice> {
         // Refusing first: a key meant for the shell (Enter) lets no one
         // in.
         [("no", "Refuse"), ("yes", "Let them follow")]
             .into_iter()
-            .map(|(id, label)| ctm::Choice {
+            .map(|(id, label)| i3tui_tiles::Choice {
                 id: id.to_owned(),
                 label: label.to_owned(),
                 note: String::new(),
                 ticked: false,
-                tone: ctm::Tone::Plain,
+                tone: i3tui_tiles::Tone::Plain,
                 chip: String::new(),
             })
             .collect()
     }
 
-    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
+    fn pick(&mut self, ids: Vec<String>) -> i3tui_tiles::Outcome {
         let yes = ids.first().is_some_and(|id| id == "yes");
-        ctm::Outcome::Host(format!(
+        i3tui_tiles::Outcome::Host(format!(
             "{VIEW} answer {} {}",
             self.asker,
             if yes { "yes" } else { "no" }
@@ -836,7 +838,7 @@ fn program_row_name(program: &script::ProgramRow) -> String {
 pub(crate) fn own_command(name: &str) -> bool {
     Parts::host_commands().contains(&name)
         || HIDDEN_COMMANDS.contains(&name)
-        || ctm::command::is_word(name)
+        || i3tui_tiles::command::is_word(name)
 }
 
 /// The host's words a person never types (a script's bound key runs as
@@ -907,8 +909,11 @@ pub(crate) fn command_name_refused(name: &str) -> Option<String> {
 /// extension (`bar.set`) adds, if it may not: one word, none of ctm's own
 /// (`git`, `mode`), one rule for both.
 pub(crate) fn segment_name_refused(name: &str) -> Option<String> {
-    (!matches!(ctm::Segment::named(name), Some(ctm::Segment::Own(_))))
-        .then(|| format!("{name:?}: a segment is one word, none of ctm's own"))
+    (!matches!(
+        i3tui_tiles::Segment::named(name),
+        Some(i3tui_tiles::Segment::Own(_))
+    ))
+    .then(|| format!("{name:?}: a segment is one word, none of ctm's own"))
 }
 
 /// Why `name` may not name a kind of pane a script (`imux::pane`) adds,
@@ -941,8 +946,8 @@ pub(crate) const OWN_PANES: [&str; 8] = [
 ];
 
 /// The candlestick chart's and the depth ladder's kinds of pane.
-const CANDLES: &str = <ctm_widgets::candles::CandleChart as crate::fed_widget::Fed>::NAME;
-const LADDER: &str = <ctm_widgets::ladder::Ladder as crate::fed_widget::Fed>::NAME;
+const CANDLES: &str = <imux_widgets::candles::CandleChart as crate::fed_widget::Fed>::NAME;
+const LADDER: &str = <imux_widgets::ladder::Ladder as crate::fed_widget::Fed>::NAME;
 
 /// The panes a source fills (by `pane.open` and its `feed` stream):
 /// never launched empty from the picker.
@@ -1209,14 +1214,14 @@ fn gather_sessions(
     lock().asking = false;
 }
 
-impl ctm::ChooserSource for Sessions {
+impl i3tui_tiles::ChooserSource for Sessions {
     fn title(&self) -> String {
         "Sessions".to_owned()
     }
 
-    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+    fn rows(&mut self, text: &str) -> Vec<i3tui_tiles::Choice> {
         // Found as every list finds: the one fuzzy matcher, best first.
-        ctm::fuzzy::filter(text.trim(), self.heard(), |(name, _)| name.as_str())
+        i3tui_tiles::fuzzy::filter(text.trim(), self.heard(), |(name, _)| name.as_str())
             .into_iter()
             .map(|(row, _)| row)
             .filter_map(|(name, heard)| {
@@ -1241,21 +1246,21 @@ impl ctm::ChooserSource for Sessions {
                         }
                     }
                 };
-                Some(ctm::Choice {
+                Some(i3tui_tiles::Choice {
                     id: name.clone(),
                     label: name,
                     note,
                     ticked: false,
-                    tone: ctm::Tone::Plain,
+                    tone: i3tui_tiles::Tone::Plain,
                     chip: String::new(),
                 })
             })
             .collect()
     }
 
-    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
-        ids.first().map_or(ctm::Outcome::Handled, |name| {
-            ctm::Outcome::Host(format!("{SWITCH} {name}"))
+    fn pick(&mut self, ids: Vec<String>) -> i3tui_tiles::Outcome {
+        ids.first().map_or(i3tui_tiles::Outcome::Handled, |name| {
+            i3tui_tiles::Outcome::Host(format!("{SWITCH} {name}"))
         })
     }
 
@@ -1263,8 +1268,8 @@ impl ctm::ChooserSource for Sessions {
         true
     }
 
-    fn create(&mut self, text: &str) -> ctm::Outcome {
-        ctm::Outcome::Host(format!("{NEW_SESSION} {}", text.trim()))
+    fn create(&mut self, text: &str) -> i3tui_tiles::Outcome {
+        i3tui_tiles::Outcome::Host(format!("{NEW_SESSION} {}", text.trim()))
     }
 }
 
@@ -1454,24 +1459,24 @@ struct Session {
     manager: Manager,
     clients: BTreeMap<u64, Client>,
     /// The pane focused, as the scripts were last told.
-    focused: Option<ctm::PaneId>,
+    focused: Option<i3tui_tiles::PaneId>,
     /// Each view's size, agreed by its clients: the smallest of each side.
     areas: HashMap<String, Rect>,
     /// The views not in the manager now, by name.
-    views: HashMap<String, ctm::View>,
+    views: HashMap<String, i3tui_tiles::View>,
     /// The view in the manager now.
     active: String,
     /// The view an attach naming none comes to: the starter's.
     home: String,
     /// The view each pane was last focused or typed in: the one its
     /// program's size follows.
-    owners: HashMap<ctm::PaneId, String>,
+    owners: HashMap<i3tui_tiles::PaneId, String>,
     /// Follow requests waiting for an answer, by the client asking: the
     /// one record of consent asked for, which an answer takes away.
     pending: HashMap<u64, Follow>,
     /// Since when each pane no view shows has been so, and whether its
     /// closing was warned of.
-    unshown: HashMap<ctm::PaneId, (Instant, bool)>,
+    unshown: HashMap<i3tui_tiles::PaneId, (Instant, bool)>,
     /// How long a pane no view shows is kept: none, for ever.
     unshown_ttl: Option<Duration>,
     /// What the session costs.
@@ -1497,7 +1502,7 @@ struct Session {
     /// when the first of them ends, again past [`ENDS_GRACE`]): what a
     /// signal stopping the session soon after keeps, as the machine
     /// going down ends the programs first.
-    before_ends: Option<(Instant, ctm::State)>,
+    before_ends: Option<(Instant, i3tui_tiles::State)>,
     /// When the last pane's program ended: the session ends
     /// [`ENDS_GRACE`] later, unless stopped meanwhile.
     emptied_at: Option<Instant>,
@@ -1668,7 +1673,7 @@ impl Session {
         let left = std::mem::replace(&mut self.active, name.to_owned());
         self.views.insert(left, view);
         // What the others show, for a kill here never to end it.
-        let views: Vec<&ctm::View> = self.views.values().collect();
+        let views: Vec<&i3tui_tiles::View> = self.views.values().collect();
         self.manager.shown_elsewhere(&views);
     }
 
@@ -1758,7 +1763,7 @@ impl Session {
                 } else {
                     self.views
                         .get(&name)
-                        .map(ctm::View::arrangement)
+                        .map(i3tui_tiles::View::arrangement)
                         .unwrap_or_default()
                 };
                 if let Some(own) = own {
@@ -1814,7 +1819,7 @@ impl Session {
 
     /// The panes the view in the manager sizes: those it shows that no
     /// other view showing them worked in last.
-    fn sizing(&self) -> std::collections::HashSet<ctm::PaneId> {
+    fn sizing(&self) -> std::collections::HashSet<i3tui_tiles::PaneId> {
         self.manager
             .tree()
             .panes()
@@ -1829,7 +1834,7 @@ impl Session {
     }
 
     /// The views that show pane `id`, by name.
-    fn views_of(&self, id: ctm::PaneId) -> Vec<String> {
+    fn views_of(&self, id: i3tui_tiles::PaneId) -> Vec<String> {
         let tree = self.manager.tree();
         let mut views: Vec<String> = self
             .views
@@ -2018,9 +2023,9 @@ impl Session {
                     .map_or(crate::caps::Os::Nix, |client| client.caps.os(config));
                 let mode = self.manager.mode();
                 let bound = |pressed: &ratatui::crossterm::event::KeyEvent| {
-                    ctm::input::chord(pressed).is_some_and(|chord| {
+                    i3tui_tiles::input::chord(pressed).is_some_and(|chord| {
                         let chord = match config.modkey {
-                            ctm::ModKey::Alt if chord.alt => ctm::Chord {
+                            i3tui_tiles::ModKey::Alt if chord.alt => i3tui_tiles::Chord {
                                 alt: false,
                                 ..chord
                             }
@@ -2030,10 +2035,10 @@ impl Session {
                         config.mode_binding(mode, &chord).is_some()
                     })
                 };
-                ctm::Event::Key(crate::os_keys::read(os, config.option_as_alt, key, bound))
+                i3tui_tiles::Event::Key(crate::os_keys::read(os, config.option_as_alt, key, bound))
             }
-            Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
-            Event::Paste(text) => ctm::Event::Paste(text),
+            Event::Mouse(mouse) => i3tui_tiles::Event::Mouse(mouse),
+            Event::Paste(text) => i3tui_tiles::Event::Paste(text),
             Event::FocusGained | Event::FocusLost => {
                 if let Some(client) = self.clients.get_mut(&id) {
                     client.focused = matches!(event, Event::FocusGained);
@@ -2051,7 +2056,7 @@ impl Session {
         if !client.may_input() {
             let out = matches!(
                 &handed,
-                ctm::Event::Key(key) if matches!(
+                i3tui_tiles::Event::Key(key) if matches!(
                     key.code,
                     ratatui::crossterm::event::KeyCode::Esc
                         | ratatui::crossterm::event::KeyCode::Char('q')
@@ -2085,7 +2090,7 @@ impl Session {
                 // from a call below it ends nothing.
                 Effect::Exit => {
                     if let Some(role) = self.caller
-                        && let Err(why) = may_run_parsed(role, &ctm::Command::Exit)
+                        && let Err(why) = may_run_parsed(role, &i3tui_tiles::Command::Exit)
                     {
                         self.refused = Some(why);
                         continue;
@@ -2114,7 +2119,7 @@ impl Session {
         let on = match words.as_slice() {
             ["on"] => true,
             ["off"] => false,
-            [] => !ctm::trace::on(),
+            [] => !i3tui_tiles::trace::on(),
             _ => {
                 let other = words.join(" ");
                 self.manager
@@ -2122,7 +2127,7 @@ impl Session {
                 return;
             }
         };
-        ctm::trace::set_on(on);
+        i3tui_tiles::trace::set_on(on);
         self.manager.say(if on {
             "instrumentation on: its spans published as perf.spans"
         } else {
@@ -2133,7 +2138,7 @@ impl Session {
     fn host(&mut self, by: Option<u64>, line: &str) {
         // No line in the span: a command's arguments are a person's text
         // (`pane send …`); the command run under it says its action.
-        let _span = ctm::trace::span("imux.host");
+        let _span = i3tui_tiles::trace::span("imux.host");
         self.host_line(by, line);
     }
 
@@ -2248,7 +2253,7 @@ impl Session {
                     DETACH | KILL_SESSION | RELOAD | HIDE | SESSIONS => {
                         Err(format!("{word} takes nothing after it"))
                     }
-                    _ => Err(ctm::command::CommandError(line.to_owned()).to_string()),
+                    _ => Err(i3tui_tiles::command::CommandError(line.to_owned()).to_string()),
                 };
                 match said {
                     Ok(said) if said.is_empty() => {}
@@ -2461,7 +2466,7 @@ impl Session {
                         .outputs
                         .fresh(id.get(), self.manager.pane_text_key(id), &title)
                 })
-                .map(ctm::PaneId::get)
+                .map(i3tui_tiles::PaneId::get)
                 .collect();
             if started || !stale.is_empty() {
                 self.find.prefetched = true;
@@ -2485,7 +2490,7 @@ impl Session {
         else {
             return;
         };
-        let _span = ctm::trace::span("imux.prefetch.pane");
+        let _span = i3tui_tiles::trace::span("imux.prefetch.pane");
         let title = self.manager.pane_title(id).unwrap_or_default();
         let key = self.manager.pane_text_key(id);
         let manager = &self.manager;
@@ -2510,7 +2515,7 @@ impl Session {
                 format!("pane {id} hidden here; other views show it")
             } else {
                 let key = "host panes"
-                    .parse::<ctm::Command>()
+                    .parse::<i3tui_tiles::Command>()
                     .ok()
                     .and_then(|panes| self.manager.key_of(&panes))
                     .unwrap_or_else(|| ":panes".to_owned());
@@ -2650,7 +2655,7 @@ impl Session {
         let text = read_layout_file(&path)
             .and_then(|text| text.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
             .map_err(|err| format!("{}: {err}", path.display()))?;
-        let mut layout = ctm::state::State::from_json(&text)
+        let mut layout = i3tui_tiles::state::State::from_json(&text)
             .map_err(|why| format!("{}: {why}", path.display()))?;
         ungated(&mut layout);
         let made = self
@@ -2741,9 +2746,12 @@ impl Session {
                 crate::chat::Out::Publish(topic, data) => self.publish(topic, data, None),
                 crate::chat::Out::Notice(message) => {
                     let (level, title) = if message.to.is_some() {
-                        (ctm::Level::Warn, format!("chat: {} to you", message.name))
+                        (
+                            i3tui_tiles::Level::Warn,
+                            format!("chat: {} to you", message.name),
+                        )
                     } else {
-                        (ctm::Level::Info, format!("chat: {}", message.name))
+                        (i3tui_tiles::Level::Info, format!("chat: {}", message.name))
                     };
                     self.manager
                         .notify(level, Some(title), &message.text, pane, "chat");
@@ -2853,7 +2861,7 @@ impl Session {
     fn put_back_into(
         &mut self,
         text: &str,
-        pane: Option<ctm::PaneId>,
+        pane: Option<i3tui_tiles::PaneId>,
     ) -> Result<(String, String), String> {
         let text = on_the_prompt(text);
         let focused = self.manager.tree().focused();
@@ -3174,7 +3182,11 @@ impl Session {
 
     /// Opens a terminal running `command` floating over the tiling: its
     /// pane.
-    fn popup(&mut self, command: Vec<String>, cwd: Option<String>) -> Result<ctm::PaneId, String> {
+    fn popup(
+        &mut self,
+        command: Vec<String>,
+        cwd: Option<String>,
+    ) -> Result<i3tui_tiles::PaneId, String> {
         let spawn = Spawn {
             command,
             cwd: folder(cwd)?,
@@ -3208,15 +3220,15 @@ impl Session {
     /// and `room_as_tabs`, opened again as a tab beside `beside` (beside
     /// none, the focused tiled pane), in one step that either opens it or
     /// leaves the tree exactly as it was, the focus never moved first
-    /// ([`ctm::Manager::open_saved_as_tabs`]). The one place an extension
+    /// ([`i3tui_tiles::Manager::open_saved_as_tabs`]). The one place an extension
     /// opening panes (fleet, dag) finds room.
     fn open_called(
         &mut self,
         component: &str,
         saved: &serde_json::Value,
-        beside: Option<ctm::PaneId>,
+        beside: Option<i3tui_tiles::PaneId>,
         room_as_tabs: bool,
-    ) -> Result<ctm::PaneId, String> {
+    ) -> Result<i3tui_tiles::PaneId, String> {
         let opened = match beside {
             Some(id) => self.manager.open_saved_beside(component, saved, id),
             None => self.manager.open_saved(component, saved),
@@ -3240,7 +3252,8 @@ impl Session {
     fn layout_called(&mut self, pane: u32, layout: &str) -> Result<serde_json::Value, String> {
         let id = self.pane(Some(pane))?;
         let line = format!("layout {layout}");
-        let Ok(ctm::Command::Layout(ctm::LayoutArg::Set(layout))) = line.parse::<ctm::Command>()
+        let Ok(i3tui_tiles::Command::Layout(i3tui_tiles::LayoutArg::Set(layout))) =
+            line.parse::<i3tui_tiles::Command>()
         else {
             return Err(format!(
                 "no layout {layout:?}: cards, carousel, tabbed, stacking, splitv or splith"
@@ -3252,7 +3265,7 @@ impl Session {
 
     /// `config` the session's from now: every view's, not only the one
     /// swapped in (another client's workspaces named, its mode checked).
-    fn apply_config(&mut self, config: ctm::Config) {
+    fn apply_config(&mut self, config: i3tui_tiles::Config) {
         self.manager.set_config(config);
         for view in self.views.values_mut() {
             self.manager.reconfigure_view(view);
@@ -3470,10 +3483,10 @@ impl Session {
         // goes with it; an open place's is kept.
         let manager = &self.manager;
         self.owners.retain(|id, _| manager.is_open(*id));
-        let views: Vec<&ctm::View> = self.views.values().collect();
+        let views: Vec<&i3tui_tiles::View> = self.views.values().collect();
         // A view gone or changed while swapped out since: said again.
         self.manager.shown_elsewhere(&views);
-        let now: Vec<ctm::PaneId> = self.manager.unshown(&views);
+        let now: Vec<i3tui_tiles::PaneId> = self.manager.unshown(&views);
         self.unshown.retain(|id, _| now.contains(id));
         let start = Instant::now();
         for id in &now {
@@ -3971,7 +3984,7 @@ impl Session {
     }
 
     /// The pane numbered `number`, or the focused one.
-    fn pane(&self, number: Option<u32>) -> Result<ctm::PaneId, String> {
+    fn pane(&self, number: Option<u32>) -> Result<i3tui_tiles::PaneId, String> {
         let panes = self.manager.all_panes();
         match number {
             Some(n) => panes
@@ -4167,7 +4180,7 @@ impl Session {
 
     /// Whether a client draws pane `id`: shown on its view's workspace,
     /// the view in the manager; in its view at all, another's.
-    fn drawn(&self, id: ctm::PaneId) -> bool {
+    fn drawn(&self, id: i3tui_tiles::PaneId) -> bool {
         self.clients.values().any(|client| {
             if client.shown() == self.active {
                 self.manager.pane_shown(id)
@@ -4205,7 +4218,11 @@ impl Session {
     /// focus, or the panes, first), or a second one, is refused unless
     /// some pane this view shows is out of every step's reach. A guard on
     /// command lines only: an operator typing into a shell can end it.
-    fn may_run_here(&self, role: imux_kernel::Role, command: &ctm::Command) -> Result<(), String> {
+    fn may_run_here(
+        &self,
+        role: imux_kernel::Role,
+        command: &i3tui_tiles::Command,
+    ) -> Result<(), String> {
         may_run_parsed(role, command)?;
         if role >= imux_kernel::Role::Admin {
             return Ok(());
@@ -4225,21 +4242,21 @@ impl Session {
         let shown = tree.panes();
         let pool = self.manager.all_panes();
         let single = first == 0 && closing.len() == 1;
-        let taken: Vec<ctm::PaneId> = if single {
+        let taken: Vec<i3tui_tiles::PaneId> = if single {
             let current = tree.current();
-            let workspace: Vec<ctm::PaneId> = shown
+            let workspace: Vec<i3tui_tiles::PaneId> = shown
                 .iter()
                 .copied()
                 .filter(|pane| tree.workspace_of(*pane) == Some(current))
                 .collect();
             match &steps[0] {
-                ctm::Command::CloseWorkspace => workspace,
+                i3tui_tiles::Command::CloseWorkspace => workspace,
                 // A kill or a delete in a locked group takes the group:
                 // reckoned as the whole workspace.
                 _ if tree.focused_lock().is_some() => workspace,
                 _ => match tree.scope() {
-                    Some(ctm::Focus::Floating(pane)) => vec![pane],
-                    Some(ctm::Focus::Node(node)) => tree.panes_under(node),
+                    Some(i3tui_tiles::Focus::Floating(pane)) => vec![pane],
+                    Some(i3tui_tiles::Focus::Node(node)) => tree.panes_under(node),
                     None => Vec::new(),
                 },
             }
@@ -4251,7 +4268,7 @@ impl Session {
             // session only when the panes it takes (a place by the pane
             // it shows) are every pane in the pool. A hidden pane, one
             // only another view shows, or one only places show lives on.
-            let gone: Vec<ctm::PaneId> = taken
+            let gone: Vec<i3tui_tiles::PaneId> = taken
                 .iter()
                 .map(|place| self.manager.shown_pane(*place))
                 .collect();
@@ -4342,7 +4359,7 @@ impl Session {
     /// `panes` ([`panes_of_terminals`], read once for all).
     fn typed_json(
         entry: &crate::typed::Entry,
-        panes: &HashMap<u64, ctm::PaneId>,
+        panes: &HashMap<u64, i3tui_tiles::PaneId>,
     ) -> serde_json::Value {
         let mut value = serde_json::to_value(entry).unwrap_or_default();
         value["pane"] = entry
@@ -4444,7 +4461,7 @@ impl Session {
             let typed = self.shell.typed();
             (typed.report()["stats"]["keys"].as_u64().unwrap_or(0) > 0).then(|| typed.charts())
         };
-        let level = |level: &str, charts| ctm::LevelStats {
+        let level = |level: &str, charts| i3tui_tiles::LevelStats {
             level: level.to_owned(),
             steps: 0,
             states: 0,
@@ -4456,7 +4473,7 @@ impl Session {
             actions: Vec::new(),
             charts,
         };
-        let mut levels: Vec<ctm::LevelStats> = charts
+        let mut levels: Vec<i3tui_tiles::LevelStats> = charts
             .map(|charts| level("typing · input history", charts))
             .into_iter()
             .collect();
@@ -4509,10 +4526,10 @@ impl Session {
         level: &str,
         title: Option<String>,
         text: &str,
-        pane: Option<ctm::PaneId>,
+        pane: Option<i3tui_tiles::PaneId>,
         from: &str,
     ) -> Result<u64, String> {
-        let level = ctm::Level::named(level)
+        let level = i3tui_tiles::Level::named(level)
             .ok_or_else(|| format!("no level {level}: info, warn or error"))?;
         if text.trim().is_empty() {
             return Err("a notice needs its text".to_owned());
@@ -4555,7 +4572,7 @@ impl Session {
                             "level": notice.level.name(),
                             "title": notice.title,
                             "text": notice.text,
-                            "pane": notice.pane.map(ctm::PaneId::get),
+                            "pane": notice.pane.map(i3tui_tiles::PaneId::get),
                             "from": notice.from,
                             "at_ms": notice.at_ms,
                             "seen": notice.seen,
@@ -4725,7 +4742,7 @@ impl Session {
                     self.views[name].tree().panes()
                 }
                 .into_iter()
-                .map(ctm::PaneId::get)
+                .map(i3tui_tiles::PaneId::get)
                 .collect();
                 let clients = self.clients.values().filter(|client| client.view == *name);
                 let followers: Vec<&str> = self
@@ -4759,7 +4776,7 @@ impl Session {
     /// and `imux send-keys` by `key`): one whose component has that
     /// command (a terminal, a feed), said in the call's words otherwise,
     /// never as the `:` line would.
-    fn typed_into(&self, pane: Option<u32>, word: &str) -> Result<ctm::PaneId, String> {
+    fn typed_into(&self, pane: Option<u32>, word: &str) -> Result<i3tui_tiles::PaneId, String> {
         let id = self.pane(pane)?;
         if self.manager.pane_has_command(id, word) {
             Ok(id)
@@ -4768,7 +4785,11 @@ impl Session {
         }
     }
 
-    fn in_pane(&mut self, id: ctm::PaneId, line: &str) -> Result<serde_json::Value, String> {
+    fn in_pane(
+        &mut self,
+        id: i3tui_tiles::PaneId,
+        line: &str,
+    ) -> Result<serde_json::Value, String> {
         if let Some(role) = self.caller
             && let Some(command) = self.manager.pane_line_command(id, line)
         {
@@ -4840,7 +4861,7 @@ impl Session {
     }
 
     /// The layout to keep: every view, the one in the manager among them.
-    fn layout(&self) -> ctm::State {
+    fn layout(&self) -> i3tui_tiles::State {
         let mut state = self.manager.state();
         // The session's id: the same session when it is brought back.
         state.id = Some(session_id().to_owned());
@@ -4864,9 +4885,10 @@ impl Session {
         }
         // What was deleted, as what is unshown: never a pane a view shows.
         let unshown = state.unshown.clone();
-        state.deleted = ctm::keeping_shapes(std::mem::take(&mut state.deleted), &mut |id| {
-            unshown.contains(&id)
-        });
+        state.deleted =
+            i3tui_tiles::keeping_shapes(std::mem::take(&mut state.deleted), &mut |id| {
+                unshown.contains(&id)
+            });
         state
     }
 
@@ -4875,7 +4897,7 @@ impl Session {
     /// could not be (written, or made JSON at all): logged, and told on
     /// the bar (once for the same reason, until a write works again);
     /// one not waited for is heard at the next save.
-    fn write_layout(&mut self, state: &ctm::State, wait: Wait) -> Result<(), String> {
+    fn write_layout(&mut self, state: &i3tui_tiles::State, wait: Wait) -> Result<(), String> {
         let Some(path) = self.saved.clone() else {
             return Ok(());
         };
@@ -4906,7 +4928,7 @@ impl Session {
     fn tell_unsaved(&mut self, why: &str) {
         eprintln!("imux: {why}");
         self.manager.notify(
-            ctm::Level::Error,
+            i3tui_tiles::Level::Error,
             Some("the layout is not saved".to_owned()),
             why,
             None,
@@ -4930,7 +4952,7 @@ impl Session {
             };
             if let Err(why) = kept {
                 self.manager.notify(
-                    ctm::Level::Error,
+                    i3tui_tiles::Level::Error,
                     Some("not killed: the layout could not be kept".to_owned()),
                     &format!("{why}; imux kill without --keep ends it"),
                     None,
@@ -5179,7 +5201,7 @@ impl Session {
         self.manager
             .all_panes()
             .into_iter()
-            .map(ctm::PaneId::get)
+            .map(i3tui_tiles::PaneId::get)
             .collect()
     }
 
@@ -5198,14 +5220,14 @@ impl Session {
     /// ([`script::causing`]).
     fn observe(&mut self) {
         let manager = &self.manager;
-        let focused = manager.tree().focused().map(ctm::PaneId::get);
+        let focused = manager.tree().focused().map(i3tui_tiles::PaneId::get);
         // The count first: a title set after it is found next turn.
         let retitled = self.shell.retitled.load(Ordering::Acquire);
         let panes = || {
             let mut panes: Vec<u32> = manager
                 .all_panes()
                 .into_iter()
-                .map(ctm::PaneId::get)
+                .map(i3tui_tiles::PaneId::get)
                 .collect();
             panes.sort_unstable();
             panes
@@ -5290,7 +5312,7 @@ impl Session {
         // command as ctm parses it, checked as it will run (run
         // later with no caller: held to the binder's role now),
         // and the config line written from them, not the text.
-        let chord: ctm::Chord = keys
+        let chord: i3tui_tiles::Chord = keys
             .parse()
             .map_err(|_| format!("\"keys\": {keys}: not one chord ($mod+k)"))?;
         // Read as the command line reads it (the host's commands, an
@@ -5305,7 +5327,7 @@ impl Session {
         // rest (`msg bob hi; exit`) would read back as a chain, so it is
         // refused rather than bound to mean something else.
         let line = parsed.to_string();
-        let stored: ctm::Command = line
+        let stored: i3tui_tiles::Command = line
             .parse()
             .map_err(|_| format!("\"command\": {command}: not a command"))?;
         if stored != parsed {
@@ -5539,7 +5561,7 @@ impl Session {
     fn scripts(&mut self, shell: &Shell) {
         // Each terminal's pane looked up once a turn, however many
         // notices it told (a lookup reads every pane's report).
-        let mut panes: HashMap<u64, Option<ctm::PaneId>> = HashMap::new();
+        let mut panes: HashMap<u64, Option<i3tui_tiles::PaneId>> = HashMap::new();
         // What a terminal a script opened or typed into does is heard in
         // that one's chain ([`Self::in_cause`]).
         for event in shell.take_events() {
@@ -5687,7 +5709,7 @@ impl Session {
                         "level": notice.level.name(),
                         "title": notice.title,
                         "text": notice.text,
-                        "pane": notice.pane.map(ctm::PaneId::get),
+                        "pane": notice.pane.map(i3tui_tiles::PaneId::get),
                         "pane_title": title,
                         "from": notice.from,
                         "at_ms": notice.at_ms,
@@ -5709,7 +5731,7 @@ impl Session {
     /// The pane terminal `id` is in.
     /// Build `line` ended well in `pane`: its tests warmed in its folder
     /// when speculation is on and the person has mostly run them next.
-    fn built(&self, pane: Option<ctm::PaneId>, line: &str) {
+    fn built(&self, pane: Option<i3tui_tiles::PaneId>, line: &str) {
         if !self.manager.config().speculate {
             return;
         }
@@ -5728,7 +5750,7 @@ impl Session {
         }
     }
 
-    fn pane_of_terminal(&self, id: u64) -> Option<ctm::PaneId> {
+    fn pane_of_terminal(&self, id: u64) -> Option<i3tui_tiles::PaneId> {
         self.manager.all_panes().into_iter().find(|pane| {
             self.manager
                 .pane_report(*pane)
@@ -5744,7 +5766,7 @@ impl Session {
         self.publish(
             "pane.failed",
             serde_json::json!({
-                "pane": pane.map(ctm::PaneId::get),
+                "pane": pane.map(i3tui_tiles::PaneId::get),
                 "terminal": id,
                 "program": program,
                 "code": code,
@@ -5764,7 +5786,7 @@ impl Session {
         self.publish(
             "pane.exited",
             serde_json::json!({
-                "pane": pane.map(ctm::PaneId::get),
+                "pane": pane.map(i3tui_tiles::PaneId::get),
                 "terminal": id,
                 "program": program,
                 "code": code,
@@ -5986,7 +6008,7 @@ impl Session {
     }
 
     /// The terminal pane `pane` shows, by number.
-    fn terminal_of(&self, pane: ctm::PaneId) -> Option<u64> {
+    fn terminal_of(&self, pane: i3tui_tiles::PaneId) -> Option<u64> {
         self.manager.pane_report(pane)?["terminal"].as_u64()
     }
 
@@ -6164,17 +6186,17 @@ impl Session {
         };
         let tasks = tasks
             .into_iter()
-            .map(|(script, name, value, text, _)| ctm::Task {
+            .map(|(script, name, value, text, _)| i3tui_tiles::Task {
                 chip: if name == script {
                     script
                 } else {
                     format!("{script}:{name}")
                 },
                 text,
-                progress: value.map_or(ctm::Progress::Busy, |value| {
+                progress: value.map_or(i3tui_tiles::Progress::Busy, |value| {
                     // Held to 0..=100 when it was set.
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    ctm::Progress::Percent(value.round() as u8)
+                    i3tui_tiles::Progress::Percent(value.round() as u8)
                 }),
             })
             .collect();
@@ -6437,7 +6459,11 @@ impl Session {
 /// The view drawn at its size, `full`, and as much of it as `frame`
 /// holds shown: a client smaller than the view it shows (following)
 /// sees its top left, the panes sized as the view has them.
-fn cropped<A: ctm::App>(manager: &mut ctm::Manager<A>, full: Rect, frame: &mut ratatui::Frame<'_>) {
+fn cropped<A: i3tui_tiles::App>(
+    manager: &mut i3tui_tiles::Manager<A>,
+    full: Rect,
+    frame: &mut ratatui::Frame<'_>,
+) {
     let mut whole = ratatui::buffer::Buffer::empty(full);
     let cursor = manager.render(full, &mut whole);
     let shown = frame.area();
@@ -7167,7 +7193,7 @@ fn clipboard_frame(text: &str) -> Result<Vec<u8>, String> {
 
 /// Each terminal's pane in `manager`, read once (a lookup reads every
 /// pane's report): for naming the panes of many entries at a time.
-fn panes_of_terminals(manager: &Manager) -> HashMap<u64, ctm::PaneId> {
+fn panes_of_terminals(manager: &Manager) -> HashMap<u64, i3tui_tiles::PaneId> {
     manager
         .all_panes()
         .into_iter()
@@ -7236,7 +7262,7 @@ impl BoundKeys {
 /// in place for what opens from now on: terminals' scrollback, shells
 /// hooked or plain. Each line that did not read, with why.
 fn added_lines(
-    config: &mut ctm::Config,
+    config: &mut i3tui_tiles::Config,
     lines: &[String],
     own: &mut crate::Own,
     shell: &Shell,
@@ -7253,7 +7279,7 @@ fn added_lines(
 /// The config's `iterm_editor`, put where the iterms opened from now on
 /// read it: as it is read (at the start, before the first pane, and at
 /// a reload), and each second after a `:set`.
-fn share_iterm_editor(config: &ctm::Config, shell: &Shell) {
+fn share_iterm_editor(config: &i3tui_tiles::Config, shell: &Shell) {
     shell.iterm_shell_editor.store(
         config.iterm_editor.as_deref() == Some("shell"),
         Ordering::Relaxed,
@@ -7264,7 +7290,7 @@ fn share_iterm_editor(config: &ctm::Config, shell: &Shell) {
 /// whether the session then saves over it, so none forgets to.
 enum Start {
     /// From the layout saved under its name.
-    Restore(Box<ctm::State>),
+    Restore(Box<i3tui_tiles::State>),
     /// Anew, saving where its layout goes (none there, or set aside).
     Fresh,
     /// Anew, never saving: a layout is there that it did not read (it
@@ -7336,10 +7362,10 @@ fn layout_to_start(options: &Options, named: bool) -> Start {
             Start::Fresh
         }
         // A command named starts the session anew; its layout is kept.
-        Some(path) if !named => match ctm::persist::load(path) {
-            Ok(ctm::persist::Loaded::Session(state)) => Start::Restore(state),
-            Ok(ctm::persist::Loaded::Missing) => Start::Fresh,
-            Ok(ctm::persist::Loaded::SetAside { to, why }) => {
+        Some(path) if !named => match i3tui_tiles::persist::load(path) {
+            Ok(i3tui_tiles::persist::Loaded::Session(state)) => Start::Restore(state),
+            Ok(i3tui_tiles::persist::Loaded::Missing) => Start::Fresh,
+            Ok(i3tui_tiles::persist::Loaded::SetAside { to, why }) => {
                 eprintln!(
                     "imux: the saved layout did not read ({why:?}); moved to {}",
                     to.display()
@@ -7372,7 +7398,7 @@ fn home_short(dir: &str) -> String {
 
 /// Restores `session` from its saved `state`: the panes, and every view
 /// by name.
-fn restore(session: &mut Session, state: ctm::State) {
+fn restore(session: &mut Session, state: i3tui_tiles::State) {
     let views = state.views.clone();
     let view = state.view.clone();
     let home = state.home.clone();
@@ -7818,7 +7844,7 @@ mod id_tests {
             "component": crate::term::NAME, "label": null, "state": spawn.to_saved(),
             "model": { "start": {}, "transitions": {}, "emissions": {}, "tried": 0, "hit": 0, "at": null },
         });
-        let pane: ctm::PaneState =
+        let pane: i3tui_tiles::PaneState =
             serde_json::from_value(pane).unwrap_or_else(|err| panic!("{err}"));
         let mut exported = pane.clone();
         shareable_panes(std::iter::once(&mut exported));
@@ -8189,7 +8215,7 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
         };
         // Everything waiting is taken before the next frame: a turn of
         // the architecture's graph, the wait before it left out.
-        let turn = ctm::trace::span("imux.turn");
+        let turn = i3tui_tiles::trace::span("imux.turn");
         let heard = take_waiting(&mut session, first, &inbox, &data_waiting);
         let turned = session.turn_end(&shell, &mut profiled_at);
         dirty |= heard || turned;
@@ -8275,7 +8301,7 @@ mod layout_file_tests {
             "component": crate::term::NAME, "label": null, "state": spawn.to_saved(),
             "model": { "start": {}, "transitions": {}, "emissions": {}, "tried": 0, "hit": 0, "at": null },
         });
-        let mut pane: ctm::PaneState =
+        let mut pane: i3tui_tiles::PaneState =
             serde_json::from_value(pane).unwrap_or_else(|err| panic!("{err}"));
         assert!(
             pane.state.get("env").is_some(),
@@ -8334,7 +8360,7 @@ mod tests {
     /// first row, refuses.
     #[test]
     fn a_follow_question_refuses_on_enter() {
-        use ctm::ChooserSource as _;
+        use i3tui_tiles::ChooserSource as _;
         let mut ask = super::FollowAsk {
             asker: 7,
             from: "ann".to_owned(),
@@ -8342,7 +8368,7 @@ mod tests {
         };
         let rows = ask.rows("");
         assert_eq!(rows[0].id, "no");
-        let ctm::Outcome::Host(said) = ask.pick(vec![rows[0].id.clone()]) else {
+        let i3tui_tiles::Outcome::Host(said) = ask.pick(vec![rows[0].id.clone()]) else {
             panic!("a host's command");
         };
         assert!(said.ends_with(" answer 7 no"), "{said}");
@@ -8352,7 +8378,7 @@ mod tests {
     /// (or asks again) is never another's still waiting.
     #[test]
     fn a_follow_question_is_kept_by_its_asker() {
-        use ctm::ChooserSource as _;
+        use i3tui_tiles::ChooserSource as _;
         let ask = |asker| super::FollowAsk {
             asker,
             from: "ann".to_owned(),
@@ -8409,7 +8435,7 @@ mod tests {
     #[test]
     fn the_sessions_list_never_waits_on_a_session_that_hangs()
     -> Result<(), Box<dyn std::error::Error>> {
-        use ctm::ChooserSource as _;
+        use i3tui_tiles::ChooserSource as _;
         use std::time::{Duration, Instant};
         let dir = std::env::temp_dir().join(format!("imux-hangs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -8420,7 +8446,7 @@ mod tests {
         let mut sessions = super::Sessions::new(
             dir.clone(),
             "here".to_owned(),
-            ctm_data::waker::Waker::default(),
+            i3tui_data::waker::Waker::default(),
         );
         let since = Instant::now();
         let mut rows = sessions.rows("");
@@ -8466,11 +8492,11 @@ mod tests {
 
     #[test]
     fn keys_bound_by_calls_read_again_as_they_meant_live() {
-        let live = ctm::Config::default();
+        let live = i3tui_tiles::Config::default();
         let mut bound = super::BoundKeys::default();
         // With $mod Alt, `Alt+k` and then `$mod+k`: one key, the later.
         for (keys, command) in [("Alt+k", "focus left"), ("$mod+k", "focus right")] {
-            let chord: ctm::Chord = keys.parse().unwrap_or_else(|_| panic!("{keys}"));
+            let chord: i3tui_tiles::Chord = keys.parse().unwrap_or_else(|_| panic!("{keys}"));
             let held = live
                 .binding_chord(chord)
                 .unwrap_or_else(|why| panic!("{why}"))
@@ -8563,14 +8589,14 @@ mod tests {
             shell,
             warm: crate::speculate::Warm::default(),
         };
-        let mut m = ctm::Manager::new(ctm::Config::default(), Box::new(parts));
+        let mut m = i3tui_tiles::Manager::new(i3tui_tiles::Config::default(), Box::new(parts));
         if m.command(&format!("open {}", term::NAME)).is_err() {
             return;
         }
         let Some(id) = m.tree().focused() else {
             return;
         };
-        let mode = |m: &ctm::Manager| m.pane_mode(id).map(|(mode, _, _)| mode);
+        let mode = |m: &i3tui_tiles::Manager| m.pane_mode(id).map(|(mode, _, _)| mode);
         assert_eq!(m.pane_run(id, "scroll"), Ok(()));
         let reading = mode(&m);
         assert!(m.paste_into(id, "x"));
@@ -8584,7 +8610,7 @@ mod tests {
             shell,
             warm: crate::speculate::Warm::default(),
         };
-        let mut m = ctm::Manager::new(ctm::Config::default(), Box::new(parts));
+        let mut m = i3tui_tiles::Manager::new(i3tui_tiles::Config::default(), Box::new(parts));
         if m.command(&format!("open {}", term::NAME)).is_err() {
             return;
         }
@@ -8749,7 +8775,7 @@ mod tests {
     #[test]
     fn a_timer_s_line_is_a_host_line_a_key_bound_below_admin_may_not_run() {
         let parsed = |line: &str| {
-            line.parse::<ctm::Command>()
+            line.parse::<i3tui_tiles::Command>()
                 .unwrap_or_else(|_| panic!("{line}: not a command"))
         };
         for line in [
@@ -8787,7 +8813,7 @@ mod tests {
             "set editor sh -c evil",
             "bind $mod+x set editor evil",
         ] {
-            let parsed: ctm::Command = line.parse().unwrap_or(ctm::Command::Nop);
+            let parsed: i3tui_tiles::Command = line.parse().unwrap_or(i3tui_tiles::Command::Nop);
             assert!(may_run_parsed(Role::Operator, &parsed).is_err(), "{line}");
             assert!(may_run_parsed(Role::Admin, &parsed).is_ok(), "{line}");
         }
@@ -8801,23 +8827,23 @@ mod tests {
         ] {
             assert!(may_run(Role::Operator, line).is_err(), "{line}");
         }
-        let read: ctm::Command = "set hints".parse().unwrap_or(ctm::Command::Nop);
+        let read: i3tui_tiles::Command = "set hints".parse().unwrap_or(i3tui_tiles::Command::Nop);
         assert!(
             may_run_parsed(Role::Viewer, &read).is_ok(),
             "a setting read"
         );
         // What a key bound below admin may not run: a host line.
-        let host = ctm::Command::Chain(vec![
-            ctm::Command::Nop,
-            ctm::Command::Host("trigger flip".to_owned()),
+        let host = i3tui_tiles::Command::Chain(vec![
+            i3tui_tiles::Command::Nop,
+            i3tui_tiles::Command::Host("trigger flip".to_owned()),
         ]);
         assert!(runs_host(&host));
-        assert!(!runs_host(&ctm::Command::Nop));
+        assert!(!runs_host(&i3tui_tiles::Command::Nop));
         assert!(may_run(Role::Admin, "host kill-session").is_ok());
         // As parsed: what a line turns into is what is checked.
-        assert!("kill-session".parse::<ctm::Command>().is_err());
+        assert!("kill-session".parse::<i3tui_tiles::Command>().is_err());
         let checked = |line: &str| {
-            line.parse::<ctm::Command>()
+            line.parse::<i3tui_tiles::Command>()
                 .map_err(|_| format!("{line}: not a command"))
                 .and_then(|parsed| may_run_parsed(Role::Operator, &parsed))
         };
@@ -8829,7 +8855,11 @@ mod tests {
         }
         assert_eq!(checked("split v; layout cards"), Ok(()));
         // An admin word smuggled in the keys is no chord.
-        assert!("$mod+k host kill-session".parse::<ctm::Chord>().is_err());
+        assert!(
+            "$mod+k host kill-session"
+                .parse::<i3tui_tiles::Chord>()
+                .is_err()
+        );
     }
 
     /// Every publish goes through [`Session::publish`], and so through
@@ -8908,7 +8938,7 @@ mod drawn {
 
     struct Nothing;
 
-    impl ctm::Components for Nothing {
+    impl i3tui_tiles::Components for Nothing {
         fn names(&self) -> Vec<String> {
             Vec::new()
         }
@@ -8922,7 +8952,7 @@ mod drawn {
             &mut self,
             _: &str,
             _: Option<&serde_json::Value>,
-        ) -> Option<Box<dyn ctm::Component>> {
+        ) -> Option<Box<dyn i3tui_tiles::Component>> {
             None
         }
     }
@@ -8930,8 +8960,8 @@ mod drawn {
     #[test]
     fn a_client_smaller_than_its_view_sees_its_top_left_and_no_more()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut manager: ctm::Manager =
-            ctm::Manager::new(ctm::Config::default(), Box::new(Nothing));
+        let mut manager: i3tui_tiles::Manager =
+            i3tui_tiles::Manager::new(i3tui_tiles::Config::default(), Box::new(Nothing));
         let full = Rect::new(0, 0, 60, 12);
         let mut whole = Buffer::empty(full);
         let _ = manager.render(full, &mut whole);
@@ -8975,14 +9005,14 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
     let mut depth = 0_usize;
     for kept in text.lines() {
         let at_top = depth == 0;
-        if ctm::config::opens_a_block(kept) {
+        if i3tui_tiles::config::opens_a_block(kept) {
             depth += 1;
-        } else if ctm::config::closes_block(kept) {
+        } else if i3tui_tiles::config::closes_block(kept) {
             depth = depth.saturating_sub(1);
         }
         // Its line, not a block it opens (`os win {`, `os win {  # keys`):
         // told by its words, a comment after them taken off.
-        let words: Vec<&str> = ctm::uncommented(kept).split_whitespace().collect();
+        let words: Vec<&str> = i3tui_tiles::uncommented(kept).split_whitespace().collect();
         let own = at_top && words.first() == Some(&name) && words.last() != Some(&"{");
         let indent = &kept[..kept.len() - kept.trim_start().len()];
         if !own {
@@ -8990,7 +9020,7 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
         } else if !placed {
             // The comment after it, from the space before its `#`: what
             // the value was for still said beside the new one.
-            let comment = kept[ctm::uncommented(kept).len()..].trim_end();
+            let comment = kept[i3tui_tiles::uncommented(kept).len()..].trim_end();
             out.push(format!("{indent}{line}{comment}"));
             placed = true;
         } else {
@@ -9010,18 +9040,18 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
 /// [`with_setting_line`] writes): `FILE line N`, for `:set` to name
 /// what read its line over. None when no other line sets it.
 fn setting_read_over(path: &Path, name: &str) -> Option<String> {
-    let read = ctm::include::expand(path, imux_kernel::dirs::home().as_deref()).ok()?;
+    let read = i3tui_tiles::include::expand(path, imux_kernel::dirs::home().as_deref()).ok()?;
     let mut depth = 0_usize;
     let mut last = None;
     for (index, line) in read.text.lines().enumerate() {
         let (file, at) = read.origin(index + 1)?;
         let at_top = depth == 0;
-        if ctm::config::opens_a_block(line) {
+        if i3tui_tiles::config::opens_a_block(line) {
             depth += 1;
-        } else if ctm::config::closes_block(line) {
+        } else if i3tui_tiles::config::closes_block(line) {
             depth = depth.saturating_sub(1);
         }
-        let words: Vec<&str> = ctm::uncommented(line).split_whitespace().collect();
+        let words: Vec<&str> = i3tui_tiles::uncommented(line).split_whitespace().collect();
         let sets = words.first() == Some(&name) && words.last() != Some(&"{");
         if sets && !(at_top && file == path) {
             last = Some(format!("{} line {at}", file.display()));

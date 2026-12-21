@@ -31,7 +31,7 @@ pub mod dirs;
 pub mod kept;
 mod meter;
 /// Lengths of time, read one way: ctm-core's, so a config and the kernel agree.
-pub use ctm_core::duration;
+pub use i3tui_core::duration;
 pub mod params;
 pub mod plain;
 pub mod process;
