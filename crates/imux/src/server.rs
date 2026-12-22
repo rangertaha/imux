@@ -242,6 +242,7 @@ fn runs_host(command: &i3tui_tiles::Command) -> bool {
         | C::ModeOnce(_)
         | C::Pass
         | C::Open(_)
+        | C::Program(_)
         | C::Collapse
         | C::Expand
         | C::FoldToggle
