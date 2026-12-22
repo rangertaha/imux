@@ -78,6 +78,8 @@ imux-search.workspace = true
 toml = "1"
 i3tui-tiles.workspace = true
 i3tui-text.workspace = true
+# The FDC3 desktop agent, embedded, and the wire to the desktop-wide one.
+i3tui-fdc3.workspace = true
 # Tables, charts, the ladder and what a script's render gives.
 imux-widgets = { workspace = true, default-features = false }
 imux-kernel.workspace = true

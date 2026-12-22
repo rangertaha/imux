@@ -45,6 +45,9 @@ impl Session {
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            // Never the desktop-wide FDC3 agent of whoever runs the
+            // tests: one a test binds there, if any.
+            .env("I3TUI_FDC3_SOCKET", self.dir.join("fdc3.sock"))
             .env_remove("IMUX")
             .env_remove("IMUX_SESSION");
         command
@@ -1018,6 +1021,7 @@ fn a_server_whose_binary_was_replaced_still_opens_wrapped_panes() {
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", session.dir.join("state"))
             .env("XDG_CONFIG_HOME", session.dir.join("config"))
+            .env("I3TUI_FDC3_SOCKET", session.dir.join("fdc3.sock"))
             .env_remove("IMUX")
             .env_remove("IMUX_SESSION")
             .output();
@@ -4600,19 +4604,19 @@ fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
     let raised = &intents_told()[0];
     assert_eq!(raised["intent"], "ViewChart");
     assert_eq!(raised["context"]["id"]["ticker"], "AAPL");
-    let id = raised["id"].as_u64().unwrap();
+    let id = raised["id"].as_str().unwrap().to_owned();
     wait_for("the source told it was raised", || {
         events_told(&quotes_said)
             .iter()
-            .any(|event| event["kind"] == "raised" && event["id"] == id)
+            .any(|event| event["kind"] == "raised" && event["id"] == id.as_str())
     });
     session.call(
         "fdc3.result",
-        &format!(r#"{{"id":{id},"result":{{"shown":true}}}}"#),
+        &format!(r#"{{"id":"{id}","result":{{"type":"test.shown","shown":true}}}}"#),
     );
-    let done = session.call("fdc3.raised", &format!(r#"{{"id":{id}}}"#));
+    let done = session.call("fdc3.raised", &format!(r#"{{"id":"{id}"}}"#));
     assert_eq!(done["done"], true);
-    assert_eq!(done["result"]["shown"], true);
+    assert_eq!(done["result"]["context"]["shown"], true);
     // Raised from the command line, its result waited for.
     let waiting = session
         .command(&[
@@ -4632,14 +4636,12 @@ fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
     let second = intents_told()[1]["id"].clone();
     session.call(
         "fdc3.result",
-        &format!(r#"{{"id":{second},"result":"charted MSFT"}}"#),
+        &format!(r#"{{"id":{second},"result":{{"type":"test.charted","name":"MSFT"}}}}"#),
     );
     let out = waiting.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        r#""charted MSFT""#
-    );
+    let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["context"]["name"], "MSFT", "{printed}");
     // A second handler: the person is asked to choose, the raise waits.
     session.call(
         "fdc3.intent.add",
@@ -4649,7 +4651,11 @@ fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
         "fdc3.raise",
         r#"{"intent":"ViewChart","context":{"type":"fdc3.instrument","id":{"ticker":"IBM"}}}"#,
     );
-    assert_eq!(raised["choosing"], true, "{raised}");
+    assert_eq!(
+        raised["choosing"].as_array().map(Vec::len),
+        Some(2),
+        "{raised}"
+    );
     assert_eq!(raised["handler"], serde_json::Value::Null);
     let waiting = session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raised["id"]));
     assert_eq!(
@@ -4692,14 +4698,13 @@ fn contract_an_intent_no_one_takes_starts_the_configs_handler_and_reaches_it() {
     };
     // None takes it: the handler is started, the raise waits for it.
     let first = raise("AAPL");
-    let started = first["launching"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{first}"));
+    assert_eq!(first["launching"], "ViewChart", "{first}");
+    let started = first["pane"].as_u64().unwrap_or_else(|| panic!("{first}"));
     assert_eq!(first["handler"], serde_json::Value::Null);
     // A raise more while it starts waits on the same pane.
     let second = raise("MSFT");
-    assert_eq!(second["launching"].as_u64(), Some(started), "{second}");
-    let handler = serde_json::json!({ "pane": started });
+    assert_eq!(second["pane"].as_u64(), Some(started), "{second}");
+    let handler = serde_json::json!({ "appId": "ViewChart", "instanceId": started.to_string() });
     for raised in [&first, &second] {
         wait_for("the started handler gets the raise", || {
             session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raised["id"]))["handler"]
@@ -4726,12 +4731,15 @@ fn contract_an_intent_no_one_takes_starts_the_configs_handler_and_reaches_it() {
     // Its result reaches the raiser as any handler's does.
     session.call(
         "fdc3.result",
-        &format!(r#"{{"id":{},"result":"charted AAPL"}}"#, first["id"]),
+        &format!(
+            r#"{{"id":{},"result":{{"type":"test.charted","name":"AAPL"}}}}"#,
+            first["id"]
+        ),
     );
     let done = session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, first["id"]));
     assert_eq!(
-        (&done["done"], &done["result"]),
-        (&serde_json::json!(true), &serde_json::json!("charted AAPL"))
+        (&done["done"], &done["result"]["context"]["name"]),
+        (&serde_json::json!(true), &serde_json::json!("AAPL"))
     );
 }
 
@@ -4809,7 +4817,7 @@ fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
 }
 
 #[test]
-fn contract_fdc3_the_intents_of_a_pane_closed_are_taken_away_by_its_number() {
+fn contract_fdc3_the_intents_of_a_pane_closed_go_with_it() {
     let session = Session::start("intents-gone");
     let chart = session.call("pane.open", r#"{"kind":"table","name":"chart"}"#)["pane"]
         .as_u64()
@@ -4818,17 +4826,81 @@ fn contract_fdc3_the_intents_of_a_pane_closed_are_taken_away_by_its_number() {
         "fdc3.intent.add",
         &format!(r#"{{"pane":{chart},"intent":"ViewChart"}}"#),
     );
-    session.call("pane.close", &format!(r#"{{"pane":{chart}}}"#));
-    // Still listed (the channels pane shows it), so taken away as listed.
-    let removed = session.call(
-        "fdc3.intent.remove",
-        &format!(r#"{{"pane":{chart},"intent":"ViewChart"}}"#),
+    assert_eq!(
+        session.call("fdc3.intents", "{}")["handlers"][0]["instance"],
+        chart
     );
-    assert_eq!(removed["removed"], 1, "{removed}");
+    session.call("pane.close", &format!(r#"{{"pane":{chart}}}"#));
     assert_eq!(
         session.call("fdc3.intents", "{}")["handlers"],
         serde_json::json!([])
     );
+}
+
+/// A desktop-wide FDC3 agent on the session's socket: the session joins
+/// it as `imux` once a pane takes part, listens on every channel, takes
+/// in what the desktop broadcasts and passes its own on.
+#[test]
+fn contract_fdc3_a_desktop_agent_running_is_joined_and_hears_the_sessions_contexts() {
+    use std::io::{BufRead as _, Write as _};
+    let session = Session::start("desk-agent");
+    let path = session.dir.join("fdc3.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let chart = session.call("pane.open", r#"{"kind":"table","name":"chart"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let (mut chart_events, chart_said) = follow_events(&session, chart);
+    let (joined, accepted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = joined.send(listener.accept().map(|(stream, _)| stream));
+    });
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{chart},"channel":"red"}}"#),
+    );
+    let mut desk = accepted
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    desk.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut lines = std::io::BufReader::new(desk.try_clone().unwrap()).lines();
+    let mut next =
+        || -> serde_json::Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    let hello = next();
+    assert_eq!(
+        (&hello["type"], &hello["payload"]["appId"]),
+        (&serde_json::json!("hello"), &serde_json::json!("imux"))
+    );
+    let listening = next();
+    assert_eq!(listening["type"], "addContextListenerRequest");
+    assert_eq!(listening["payload"]["channelId"], "fdc3.channel.1");
+    // The desktop's broadcast reaches the pane on the channel.
+    writeln!(
+        desk,
+        r#"{{"type":"broadcastEvent","payload":{{"channelId":"fdc3.channel.1","context":{{"type":"fdc3.instrument","id":{{"ticker":"TSLA"}}}}}},"meta":{{"eventUuid":"e1","timestamp":"2026-01-01T00:00:00.000Z"}}}}"#
+    )
+    .unwrap();
+    wait_for("the desktop's context told", || {
+        events_told(&chart_said)
+            .iter()
+            .any(|event| event["kind"] == "context" && event["context"]["id"]["ticker"] == "TSLA")
+    });
+    // The session's own goes to the desktop.
+    session.call(
+        "fdc3.broadcast",
+        r#"{"channel":"red","context":{"type":"fdc3.instrument","id":{"ticker":"AAPL"}}}"#,
+    );
+    let sent = loop {
+        let line = next();
+        if line["type"] == "broadcastRequest" {
+            break line;
+        }
+    };
+    assert_eq!(sent["payload"]["channelId"], "fdc3.channel.1");
+    assert_eq!(sent["payload"]["context"]["id"]["ticker"], "AAPL");
+    let _ = chart_events.kill();
+    let _ = chart_events.wait();
 }
 
 /// Pane `pane`'s text, as `pane.read` gives it.
@@ -5026,7 +5098,7 @@ fn mcp_fdc3_tools_list_broadcast_raise_and_read_the_result() {
         .unwrap_or_else(|| panic!("{channels}"))
         .clone();
     assert!(
-        red["panes"].to_string().contains(&pane.to_string()),
+        red["instances"].to_string().contains(&pane.to_string()),
         "{red}"
     );
     let broadcast = tool_json(&answers, 3);
@@ -5035,10 +5107,10 @@ fn mcp_fdc3_tools_list_broadcast_raise_and_read_the_result() {
     assert_eq!(kept["context"]["id"]["ticker"], "AAPL", "{kept}");
     let raised = tool_json(&answers, 4);
     assert_eq!(raised["intent"], "ViewChart", "{raised}");
-    let id = raised["id"].as_u64().unwrap();
+    let id = raised["id"].as_str().unwrap().to_owned();
     session.call(
         "fdc3.result",
-        &format!(r#"{{"id":{id},"result":{{"shown":true}}}}"#),
+        &format!(r#"{{"id":"{id}","result":{{"type":"test.shown","shown":true}}}}"#),
     );
     let answers = mcp(
         &session,
@@ -5053,7 +5125,7 @@ fn mcp_fdc3_tools_list_broadcast_raise_and_read_the_result() {
     );
     let result = tool_json(&answers, 2);
     assert_eq!(result["done"], true, "{result}");
-    assert_eq!(result["result"]["shown"], true, "{result}");
+    assert_eq!(result["result"]["context"]["shown"], true, "{result}");
 }
 
 /// A build the person mostly runs the tests after warms them once it has

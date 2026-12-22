@@ -21,6 +21,7 @@ i3tui-tiles = { path = "../i3tui/crates/i3tui-tiles" }
 i3tui-data = { path = "../i3tui/crates/i3tui-data" }
 i3tui-app = { path = "../i3tui/crates/i3tui-app" }
 i3tui-text = { path = "../i3tui/crates/i3tui-text" }
+i3tui-fdc3 = { path = "../i3tui/crates/i3tui-fdc3", default-features = false }
 imux-widgets = { path = "crates/imux-widgets", version = "0.0.4" }
 imux-kernel = { path = "crates/imux-kernel", version = "0.0.4" }
 imux-fleet = { path = "crates/imux-fleet", version = "0.0.4" }

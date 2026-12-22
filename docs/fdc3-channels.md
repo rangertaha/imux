@@ -19,7 +19,7 @@ idle border takes the channel's colour. `$mod+c` opens the pane's
 settings, where a channel is picked from a list.
 
 ```sh
-$ imux fdc3 channels                 # each with its id, name, colour and panes
+$ imux fdc3 channels                 # each with its id, name, colour and instances
 $ imux fdc3 join red                 # this pane (or -p N) on the red channel
 $ imux fdc3 broadcast '{"type": "fdc3.instrument", "id": {"ticker": "AAPL"}}'
 $ imux fdc3 context                  # the channel's newest context

@@ -33,7 +33,7 @@ what each part is for, is in [MCP](../mcp.md).
 | `trigger_action` | Triggers one of the scripts' actions (list_actions) with its parameters: each required one given, of its type; the scripts listening run (it may start programs, deploy, anything a script does), and action.NAME is published with them | `session?`, `name`, `params?` |
 | `list_channels` | FDC3's user channels: each one's id, name, colour and description, the panes on it, and the type of the last context broadcast on it | `session?` |
 | `broadcast_context` | Broadcasts an FDC3 context on a channel: kept as the channel's newest of its type and told to every pane on it, which may act on it (a chart showing the instrument) | `session?`, `context`, `channel?` |
-| `raise_intent` | Raises an FDC3 intent (ViewChart, ViewNews...) with a context: told to the one pane or app that handles it, or the target named when several do (refused, saying which). Its handler's result comes later: intent_result with the id it answers | `session?`, `intent`, `context`, `target_pane?`, `target_app?` |
+| `raise_intent` | Raises an FDC3 intent (ViewChart, ViewNews...) with a context: told to the one pane or app that handles it, or the target named; when several do, the person picks one. Its handler's result comes later: intent_result with the id it answers | `session?`, `intent`, `context`, `target_pane?`, `target_app?` |
 | `intent_result` | A raised intent as it stands: its handler, and its result once the handler gave one (kept ten minutes) | `session?`, `id` |
 | `search_notes` | The person's notes holding every word of text (all when left out), the newest saved first: each one's id, title (its first line) and when | `session?`, `text?` |
 | `read_note` | A note, whole | `session?`, `id` |

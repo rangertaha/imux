@@ -808,7 +808,7 @@ fn fdc3_tools(session: &Value) -> Vec<Value> {
         ),
         tool(
             "raise_intent",
-            "Raises an FDC3 intent (ViewChart, ViewNews...) with a context: told to the one pane or app that handles it, or the target named when several do (refused, saying which). Its handler's result comes later: intent_result with the id it answers",
+            "Raises an FDC3 intent (ViewChart, ViewNews...) with a context: told to the one pane or app that handles it, or the target named; when several do, the person picks one. Its handler's result comes later: intent_result with the id it answers",
             &json!({
                 "session": session,
                 "intent": { "type": "string", "description": "The intent's name" },
@@ -823,7 +823,7 @@ fn fdc3_tools(session: &Value) -> Vec<Value> {
             "A raised intent as it stands: its handler, and its result once the handler gave one (kept ten minutes)",
             &json!({
                 "session": session,
-                "id": { "type": "integer", "description": "The id raise_intent answered" },
+                "id": { "type": "string", "description": "The id raise_intent answered" },
             }),
             &["id"],
         ),

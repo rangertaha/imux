@@ -8,11 +8,21 @@ other vendors, turn to it. None of them calls another. Each speaks to a
 **desktop agent**, which passes on what one says to the others that
 listen.
 
-imux has a small desktop agent of its own: the session. Its panes are
-the apps. A table, a chart, a script's pane or any program in a
-terminal can take part, and so can programs outside the session through
-`imux fdc3` and the `fdc3.*` methods. Nothing runs until something uses
-it: a session that never touches FDC3 does no work for it.
+Each session has a desktop agent: i3tui's, embedded in the server. Its
+panes are the apps. A table, a chart, a script's pane or any program in
+a terminal can take part, and so can programs outside the session
+through `imux fdc3` and the `fdc3.*` methods. Nothing runs until
+something uses it: a session that never touches FDC3 does no work for
+it.
+
+When i3tui's desktop-wide agent runs (the `i3tui-fdc3` daemon, on
+`$I3TUI_FDC3_SOCKET` or `$XDG_RUNTIME_DIR/i3tui/fdc3.sock`), the session
+joins it as one app, `imux`, the first time a pane joins a channel or a
+context is broadcast. Contexts then pass both ways on the user channels
+of the same id: what the session broadcasts goes to the desktop, and
+what other programs broadcast there reaches the panes on that channel.
+Intents stay within the session. With no daemon, the session's agent
+works alone; it looks again at most every ten seconds.
 
 ## The three ideas
 

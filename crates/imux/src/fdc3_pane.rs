@@ -152,7 +152,9 @@ pub(crate) fn wanted(told: &Value) -> Wanted {
         let pane = if told["tab"] == TABS[0] {
             cells["pane_ids"][0].as_u64()
         } else {
-            cells["handler_json"]["pane"].as_u64()
+            cells["handler_json"]["instance"]
+                .as_u64()
+                .filter(|id| *id < crate::fdc3::APP_BASE)
         };
         pane.and_then(|pane| u32::try_from(pane).ok()).map_or_else(
             || Wanted::Nothing("no pane to go to".to_owned()),
@@ -201,30 +203,25 @@ pub(crate) fn wanted(told: &Value) -> Wanted {
 }
 
 /// What the channels panes show: `channels` as `fdc3.channels` gives
-/// them, the intents `declared`, a pane named by `label`.
-pub(crate) fn view(
-    channels: &Value,
-    declared: &[crate::fdc3::Declared],
-    label: &dyn Fn(u32) -> String,
-) -> Value {
-    let channels: Vec<Value> = channels["channels"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+/// them, the intent `handlers` as `fdc3.intents` does, an instance named
+/// by `label`.
+pub(crate) fn view(channels: &Value, handlers: &Value, label: &dyn Fn(u64) -> String) -> Value {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let channels: Vec<Value> = list(&channels["channels"])
         .iter()
         .map(|channel| {
-            let panes: Vec<String> = channel["panes"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default()
+            // The panes on it: an app is on no channel.
+            let panes: Vec<u64> = list(&channel["instances"])
                 .iter()
-                .map(ToString::to_string)
+                .filter_map(Value::as_u64)
+                .filter(|id| *id < crate::fdc3::APP_BASE)
                 .collect();
+            let shown: Vec<String> = panes.iter().map(ToString::to_string).collect();
             json!({
                 "key": channel["id"],
                 "name": channel["name"],
-                "panes": panes.join(", "),
-                "pane_ids": channel["panes"],
+                "panes": shown.join(", "),
+                "pane_ids": panes,
                 "last": channel["last"].as_str().unwrap_or(""),
                 "description": channel["description"],
                 "colour": channel["colour"],
@@ -232,23 +229,23 @@ pub(crate) fn view(
             })
         })
         .collect();
-    let intents: Vec<Value> = declared
+    let intents: Vec<Value> = list(handlers)
         .iter()
-        .map(|declared| {
-            let handler = declared.handler.json();
-            let who = match &declared.handler {
-                crate::fdc3::Handler::Pane(pane) => label(*pane),
-                crate::fdc3::Handler::App(app) => format!("{app} (app)"),
-            };
+        .map(|handler| {
+            let instance = handler["instance"].as_u64().unwrap_or_default();
+            let contexts: Vec<String> = list(&handler["contexts"])
+                .iter()
+                .filter_map(|kind| kind.as_str().map(str::to_owned))
+                .collect();
             json!({
-                "key": json!([handler, declared.intent]).to_string(),
-                "intent": declared.intent,
-                "handler": who,
-                "handler_json": handler,
-                "contexts": if declared.contexts.is_empty() {
+                "key": json!([instance, handler["intent"]]).to_string(),
+                "intent": handler["intent"],
+                "handler": label(instance),
+                "handler_json": { "instance": instance },
+                "contexts": if contexts.is_empty() {
                     "any".to_owned()
                 } else {
-                    declared.contexts.join(", ")
+                    contexts.join(", ")
                 },
             })
         })
@@ -495,28 +492,27 @@ impl Component for ChannelsPane {
 #[cfg(test)]
 mod tests {
     use super::{Wanted, view, wanted};
-    use crate::fdc3::{Declared, Handler};
+    use crate::fdc3::APP_BASE;
     use serde_json::json;
 
     #[test]
     fn the_view_has_a_row_per_channel_and_per_intent() {
         let channels = json!({"channels": [
-            {"id": "red", "name": "Red", "colour": "#ff0000", "description": "", "panes": [3, 5], "last": "fdc3.instrument"},
-            {"id": "blue", "name": "Blue", "colour": "#0000ff", "description": "rates", "panes": [], "last": null},
+            {"id": "red", "name": "Red", "colour": "#ff0000", "description": "", "instances": [3, 5], "last": "fdc3.instrument"},
+            {"id": "blue", "name": "Blue", "colour": "#0000ff", "description": "rates", "instances": [], "last": null},
         ]});
-        let declared = [
-            Declared {
-                handler: Handler::Pane(3),
-                intent: "fdc3.ViewChart".to_owned(),
-                contexts: vec!["fdc3.instrument".to_owned()],
-            },
-            Declared {
-                handler: Handler::App("charts".to_owned()),
-                intent: "fdc3.ViewNews".to_owned(),
-                contexts: Vec::new(),
-            },
-        ];
-        let view = view(&channels, &declared, &|pane| format!("book (pane {pane})"));
+        let handlers = json!([
+            {"instance": 3, "app": "table", "intent": "fdc3.ViewChart", "contexts": ["fdc3.instrument"]},
+            {"instance": APP_BASE, "app": "charts", "intent": "fdc3.ViewNews", "contexts": []},
+        ]);
+        let label = |id: u64| {
+            if id < APP_BASE {
+                format!("book (pane {id})")
+            } else {
+                "charts (app)".to_owned()
+            }
+        };
+        let view = view(&channels, &handlers, &label);
         assert_eq!(view["channels"][0]["key"], "red");
         assert_eq!(view["channels"][0]["panes"], "3, 5");
         assert_eq!(view["channels"][0]["last"], "fdc3.instrument");
@@ -557,12 +553,12 @@ mod tests {
             Wanted::Call("fdc3.channel.remove", json!({"channel": "red"}))
         );
         let intent = json!({"event": "action", "tab": "Intents", "action": "x",
-            "cells": {"intent": "fdc3.ViewChart", "handler_json": {"pane": 3}}});
+            "cells": {"intent": "fdc3.ViewChart", "handler_json": {"instance": 3}}});
         assert_eq!(
             wanted(&intent),
             Wanted::Call(
                 "fdc3.intent.remove",
-                json!({"pane": 3, "intent": "fdc3.ViewChart"})
+                json!({"instance": 3, "intent": "fdc3.ViewChart"})
             )
         );
     }

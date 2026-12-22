@@ -95,17 +95,17 @@ pub(crate) enum Fdc3Action {
         #[arg(long)]
         wait: Option<u64>,
     },
-    /// A handler's result for raise ID (JSON; none: null)
+    /// A handler's result for raise ID: a context (JSON), or none
     Result {
         /// The raise
-        id: u64,
+        id: String,
         /// Its result
         result: Option<String>,
     },
     /// A raise as it stands: its handler, its result once it came
     Raised {
         /// The raise
-        id: u64,
+        id: String,
     },
 }
 
@@ -191,7 +191,7 @@ fn run(
                 format!("fdc3.app.{app}")
             } else {
                 let current = call("fdc3.current", with(json!({})))?;
-                format!("fdc3.pane.{}", current["pane"])
+                format!("fdc3.pane.{}", current["instance"])
             };
             return crate::client::subscribe(
                 socket,

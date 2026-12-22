@@ -26,7 +26,7 @@ to use it, and where the book covers it in depth.
 | history and notes | `typed.rs` (input history), `notes.rs` |
 | programs and services | `streams.rs`, `streams/senders.rs`, `host.rs`, `api.rs`, `ext.rs` |
 | Rune scripts | `script.rs`, `script_service.rs`, `script_program.rs` |
-| FDC3 | `fdc3.rs`, `fdc3_cli.rs`, `server/fdc3_host.rs` |
+| FDC3 | `fdc3.rs` (i3tui's agent, embedded), `fdc3_daemon.rs` (the desktop-wide one), `fdc3_cli.rs`, `server/fdc3_host.rs` |
 | MCP | `mcp.rs`, `mcp/context.rs`, `mcp/shell.rs`, `mcp/mesh.rs`, `mcp/shape.rs` |
 | cost and speed | `metrics.rs`, `speculate.rs`, `warmup.rs` |
 

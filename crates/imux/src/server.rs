@@ -1492,7 +1492,7 @@ struct Session {
     find: crate::prefetch::Find,
     /// The FDC3 desktop agent: channels' contexts, intents
     /// ([`crate::fdc3`], told by `fdc3_host`).
-    fdc3: crate::fdc3::Agent,
+    fdc3: crate::fdc3::Desk,
     started: u64,
     ending: Option<String>,
     /// Whether a pane was open at the last turn: the session ends when
@@ -3267,7 +3267,10 @@ impl Session {
     /// `config` the session's from now: every view's, not only the one
     /// swapped in (another client's workspaces named, its mode checked).
     fn apply_config(&mut self, config: i3tui_tiles::Config) {
+        self.fdc3.set_launchers(&config.intents);
         self.manager.set_config(config);
+        // The agent's channels stay as they are until the session ends.
+        self.fdc3_looks();
         for view in self.views.values_mut() {
             self.manager.reconfigure_view(view);
         }
@@ -7981,6 +7984,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let kernel = kernel_of(&options.name, &shell, &plugins);
     let mut session = Session {
         name: options.name,
+        fdc3: crate::fdc3::Desk::new(config.starting_channels(), &config.intents),
         manager: Manager::new(config, Box::new(parts)),
         clients: BTreeMap::new(),
         focused: None,
@@ -7997,7 +8001,6 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         notes: crate::notes::Notes::default(),
         notes_at: Instant::now(),
         find: crate::prefetch::Find::default(),
-        fdc3: crate::fdc3::Agent::default(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),

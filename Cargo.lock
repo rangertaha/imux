@@ -2794,6 +2794,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "i3tui-components"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-core",
+ "i3tui-config",
+ "i3tui-content",
+ "i3tui-fdc3",
+ "i3tui-kernel",
+ "i3tui-layout",
+ "i3tui-link",
+ "i3tui-rows",
+ "i3tui-runtime",
+ "i3tui-text",
+ "i3tui-theme",
+ "portable-pty",
+ "ratatui-core",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
+ "vt100",
+]
+
+[[package]]
 name = "i3tui-config"
 version = "0.1.0"
 dependencies = [
@@ -2811,6 +2836,7 @@ version = "0.1.0"
 dependencies = [
  "i3tui-rows",
  "i3tui-text",
+ "pulldown-cmark",
  "serde_json",
 ]
 
@@ -2835,6 +2861,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "i3tui-fdc3"
+version = "0.1.0"
+dependencies = [
+ "i3tui-core",
+ "i3tui-kernel",
+ "i3tui-num",
+ "i3tui-text",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "i3tui-kernel"
 version = "0.1.0"
 dependencies = [
@@ -2843,6 +2882,24 @@ dependencies = [
  "serde",
  "serde_json",
  "slotmap",
+]
+
+[[package]]
+name = "i3tui-layout"
+version = "0.1.0"
+dependencies = [
+ "i3tui-kernel",
+ "ratatui-core",
+]
+
+[[package]]
+name = "i3tui-link"
+version = "0.1.0"
+dependencies = [
+ "i3tui-runtime",
+ "i3tui-text",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2872,6 +2929,7 @@ dependencies = [
  "i3tui-kernel",
  "i3tui-num",
  "i3tui-text",
+ "portable-pty",
  "rustix 1.1.6",
  "serde_json",
  "toml",
@@ -2902,9 +2960,11 @@ dependencies = [
 name = "i3tui-tiles"
 version = "0.1.0"
 dependencies = [
+ "i3tui-components",
  "i3tui-content",
  "i3tui-core",
  "i3tui-kernel",
+ "i3tui-layout",
  "i3tui-runtime",
  "i3tui-text",
  "i3tui-theme",
@@ -3194,6 +3254,7 @@ dependencies = [
  "clap",
  "crossterm",
  "i3tui-data",
+ "i3tui-fdc3",
  "i3tui-text",
  "i3tui-tiles",
  "imux-agents",
@@ -8519,6 +8580,17 @@ name = "vsimd"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
+
+[[package]]
+name = "vt100"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb05cdd19ae8707bf6a0a269972c07e6358103a7079faec749dec318a5b3dc23"
+dependencies = [
+ "itoa",
+ "unicode-width 0.2.3",
+ "vte 0.15.0",
+]
 
 [[package]]
 name = "vte"

@@ -9,6 +9,11 @@ version may break things).
 
 ### Added
 
+- When i3tui's desktop-wide FDC3 agent runs (the `i3tui-fdc3` daemon),
+  the session joins it as app `imux` and passes contexts both ways on
+  the user channels: what panes broadcast reaches the desktop, and what
+  other programs broadcast reaches the panes on that channel. Without
+  one, the session's own agent works alone, as before.
 - The mesh listens on WebSocket (`/ip4/127.0.0.1/tcp/4002/ws`), with
   the same Noise and Yamux: a browser joins as a peer named by its key,
   and is called back over its own connection. `/tls/ws` and a private
@@ -24,6 +29,31 @@ version may break things).
 
 ### Changed
 
+- The session's FDC3 agent is i3tui's (`i3tui_fdc3::Agent`) in place of
+  imux's own. Each pane is an instance numbered by its pane number, and
+  a service or script that handles intents gets one above every pane's.
+  The `fdc3.*` methods answer with `instance` where they said `pane`:
+  `fdc3.channels` lists each channel's `instances`, `fdc3.join`,
+  `.leave`, `.current` and `.intent.add` answer `instance`, and
+  `fdc3.intents` lists each handler's `instance` and `app`. They still
+  take `pane`, `terminal` and `app`, and take `instance` too.
+- Raise ids are UUIDs, not numbers (`imux fdc3 result ID`, `raised ID`),
+  and a handler is `{"appId", "instanceId"}`. A raise several take
+  answers `choosing` with the apps offered; one that starts an `intent`
+  block answers `launching` with the block's app (`ViewChart`) and
+  `pane` with the pane it runs in. Errors use FDC3's names
+  (`NoAppsFound`, `UserCancelled`, `IntentDeliveryFailed`).
+- An intent's result is a context, `{"context": ...}`, `{"channel":
+  ...}` or nothing; `fdc3.raised` gives it as `{"context": ...}`. Other
+  JSON is refused.
+- An `intent` block whose program never declared the intent within 30
+  s is started again by the next raise; before, nothing more started
+  until its pane was closed.
+- A pane's intents go as soon as it closes, and a raise it had not
+  answered fails with `IntentHandlerRejected`; `fdc3.intent.remove` no
+  longer finds a closed pane's.
+- Editing the config's `channel` blocks takes effect when the session
+  starts again, no longer on `reload`.
 - New users start with `keys simple`: no mode to learn first. Typing
   goes to the focused pane from the start and as the focus moves; every
   action is a `$mod` key (`$mod+Return` new pane, `$mod+arrows`, `$mod+x`
