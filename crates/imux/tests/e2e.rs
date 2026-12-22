@@ -5320,3 +5320,304 @@ fn an_iterm_shows_what_zsh_says_at_its_prompt_above_the_box() {
         client.shown()
     );
 }
+
+/// i3tui's desktop agent served on a session's socket, as the
+/// `i3tui-fdc3` daemon serves it: each connection an instance, every
+/// line each sent kept for the test to read.
+struct Desktop {
+    path: PathBuf,
+    agent: std::sync::Arc<std::sync::Mutex<i3tui_fdc3::Agent>>,
+    clients: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<u64, std::os::unix::net::UnixStream>>,
+    >,
+    said: std::sync::Arc<std::sync::Mutex<Vec<(u64, String)>>>,
+}
+
+impl Desktop {
+    fn serve(path: &Path) -> Self {
+        use std::io::BufRead;
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        let desktop = Self {
+            path: path.to_owned(),
+            agent: std::sync::Arc::new(std::sync::Mutex::new(i3tui_fdc3::Agent::new(
+                i3tui_fdc3::Directory::default(),
+            ))),
+            clients: std::sync::Arc::default(),
+            said: std::sync::Arc::default(),
+        };
+        let (agent, clients, said) = (
+            std::sync::Arc::clone(&desktop.agent),
+            std::sync::Arc::clone(&desktop.clients),
+            std::sync::Arc::clone(&desktop.said),
+        );
+        std::thread::spawn(move || {
+            for (id, stream) in (1_u64..).zip(listener.incoming()) {
+                let Ok(stream) = stream else { return };
+                clients
+                    .lock()
+                    .unwrap()
+                    .insert(id, stream.try_clone().unwrap());
+                let (agent, clients, said) = (
+                    std::sync::Arc::clone(&agent),
+                    std::sync::Arc::clone(&clients),
+                    std::sync::Arc::clone(&said),
+                );
+                std::thread::spawn(move || {
+                    for line in std::io::BufReader::new(stream).lines() {
+                        let Ok(line) = line else { break };
+                        said.lock().unwrap().push((id, line.clone()));
+                        let now = Instant::now();
+                        let effects = agent.lock().unwrap().handle_line(id, &line, now);
+                        Self::deliver(&clients, effects);
+                    }
+                    clients.lock().unwrap().remove(&id);
+                    let effects = agent.lock().unwrap().disconnect(id);
+                    Self::deliver(&clients, effects);
+                });
+            }
+        });
+        desktop
+    }
+
+    fn deliver(
+        clients: &std::sync::Mutex<std::collections::HashMap<u64, std::os::unix::net::UnixStream>>,
+        effects: Vec<i3tui_fdc3::Effect>,
+    ) {
+        use std::io::Write;
+        for effect in effects {
+            if let i3tui_fdc3::Effect::Send { to, message } = effect
+                && let Some(stream) = clients.lock().unwrap().get_mut(&to)
+            {
+                let _ = writeln!(stream, "{}", message.to_line());
+            }
+        }
+    }
+
+    /// The connection the session joined on.
+    fn imux(&self) -> Option<u64> {
+        self.said
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(_, line)| {
+                line.contains(r#""type":"hello""#) && line.contains(r#""appId":"imux""#)
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// The apps that handle `intent` at the desktop.
+    fn handlers(&self, intent: &str) -> Vec<String> {
+        let handlers = self.agent.lock().unwrap().intents_json(Some(intent), None);
+        handlers["handlers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|handler| handler["app"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// What connection `id` sent.
+    fn said_by(&self, id: u64) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter()
+            .filter(|(from, _)| *from == id)
+            .map(|(_, line)| line.clone())
+            .collect()
+    }
+
+    /// `line` written to connection `id`, as if the agent sent it.
+    fn send(&self, id: u64, line: &str) {
+        use std::io::Write;
+        let mut clients = self.clients.lock().unwrap();
+        writeln!(clients.get_mut(&id).unwrap(), "{line}").unwrap();
+    }
+
+    fn client(&self, app: &str) -> i3tui_fdc3::Client {
+        i3tui_fdc3::Client::connect_to(&self.path, app).unwrap()
+    }
+
+    /// Gone: every connection hung up on, the socket taken away.
+    fn stop(self) {
+        for stream in self.clients.lock().unwrap().values() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        let _ = std::os::unix::net::UnixStream::connect(&self.path);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn instrument(ticker: &str) -> i3tui_fdc3::Context {
+    i3tui_fdc3::Context::instrument().ticker(ticker).into()
+}
+
+/// A session with the desktop's agent on its socket, and a table pane
+/// that handles `ViewChart` there: the pane, its events followed.
+fn desk_session(name: &str) -> (Session, Desktop, u64, Child, PathBuf) {
+    let session = Session::start(name);
+    let desktop = Desktop::serve(&session.dir.join("fdc3.sock"));
+    let chart = session.call("pane.open", r#"{"kind":"table","name":"chart"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let (events, said) = follow_events(&session, chart);
+    session.call(
+        "fdc3.intent.add",
+        &format!(r#"{{"pane":{chart},"intent":"ViewChart","contexts":["fdc3.instrument"]}}"#),
+    );
+    wait_for("the intent told the desktop", || {
+        desktop.handlers("ViewChart") == ["imux"]
+    });
+    (session, desktop, chart, events, said)
+}
+
+fn intents_told(said: &Path) -> Vec<serde_json::Value> {
+    events_told(said)
+        .into_iter()
+        .filter(|event| event["kind"] == "intent")
+        .collect()
+}
+
+#[test]
+fn contract_fdc3_the_desktops_raise_reaches_a_pane_and_its_result_goes_back() {
+    let (session, desktop, chart, mut events, said) = desk_session("fdc3-desk-in");
+    let mut blotter = desktop.client("blotter");
+    let raised = blotter
+        .raise("ViewChart", &instrument("MSFT"), None)
+        .unwrap();
+    let i3tui_fdc3::RaiseAnswer::Resolved {
+        resolution,
+        request,
+    } = raised
+    else {
+        panic!("{raised:?}");
+    };
+    assert_eq!(resolution.source.app_id, "imux");
+    wait_for("the desktop's raise told the pane", || {
+        intents_told(&said).len() == 1
+    });
+    let told = &intents_told(&said)[0];
+    assert_eq!(told["context"]["id"]["ticker"], "MSFT");
+    session.call(
+        "fdc3.result",
+        &format!(
+            r#"{{"id":{},"result":{{"type":"test.charted","name":"MSFT"}}}}"#,
+            told["id"]
+        ),
+    );
+    let result = blotter.raise_result(&request).unwrap();
+    assert_eq!(
+        result.context.map(|c| c.kind().to_owned()).as_deref(),
+        Some("test.charted")
+    );
+    // The pane no longer handles it: nor does the session at the desktop.
+    session.call(
+        "fdc3.intent.remove",
+        &format!(r#"{{"pane":{chart},"intent":"ViewChart"}}"#),
+    );
+    wait_for("the intent taken back", || {
+        desktop.handlers("ViewChart").is_empty()
+    });
+    let _ = events.kill();
+    let _ = events.wait();
+}
+
+#[test]
+fn contract_fdc3_a_raise_nothing_in_the_session_takes_goes_to_the_desktop() {
+    let (session, desktop, _, mut events, _) = desk_session("fdc3-desk-out");
+    let mut news = desktop.client("news");
+    news.add_intent_listener("ShowNews", &[]).unwrap();
+    let waiting = session
+        .command(&[
+            "fdc3",
+            "-t",
+            "fdc3-desk-out",
+            "raise",
+            "ShowNews",
+            r#"{"type": "fdc3.instrument", "id": {"ticker": "IBM"}}"#,
+            "--wait",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (event, event_id) = loop {
+        let message = news.next_message().unwrap().unwrap();
+        if let i3tui_fdc3::protocol::Body::IntentEvent(event) = message.body {
+            break (event, message.meta.event_uuid.unwrap_or_default());
+        }
+    };
+    assert_eq!(event.context.kind(), "fdc3.instrument");
+    assert_eq!(
+        event
+            .originating_app
+            .as_ref()
+            .map(|app| app.app_id.as_str()),
+        Some("imux")
+    );
+    let shown = i3tui_fdc3::protocol::IntentResultInfo {
+        context: Some(
+            i3tui_fdc3::Context::from_json(serde_json::json!({"type": "test.shown"})).unwrap(),
+        ),
+        channel: None,
+    };
+    news.result(&event, &event_id, shown).unwrap();
+    let out = waiting.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["context"]["type"], "test.shown", "{printed}");
+    // Taken by nothing anywhere: the desktop's NoAppsFound.
+    let nobody = session.call(
+        "fdc3.raise",
+        r#"{"intent":"Nobody","context":{"type":"fdc3.instrument","id":{"ticker":"X"}}}"#,
+    );
+    assert_eq!(nobody["desktop"], true, "{nobody}");
+    let id = nobody["id"].clone();
+    wait_for("the desktop's refusal", || {
+        session.call("fdc3.raised", &format!(r#"{{"id":{id}}}"#))["error"] == "NoAppsFound"
+    });
+    let _ = events.kill();
+    let _ = events.wait();
+}
+
+#[test]
+fn contract_fdc3_intents_never_loop_and_come_back_with_the_desktop() {
+    let (session, desktop, _, mut events, said) = desk_session("fdc3-desk-loop");
+    // A raise from the desktop nothing here takes is answered, never
+    // sent back out; one of the session's own is never raised here.
+    let imux = desktop.imux().unwrap();
+    desktop.send(
+        imux,
+        r#"{"type":"intentEvent","payload":{"intent":"Unknown","context":{"type":"fdc3.instrument"},"raiseIntentRequestUuid":"stray-1"},"meta":{"eventUuid":"e1","timestamp":""}}"#,
+    );
+    desktop.send(
+        imux,
+        &format!(
+            r#"{{"type":"intentEvent","payload":{{"intent":"ViewChart","context":{{"type":"fdc3.instrument"}},"originatingApp":{{"appId":"imux","instanceId":"{imux}"}},"raiseIntentRequestUuid":"stray-2"}},"meta":{{"eventUuid":"e2","timestamp":""}}}}"#
+        ),
+    );
+    wait_for("both answered", || {
+        let said = desktop.said_by(imux);
+        ["stray-1", "stray-2"].iter().all(|stray| {
+            said.iter()
+                .any(|line| line.contains("intentResultRequest") && line.contains(stray))
+        })
+    });
+    let sent = desktop.said_by(imux);
+    assert!(
+        !sent
+            .iter()
+            .any(|line| line.contains("raiseIntentRequest") && line.contains("Unknown")),
+        "sent back out: {sent:?}"
+    );
+    assert_eq!(intents_told(&said), Vec::<serde_json::Value>::new());
+    // The desktop goes and comes back: told the session's intents again.
+    let path = desktop.path.clone();
+    desktop.stop();
+    let desktop = Desktop::serve(&path);
+    wait_for("the session back at the new desktop", || {
+        desktop.handlers("ViewChart") == ["imux"]
+    });
+    drop(session);
+    let _ = events.kill();
+    let _ = events.wait();
+}

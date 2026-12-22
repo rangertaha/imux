@@ -14,6 +14,14 @@ version may break things).
   the user channels: what panes broadcast reaches the desktop, and what
   other programs broadcast reaches the panes on that channel. Without
   one, the session's own agent works alone, as before.
+- Intents cross to the desktop-wide FDC3 agent too. The intents the
+  session's panes, apps and `intent` blocks handle are declared there
+  as `imux`'s, so other programs can raise them; the raise is handled
+  in the session as one raised there, and its result goes back. A
+  raise nothing in the session takes goes to the desktop rather than
+  failing with `NoAppsFound`, and its handler and result come back
+  (`"desktop": true` in its answer). A raise never goes round, and
+  the intents are declared again when the desktop agent comes back.
 - The mesh listens on WebSocket (`/ip4/127.0.0.1/tcp/4002/ws`), with
   the same Noise and Yamux: a browser joins as a peer named by its key,
   and is called back over its own connection. `/tls/ws` and a private

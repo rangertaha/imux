@@ -8,7 +8,7 @@
 //! command `fdc3 JSON`. An app (a service or script) is told on
 //! `fdc3.app.NAME`. A channel's contexts go out on `fdc3.context.ID` as
 //! well, and to the desktop-wide agent when one runs
-//! ([`crate::fdc3_daemon`]).
+//! ([`crate::fdc3_daemon`]), where intents cross too (`fdc3_cross`).
 //!
 //! Nothing here runs until a method is called or a pane changes
 //! channel: a session that does not use FDC3 pays nothing for it.
@@ -24,9 +24,12 @@ use crate::fdc3::{pane_of, told};
 /// none. Never a method a caller may name (it is not `fdc3.`).
 const CHOSEN: &str = "chooser.fdc3";
 
-/// What the desktop-wide agent broadcast, from its reading thread.
+/// The desktop-wide agent sent something, its reading thread says.
 /// Never a method a caller may name.
 const HEARD: &str = "daemon.fdc3";
+
+/// What the session's agent says to a raise nothing takes.
+const NO_APPS: &str = "NoAppsFound";
 
 /// The chooser of the handler of a raise several take.
 struct HandlerChooser {
@@ -88,6 +91,13 @@ impl super::Session {
     pub(super) fn control_fdc3(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         let now = Instant::now();
         self.fdc3_settle(now);
+        if method == "fdc3.raised"
+            && let Some(sent) = params["id"]
+                .as_str()
+                .and_then(|id| self.fdc3.daemon.raised(id))
+        {
+            return Ok(sent);
+        }
         let mut params = params.clone();
         let app = imux_kernel::params::text(&params, "app")?.filter(|app| !app.is_empty());
         if let (Some(app), "fdc3.intent.add" | "fdc3.intent.remove") = (&app, method) {
@@ -101,7 +111,13 @@ impl super::Session {
         let new_type = method == "fdc3.broadcast" && self.fdc3_new_type(&params);
         let (answer, effects) = self.fdc3.agent.command(method, &params, now);
         self.fdc3_deliver(effects, pane, now);
-        let mut answer = answer?;
+        let mut answer = match answer {
+            // Nothing in the session takes it: the desktop may.
+            Err(why) if method == "fdc3.raise" && why == NO_APPS => {
+                self.fdc3_forward(&params, pane, now).ok_or(why)?
+            }
+            answer => answer?,
+        };
         match method {
             "fdc3.join" | "fdc3.leave" => {
                 if let Some(pane) = pane.and_then(|pane| self.pane(Some(pane)).ok()) {
@@ -116,7 +132,11 @@ impl super::Session {
             | "fdc3.channel.edit"
             | "fdc3.channel.remove"
             | "fdc3.channel.reset" => self.fdc3_channels_changed(true),
-            "fdc3.intent.add" | "fdc3.intent.remove" => self.fdc3_view(),
+            "fdc3.intent.add" | "fdc3.intent.remove" => {
+                self.fdc3.intents_changed();
+                self.fdc3_daemon_connect(now);
+                self.fdc3_view();
+            }
             "fdc3.raise" => self.fdc3_raised(&mut answer, &params, pane, now),
             "fdc3.result" => {
                 let id = answer["id"].as_str().unwrap_or_default().to_owned();
@@ -134,7 +154,7 @@ impl super::Session {
 
     /// Before a method: the instances of panes closed since gone (their
     /// raises failed), and raises held too long for an app failed.
-    fn fdc3_settle(&mut self, now: Instant) {
+    pub(super) fn fdc3_settle(&mut self, now: Instant) {
         let open = self.open_panes();
         let mut effects = self.fdc3.forget_closed(&open);
         effects.extend(self.fdc3.expire(now, true));
@@ -261,20 +281,18 @@ impl super::Session {
 
     /// What the desktop-wide agent broadcast on `channel`: broadcast in
     /// the session from no pane, not passed back.
-    fn fdc3_heard(&mut self, params: &Value) {
+    pub(super) fn fdc3_heard(&mut self, channel: &str, context: &Context) {
         let now = Instant::now();
-        let Some(channel) = params["channel"]
-            .as_str()
-            .and_then(|channel| self.fdc3.agent.user_channel(channel))
+        let Some(channel) = self
+            .fdc3
+            .agent
+            .user_channel(channel)
             .map(|channel| channel.id.clone())
         else {
             return;
         };
-        let Ok(context) = Context::from_json(params["context"].clone()) else {
-            return;
-        };
         let new_type = self.fdc3_new_type(&json!({ "channel": channel, "context": context }));
-        let Ok((_, effects)) = self.fdc3.agent.broadcast(None, &channel, &context) else {
+        let Ok((_, effects)) = self.fdc3.agent.broadcast(None, &channel, context) else {
             return;
         };
         self.fdc3_deliver(effects, None, now);
@@ -291,19 +309,16 @@ impl super::Session {
     /// Connected to the desktop-wide agent if one answers (tried again
     /// now and then while none does), listening on the session's
     /// channels: whether it is.
-    fn fdc3_daemon_connect(&mut self, now: Instant) -> bool {
+    pub(super) fn fdc3_daemon_connect(&mut self, now: Instant) -> bool {
         let shell = std::sync::Arc::clone(&self.shell);
         let path = i3tui_fdc3::socket_path();
-        let connected =
-            self.fdc3
-                .daemon
-                .connect(path.as_deref(), now, move |(channel, context)| {
-                    shell.push(crate::shell::TermEvent::Fdc3 {
-                        pane: 0,
-                        method: HEARD,
-                        params: json!({ "channel": channel, "context": context }),
-                    });
-                });
+        let connected = self.fdc3.daemon.connect(path.as_deref(), now, move || {
+            shell.push(crate::shell::TermEvent::Fdc3 {
+                pane: 0,
+                method: HEARD,
+                params: Value::Null,
+            });
+        });
         if connected {
             let ids: Vec<String> = self
                 .fdc3
@@ -321,7 +336,13 @@ impl super::Session {
     /// that waits (for that choice, or an app started for it) kept to
     /// tell its pane who took it, one waiting on an app told the pane
     /// the app starts in.
-    fn fdc3_raised(&mut self, answer: &mut Value, params: &Value, from: Option<u32>, now: Instant) {
+    pub(super) fn fdc3_raised(
+        &mut self,
+        answer: &mut Value,
+        params: &Value,
+        from: Option<u32>,
+        now: Instant,
+    ) {
         let id = answer["id"].as_str().unwrap_or_default().to_owned();
         if let Some(app) = answer["launching"].as_str()
             && let Some(pane) = self.fdc3.starting_in(app, now)
@@ -337,6 +358,18 @@ impl super::Session {
         let rows = self.fdc3_choices(&choices);
         let intent = params["intent"].as_str().unwrap_or_default();
         let kind = params["context"]["type"].as_str().unwrap_or_default();
+        self.fdc3_chooser(id, intent, kind, rows);
+    }
+
+    /// The person asked which handler takes raise `id` of `intent` with
+    /// a context of `kind`, offered `rows`.
+    pub(super) fn fdc3_chooser(
+        &mut self,
+        id: String,
+        intent: &str,
+        kind: &str,
+        rows: Vec<i3tui_tiles::Choice>,
+    ) {
         self.manager.choose(Box::new(HandlerChooser {
             id,
             title: format!("{intent} with {kind}: which handler?"),
@@ -389,7 +422,7 @@ impl super::Session {
     /// its pane or app, an app started in a pane beside `raiser` for a
     /// raise none running takes. Then the panes whose raises waited told
     /// who took them.
-    fn fdc3_deliver(&mut self, effects: Vec<Effect>, raiser: Option<u32>, now: Instant) {
+    pub(super) fn fdc3_deliver(&mut self, effects: Vec<Effect>, raiser: Option<u32>, now: Instant) {
         let mut effects = std::collections::VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
@@ -429,6 +462,7 @@ impl super::Session {
                 self.shell.streams.event(terminal, &event);
             }
         }
+        self.fdc3.answer_came();
     }
 
     /// The config's `intent` block that runs `run`, for `intent`, started
@@ -630,12 +664,17 @@ impl super::Session {
     /// Each turn: the panes put on a channel or taken off since the last
     /// moved there in the agent too (told the channel's newest context,
     /// as FDC3's joining does), and, while a raise waits, what ran out
-    /// timed out. A turn with neither does no more than look.
+    /// timed out. While the session handles intents, the desktop-wide
+    /// agent kept up to date (`fdc3_cross`). A turn with none of these
+    /// does no more than look.
     pub(super) fn fdc3_channel_changes(&mut self) {
         let now = Instant::now();
         if self.fdc3.waits() {
             let effects = self.fdc3.expire(now, false);
             self.fdc3_deliver(effects, None, now);
+        }
+        if self.fdc3.daemon.wants() {
+            self.fdc3_handlers_kept(now);
         }
         let changes = self.manager.take_channel_changes();
         if changes.is_empty() {
@@ -671,12 +710,16 @@ impl super::Session {
     pub(super) fn fdc3_from_pane(&mut self, pane: u32, method: &str, mut params: Value) {
         match method {
             crate::fdc3_pane::VIEWED => return self.fdc3_viewed(pane, &params),
-            HEARD => return self.fdc3_heard(&params),
+            HEARD => return self.fdc3_from_daemon(),
             CHOSEN => {
                 if let Some(id) = params["id"].as_str() {
                     let pick = params["pick"]
                         .as_u64()
                         .and_then(|pick| usize::try_from(pick).ok());
+                    if self.fdc3.daemon.is_sent(id) {
+                        self.fdc3.daemon.choose(id, pick);
+                        return self.fdc3_daemon_news();
+                    }
                     let now = Instant::now();
                     let effects = self.fdc3.agent.choose(id, pick, now);
                     self.fdc3_deliver(effects, None, now);
@@ -698,7 +741,7 @@ impl super::Session {
                 json!({
                     "event": "fdc3", "kind": "raised", "id": answer["id"],
                     "handler": answer["handler"], "choosing": !answer["choosing"].is_null(),
-                    "launching": answer["launching"],
+                    "launching": answer["launching"], "desktop": answer["desktop"] == true,
                 })
             }
             Err(why) => {

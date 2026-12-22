@@ -7818,6 +7818,7 @@ fn let_go_id(id: &str) {
     }
 }
 
+mod fdc3_cross;
 mod fdc3_host;
 mod saver;
 

@@ -437,8 +437,8 @@ pub(crate) const METHODS: &[Method] = &[
         "fdc3.raise",
         Operator,
         r#"{"intent", "context", "target_pane"?, "target_app"?, "pane"?, "terminal"?}"#,
-        r#"{"id", "intent", "handler", "choosing"?, "launching"?, "pane"?}"#,
-        "raises an intent with a context: told to its one handler, or the target named, a pane on its `events` stream (`\"kind\": \"intent\"`) and `fdc3.pane.N`, an app on `fdc3.app.NAME`; `id` is a UUID, `handler` `{appId, instanceId}`. Several take it: the person picks one (`choosing`, the apps offered). None does: the config's `intent` block for it runs in a pane beside the raiser (`launching`, and `pane`), the raise held 30 s for it to declare the intent. The result comes by fdc3.result",
+        r#"{"id", "intent", "handler", "choosing"?, "launching"?, "pane"?, "desktop"?}"#,
+        "raises an intent with a context: told to its one handler, or the target named, a pane on its `events` stream (`\"kind\": \"intent\"`) and `fdc3.pane.N`, an app on `fdc3.app.NAME`; `id` is a UUID, `handler` `{appId, instanceId}`. Several take it: the person picks one (`choosing`, the apps offered). None does: the config's `intent` block for it runs in a pane beside the raiser (`launching`, and `pane`), the raise held 30 s for it to declare the intent. None in the session, with the desktop-wide agent running: sent there (`desktop`, no handler yet). The result comes by fdc3.result",
     ),
     method(
         "fdc3.result",
@@ -451,8 +451,8 @@ pub(crate) const METHODS: &[Method] = &[
         "fdc3.raised",
         Viewer,
         r#"{"id"}"#,
-        r#"{"id", "intent", "context", "handler", "choosing", "launching", "result", "done", "error"}"#,
-        "a raise as it stands: its handler, and its result once it came (kept ten minutes)",
+        r#"{"id", "intent", "context", "handler", "choosing", "launching", "result", "done", "error", "desktop"?}"#,
+        "a raise as it stands: its handler, and its result once it came (kept ten minutes); `desktop` for one sent to the desktop-wide agent",
     ),
 ];
 

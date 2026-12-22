@@ -6,12 +6,14 @@
 //! (`server/fdc3_host.rs`).
 //!
 //! Nothing here runs until a method is called or a pane changes channel:
-//! a session that does not use FDC3 pays nothing for it.
+//! a session that does not use FDC3 pays nothing for it. One whose config
+//! has `intent` blocks handles intents from the start, and looks for the
+//! desktop-wide agent to declare them to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use i3tui_fdc3::protocol::{AddContextListenerRequest, Body, Message};
+use i3tui_fdc3::protocol::{AddContextListenerRequest, Body, IntentResultInfo, Message};
 use i3tui_fdc3::{
     Agent, AppRecord, Choice, Directory, Effect, InstanceId, IntentDecl, LAUNCH_WAIT, Pick, Start,
 };
@@ -127,7 +129,7 @@ impl Desk {
         launchers: &[i3tui_tiles::IntentLauncher],
     ) -> Self {
         let (directory, names) = launchers_directory(launchers, &[]);
-        Self {
+        let mut desk = Self {
             agent: Agent::new(directory).channels(channels).resolver(resolve),
             daemon: crate::fdc3_daemon::Daemon::default(),
             apps: HashMap::new(),
@@ -135,7 +137,9 @@ impl Desk {
             waiting: Vec::new(),
             started: HashMap::new(),
             expired: Instant::now(),
-        }
+        };
+        desk.intents_changed();
+        desk
     }
 
     /// The config's `intent` blocks again, after a reload.
@@ -143,6 +147,53 @@ impl Desk {
         let (directory, names) = launchers_directory(launchers, &self.launchers);
         self.agent.merge_directory(directory);
         self.launchers = names;
+        self.intents_changed();
+    }
+
+    /// The intents the session handles, each with the context types it
+    /// takes them with (empty: any): its panes' and apps', and its
+    /// `intent` blocks'.
+    pub(crate) fn handled_intents(&self) -> BTreeMap<String, Vec<String>> {
+        // None: any type.
+        let mut handled: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
+        let mut take = |intent: &str, contexts: &[String]| {
+            let types = handled
+                .entry(intent.to_owned())
+                .or_insert_with(|| Some(BTreeSet::new()));
+            if contexts.is_empty() || contexts.iter().any(|kind| kind == "*") {
+                *types = None;
+            } else if let Some(types) = types {
+                types.extend(contexts.iter().cloned());
+            }
+        };
+        let running = self.agent.intents_json(None, None);
+        for handler in running["handlers"].as_array().into_iter().flatten() {
+            let contexts: Vec<String> = handler["contexts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|kind| kind.as_str().map(str::to_owned))
+                .collect();
+            take(handler["intent"].as_str().unwrap_or_default(), &contexts);
+        }
+        let blocks = self.agent.directory().apps.iter();
+        for app in blocks.filter(|app| self.launchers.contains(&app.name)) {
+            for intent in &app.intents {
+                take(&intent.name, &intent.contexts);
+            }
+        }
+        handled
+            .into_iter()
+            .filter(|(intent, _)| !intent.is_empty())
+            .map(|(intent, types)| (intent, types.map(Vec::from_iter).unwrap_or_default()))
+            .collect()
+    }
+
+    /// The intents handled may have changed: the desktop-wide agent told
+    /// those it handles now, when it runs.
+    pub(crate) fn intents_changed(&mut self) {
+        let handled = self.handled_intents();
+        self.daemon.handle_intents(handled);
     }
 
     /// Whether instance `id` is connected.
@@ -206,10 +257,14 @@ impl Desk {
             .filter(|id| pane_of(*id).is_some_and(|pane| !open.contains(&pane)))
             .collect();
         let mut effects = Vec::new();
+        let any = !closed.is_empty();
         for id in closed {
             effects.extend(self.agent.disconnect(id));
         }
         self.waiting.retain(|(_, pane)| open.contains(pane));
+        if any {
+            self.intents_changed();
+        }
         effects
     }
 
@@ -238,10 +293,24 @@ impl Desk {
         self.agent.expire(now)
     }
 
-    /// Whether anything waits on time passing: a raise from a pane, or
-    /// an app starting.
+    /// Whether anything waits on time passing: a raise from a pane, an
+    /// app starting, or a raise the desktop-wide agent gave.
     pub(crate) fn waits(&self) -> bool {
-        !self.waiting.is_empty() || !self.started.is_empty()
+        !self.waiting.is_empty() || !self.started.is_empty() || self.daemon.busy()
+    }
+
+    /// The raises the desktop-wide agent gave that are done here,
+    /// answered to it with their result (none for one that failed, or
+    /// was forgotten).
+    pub(crate) fn answer_came(&mut self) {
+        let agent = &self.agent;
+        self.daemon.answer_came(|id| {
+            let Some(raised) = agent.raised(id) else {
+                return Some(IntentResultInfo::default());
+            };
+            (raised["done"] == true)
+                .then(|| serde_json::from_value(raised["result"].clone()).unwrap_or_default())
+        });
     }
 
     /// The raises from panes that a handler took since: their pane and

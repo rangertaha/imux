@@ -63,3 +63,40 @@ raise with `IntentDeliveryFailed`; the next raise starts the block
 again, whether or not the first pane is still open. A raise that names
 its handler (`--to-pane`, `--to-app`) never starts one. When several
 blocks take the intent and context's type, the first written is used.
+
+## Across the desktop
+
+When i3tui's desktop-wide agent runs ([how FDC3 works](fdc3.md)), the
+session is one app on it, `imux`, and intents cross both ways.
+
+Every intent the session handles is declared there as `imux`'s, with
+the context types its handlers take (all of them, when one takes any):
+those its panes and apps declare and those its `intent` blocks start a
+handler for. One no pane, app or block handles any more is taken back.
+A program on the desktop that raises one reaches the session, where it
+is raised as if raised there with no raising pane: the one handler
+takes it, or the person picks, or the block starts its program. The
+handler's result goes back to the desktop. A raise that fails in the
+session (cancelled, nothing started in time, its pane closed) goes back
+with no result: the desktop's wire has no way to say why.
+
+A raise in the session that nothing in it takes goes to the desktop
+instead of failing with `NoAppsFound`. The session's own handlers always
+come first. It is answered at once with an id, no handler and
+`"desktop": true`; a pane that raised it from a table row hears
+`raised` with the desktop app that took it, and `unraised` with why if
+none did (`NoAppsFound` from the desktop too). `fdc3.raised` and
+`imux fdc3 raise --wait` give its result as they do for one raised in
+the session, and the result is published on `fdc3.result.ID`. When
+several desktop apps take it, the chooser lists them (marked
+`desktop`).
+
+A raise never goes round: one that came from the desktop is never sent
+back to it, even if nothing in the session takes it after all, and the
+session is never offered its own raise. Another imux session is a
+different `imux` on the desktop, and can take it.
+
+If the desktop agent goes away, raises waiting on it fail
+(`IntentDeliveryFailed`, or `IntentHandlerRejected` once a handler had
+it). The session looks for it again every ten seconds while it handles
+an intent, and declares its intents again when it is back.

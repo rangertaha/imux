@@ -17,12 +17,16 @@ it.
 
 When i3tui's desktop-wide agent runs (the `i3tui-fdc3` daemon, on
 `$I3TUI_FDC3_SOCKET` or `$XDG_RUNTIME_DIR/i3tui/fdc3.sock`), the session
-joins it as one app, `imux`, the first time a pane joins a channel or a
-context is broadcast. Contexts then pass both ways on the user channels
-of the same id: what the session broadcasts goes to the desktop, and
-what other programs broadcast there reaches the panes on that channel.
-Intents stay within the session. With no daemon, the session's agent
-works alone; it looks again at most every ten seconds.
+joins it as one app, `imux`, the first time a pane joins a channel, a
+context is broadcast or an intent is declared (or as it starts, when
+the config has `intent` blocks). Contexts then pass both ways on the
+user channels of the same id: what the session broadcasts goes to the
+desktop, and what other programs broadcast there reaches the panes on
+that channel. Intents cross too: the desktop's programs can raise the
+intents the session's panes handle, and a raise nothing in the session
+takes goes to the desktop ([intents](fdc3-intents.md#across-the-desktop)).
+With no daemon, the session's agent works alone; it looks again at most
+every ten seconds.
 
 ## The three ideas
 
