@@ -17,7 +17,8 @@ version may break things).
 - Intents cross to the desktop-wide FDC3 agent too. The intents the
   session's panes, apps and `intent` blocks handle are declared there
   as `imux`'s, so other programs can raise them; the raise is handled
-  in the session as one raised there, and its result goes back. A
+  in the session as one raised there, and its result goes back, or
+  why it has none (`IntentHandlerRejected`, `IntentDeliveryFailed`). A
   raise nothing in the session takes goes to the desktop rather than
   failing with `NoAppsFound`, and its handler and result come back
   (`"desktop": true` in its answer). A raise never goes round, and

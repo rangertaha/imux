@@ -78,7 +78,8 @@ is raised as if raised there with no raising pane: the one handler
 takes it, or the person picks, or the block starts its program. The
 handler's result goes back to the desktop. A raise that fails in the
 session (cancelled, nothing started in time, its pane closed) goes back
-with no result: the desktop's wire has no way to say why.
+as an error saying why, such as `IntentHandlerRejected` or
+`IntentDeliveryFailed`, which the desktop program's raise hears.
 
 A raise in the session that nothing in it takes goes to the desktop
 instead of failing with `NoAppsFound`. The session's own handlers always

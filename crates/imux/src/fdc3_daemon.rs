@@ -531,15 +531,22 @@ impl Daemon {
     pub(crate) fn came(&mut self, raise: String, event: String, id: String) {
         if self.came.len() >= MOST_KEPT {
             let oldest = self.came.remove(0);
-            self.answer(&oldest.raise, &oldest.event, IntentResultInfo::default());
+            self.answer(
+                &oldest.raise,
+                &oldest.event,
+                Err("IntentDeliveryFailed".to_owned()),
+            );
         }
         self.came.push(Came { raise, event, id });
     }
 
     /// Each raise come in, its state asked of `done` by the session's id
-    /// for it: the result to answer with once there is one (empty for
-    /// one that failed or was forgotten), none while it waits.
-    pub(crate) fn answer_came(&mut self, done: impl Fn(&str) -> Option<IntentResultInfo>) {
+    /// for it: the result to answer with once there is one, or why there
+    /// isn't, none while it waits.
+    pub(crate) fn answer_came(
+        &mut self,
+        done: impl Fn(&str) -> Option<Result<IntentResultInfo, String>>,
+    ) {
         let mut answers = Vec::new();
         self.came.retain(|came| match done(&came.id) {
             Some(result) => {
@@ -553,13 +560,23 @@ impl Daemon {
         }
     }
 
-    /// Answers the daemon's raise `raise` with `result`. The wire has no
-    /// word for a failure there: one is answered with no result.
-    pub(crate) fn answer(&mut self, raise: &str, event: &str, result: IntentResultInfo) {
+    /// Answers the daemon's raise `raise` with `result`, or with why
+    /// there's none, which its raiser hears as an error.
+    pub(crate) fn answer(
+        &mut self,
+        raise: &str,
+        event: &str,
+        result: Result<IntentResultInfo, String>,
+    ) {
+        let (intent_result, error) = match result {
+            Ok(result) => (result, None),
+            Err(why) => (IntentResultInfo::default(), Some(why)),
+        };
         self.send(Body::IntentResultRequest(IntentResultRequest {
             intent_event_uuid: event.to_owned(),
             raise_intent_request_uuid: raise.to_owned(),
-            intent_result: result,
+            intent_result,
+            error,
         }));
     }
 

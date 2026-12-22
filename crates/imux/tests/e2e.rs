@@ -5603,6 +5603,15 @@ fn contract_fdc3_intents_never_loop_and_come_back_with_the_desktop() {
         })
     });
     let sent = desktop.said_by(imux);
+    // Each answered with why, not an empty result.
+    for stray in ["stray-1", "stray-2"] {
+        assert!(
+            sent.iter().any(|line| line.contains("intentResultRequest")
+                && line.contains(stray)
+                && line.contains("\"error\":")),
+            "{stray} answered with no error: {sent:?}"
+        );
+    }
     assert!(
         !sent
             .iter()

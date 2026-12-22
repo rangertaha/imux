@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use i3tui_fdc3::protocol::{AddContextListenerRequest, Body, IntentResultInfo, Message};
+use i3tui_fdc3::protocol::{AddContextListenerRequest, Body, Message};
 use i3tui_fdc3::{
     Agent, AppRecord, Choice, Directory, Effect, InstanceId, IntentDecl, LAUNCH_WAIT, Pick, Start,
 };
@@ -300,16 +300,20 @@ impl Desk {
     }
 
     /// The raises the desktop-wide agent gave that are done here,
-    /// answered to it with their result (none for one that failed, or
-    /// was forgotten).
+    /// answered to it with their result, or why there's none.
     pub(crate) fn answer_came(&mut self) {
         let agent = &self.agent;
         self.daemon.answer_came(|id| {
             let Some(raised) = agent.raised(id) else {
-                return Some(IntentResultInfo::default());
+                return Some(Err("IntentDeliveryFailed".to_owned()));
             };
-            (raised["done"] == true)
-                .then(|| serde_json::from_value(raised["result"].clone()).unwrap_or_default())
+            if raised["done"] != true {
+                return None;
+            }
+            Some(match raised["error"].as_str() {
+                Some(why) => Err(why.to_owned()),
+                None => Ok(serde_json::from_value(raised["result"].clone()).unwrap_or_default()),
+            })
         });
     }
 

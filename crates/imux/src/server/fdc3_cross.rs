@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use i3tui_fdc3::Context;
-use i3tui_fdc3::protocol::{Body, IntentEvent, IntentResultInfo};
+use i3tui_fdc3::protocol::{Body, IntentEvent};
 use serde_json::{Value, json};
 
 use crate::fdc3_daemon::Went;
@@ -38,25 +38,25 @@ impl super::Session {
     /// A raise the desktop gave the session (in event `event_id`):
     /// raised here as the host's. Never sent out again: one nothing here
     /// takes now, or one of the session's own come back, is answered
-    /// with no result.
+    /// with why.
     fn fdc3_intent_in(&mut self, event: IntentEvent, event_id: String) {
         let now = Instant::now();
         let raise = event.raise_intent_request_uuid;
         if self.fdc3.daemon.is_me(event.originating_app.as_ref()) {
-            self.fdc3
-                .daemon
-                .answer(&raise, &event_id, IntentResultInfo::default());
+            let why = "NoAppsFound".to_owned();
+            self.fdc3.daemon.answer(&raise, &event_id, Err(why));
             return;
         }
         self.fdc3_settle(now);
         let params = json!({ "intent": event.intent, "context": event.context });
         let (answer, effects) = self.fdc3.agent.command("fdc3.raise", &params, now);
         self.fdc3_deliver(effects, None, now);
-        let Ok(mut answer) = answer else {
-            self.fdc3
-                .daemon
-                .answer(&raise, &event_id, IntentResultInfo::default());
-            return;
+        let mut answer = match answer {
+            Ok(answer) => answer,
+            Err(why) => {
+                self.fdc3.daemon.answer(&raise, &event_id, Err(why));
+                return;
+            }
         };
         if let Some(id) = answer["id"].as_str() {
             self.fdc3.daemon.came(raise, event_id, id.to_owned());
