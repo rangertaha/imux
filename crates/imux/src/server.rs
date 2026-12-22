@@ -3268,8 +3268,14 @@ impl Session {
     /// swapped in (another client's workspaces named, its mode checked).
     fn apply_config(&mut self, config: i3tui_tiles::Config) {
         self.fdc3.set_launchers(&config.intents);
+        // The config's channels, taken now unless the session changed its
+        // own: then they're what a reset goes back to.
+        let effects = self
+            .fdc3
+            .agent
+            .set_starting_channels(config.starting_channels());
+        self.fdc3_deliver(effects, None, Instant::now());
         self.manager.set_config(config);
-        // The agent's channels stay as they are until the session ends.
         self.fdc3_looks();
         for view in self.views.values_mut() {
             self.manager.reconfigure_view(view);

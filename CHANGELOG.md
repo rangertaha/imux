@@ -38,6 +38,7 @@ version may break things).
 
 ### Changed
 
+- The config read again brings its FDC3 channels in at once, unless the session has its own list (they used to wait for the next session).
 - The session's FDC3 agent is i3tui's (`i3tui_fdc3::Agent`) in place of
   imux's own. Each pane is an instance numbered by its pane number, and
   a service or script that handles intents gets one above every pane's.

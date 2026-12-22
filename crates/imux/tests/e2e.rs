@@ -5630,3 +5630,28 @@ fn contract_fdc3_intents_never_loop_and_come_back_with_the_desktop() {
     let _ = events.kill();
     let _ = events.wait();
 }
+
+/// The config read again brings its channels in at once.
+#[test]
+fn contract_fdc3_a_reload_brings_the_configs_channels_in() {
+    let session = Session::start("fdc3-reload-channels");
+    let ids = |session: &Session| -> Vec<String> {
+        session.call("fdc3.channels", "{}")["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(ids(&session).len(), 8, "FDC3's eight at first");
+    let config = session.dir.join("config/imux/config");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        "channel \"desk.a\" {\n    name Alpha\n    colour #e5484d\n}\nchannel \"desk.b\" {\n    name Beta\n    colour #3e63dd\n}\n",
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "fdc3-reload-channels"]);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(ids(&session), ["desk.a", "desk.b"]);
+}

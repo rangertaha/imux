@@ -5,14 +5,16 @@ Panes share contexts over channels: what one pane broadcasts, every other pane o
 ![A quote broadcast on the red channel, told to the other panes on it](diagrams/fdc3-channels.svg)
 
 The config's `channel` blocks define the channels (name, colour,
-description). Without any, imux uses FDC3's eight. The session can add,
+description). Without any, imux uses FDC3's eight. The config read
+again (`:reload`, or the file edited) brings its channels in at once,
+unless the session has its own list. The session can add,
 edit and delete channels ([the channels pane](fdc3-panes.md#the-channels-pane), or
 `fdc3.channel.add`, `.edit` and `.remove`). From the first change on,
 the session's list is used and the config's is not. With the store
 running ([extensions](services.md)), that list is kept and given to
 every later session as its store starts; `fdc3.channel.reset` goes back
 to the config's and forgets it. A channel gone (deleted, or not among
-the channels a reset or the store's list brings back) loses its
+the channels a reload, a reset or the store's list brings back) loses its
 contexts, and its panes leave it. A pane is on one
 channel or on none. The pane is kept on it with the session, and its
 idle border takes the channel's colour. `$mod+c` opens the pane's
