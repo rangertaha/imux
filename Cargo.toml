@@ -19,6 +19,7 @@ authors = ["Rangertaha"]
 i3tui-core = { path = "../i3tui/crates/i3tui-core" }
 i3tui-tiles = { path = "../i3tui/crates/i3tui-tiles" }
 i3tui-data = { path = "../i3tui/crates/i3tui-data" }
+i3tui-rows = { path = "../i3tui/crates/i3tui-rows" }
 i3tui-app = { path = "../i3tui/crates/i3tui-app" }
 i3tui-text = { path = "../i3tui/crates/i3tui-text" }
 i3tui-components = { path = "../i3tui/crates/i3tui-components" }

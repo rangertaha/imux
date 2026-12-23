@@ -75,12 +75,8 @@ fn a_source_gone_mid_line_leaves_nothing_for_the_next() {
 
 #[test]
 fn a_chunk_s_lines_are_counted_and_the_last_refused_is_said() {
-    let mut fed = Fed {
-        table: imux_widgets::table::Table::new(i3tui_tiles::Theme::default()),
-        lines: 0,
-        last_error: None,
-        pane: 0,
-    };
+    let (out, _changes) = i3tui_components::feed_channel();
+    let mut fed = Fed::new(out, i3tui_components::TableControl::new());
     fed.apply(vec![
         Ok(json!({"schema": {"columns": ["a"]}})),
         Err("a line is not JSON: x".to_owned()),
@@ -89,10 +85,10 @@ fn a_chunk_s_lines_are_counted_and_the_last_refused_is_said() {
         Ok(json!({"upsert": [{"key": "s", "a": 2}]})),
     ]);
     assert_eq!(fed.lines, 5);
-    assert_eq!(
-        fed.table.model().len(),
-        2,
-        "the lines after one refused taken"
+    assert!(
+        fed.text().ends_with("1\n2"),
+        "the lines after one refused taken: {}",
+        fed.text()
     );
     assert!(
         fed.last_error

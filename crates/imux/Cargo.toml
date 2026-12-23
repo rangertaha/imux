@@ -86,6 +86,7 @@ i3tui-fdc3.workspace = true
 imux-widgets = { workspace = true, default-features = false }
 imux-kernel.workspace = true
 i3tui-data.workspace = true
+i3tui-rows.workspace = true
 ratatui.workspace = true
 # raw_value: a program's call id answered exactly as it was given.
 serde_json = { workspace = true, features = ["raw_value"] }

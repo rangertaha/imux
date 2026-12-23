@@ -6,9 +6,10 @@ stream. What the person does in the pane comes back as JSON lines on its
 `events` stream: a row picked, an action run with its form's values, a
 key the table does not take.
 
-The table is ctm-widgets' `table::Table`, so any program built on ctm can
-use the same table. The pane adds the streams and keeps its view (the
-order of its columns, the hidden ones, the sort) with the session.
+The table is i3tui's `StreamTable`, so any program built on i3tui can
+use the same table and the same lines. The pane adds the streams and
+keeps its view (the order of its columns, the hidden ones, the sort)
+with the session.
 
 ```console
 $ imux call pane.open '{"kind": "table", "name": "prices"}'
@@ -78,9 +79,9 @@ source writes it on one, as the examples further down are.)
 * `"menu": false` leaves the table's menu out: no `M`, and `m` does
   nothing. `"actions": false` leaves its actions out: no `A`, and `a`
   does nothing. `"status": false` leaves its status bar out, focused or
-  not, and its rows take that line. A program embedding ctm-widgets'
-  table says the same with `Table::with_menu(false)`,
-  `with_actions(false)` and `with_status(false)`. Nushell's tables have
+  not, and its rows take that line. A program embedding i3tui's
+  `StreamTable` says the same with `.menu(false)`, `.actions(false)`
+  and `.bar(false)`. Nushell's tables have
   no menu and no actions for now, and never a status bar.
 * A column's `trend`, `sign` and `tone`, and the schema's `colours`,
   choose how it is coloured ([the colour code](#the-colour-code)).
@@ -113,15 +114,14 @@ is left out stays as it was, and `null` takes it away.
 ```
 
 A line that does not read is skipped, and the lines after it are still
-taken. The menu's Input tab says how many lines came and why the last
+taken. The menu's Sources tab says how many lines came and why the last
 one was refused, and so does `pane.list` (`status.last_error`).
 
-The Input tab also lists the inputs: each program connected to the
-pane's `feed` stream. A row shows the script it runs (found from the
-writer up through its parents to the first that is not imux), its
-process, and `●` when it runs in one of the session's panes. `j` and
-`k` (or a click) move between the inputs. Enter focuses that input's
-pane, showing its workspace. `e` opens its script in your editor (the
+The Sources tab also lists the inputs: each program connected to the
+pane's `feed` stream. A row shows its process, the script it runs
+(found from the writer up through its parents to the first that is not
+imux), and `●` when it runs in one of the session's panes. Enter on one
+focuses that input's pane, showing its workspace. `e` opens its script in your editor (the
 config's `editor`, `$VISUAL`, `$EDITOR`, else nvim) in a pane of its
 own. The script and pane are read from `/proc`, so they are found on
 Linux only; elsewhere the list shows the process alone.
@@ -200,8 +200,8 @@ TSLA's row stays amber, because it moved more than a desk's limit.
 * positions show quantity, P&L and P&L % by sign, and a position down
   more than 5% turns `warn`.
 
-The colours are ctm-widgets' `table::colours`, so any program built on
-ctm draws the same code.
+The colours are i3tui's tones, so any program built on i3tui draws the
+same code.
 
 ## What comes back
 
@@ -212,6 +212,8 @@ The pane's `events` stream:
 | `{"event": "pick"}` | Enter on a row | `row` (its key), `cells`, `context` |
 | `{"event": "action"}` | an action run on a row | `action` (its key), `name`, `intent`, `values` (its form's, by field name), `row`, `cells`, `context` |
 | `{"event": "key"}` | a key the table does not take | `key` |
+| `{"event": "sort"}` | the sort changed | `path` (the column), `state`: `asc`, `desc`, or none |
+| `{"event": "columns"}` | a column moved, hidden or shown | `values.order`, `values.hidden` |
 | `{"event": "resize"}` | its size changes | `cols`, `rows` |
 | `{"event": "fdc3"}` | a context on its channel, an intent raised to it, how a row's intent went | `kind`: `context`, `intent`, `raised`, `unraised` ([FDC3](fdc3.md)) |
 
@@ -221,15 +223,10 @@ context ([FDC3 in panes](fdc3-panes.md#tables)).
 
 ## How it looks
 
-The headings sit on a slate band across the table's top, bold and
-light on it, as a desk's blotter draws its header strip; the band runs
-to the `M` (the menu) whatever the columns' width. Under it come the
-rows, on the terminal's own ground.
-
-The bar along the bottom (the title, the status, where the cursor is,
-the sort, the alerts, the keys) is drawn only while the pane has the
-focus: a table not focused gives that row to its rows, so a desk of
-tables side by side shows data, not bars.
+The headings sit across the table's top, and the rows under them. The
+bar along the bottom shows the title, the status, where the cursor is
+and the sort. The table draws no frame of its own: the pane's is
+enough.
 
 ## Keys
 
@@ -238,26 +235,24 @@ In INPUT (a click on the pane puts it there):
 | keys | do |
 |------|----|
 | `h j k l`, the arrows | move; `k` from the first row goes up to the headings |
-| `g`, `G`, Ctrl+d, Ctrl+u | the first row, the last, half a page down, up |
-| `s` (on the headings) | sort by the column: up, down, off |
-| `a` (on a row) | its actions; an action's key runs it |
+| `g g`, `G`, Ctrl+d, Ctrl+u | the first row, the last, half a page down, up |
+| `s` | sort by the cursor's column |
+| `a` | the row's actions; an action's key runs it |
 | Enter | pick the row (on the headings: sort) |
-| `m` | the menu: Input, Columns, Alerts (Tab, or `1` to `3`) |
+| `/`, `n`, `N` | search the rows, the next match, the one before |
+| `m` | the menu: Columns, Sort, Alerts, Sources |
 
-In the menu's Columns tab, `j` and `k` move, `h` and `l` move a column
-left and right, and Enter hides it or shows it again. In a form, Tab
-moves between fields, Enter adds a line in a text field, and Ctrl+s
-sends the form.
+The cursor starts on the first row. The keys are i3tui's, remapped in
+the config as any `StreamTable`'s are. In a form, Tab moves between
+fields and Ctrl+s sends it.
 
-The mouse works too: click a heading, a row, the `M` (the menu) or a
-row's `A` (its actions), and in a form a field (typing goes there) or a
-button (`[ Submit ]` sends it, `[ Cancel ]` closes it). Every button in
-ctm-widgets is its `button::Buttons`, one look and one way to click, so
-a dialog's, a logout's and a form's in any pane answer a click the same.
+The mouse works too: click a row to move to it, click a heading to
+sort by it, drag a heading onto another to move its column there, and
+turn the wheel to scroll.
 
-The pane's commands, for `:` or `pane.run`: `sort COLUMN`,
-`hide COLUMN`, `menu`, `alerts`, and `key KEYS` (presses keys in the
-table, as if typed: `key j a w`).
+The pane's commands, for `:` or `pane.run`: `sort COLUMN` (down, up,
+then off), `hide COLUMN`, `menu`, `alerts`, and `key KEYS` (presses
+keys in the table, as if typed: `key a w`).
 
 ## Limits
 

@@ -3257,6 +3257,7 @@ dependencies = [
  "i3tui-data",
  "i3tui-fdc3",
  "i3tui-kernel",
+ "i3tui-rows",
  "i3tui-text",
  "i3tui-tiles",
  "imux-agents",

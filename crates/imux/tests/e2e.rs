@@ -4309,11 +4309,11 @@ not json
             .contains("not JSON"),
         "the line that did not read, said: {found}"
     );
-    // On AAPL, its actions, Chart: the source hears it with the row's
-    // context and the intent; then Enter on MSFT picks it.
+    // On AAPL, the first row, its actions, Chart: the source hears it
+    // with the row's context and the intent; then Enter on MSFT picks it.
     let run =
         |line: &str| session.call("pane.run", &format!(r#"{{"pane":{pane},"line":"{line}"}}"#));
-    run("key j a w");
+    run("key a w");
     run("key j Return");
     wait_for("the action and the pick told", || {
         let told = std::fs::read_to_string(&said).unwrap_or_default();
@@ -4347,7 +4347,6 @@ not json
         (&serde_json::json!("pick"), &serde_json::json!("m"))
     );
     // Sorted by price, down: the source's order is the table's no more.
-    run("sort price");
     run("sort price");
     let shown = session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#));
     let text = shown["text"].as_str().unwrap_or_default().to_owned();
