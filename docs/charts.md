@@ -61,7 +61,7 @@ line is refused. Volume is optional. The chart keeps the newest 20,000.
 |------|----|
 | `h` `l`, ← → | move the crosshair a candle back or on; onto the newest, it follows the newest again |
 | `g`, `G` (Esc) | the first candle, the newest |
-| `+` `-` | candles closer together or wider apart (1 to 3 cells each) |
+| `+` `-` | candles closer together or wider apart |
 | Enter | pick the candle under the crosshair |
 
 The wheel moves the crosshair. The `events` stream:
@@ -101,7 +101,8 @@ A side given replaces that side. Each side takes at most 1,000 levels.
 | keys | do |
 |------|----|
 | `j` `k`, ↓ ↑ | the cursor a price down or up |
-| `c` (Esc) | back to the inside market, following it |
+| `c` | back to the inside market, following it |
+| `+` `-` | a lot more or less in the next order |
 | `b`, `s` | ask for a buy or a sell at the cursor's price |
 | `x` | ask to cancel your orders at the cursor's price |
 | Enter | pick the price |
@@ -111,7 +112,7 @@ the source says what is working with `orders`. The `events` stream:
 
 | event | when | with |
 |-------|------|------|
-| `{"event": "order"}` | `b` or `s` | `side` (`buy` or `sell`), `price` |
+| `{"event": "order"}` | `b` or `s` | `side` (`buy` or `sell`), `price`, `qty` |
 | `{"event": "cancel"}` | `x` | `price` |
 | `{"event": "pick"}` | Enter | `price` |
 | `{"event": "key"}`, `{"event": "resize"}` | as for candles | |

@@ -947,8 +947,8 @@ pub(crate) const OWN_PANES: [&str; 8] = [
 ];
 
 /// The candlestick chart's and the depth ladder's kinds of pane.
-const CANDLES: &str = <imux_widgets::candles::CandleChart as crate::fed_widget::Fed>::NAME;
-const LADDER: &str = <imux_widgets::ladder::Ladder as crate::fed_widget::Fed>::NAME;
+const CANDLES: &str = <crate::fed_widget::CandleFeed as crate::fed_widget::Fed>::NAME;
+const LADDER: &str = <crate::fed_widget::LadderFeed as crate::fed_widget::Fed>::NAME;
 
 /// The panes a source fills (by `pane.open` and its `feed` stream):
 /// never launched empty from the picker.

@@ -5655,3 +5655,82 @@ fn contract_fdc3_a_reload_brings_the_configs_channels_in() {
     assert!(done.status.success(), "{done:?}");
     assert_eq!(ids(&session), ["desk.a", "desk.b"]);
 }
+
+/// Sends `lines` to pane `pane`'s `feed` stream.
+fn send_feed(session: &Session, pane: u64, lines: &str) {
+    use std::io::Write as _;
+    let mut feed = session
+        .command(&[
+            "stream",
+            "--send",
+            "-t",
+            &session.name,
+            "-p",
+            &pane.to_string(),
+            "feed",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    feed.stdin
+        .take()
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+    assert!(feed.wait().unwrap().success());
+}
+
+/// What `pane.list` says of pane `pane`.
+fn status_of(session: &Session, pane: u64) -> serde_json::Value {
+    let listed = session.call("pane.list", "{}");
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["pane"].as_u64() == Some(pane))
+        .map(|listed| listed["status"].clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn contract_candles_and_ladder_panes_take_their_sources_lines() {
+    let session = Session::start("fed");
+    let candles = session.call("pane.open", r#"{"kind":"candles"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    send_feed(
+        &session,
+        candles,
+        "{\"title\": \"ETH 1m\", \"candles\": [[\"09:30\", 100, 104, 99, 103, 10], [\"09:31\", 103, 105, 101, 102, 7]]}\n{\"candle\": {\"time\": \"09:31\", \"o\": 103, \"h\": 106, \"l\": 101, \"c\": 105}}\n",
+    );
+    wait_for("the candles read", || {
+        status_of(&session, candles)["candles"] == 2
+    });
+    let status = status_of(&session, candles);
+    assert_eq!(status["title"], "ETH 1m");
+    assert_eq!(status["last"], 105.0);
+    let read = session.call("pane.read", &format!(r#"{{"pane":{candles}}}"#));
+    assert!(
+        read["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("09:31\t103\t106"),
+        "{read}"
+    );
+
+    let ladder = session.call("pane.open", r#"{"kind":"ladder"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    send_feed(
+        &session,
+        ladder,
+        "{\"bids\": [[99.5, 10], [99.0, 3]], \"asks\": [[100.0, 4]], \"tick\": 0.5, \"last\": 99.5}\nnot json\n",
+    );
+    wait_for("the book read", || {
+        status_of(&session, ladder)["bid"] == 99.5
+    });
+    let status = status_of(&session, ladder);
+    assert_eq!(status["ask"], 100.0);
+    assert_eq!(status["lines"], 2);
+    assert!(status["last_error"].is_string(), "{status}");
+}

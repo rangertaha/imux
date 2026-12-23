@@ -38,6 +38,7 @@ version may break things).
 
 ### Changed
 
+- The candles and ladder panes are drawn by i3tui's `Candles` and `Ladder`; the lines a source sends are the same. A ladder's `order` event now says the `qty` too, `+` and `-` change it, and `c` alone centres the ladder.
 - The config read again brings its FDC3 channels in at once, unless the session has its own list (they used to wait for the next session).
 - The session's FDC3 agent is i3tui's (`i3tui_fdc3::Agent`) in place of
   imux's own. Each pane is an instance numbered by its pane number, and
