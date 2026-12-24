@@ -49,13 +49,13 @@ fn records_are_a_table_a_record_is_names_and_values_text_is_lines() {
     ) else {
         panic!("records are a table");
     };
-    let text = crate::table::as_text(&mut table);
+    let text = table.rows.text();
     assert!(text.starts_with("name\tsize\textra\n"), "{text}");
     assert!(text.contains("b\t10\t{\"x\":1}"), "{text}");
     let Shown::Table(mut pairs) = shown_of(json!({"user": "me", "uid": 1000}), &actions) else {
         panic!("a record is a table");
     };
-    let text = crate::table::as_text(&mut pairs);
+    let text = pairs.rows.text();
     assert!(text.starts_with("name\tvalue\n"), "{text}");
     let Shown::Text(lines) = shown_of(json!("one\ntwo\n"), &actions) else {
         panic!("text is lines");

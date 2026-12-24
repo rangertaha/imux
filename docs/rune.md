@@ -53,7 +53,7 @@ never the session:
   held in several places is written, and counted, in each: `n.push(v);
   n.push(v); v = n;` twenty times over is a million values.
 
-Rune 0.14.2 is patched for these (`vendor/rune`, see `vendor/README.md`),
+Rune 0.14.2 is patched for these (i3tui's `vendor/rune`, see its `vendor/README.md`),
 and for one more: a closure whose block ends in one of its own variables
 (`|p| { let v = [1, 2]; v }`) gave back an empty value (`cannot serialize
 empty values` as a service's answer); it gives back `v`.
@@ -76,7 +76,7 @@ operator's.
 
 | function                              | does                                              |
 |---------------------------------------|---------------------------------------------------|
-| `imux::command(line)`                 | runs one of ctm's commands (`"split v"`, `"workspace 2"`) |
+| `imux::command(line)`                 | runs one of i3tui's commands (`"split v"`, `"workspace 2"`) |
 | `imux::open(["htop"])`, `open([])`    | a terminal running a program, or the shell        |
 | `imux::send(text)`                    | types into the focused terminal (`"\n"` is Return) |
 | `imux::notify(text)`                  | says it on the command line                       |
@@ -153,8 +153,11 @@ $ imux subscribe panelog.changed   # each change, as it comes
 
 ## Widgets
 
-A pane's `render(width, height)` may give widgets in place of text: an
-object of ctm-widgets' building blocks, laid out in rows and columns.
+A pane's `render(width, height)` may give widgets in place of text:
+i3tui's components, laid out in rows and columns. Write them as an
+object, as below, or build them with the `ui` module
+(`ui::rows([ui::text("hi"), ui::gauge(72).label("disk")])`), the one
+i3tui's own scripts use.
 `click(id, value)` hears a click on a button (its label) or a list's
 line (its number), `id` the part's `id` (else `buttons`, `list`). The
 pane is drawn again after a click, a key, a resize, or `every`.

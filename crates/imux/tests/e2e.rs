@@ -425,9 +425,9 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
     assert_eq!(reply(1)["Ok"]["method"], "command.greet");
     assert!(reply(2)["Ok"].is_object());
     assert!(reply(3)["Err"].as_str().unwrap().contains("imux's own"));
-    // A segment named as ctm's own is refused, as a script's is.
+    // A segment named as i3tui's own is refused, as a script's is.
     assert!(
-        reply(4)["Err"].as_str().unwrap().contains("ctm's own"),
+        reply(4)["Err"].as_str().unwrap().contains("i3tui's own"),
         "{}",
         reply(4)
     );
@@ -4773,7 +4773,7 @@ fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
     press(
         &session,
         view,
-        "j a e BackSpace BackSpace BackSpace D e s k ctrl+s",
+        "a e BackSpace BackSpace BackSpace D e s k ctrl+s",
     );
     wait_for("the channel renamed", || {
         session.call("fdc3.channels", "{}")["channels"][0]["name"] == "Desk"
@@ -4785,7 +4785,7 @@ fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
         session.call("fdc3.channels", "{}")["channels"][0]["id"],
         "fdc3.channel.1"
     );
-    press(&session, view, "a d l ctrl+s");
+    press(&session, view, "a d Enter Down Enter ctrl+s");
     wait_for("the channel deleted", || {
         session.call("fdc3.channels", "{}")["channels"][0]["id"] == "fdc3.channel.2"
     });
@@ -4809,7 +4809,7 @@ fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
         let text = read_pane(&session, view);
         text.starts_with("Intents") && text.contains("ViewChart")
     });
-    press(&session, view, "j a x");
+    press(&session, view, "a x");
     wait_for("the intent taken", || {
         session.call("fdc3.intents", "{}")["handlers"] == serde_json::json!([])
     });
@@ -4995,7 +4995,7 @@ fn contract_a_nushell_pane_shows_values_as_tables_keeps_its_state_and_takes_part
     wait_for("the second table", || {
         read_pane(&session, nu).contains("AMZN\tAmazon")
     });
-    run("key Ctrl+Up j Enter Escape");
+    run("key Ctrl+Up Enter Escape");
     wait_for("the row's context told", || {
         events_told(&said)
             .iter()

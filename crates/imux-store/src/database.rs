@@ -306,7 +306,7 @@ pub(crate) enum Kept {
     Metric,
     Typed,
     Chat,
-    /// Timed in microseconds since 1970, as ctm times spans.
+    /// Timed in microseconds since 1970, as i3tui times spans.
     Span,
 }
 
@@ -2261,14 +2261,14 @@ mod tests {
             let database = open(dir);
             let span = |id: u64, node: &str, parent: Option<&str>, at: u64| json!({ "sid": id, "node": node, "parent_node": parent, "path": node, "at_us": at, "took_us": 10 });
             let edge =
-                [json!({ "from": "imux.draw", "to": "ctm.render", "count": 1, "took_us": 10 })];
+                [json!({ "from": "imux.draw", "to": "i3tui.render", "count": 1, "took_us": 10 })];
             let first = [
                 span(1, "imux.draw", None, 100),
-                span(2, "ctm.render", Some("imux.draw"), 101),
+                span(2, "i3tui.render", Some("imux.draw"), 101),
             ];
             assert_eq!(database.add_spans("s", &first, &edge), Ok(()));
             // Again: the same edge counts twice.
-            let again = [span(3, "ctm.render", Some("imux.draw"), 200)];
+            let again = [span(3, "i3tui.render", Some("imux.draw"), 200)];
             assert_eq!(database.add_spans("s", &again, &edge), Ok(()));
             let rows = |query: &str| {
                 database
@@ -2279,7 +2279,7 @@ mod tests {
             assert_eq!(
                 rows("SELECT name FROM perf_node ORDER BY name"),
                 [
-                    json!({ "name": "ctm.render" }),
+                    json!({ "name": "i3tui.render" }),
                     json!({ "name": "imux.draw" })
                 ]
             );
@@ -2287,7 +2287,7 @@ mod tests {
                 rows(
                     "SELECT \"to\", \"count\", took_us FROM perf_call WHERE \"from\" = 'imux.draw'"
                 ),
-                [json!({ "to": "ctm.render", "count": 2, "took_us": 20 })]
+                [json!({ "to": "i3tui.render", "count": 2, "took_us": 20 })]
             );
             assert_eq!(
                 rows("SELECT DISTINCT session FROM span"),

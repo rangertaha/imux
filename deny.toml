@@ -7,7 +7,7 @@ all-features = true
 ignore = [
   { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5, through p256 in imux-mesh: no fixed 0.5; its use there is not the affected one" },
   { id = "RUSTSEC-2023-0071", reason = "rsa, through yubikey (the piv feature): no fixed version; imux does no RSA, only P-256, its private key on the YubiKey" },
-  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; ctm and imux only format local timestamps with it. Move to jiff when convenient" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; i3tui and imux only format local timestamps with it. Move to jiff when convenient" },
 ]
 
 [licenses]

@@ -6,29 +6,28 @@
 //! action run with its form's values, a key the table does not take, its
 //! size.
 //!
-//! The table itself is i3tui's `StreamTable`: its keys, menu, actions and
-//! forms. This is what makes it a pane: the streams, the lines read on
+//! The table itself is i3tui's `StreamTable` ([`view`]): its keys, menu,
+//! actions and forms. This is what makes it a pane: the streams, the lines read on
 //! the writer's thread and handed to the table, a copy of its rows kept
 //! there too (what `pane.read` and `pane.list` say, with no client
 //! drawing it), its view kept with the session.
 
+pub(crate) mod view;
+
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use i3tui_components::{Border, FeedSender, StreamTable, TableControl, TableEvent, feed_channel};
-use i3tui_rows::Model;
-use i3tui_tiles::{Chord, Component, ComponentPane, Outcome, PaneCtx, PaneView, Theme};
+use i3tui_tiles::{Chord, Component, ComponentPane, Key, Outcome, PaneCtx, PaneView, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
 use crate::shell::Shell;
 use crate::streams::senders::Sender;
+use view::{Changes, Rows, TableView};
 
 /// The component's name, as `pane.open {"kind": "table"}` names it.
 pub(crate) const NAME: &str = "table";
@@ -37,19 +36,12 @@ pub(crate) const NAME: &str = "table";
 /// dropped, and said.
 const LONGEST_LINE: usize = 4 << 20;
 
-/// What the table did, as its source hears it.
-type Told = Rc<RefCell<Vec<Value>>>;
-
 /// The rows as the source sent them, and what is said of its lines: the
 /// writer's thread keeps them as they come (a pane is drawn only with a
 /// client attached, and its rows are read without one: `pane.read`,
 /// `pane.list`), and hands each line on to the table.
 pub(crate) struct Fed {
-    model: Model,
-    /// Where the table's lines go.
-    out: FeedSender,
-    /// What the pane tells the table, past its lines.
-    control: TableControl,
+    rows: Rows,
     /// Lines read, and the last that did not apply, and why.
     pub(crate) lines: u64,
     pub(crate) last_error: Option<String>,
@@ -59,18 +51,17 @@ pub(crate) struct Fed {
 }
 
 impl Fed {
-    /// An empty one, its lines going to `out`.
-    pub(crate) fn new(out: FeedSender, control: TableControl) -> Self {
+    /// An empty one, and the end its table is drawn from.
+    pub(crate) fn new() -> (Self, Changes) {
+        let (rows, changes) = Rows::new();
         let mut fed = Self {
-            model: Model::default(),
-            out,
-            control,
+            rows,
             lines: 0,
             last_error: None,
             pane: 0,
         };
         fed.set_input();
-        fed
+        (fed, changes)
     }
 
     /// The pane is numbered `pane`: its Sources tab says so.
@@ -99,7 +90,7 @@ impl Fed {
         if let Some(why) = &self.last_error {
             notes.push(json!(["last refused", why]));
         }
-        self.control.send(json!({ "notes": notes }));
+        self.rows.control.send(json!({ "notes": notes }));
     }
 
     /// Lines read, kept and handed to the table: all of a chunk at once.
@@ -109,65 +100,11 @@ impl Fed {
             .lines
             .saturating_add(u64::try_from(lines.len()).unwrap_or(u64::MAX));
         for line in lines {
-            match line.and_then(|line| self.model.apply(&line, &now).map(|()| line)) {
-                Ok(line) => self.out.send(line),
-                Err(why) => self.last_error = Some(why),
+            if let Err(why) = line.and_then(|line| self.rows.apply(line, &now)) {
+                self.last_error = Some(why);
             }
         }
         self.set_input();
-    }
-
-    /// The table as text: its headings and rows as sorted, a tab between
-    /// cells (what `pane.read` and a search read).
-    pub(crate) fn text(&mut self) -> String {
-        let model = &mut self.model;
-        let keys: Vec<String> = model.shown().iter().map(|c| c.key.clone()).collect();
-        let mut text = model
-            .shown()
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect::<Vec<_>>()
-            .join("\t");
-        for row in model.rows(0, MOST_TEXT_ROWS) {
-            text.push('\n');
-            let cells: Vec<String> = keys
-                .iter()
-                .map(|key| i3tui_rows::model::shown(row.cells.get(key)))
-                .collect();
-            text.push_str(&cells.join("\t"));
-        }
-        text
-    }
-
-    /// The sort the table steps to from `key`: down, up, then off, as
-    /// the table's own `sort` does.
-    fn step_sort(&mut self, key: &str) {
-        let next = match self.model.sort() {
-            Some((on, false)) if on == key => Some((key, true)),
-            Some((on, true)) if on == key => None,
-            _ => Some((key, false)),
-        };
-        self.model.set_sort(next);
-    }
-
-    /// What the table said of its view, kept: its columns' order and
-    /// what is hidden, or its sort.
-    fn heard(&mut self, event: &Value) {
-        let mut view = self.model.view();
-        match event["event"].as_str() {
-            Some("columns") => {
-                view["order"] = event["values"]["order"].clone();
-                view["hidden"] = event["values"]["hidden"].clone();
-            }
-            Some("sort") => {
-                view["sort"] = match (event["path"][0].as_str(), event["state"].as_str()) {
-                    (Some(column), Some(state)) => json!({"column": column, "up": state == "asc"}),
-                    _ => Value::Null,
-                };
-            }
-            _ => return,
-        }
-        self.model.set_view(&view);
     }
 }
 
@@ -311,12 +248,7 @@ pub(crate) struct TablePane {
     name: String,
     shared: Arc<Shared>,
     shell: Arc<Shell>,
-    /// The table, in a kernel of its own.
-    inner: ComponentPane,
-    /// What the table did, for the source.
-    told: Told,
-    /// The key of the row the cursor last moved to.
-    selected: Rc<RefCell<Option<String>>>,
+    table: TableView,
     /// Its size as last drawn: a change is told to the source.
     size: (u16, u16),
     /// Who writes its `feed`, as its menu lists them, and when the
@@ -327,15 +259,13 @@ pub(crate) struct TablePane {
 impl TablePane {
     /// A table pane, its streams made; `saved` its name and view as kept.
     pub(crate) fn new(saved: Option<&Value>, shell: &Arc<Shell>) -> Self {
-        let (out, changes) = feed_channel();
-        let control = TableControl::new();
-        let mut fed = Fed::new(out, control.clone());
+        let (mut fed, changes) = Fed::new();
         if let Some(view) = saved
             .map(|saved| &saved["view"])
             .filter(|view| !view.is_null())
         {
-            fed.model.set_view(view);
-            control.send(json!({ "view": view }));
+            fed.rows.model.set_view(view);
+            fed.rows.control.send(json!({ "view": view }));
         }
         let shared = Arc::new(Shared {
             fed: Mutex::new(fed),
@@ -354,33 +284,13 @@ impl TablePane {
             .and_then(|saved| saved["name"].as_str())
             .unwrap_or(NAME)
             .to_owned();
-        let told: Told = Rc::default();
-        let selected: Rc<RefCell<Option<String>>> = Rc::default();
-        let table = {
-            let (told, selected) = (Rc::clone(&told), Rc::clone(&selected));
-            StreamTable::new(Vec::new())
-                .stream(changes)
-                .control(control)
-                .border(Border::None)
-                .autofocus(true)
-                .on_event(move |event: &TableEvent| {
-                    if let Ok(event) = serde_json::to_value(event) {
-                        told.borrow_mut().push(event);
-                    }
-                })
-                .on_select(move |key: &str| *selected.borrow_mut() = Some(key.to_owned()))
-        };
-        let waking = Arc::clone(shell);
-        let inner = ComponentPane::new(name.clone(), table)
-            .with_waker(Arc::new(move || waking.waker.wake()));
+        let table = TableView::new(&name, changes, shell, |table| table);
         Self {
             id,
             name,
             shared,
             shell: Arc::clone(shell),
-            inner,
-            told,
-            selected,
+            table,
             size: (0, 0),
             senders: (u64::MAX, Vec::new()),
         }
@@ -390,17 +300,13 @@ impl TablePane {
     /// a terminal's usual size, what came since drawn, what it then did
     /// told.
     fn catch_up(&mut self) -> Option<Outcome> {
-        let (rows, cols) = match self.size {
-            (0, 0) => (24, 80),
-            size => size,
-        };
-        self.inner.draw_unseen(cols, rows);
+        self.table.catch_up(self.size);
         self.take_events()
     }
 
     /// Tells the table something past its lines.
     fn control(&self, command: Value) {
-        self.shared.fed().control.send(command);
+        self.shared.fed().rows.control.send(command);
     }
 
     /// Who writes its `feed`, looked at again when a sender came or
@@ -476,8 +382,7 @@ impl TablePane {
     /// asked of the session (a source's pane, its script), asked.
     fn take_events(&mut self) -> Option<Outcome> {
         let mut asked = None;
-        let told = std::mem::take(&mut *self.told.borrow_mut());
-        for event in told {
+        for event in self.table.take_events() {
             let context = &event["context"];
             match event["event"].as_str() {
                 Some("pick") if !context.is_null() => {
@@ -493,7 +398,7 @@ impl TablePane {
                         );
                     }
                 }
-                Some("columns" | "sort") => self.shared.fed().heard(&event),
+                Some("columns" | "sort") => self.shared.fed().rows.heard(&event),
                 Some("source") => {
                     let at = event["value"]
                         .as_u64()
@@ -514,12 +419,12 @@ impl TablePane {
     fn press(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
         // Its number, for the agent, before it is first drawn.
         self.shared.fed().numbered(pane.id.get());
-        self.catch_up();
-        let _ = <ComponentPane as Component>::key(&mut self.inner, chord, pane);
-        if !self.inner.take_unheard().is_empty() {
+        let pressed = self.table.press(chord, self.size, pane);
+        if pressed.unheard && chord.key != Key::Tab {
             self.tell(&json!({ "event": "key", "key": chord.to_string() }));
         }
-        self.take_events().unwrap_or(Outcome::Handled)
+        // What it copied goes on the clipboard, when it asks nothing else.
+        self.take_events().unwrap_or(pressed.outcome)
     }
 }
 
@@ -543,10 +448,6 @@ fn input_of(sender: &Sender) -> Value {
     })
 }
 
-/// The most rows the pane's text holds (`pane.read`): a table of more is
-/// read in part.
-const MOST_TEXT_ROWS: usize = 10_000;
-
 impl Drop for TablePane {
     fn drop(&mut self) {
         self.shell.streams.remove_terminal(self.id);
@@ -556,7 +457,7 @@ impl Drop for TablePane {
 impl Component for TablePane {
     fn title(&self) -> Cow<'_, str> {
         // The source's title, else its name.
-        match &self.shared.fed().model.title {
+        match &self.shared.fed().rows.model.title {
             Some(title) => Cow::Owned(title.clone()),
             None => Cow::Borrowed(&self.name),
         }
@@ -570,7 +471,7 @@ impl Component for TablePane {
         }
         self.look_at_senders();
         self.shared.fed().numbered(view.id.get());
-        <ComponentPane as Component>::render(&mut self.inner, area, buf, view);
+        <ComponentPane as Component>::render(&mut self.table.pane, area, buf, view);
         // What a command or a line made the table do.
         let _ = self.take_events();
     }
@@ -584,61 +485,61 @@ impl Component for TablePane {
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        let taken = <ComponentPane as Component>::mouse(&mut self.inner, mouse);
+        let taken = <ComponentPane as Component>::mouse(&mut self.table.pane, mouse);
         let _ = self.take_events();
         taken
     }
 
     fn click(&mut self, at: Position, double: bool, pane: &mut PaneCtx<'_>) -> Outcome {
         let _ = self.catch_up();
-        let _ = <ComponentPane as Component>::click(&mut self.inner, at, double, pane);
-        self.take_events().unwrap_or(Outcome::Handled)
+        let clicked = <ComponentPane as Component>::click(&mut self.table.pane, at, double, pane);
+        self.take_events().unwrap_or(clicked)
     }
 
     fn scroll(&mut self, down: bool, lines: usize, pane: &mut PaneCtx<'_>) -> Outcome {
-        <ComponentPane as Component>::scroll(&mut self.inner, down, lines, pane)
+        <ComponentPane as Component>::scroll(&mut self.table.pane, down, lines, pane)
     }
 
     fn stale(&self) -> bool {
         self.shared.dirty.load(Ordering::Acquire)
-            || <ComponentPane as Component>::stale(&self.inner)
+            || <ComponentPane as Component>::stale(&self.table.pane)
             || self.shell.streams.senders_moved() != self.senders.0
     }
 
     fn due(&self) -> Option<std::time::Duration> {
-        <ComponentPane as Component>::due(&self.inner)
+        <ComponentPane as Component>::due(&self.table.pane)
     }
 
     fn focus_lost(&mut self) {
-        <ComponentPane as Component>::focus_lost(&mut self.inner);
+        <ComponentPane as Component>::focus_lost(&mut self.table.pane);
     }
 
     fn set_keymap(&mut self, keymap: &i3tui_kernel::Keymap) {
-        <ComponentPane as Component>::set_keymap(&mut self.inner, keymap);
+        <ComponentPane as Component>::set_keymap(&mut self.table.pane, keymap);
     }
 
     fn set_theme(&mut self, theme: &Theme) {
-        <ComponentPane as Component>::set_theme(&mut self.inner, theme);
+        <ComponentPane as Component>::set_theme(&mut self.table.pane, theme);
     }
 
     fn cursor(&self) -> Option<Position> {
-        <ComponentPane as Component>::cursor(&self.inner)
+        <ComponentPane as Component>::cursor(&self.table.pane)
     }
 
     fn own_keys(&self) -> Vec<(String, String)> {
-        <ComponentPane as Component>::own_keys(&self.inner)
+        <ComponentPane as Component>::own_keys(&self.table.pane)
     }
 
     fn position(&self) -> Option<String> {
-        let len = self.shared.fed().model.len();
-        Some(match &*self.selected.borrow() {
+        let len = self.shared.fed().rows.model.len();
+        Some(match self.table.selected() {
             Some(row) => format!("{row} · {len} rows"),
             None => format!("{len} rows"),
         })
     }
 
     fn text(&self, _: usize) -> Option<String> {
-        Some(self.shared.fed().text())
+        Some(self.shared.fed().rows.text())
     }
 
     fn report(&self) -> Option<Value> {
@@ -646,13 +547,13 @@ impl Component for TablePane {
         Some(json!({
             "terminal": self.id,
             "kind": NAME,
-            "title": fed.model.title,
-            "rows": fed.model.len(),
-            "columns": fed.model.columns().len(),
+            "title": fed.rows.model.title,
+            "rows": fed.rows.model.len(),
+            "columns": fed.rows.model.columns().len(),
             "lines": fed.lines,
             "last_error": fed.last_error,
             // The key of the row the cursor last moved to.
-            "row": *self.selected.borrow(),
+            "row": self.table.selected(),
             // Told the FDC3 agent's contexts (`fdc3 {...}`): it follows
             // its channel to the row picked elsewhere.
             "fdc3": true,
@@ -701,16 +602,16 @@ impl Component for TablePane {
         let mut words = line.split_whitespace();
         let (verb, column) = (words.next(), words.next());
         let mut fed = self.shared.fed();
-        let known = column.is_some_and(|key| fed.model.column(key).is_some());
+        let known = column.is_some_and(|key| fed.rows.model.column(key).is_some());
         // The rows kept here sorted as the table will be, so a read
         // straight after says so.
         let command = match (verb, column) {
             (Some("sort"), Some(key)) if known => {
-                fed.step_sort(key);
+                fed.rows.step_sort(key);
                 json!({ "sort": key })
             }
             (Some("hide"), Some(key)) if known => {
-                fed.model.toggle_hidden(key);
+                fed.rows.model.toggle_hidden(key);
                 json!({ "hide": key })
             }
             (Some("sort" | "hide"), Some(key)) => {
@@ -721,7 +622,7 @@ impl Component for TablePane {
             (Some("alerts"), None) => json!({ "menu": "alerts" }),
             _ => return Outcome::Ignored,
         };
-        fed.control.send(command);
+        fed.rows.control.send(command);
         drop(fed);
         self.catch_up().unwrap_or(Outcome::Handled)
     }
@@ -731,35 +632,8 @@ impl Component for TablePane {
     }
 
     fn save(&self) -> Value {
-        json!({ "name": self.name, "view": self.shared.fed().model.view() })
+        json!({ "name": self.name, "view": self.shared.fed().rows.model.view() })
     }
-}
-
-/// The table as text, for the panes still drawn by imux-widgets' table
-/// (nu, FDC3): its headings and rows as sorted, a tab between cells.
-pub(crate) fn as_text(table: &mut imux_widgets::table::Table) -> String {
-    use imux_widgets::table::model;
-    let model = table.model_mut();
-    let keys: Vec<String> = model
-        .shown()
-        .iter()
-        .map(|column| column.key.clone())
-        .collect();
-    let mut text = model
-        .shown()
-        .iter()
-        .map(|column| column.name.as_str())
-        .collect::<Vec<_>>()
-        .join("\t");
-    for row in model.rows(0, MOST_TEXT_ROWS) {
-        text.push('\n');
-        let cells: Vec<String> = keys
-            .iter()
-            .map(|key| model::shown(row.cells.get(key)))
-            .collect();
-        text.push_str(&cells.join("\t"));
-    }
-    text
 }
 
 #[cfg(test)]

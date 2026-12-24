@@ -1,7 +1,7 @@
 //! `imux mcp`: a Model Context Protocol server on stdin and stdout, for an
 //! AI agent to drive imux as a person would. It starts and ends sessions,
 //! lists their panes, reads what a pane shows, types and presses keys in
-//! it, opens and closes panes, runs ctm's command line, and waits for
+//! it, opens and closes panes, runs i3tui's command line, and waits for
 //! output to appear or settle.
 //!
 //! Each message is a line of JSON-RPC 2.0. The server speaks to sessions
@@ -839,7 +839,7 @@ fn perf_tools(session: &Value) -> Vec<Value> {
     vec![
         tool(
             "perf_graph",
-            "The architecture's graph as instrumented: each node (imux.draw, ctm.render, ctm.pane, imux.term.parse...) with its calls and time (total, p50, p95, max, in microseconds), each parent-to-child edge with its calls and time",
+            "The architecture's graph as instrumented: each node (imux.draw, i3tui.render, i3tui.pane, imux.term.parse...) with its calls and time (total, p50, p95, max, in microseconds), each parent-to-child edge with its calls and time",
             &json!({ "session": session, "since": since, "of": of }),
             &[],
         ),

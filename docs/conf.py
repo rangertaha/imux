@@ -1,5 +1,5 @@
-"""Sphinx configuration for imux's book: the pages are Markdown (MyST),
-the UI tutorial reStructuredText. Built by `make book`, published to
+"""Sphinx configuration for imux's book: the pages are Markdown (MyST).
+Built by `make book`, published to
 GitHub Pages from main by .github/workflows/pages.yml."""
 
 
@@ -20,16 +20,13 @@ redirects = {
     "extensions": "services.html",
     "nu": "nushell.html#the-nushell-pane",
 }
-source_suffix = {".rst": "restructuredtext", ".md": "markdown"}
+source_suffix = {".md": "markdown"}
 root_doc = "index"
 exclude_patterns = [
     "_build",
     "shots",
     "casts/record.py",
     "video/record.py",
-    # Each widget's keys, written by make ctm-shots and included in its
-    # section; not pages of their own.
-    "crates/keys",
 ]
 # Rune is written as Rust here; its `template ${strings}` are not
 # Rust's, highlighted as far as they go without a warning.

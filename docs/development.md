@@ -1,16 +1,12 @@
 # Development
 
-The workspace's crates, in `crates/`. **ctm**, the component tile
-manager, is the framework imux is built on; the rest is imux, its kernel
-and the extensions that join it ([architecture](architecture.md)).
+The workspace's crates, in `crates/`: imux, its kernel and the
+extensions that join it ([architecture](architecture.md)). The framework
+imux draws with, [i3tui](https://rangertaha.github.io/i3tui/), is a repository of its
+own, checked out beside this one: `Cargo.toml` takes it from `../i3tui`.
 
 | crate          | what it is                                                       |
 |----------------|------------------------------------------------------------------|
-| `ctm-core`     | the tree, commands, keys, vim-grammar keymaps, i3 config, usage   |
-| `ctm`          | the manager, the `Component` trait, the chrome, the weights      |
-| `ctm-app`      | the terminal loop, signals, clipboard                            |
-| `ctm-data`     | background feeds and the loop's waker                            |
-| `ctm-widgets`  | widgets to build panes from                                      |
 | `imux`         | the server, the client, terminal panes, the CLI, `imux mcp`      |
 | `imux-kernel`  | the message router between a session and its services            |
 | `imux dag`     | a DAG of tasks, a pane each                                      |
@@ -29,8 +25,6 @@ starts it again from a debug build, its layout kept (`SESSION=name` for
 another, `ARGS=--fresh` to drop the layout too; `make attach` to join it
 as it is; run from a terminal outside imux, as it ends the session it
 restarts), `make install` puts a release build in `~/.local/bin`.
-`docs/ui-tutorial.rst` builds a small ctm application a step at a time;
-`make example NAME=tutorial-1` runs its first step.
 
 ## Status
 

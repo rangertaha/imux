@@ -3,7 +3,7 @@
 //! architecture's calls) is a table of its own, keyed by both ends.
 //!
 //! Times a person reads are `at` (UTC, said as RFC 3339); the spans keep
-//! the microseconds ctm times them by (`at_us`), the input history the
+//! the microseconds i3tui times them by (`at_us`), the input history the
 //! milliseconds its entries carry (`at_ms`).
 
 #![allow(

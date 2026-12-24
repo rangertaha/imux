@@ -19,7 +19,7 @@ fn commented(text: &str) -> String {
     })
 }
 
-/// imux's own lines: what ctm leaves to it.
+/// imux's own lines: what i3tui leaves to it.
 fn own() -> String {
     let lines = |names: &[&str], word: &str| {
         names.iter().fold(String::new(), |mut out, name| {
@@ -55,7 +55,7 @@ fn own() -> String {
     )
 }
 
-/// The whole example: imux's own settings, ctm's defaults, imux's keys
+/// The whole example: imux's own settings, i3tui's defaults, imux's keys
 /// over them and the themes, every line commented out.
 pub(crate) fn text() -> String {
     format!(
@@ -69,14 +69,14 @@ pub(crate) fn text() -> String {
 # setting from inside a session and keeps it here.
 
 {own}
-# ----- ctm's defaults: the keys, the modes, the bar, the panes -----
+# ----- i3tui's defaults: the keys, the modes, the bar, the panes -----
 #
-{ctm}
-# ----- imux's keys and panes, over ctm's -----
+{i3tui}
+# ----- imux's keys and panes, over i3tui's -----
 #
 {imux}{themes}",
         own = own(),
-        ctm = commented(i3tui_tiles::DEFAULT_CONFIG),
+        i3tui = commented(i3tui_tiles::DEFAULT_CONFIG),
         imux = commented(crate::DEFAULTS),
         themes = crate::themes::listed(),
     )
@@ -116,7 +116,7 @@ mod tests {
         let before = format!("{:?}", i3tui_tiles::Theme::of(&read));
         assert_eq!(read.extend(&example), Ok(()));
         assert_eq!(format!("{:?}", i3tui_tiles::Theme::of(&read)), before);
-        // Every line of ctm's and imux's defaults is in it, commented.
+        // Every line of i3tui's and imux's defaults is in it, commented.
         for line in i3tui_tiles::DEFAULT_CONFIG
             .lines()
             .chain(crate::DEFAULTS.lines())

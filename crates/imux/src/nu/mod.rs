@@ -2,8 +2,8 @@
 //! keys, its history, `:` for imux's command line), each run by the
 //! pane's own live `nu --mcp` ([`engine`]), its result a block above,
 //! the newest last. A value that is a table (a list of records, a
-//! record, a list) is shown as ctm-widgets' [`Table`], to sort, pick and
-//! act on; anything else as text.
+//! record, a list) is shown as i3tui's `StreamTable`, to sort and pick;
+//! anything else as text.
 //!
 //! It takes part in FDC3: a context told it (its channel's, an intent's)
 //! is `$env.CONTEXT` for the next line, and with `follow` on, the last
@@ -15,12 +15,12 @@ mod engine;
 mod tests;
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use i3tui_components::{Case, Headings};
 use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
-use imux_widgets::table::{Event, Table};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::iterm::{self, Did, Iterm};
 use crate::shell::Shell;
+use crate::table::view::{Changes, Rows, TableView};
 use engine::{Done, Engine, Finished, Job};
 
 /// The component's name, as `:open nu` and `pane.open {"kind": "nu"}`
@@ -84,8 +85,15 @@ enum Shown {
     /// Nothing (`cd`, `let`).
     Nothing,
     Text(Vec<String>),
-    Table(Box<Table>),
+    Table(Box<Held>),
     Failed(String),
+}
+
+/// A value that is a table: its rows, and the end its table is drawn from
+/// until it first is ([`NuPane::views`]).
+struct Held {
+    rows: Rows,
+    changes: Option<Changes>,
 }
 
 /// A line run, and what it came to.
@@ -105,14 +113,59 @@ impl Block {
             Shown::Nothing => 0,
             Shown::Text(lines) => lines.len(),
             Shown::Failed(why) => why.lines().count().max(1),
-            Shown::Table(table) => {
-                let most = if picked {
-                    PICKED_TABLE_ROWS
-                } else {
-                    TABLE_ROWS
-                };
-                table.model().len().clamp(1, most) + 2
-            }
+            Shown::Table(table) => table_height(table, picked),
+        }
+    }
+}
+
+/// The rows a table block takes under its line: its headings, then its
+/// rows.
+fn table_height(table: &Held, picked: bool) -> usize {
+    let most = if picked {
+        PICKED_TABLE_ROWS
+    } else {
+        TABLE_ROWS
+    };
+    table.rows.model.len().clamp(1, most) + 1
+}
+
+/// The tables drawn, by their blocks: each made when it is first in sight
+/// or picked, on the session's thread (the blocks are filled on the
+/// engine's), and gone with its block.
+struct Views {
+    tables: HashMap<u64, TableView>,
+    shell: Arc<Shell>,
+    theme: Theme,
+    keymap: i3tui_kernel::Keymap,
+}
+
+impl Views {
+    /// Block `id`'s table.
+    fn of(&mut self, id: u64, held: &mut Held) -> Option<&mut TableView> {
+        if let Some(changes) = held.changes.take() {
+            // No menu nor actions for now, and never a status bar: a
+            // value is looked at, not worked, and its block says what it
+            // is.
+            let mut view = TableView::new(NAME, changes, &self.shell, |table| {
+                table
+                    .menu(false)
+                    .actions(false)
+                    .bar(false)
+                    .headings(Headings::Always)
+                    .heading_case(Case::AsGiven)
+            });
+            Component::<i3tui_tiles::NoApp>::set_theme(&mut view.pane, &self.theme);
+            view.pane.set_keymap(self.keymap.clone());
+            self.tables.insert(id, view);
+        }
+        self.tables.get_mut(&id)
+    }
+
+    /// The tables of blocks gone, let go.
+    fn keep(&mut self, blocks: &Blocks) {
+        if !self.tables.is_empty() {
+            self.tables
+                .retain(|id, _| blocks.list.iter().any(|block| block.id == *id));
         }
     }
 }
@@ -169,6 +222,7 @@ pub(crate) struct NuPane {
     shell: Arc<Shell>,
     engine: Engine,
     edit: Iterm,
+    views: Views,
     next: u64,
     /// The block picked, while the blocks are walked (Ctrl+Up): keys go
     /// to it, not the box.
@@ -227,6 +281,12 @@ impl NuPane {
             shell: Arc::clone(shell),
             engine,
             edit: Iterm::default(),
+            views: Views {
+                tables: HashMap::new(),
+                shell: Arc::clone(shell),
+                theme: Theme::default(),
+                keymap: i3tui_kernel::Keymap::default(),
+            },
             next: 0,
             picked: None,
             back: 0,
@@ -256,6 +316,7 @@ impl NuPane {
             while blocks.list.len() > MOST_BLOCKS {
                 blocks.list.pop_front();
             }
+            self.views.keep(&blocks);
         }
         self.last_line = Some(line.to_owned());
         self.back = 0;
@@ -273,6 +334,13 @@ impl NuPane {
                 took_ms: 0,
             });
         }
+    }
+
+    /// The blocks forgotten, their tables with them.
+    fn clear(&mut self) {
+        self.shared.blocks().list.clear();
+        self.views.tables.clear();
+        self.picked = None;
     }
 
     /// Whether a line runs.
@@ -326,36 +394,36 @@ impl NuPane {
             }
             return Outcome::Handled;
         };
-        // Escape closes what floats over the table first, then goes back
-        // to the box.
-        if chord.key == Key::Esc && !table.has_popup() {
-            self.picked = None;
+        let height = u16::try_from(table_height(table, true)).unwrap_or(u16::MAX);
+        let Some(view) = self.views.of(picked, table) else {
             return Outcome::Handled;
+        };
+        let pressed = view.press(chord, (height, self.width), pane);
+        let events = view.take_events();
+        for event in &events {
+            table.rows.heard(event);
         }
-        table.key(chord);
-        let events = table.take_events();
         drop(blocks);
+        // Escape ends a search in the table first, then goes back to the
+        // box.
+        if chord.key == Key::Esc && pressed.unheard {
+            self.picked = None;
+        }
         for event in events {
-            match event {
-                Event::Pick(row) => {
-                    if let Some(context) = row.context {
-                        self.ask_fdc3("fdc3.broadcast", json!({ "context": context }));
-                    }
-                }
-                Event::Action { intent, row, .. } => {
-                    if let (Some(intent), Some(context)) = (intent, row.context) {
-                        self.ask_fdc3(
-                            "fdc3.raise",
-                            json!({ "intent": intent, "context": context }),
-                        );
-                    }
-                }
-                Event::Say(text) => pane.say(text),
-                // It sets no sources: none is asked for.
-                Event::Source { .. } => {}
+            let context = &event["context"];
+            if context.is_null() {
+                continue;
+            }
+            match event["event"].as_str() {
+                Some("pick") => self.ask_fdc3("fdc3.broadcast", json!({ "context": context })),
+                Some("action") if event["intent"].is_string() => self.ask_fdc3(
+                    "fdc3.raise",
+                    json!({ "intent": event["intent"], "context": context }),
+                ),
+                _ => {}
             }
         }
-        Outcome::Handled
+        pressed.outcome
     }
 
     /// What the FDC3 agent told it (`fdc3 JSON`): a context, an intent.
@@ -411,7 +479,7 @@ fn text_lines(text: &str) -> Vec<String> {
 
 /// A table of `list`: records' fields as columns (in the order first
 /// seen), anything else one `value` column; each row's FDC3 context.
-fn table_of(list: &[Value], actions: &[Action]) -> Table {
+fn table_of(list: &[Value], actions: &[Action]) -> Held {
     let records = list.iter().all(Value::is_object);
     let mut columns: Vec<String> = Vec::new();
     if records {
@@ -460,18 +528,16 @@ fn table_of(list: &[Value], actions: &[Action]) -> Table {
         .iter()
         .map(|action| json!({ "key": action.key.to_string(), "name": action.name, "intent": action.intent }))
         .collect();
-    // No menu nor actions for now, and never a status bar: a value is
-    // looked at, not worked, and its block says what it is.
-    let mut table = Table::new(Theme::default())
-        .with_menu(false)
-        .with_actions(false)
-        .with_status(false);
-    let _ = table.apply(
-        &json!({ "schema": { "columns": schema, "actions": actions } }),
+    let (mut held, changes) = Rows::new();
+    let _ = held.apply(
+        json!({ "schema": { "columns": schema, "actions": actions } }),
         "",
     );
-    let _ = table.apply(&json!({ "rows": rows }), "");
-    table
+    let _ = held.apply(json!({ "rows": rows }), "");
+    Held {
+        rows: held,
+        changes: Some(changes),
+    }
 }
 
 /// A cell as the table shows it: a scalar as it is, anything nested as
@@ -530,6 +596,8 @@ impl Component for NuPane {
         let border = border_text(&blocks, self.picked.is_some(), self.follow);
         draw_blocks(
             &mut blocks,
+            &mut self.views,
+            view,
             self.picked,
             self.back,
             Rect::new(area.x, area.y, area.width, out_rows),
@@ -571,7 +639,7 @@ impl Component for NuPane {
                 Outcome::Handled
             }
             Did::Clear => {
-                self.shared.blocks().list.clear();
+                self.clear();
                 Outcome::Handled
             }
             Did::Blocks => {
@@ -606,7 +674,35 @@ impl Component for NuPane {
     }
 
     fn stale(&self) -> bool {
-        self.shared.dirty.load(Ordering::Acquire)
+        // Each asked: one out of sight has its frame taken there, else it
+        // would stay due.
+        let mut stale = self.shared.dirty.load(Ordering::Acquire);
+        for view in self.views.tables.values() {
+            stale |= Component::<i3tui_tiles::NoApp>::stale(&view.pane);
+        }
+        stale
+    }
+
+    fn due(&self) -> Option<std::time::Duration> {
+        self.views
+            .tables
+            .values()
+            .filter_map(|view| Component::<i3tui_tiles::NoApp>::due(&view.pane))
+            .min()
+    }
+
+    fn set_theme(&mut self, theme: &Theme) {
+        self.views.theme = *theme;
+        for view in self.views.tables.values_mut() {
+            Component::<i3tui_tiles::NoApp>::set_theme(&mut view.pane, theme);
+        }
+    }
+
+    fn set_keymap(&mut self, keymap: &i3tui_kernel::Keymap) {
+        self.views.keymap = keymap.clone();
+        for view in self.views.tables.values() {
+            view.pane.set_keymap(keymap.clone());
+        }
     }
 
     fn cursor(&self) -> Option<Position> {
@@ -712,7 +808,7 @@ impl Component for NuPane {
                     "{key}: raises {intent} on the rows of tables from now on"
                 ));
             }
-            "clear" => self.shared.blocks().list.clear(),
+            "clear" => self.clear(),
             "stop" => self.engine.interrupt(),
             _ => return Outcome::Ignored,
         }
@@ -762,7 +858,7 @@ fn as_text(blocks: &mut Blocks) -> String {
                 text.push('\n');
             }
             Shown::Table(table) => {
-                text.push_str(&crate::table::as_text(table));
+                text.push_str(&table.rows.text());
                 text.push('\n');
             }
         }
@@ -774,6 +870,8 @@ fn as_text(blocks: &mut Blocks) -> String {
 /// scrolled back; the picked one in sight.
 fn draw_blocks(
     blocks: &mut Blocks,
+    views: &mut Views,
+    view: &PaneView<'_>,
     picked: Option<u64>,
     back: usize,
     area: Rect,
@@ -811,14 +909,32 @@ fn draw_blocks(
         if end <= top || start >= top + rows {
             continue;
         }
-        draw_block(block, Some(block.id) == picked, start, top, area, buf);
+        draw_block(
+            block,
+            views,
+            &PaneView {
+                focused: view.focused && Some(block.id) == picked,
+                ..*view
+            },
+            Some(block.id) == picked,
+            start,
+            top,
+            area,
+            buf,
+        );
     }
 }
 
 /// One block, its rows from `start` (counted as in [`draw_blocks`]),
 /// those from `top` in `area`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "where it goes, and what draws it"
+)]
 fn draw_block(
     block: &mut Block,
+    views: &mut Views,
+    view: &PaneView<'_>,
     picked: bool,
     start: usize,
     top: usize,
@@ -889,12 +1005,7 @@ fn draw_block(
             }
         }
         Shown::Table(table) => {
-            let most = if picked {
-                PICKED_TABLE_ROWS
-            } else {
-                TABLE_ROWS
-            };
-            let height = table.model().len().clamp(1, most) + 2;
+            let height = table_height(table, picked);
             // Drawn whole into its place, then only its rows in sight kept.
             let first = body.max(top);
             let last = (body + height).min(top + usize::from(area.height));
@@ -903,7 +1014,9 @@ fn draw_block(
             }
             let full = Rect::new(0, 0, area.width, u16::try_from(height).unwrap_or(u16::MAX));
             let mut own = Buffer::empty(full);
-            table.render(full, &mut own);
+            if let Some(table) = views.of(block.id, table) {
+                Component::<i3tui_tiles::NoApp>::render(&mut table.pane, full, &mut own, view);
+            }
             for row in first..last {
                 let (Some(y), Ok(from)) = (y_of(row), u16::try_from(row - body)) else {
                     continue;
@@ -924,7 +1037,7 @@ fn border_text(blocks: &Blocks, walking: bool, follow: bool) -> (String, String)
         |cwd| format!("nu {}", iterm::shown_path(std::path::Path::new(cwd))),
     );
     let right = if walking {
-        "jk rows · ⏎ pick · a actions · s sort · Ctrl+↑↓ blocks · Esc box".to_owned()
+        "jk rows · ⏎ pick · s sort · Ctrl+↑↓ blocks · Esc box".to_owned()
     } else if follow {
         "following the channel · Ctrl+↑ blocks".to_owned()
     } else {

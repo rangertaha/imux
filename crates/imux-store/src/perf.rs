@@ -347,10 +347,10 @@ mod tests {
             &db,
             &json!({ "session": "s", "spans": [
                 span(1, "imux.draw", None, 900, 1000),
-                span(2, "ctm.render", Some("imux.draw"), 800, 900),
-                span(3, "ctm.render", Some("imux.draw"), 100, 800),
-                // An hour ago, ctm.render took ten times less.
-                span(4, "ctm.render", Some("imux.draw"), 10, hour + 1000),
+                span(2, "i3tui.render", Some("imux.draw"), 800, 900),
+                span(3, "i3tui.render", Some("imux.draw"), 100, 800),
+                // An hour ago, i3tui.render took ten times less.
+                span(4, "i3tui.render", Some("imux.draw"), 10, hour + 1000),
             ]}),
         );
         let call = |method: &str, params: Value| {
@@ -363,7 +363,7 @@ mod tests {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|node| node["node"] == "ctm.render")
+            .find(|node| node["node"] == "i3tui.render")
             .cloned();
         assert_eq!(
             render.as_ref().map(|node| node["calls"].clone()),
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(hot[0]["node"], "imux.draw", "the slowest first: {hot}");
         let compare = call("perf.compare", json!({ "window": "10m", "before": "1h" }));
         assert_eq!(
-            compare[0]["node"], "ctm.render",
+            compare[0]["node"], "i3tui.render",
             "the most changed first: {compare}"
         );
         // What a publisher sent beyond a span's fields is not written:

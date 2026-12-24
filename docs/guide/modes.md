@@ -6,7 +6,7 @@ The four modes, keys held for a time, and commands chained into one.
 
 COMMAND, INPUT and VISUAL are built in; RESIZE is the default config's
 own, and a config defines more. The default config shows the built-in
-modes' keys commented out, as ctm has them (imux binds COMMAND's `]`,
+modes' keys commented out, as i3tui has them (imux binds COMMAND's `]`,
 `/` and `Shift+e`, which detaches, and VISUAL's `Enter` and `/` over
 them): copy a line, not a whole block, into your config, inside its
 `mode` block (`mode "command"`, `mode "input"`, `mode "visual"`), and
@@ -59,7 +59,7 @@ is one command). Single quotes keep no `;`, as in i3:
 `exec sh -c 'a; b'` is cut after `a`; write `exec sh -c "a; b"`.
 A command that takes text takes the rest of the line,
 `;`s and all: `msg`, `me`, `status`, `uname`, `note`, `rename-session`
-and ctm's `notify`, `/` and `bind` (`msg bob ok; q` sends all of it), so
+and i3tui's `notify`, `/` and `bind` (`msg bob ok; q` sends all of it), so
 one goes last in a chain (so does a `:!` line). `exec LINE` runs the line in a pane of its own, as i3's
 opens a window. An extension binds keys in a mode of its own with
 `keys.bind {keys, command, mode}`, the mode made when there is none.

@@ -15,8 +15,8 @@ $ imux stream -p 8 events | ./on-events.py
 ```
 
 Like a table, they open through `pane.open` (or a script's `pane open`),
-never empty from the picker. They are ctm-widgets' `candles::CandleChart`
-and `ladder::Ladder`, so any program built on ctm can draw them too.
+never empty from the picker. They are i3tui's `Candles` and `Ladder`,
+so any program built on i3tui can draw them too.
 
 `examples/market/market.py chart ladder` fills both for the order
 book's instrument; `make demo` shows them in its markets chapter.

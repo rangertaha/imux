@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/imux-widgets", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
-# The patched crates (vt100, libp2p-stream, rune; vendor/README.md): not
-# members, published as imux-vt100, imux-rune and imux-libp2p-stream.
+members = ["crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
+# The patched crates (vt100, libp2p-stream; vendor/README.md): not
+# members, published as imux-vt100 and imux-libp2p-stream.
 exclude = ["vendor"]
 
 [workspace.package]
@@ -20,12 +20,13 @@ i3tui-core = { path = "../i3tui/crates/i3tui-core" }
 i3tui-tiles = { path = "../i3tui/crates/i3tui-tiles" }
 i3tui-data = { path = "../i3tui/crates/i3tui-data" }
 i3tui-rows = { path = "../i3tui/crates/i3tui-rows" }
-i3tui-app = { path = "../i3tui/crates/i3tui-app" }
 i3tui-text = { path = "../i3tui/crates/i3tui-text" }
 i3tui-components = { path = "../i3tui/crates/i3tui-components" }
 i3tui-kernel = { path = "../i3tui/crates/i3tui-kernel" }
+i3tui-script = { path = "../i3tui/crates/i3tui-script" }
+# The very crate i3tui-script builds against (i3tui's vendor/README.md).
+rune = { package = "i3tui-rune", version = "0.14.2", path = "../i3tui/vendor/rune" }
 i3tui-fdc3 = { path = "../i3tui/crates/i3tui-fdc3", default-features = false }
-imux-widgets = { path = "crates/imux-widgets", version = "0.0.4" }
 imux-kernel = { path = "crates/imux-kernel", version = "0.0.4" }
 imux-fleet = { path = "crates/imux-fleet", version = "0.0.4" }
 imux-mesh = { path = "crates/imux-mesh", version = "0.0.4" }
@@ -33,8 +34,6 @@ imux-store = { path = "crates/imux-store", version = "0.0.4" }
 imux-dag = { path = "crates/imux-dag", version = "0.0.4" }
 imux-agents = { path = "crates/imux-agents", version = "0.0.4" }
 imux-search = { path = "crates/imux-search", version = "0.0.4", default-features = false }
-# The data port's methods are async, held as `dyn Api`.
-async-trait = "0.1"
 # The clock at the right end of the bar, and the time a record is shown at.
 chrono = "0.4"
 # OSC 52: copied text to the terminal's clipboard, base64.
@@ -52,24 +51,13 @@ serde = { version = "1", features = ["derive"] }
 # A signal to end (SIGTERM, SIGHUP, SIGINT) as a flag the loop reads, so
 # the session is written and the terminal put back.
 signal-hook = "0.4.6"
-# A URL opened in the system's browser, by the platform's own opener.
-open = "5.4.5"
 # `preserve_order`: a record's props are shown in the order the service
 # sent them.
 serde_json = { version = "1", features = ["preserve_order"] }
-# The node arena of ctm's tree.
-slotmap = "1.1"
 # The background runtime the panes' fetches run on.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 # settings.toml.
 toml = "1.2.3"
-# The width of text in cells.
-unicode-width = "0.2"
-# Tests: snapshots of the screen, property tests of the tree, a folder of
-# its own for each test's files.
-insta = "1.48"
-proptest = "1.11"
-tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

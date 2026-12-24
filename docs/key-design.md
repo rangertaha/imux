@@ -146,7 +146,7 @@ KEYS, in three layers
 
 COMMAND, INPUT and VISUAL are built in; RESIZE is the default config's
 own. The default config shows the built-in modes' keys commented out, to
-copy into a config and change (a line read later wins for its key): ctm's,
+copy into a config and change (a line read later wins for its key): i3tui's,
 which imux binds a few over (COMMAND's `]`, `/` and `Shift+e`, which
 detaches; VISUAL's `Enter` and `/`), so copy a line rather than a whole
 block; `?` shows every key as bound.

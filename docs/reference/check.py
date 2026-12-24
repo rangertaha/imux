@@ -85,9 +85,9 @@ def check_line(f, n, line):
 
 
 for f in sorted(glob.glob(str(ROOT / "docs/**/*.md"), recursive=True)) + [str(ROOT / "README.md")]:
-    # The keys tables are made from the code; the program reference is
-    # the help itself; Nushell's `imux ...` are the plugin's commands.
-    if "/crates/keys/" in f or f.endswith(("reference/cli.md", "nushell.md", "imux-nu.md")):
+    # The program reference is the help itself; Nushell's `imux ...` are
+    # the plugin's commands.
+    if f.endswith(("reference/cli.md", "nushell.md", "imux-nu.md")):
         continue
     fence = False
     for n, line in enumerate(open(f), 1):
@@ -116,15 +116,31 @@ KEY_NAMES = {"comma": ",", "period": ".", "slash": "/", "space": "Space", "quest
              "semicolon": ";", "colon": ":", "minus": "-", "bracketright": "]", "bracketleft": "[", "Escape": "Esc"}
 
 
+@functools.lru_cache(None)
+def defaults():
+    """Every default imux has, keys and modes too: the example config it
+    writes at its first start, in a throwaway folder."""
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as work:
+        env = dict(os.environ, SHELL="/bin/bash", IMUX_DIR=f"{work}/run",
+                   XDG_STATE_HOME=f"{work}/state", XDG_CONFIG_HOME=f"{work}/cfg")
+        os.makedirs(f"{work}/run", mode=0o700)
+        for words in (("new", "-s", "defaults", "-d"), ("kill", "-t", "defaults")):
+            done = subprocess.run([IMUX, *words], env=env, capture_output=True, text=True)
+            if done.returncode:
+                sys.exit(f"imux {' '.join(words)}: {done.stderr.strip()}")
+        return Path(f"{work}/cfg/imux/config").read_text()
+
+
 def check_leader():
-    source = (ROOT / "crates/ctm-core/src/default.config").read_text() + (ROOT / "crates/imux/src/main.rs").read_text()
+    source = defaults()
     bound = set()
     for m in re.finditer(r'leader ((?:[^\s"\\]+ ){1,3})', source):
         keys = tuple(KEY_NAMES.get(k, k) for k in m.group(1).split())
         bound |= {keys[:i] for i in range(1, len(keys) + 1)}
     for f in pages():
-        if "/crates/keys/" in f:
-            continue
         for n, line in enumerate(open(f), 1):
             for m in re.finditer(r"`(?:\$mod\+Space |\$mod\+o |Space )((?:[^\s`]{1,3} ?){1,3})`", line):
                 keys = tuple(m.group(1).split())
@@ -169,7 +185,7 @@ def check_next():
 
 def blocks(lang_ok):
     for f in pages():
-        if "/crates/keys/" in f or f.endswith("reference/cli.md"):
+        if f.endswith("reference/cli.md"):
             continue
         text = open(f).read()
         for m in re.finditer(r"^( *)```([a-z]*)[^\n]*\n(.*?)^\1```", text, re.M | re.S):
@@ -179,17 +195,16 @@ def blocks(lang_ok):
 
 def check_mod():
     """Every `$mod+KEY` the book names is bound by the default config.
-    key-design.md and ctm-core's page name other programs' keys and the
-    notation itself, so they are left out."""
+    key-design.md names other programs' keys and the notation itself, so
+    it is left out."""
     def norm(key):
         return {"Esc": "Escape", "Prior": "PageUp", "Next": "PageDown", "Enter": "Return"}.get(key, key)
     shown = subprocess.run([IMUX, "keys"], capture_output=True, text=True).stdout
     bound = {"+".join(map(norm, k.split("+"))) for k in re.findall(r"^\s+Alt\+(\S+)", shown, re.M)}
-    source = "".join((ROOT / f).read_text() for f in (
-        "crates/ctm-core/src/default.config", "crates/ctm-core/src/modes.config", "crates/imux/src/main.rs"))
+    source = defaults()
     bound |= {"+".join(map(norm, k.split("+"))) for k in re.findall(r"\$mod\+([^\s\"\\]+)", source)}
     for f in pages():
-        if f.endswith(("key-design.md", "crates/ctm-core.md")) or "/crates/keys/" in f:
+        if f.endswith("key-design.md"):
             continue
         for n, line in enumerate(open(f), 1):
             for m in re.finditer(r"`\$mod\+([^`\s]+)", line):

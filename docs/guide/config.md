@@ -4,7 +4,7 @@ A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
 more than the 2000 lines a terminal keeps by default). The first time
 imux starts with no file there, it writes one: every setting there is
-at its default, commented out, with what each does (ctm's keys, modes,
+at its default, commented out, with what each does (i3tui's keys, modes,
 bar and panes, imux's keys and own settings, the themes). Read as it
 is, it changes nothing; uncomment a line and change it to change that
 setting. A file there already, even an empty one, is never written

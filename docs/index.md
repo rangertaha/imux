@@ -57,7 +57,7 @@ menu:
 | **Reference** | looking things up | [Keys](keys.md), [Program](reference/cli.md), [Commands](reference/commands.md), [Settings](reference/settings.md) |
 | **Automate** | making imux do the work | [Orchestration](orchestration.md), [AI Agents](ai-agents.md), [Extensions](extensions.md), [Context Links](fdc3.md) |
 | **Operate** | machines, networks, safety | [Platforms](platforms.md), [Networking](mesh-service.md), [Security](security/index.md) |
-| **Build** | programs with imux's UI | [UI tutorial](ui-tutorial.rst), [UI Components](components/index.md), [Crates](crates/index.md) |
+| **Build** | on imux's crates | [Crates](crates/index.md); its UI is [i3tui](https://rangertaha.github.io/i3tui/)'s |
 | **Background** | how it is built and why | [Architecture](architecture.md), [Performance](performance.md) and more |
 
 The pages read on GitHub too.
@@ -114,8 +114,6 @@ Security <security/index>
 :caption: Build
 :maxdepth: 2
 
-UI tutorial <ui-tutorial>
-UI Components <components/index>
 Crates <crates/index>
 ```
 

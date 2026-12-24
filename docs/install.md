@@ -62,9 +62,9 @@ without the mesh, the store and search's Model2Vec models (features
 need C and C++ a cross build may lack: buildable for the BSDs, and for
 Windows and macOS from Linux.
 
-On crates.io, imux builds with its own forks of `vt100`, `rune` and
-`libp2p-stream` (`vendor/`), published as `imux-vt100`, `imux-rune` and
-`imux-libp2p-stream`.
+On crates.io, imux builds with its own forks of `vt100` and
+`libp2p-stream` (`vendor/`), published as `imux-vt100` and
+`imux-libp2p-stream`, and i3tui's of `rune`, `i3tui-rune`.
 
 ### In a container
 

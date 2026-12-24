@@ -388,9 +388,9 @@ mod tests {
         let span = i3tui_tiles::trace::Record {
             id: 7,
             parent: Some(3),
-            node: "ctm.render",
+            node: "i3tui.render",
             parent_node: Some("imux.draw"),
-            path: "imux.draw/ctm.render".to_owned(),
+            path: "imux.draw/i3tui.render".to_owned(),
             detail: None,
             at_us: 1,
             took_us: 40,
@@ -404,7 +404,7 @@ mod tests {
             "a span's number, never a record's id"
         );
         assert_eq!(message["spans"][0]["parent_node"], "imux.draw");
-        assert_eq!(message["spans"][0]["path"], "imux.draw/ctm.render");
+        assert_eq!(message["spans"][0]["path"], "imux.draw/i3tui.render");
     }
 
     #[test]

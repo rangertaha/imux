@@ -3,17 +3,13 @@
 imux is a workspace of crates. Each has its section here: everything in
 it, how to use it, with examples and pictures.
 
-The ctm crates make the terminal interface, and any application can
-build on them; the imux crates are the multiplexer, its services and
-its mesh.
+They are the multiplexer, its services and its mesh. The terminal
+interface (the tiling, the bar, the widgets) is
+[i3tui](https://rangertaha.github.io/i3tui/), a framework of its own that any
+application can build on.
 
 | crate | what it is |
 |---|---|
-| [ctm](ctm/index.md) | the tiling manager: the screen, its panes and everything drawn around them |
-| [ctm-widgets](ctm-widgets.md) | ready-made widgets: lists, forms, charts, trees, dialogs and more |
-| [ctm-core](ctm-core.md) | the tree of panes, commands, keys and the config, with no drawing |
-| [ctm-data](ctm-data.md) | live data: sources, feeds and the waker |
-| [ctm-app](ctm-app.md) | the runner an application's main calls |
 | [imux](imux.md) | the program: sessions, pane kinds, commands |
 | [imux-kernel](imux-kernel.md) | the router of messages between a session and its services |
 | [imux-store](imux-store.md) | the database: what was typed and run, notes, timings, the mesh's records |
@@ -28,11 +24,6 @@ its mesh.
 :hidden:
 :maxdepth: 2
 
-ctm/index
-ctm-widgets
-ctm-core
-ctm-data
-ctm-app
 imux
 imux-kernel
 imux-store

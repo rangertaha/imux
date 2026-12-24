@@ -9,6 +9,9 @@ version may break things).
 
 ### Added
 
+- A script pane's `render` may build its widgets with the `ui` module
+  (`ui::rows([ui::text("hi")])`), as i3tui's own scripts do, besides
+  giving them as an object.
 - When i3tui's desktop-wide FDC3 agent runs (the `i3tui-fdc3` daemon),
   the session joins it as app `imux` and passes contexts both ways on
   the user channels: what panes broadcast reaches the desktop, and what
@@ -38,6 +41,12 @@ version may break things).
 
 ### Changed
 
+- The table, nushell and FDC3 channels panes and the scripts' widgets
+  are drawn by i3tui's components. Copying in a table pane reaches the
+  terminal's clipboard.
+- The UI crates (`imux-ctm`, `ctm-core`, `ctm-data`, `ctm-app`,
+  `ctm-widgets`) and `imux-rune` are gone from here: i3tui replaces them.
+  The spans they timed are named for it (`ctm.render` is `i3tui.render`).
 - The candles and ladder panes are drawn by i3tui's `Candles` and `Ladder`; the lines a source sends are the same. A ladder's `order` event now says the `qty` too, `+` and `-` change it, and `c` alone centres the ladder.
 - The config read again brings its FDC3 channels in at once, unless the session has its own list (they used to wait for the next session).
 - The session's FDC3 agent is i3tui's (`i3tui_fdc3::Agent`) in place of

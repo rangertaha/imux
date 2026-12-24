@@ -6,7 +6,7 @@
 //!
 //! - tell whether the session came back from a saved layout
 //!   (`imux::restored()`), and leave its panes be;
-//! - run ctm's commands (`imux::command("split v")`), open terminals
+//! - run i3tui's commands (`imux::command("split v")`), open terminals
 //!   (`imux::open(["htop"])`), type into the focused one (`imux::send`)
 //!   say something on the command line (`imux::notify`) and post a
 //!   notice, counted on the bar (`imux::notice("warn", "disk 90%")`);
@@ -35,9 +35,11 @@
 //!   of theirs that is a request to imux done ([`crate::script_program`]).
 //!
 //! Every script runs on the server's thread. A script's calls are queued
-//! and done after it returns, so a script never runs inside ctm; each is
+//! and done after it returns, so a script never runs inside i3tui; each is
 //! queued with the role in effect as the script ran ([`acting`]: the
 //! caller's, when a call or a command line ran it), and done held to it.
+
+mod widgets;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -59,7 +61,7 @@ use rune::{Context, Diagnostics, Module, Source, Sources, Vm};
 /// What a script asked the session to do, done after it returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// One of ctm's commands, and the chain it was asked in: a `trigger`
+    /// One of i3tui's commands, and the chain it was asked in: a `trigger`
     /// in it is as deep, in the same chain.
     Command(String, Chain),
     /// A terminal running this (the shell when empty), in this folder
@@ -3273,6 +3275,10 @@ fn prepare() -> Result<(Context, Runtime), String> {
     context
         .install(module().map_err(|err| err.to_string())?)
         .map_err(|err| err.to_string())?;
+    // `ui::rows([..])` and the rest: what a pane's `render` may give.
+    context
+        .install(i3tui_script::module().map_err(|err| err.to_string())?)
+        .map_err(|err| err.to_string())?;
     let runtime = Arc::new(context.runtime().map_err(|err| err.to_string())?);
     Ok((context, runtime))
 }
@@ -3857,22 +3863,14 @@ pub(crate) struct ScriptPane {
     name: String,
     title: String,
     lines: Vec<String>,
-    /// What `render` gave as widgets (`imux_widgets::spec`), in place of
-    /// text; and where its clickable parts went, from the pane's
-    /// top-left.
-    widgets: Option<serde_json::Value>,
-    hits: imux_widgets::spec::Drawn,
+    /// What `render` gave as widgets, in place of text.
+    widgets: Option<widgets::Widgets>,
+    theme: i3tui_tiles::Theme,
     /// When it last asked its script what to draw, and how large.
     drawn: Option<(Instant, u16, u16)>,
-    /// When it last painted (what its script gave, again or anew).
-    painted: Option<Instant>,
     /// A key came since: draw again.
     changed: bool,
 }
-
-/// How often a script pane showing a busy bar paints: as often as the
-/// bar's sweep moves a cell (12 a second), its script not asked again.
-const SWEEP_FRAME: Duration = Duration::from_millis(80);
 
 impl ScriptPane {
     /// The pane `name` a script defined.
@@ -3883,11 +3881,51 @@ impl ScriptPane {
             title: def.title,
             lines: Vec::new(),
             widgets: None,
-            hits: imux_widgets::spec::Drawn::default(),
+            theme: i3tui_tiles::Theme::default(),
             drawn: None,
-            painted: None,
             changed: true,
         })
+    }
+
+    /// Shows `node`, in the tree there is when there is one.
+    fn show(&mut self, node: i3tui_script::Node) {
+        if let Some(widgets) = &self.widgets {
+            widgets.set(node);
+            return;
+        }
+        let mut widgets = widgets::Widgets::new(node);
+        Component::<i3tui_tiles::NoApp>::set_theme(&mut widgets.pane, &self.theme);
+        self.widgets = Some(widgets);
+    }
+
+    /// Its `click(id, value)` told what was clicked: a button's label or
+    /// a list line's number.
+    fn tell_hits(&mut self) -> Outcome {
+        let hits = self
+            .widgets
+            .as_ref()
+            .map(widgets::Widgets::take_hits)
+            .unwrap_or_default();
+        let Some(click) = self.def().and_then(|def| def.click) else {
+            return Outcome::Ignored;
+        };
+        if hits.is_empty() {
+            return Outcome::Ignored;
+        }
+        let what = format!("pane {} click", self.name);
+        for hit in hits {
+            let value = match hit.picked {
+                i3tui_script::Picked::Label(label) => rune::to_value(label),
+                i3tui_script::Picked::Line(line) => {
+                    rune::to_value(i64::try_from(line).unwrap_or(i64::MAX))
+                }
+            };
+            if let Ok(value) = value {
+                let _: Option<Value> = call(&what, &click, (hit.id, value));
+            }
+        }
+        self.changed = true;
+        Outcome::Handled
     }
 
     /// What the scripts define it as now.
@@ -3910,7 +3948,7 @@ impl Component for ScriptPane {
         Cow::Borrowed(&self.title)
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _: &PaneView<'_>) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, view: &PaneView<'_>) {
         let def = self.def();
         let every = def.as_ref().and_then(|def| def.every);
         let due = match self.drawn {
@@ -3939,33 +3977,31 @@ impl Component for ScriptPane {
                     self.name
                 )),
             };
-            // Text drawn as it is; anything else is widgets.
-            let (text, widgets) = match given {
-                Err(why) => (why, None),
-                Ok(value) => match value.borrow_string_ref() {
-                    Ok(text) => ((*text).to_owned(), None),
-                    Err(_) => match json_of(&value) {
-                        Ok(widgets) => (String::new(), Some(widgets)),
-                        Err(why) => (
-                            format!("(its render gave no text nor widgets: {why})"),
-                            None,
-                        ),
-                    },
-                },
-            };
-            self.lines = text.lines().map(str::to_owned).collect();
-            self.widgets = widgets;
-        }
-        self.hits = imux_widgets::spec::Drawn::default();
-        self.painted = Some(Instant::now());
-        if let Some(widgets) = &self.widgets {
-            let theme = i3tui_tiles::Theme::default();
-            let mut drawn = imux_widgets::spec::draw(widgets, area, &theme, Instant::now(), buf);
-            for hit in &mut drawn.hits {
-                hit.area.x -= area.x;
-                hit.area.y -= area.y;
+            // Text drawn as it is; anything else is widgets: a node of
+            // `ui`, or an object read as one.
+            let given = given.and_then(|value| {
+                if let Ok(text) = value.borrow_string_ref() {
+                    return Ok(Err((*text).to_owned()));
+                }
+                if let Ok(node) = value.borrow_ref::<i3tui_script::Node>() {
+                    return Ok(Ok((*node).clone()));
+                }
+                json_of(&value)
+                    .map(|given| Ok(widgets::node(&given)))
+                    .map_err(|why| format!("(its render gave no text nor widgets: {why})"))
+            });
+            self.lines.clear();
+            match given {
+                Ok(Ok(node)) => self.show(node),
+                Ok(Err(text)) | Err(text) => {
+                    self.widgets = None;
+                    self.lines = text.lines().map(str::to_owned).collect();
+                }
             }
-            self.hits = drawn;
+        }
+        if let Some(widgets) = &mut self.widgets {
+            i3tui_tiles::text::clear(buf, area);
+            Component::<i3tui_tiles::NoApp>::render(&mut widgets.pane, area, buf, view);
             return;
         }
         for (y, line) in (area.y..area.bottom()).zip(&self.lines) {
@@ -3987,38 +4023,53 @@ impl Component for ScriptPane {
         Outcome::Handled
     }
 
-    /// A click on one of its widgets' clickable parts: its `click(id,
-    /// value)` told, a button's label or a list line's number.
-    fn click(&mut self, at: Position, _double: bool, _: &mut PaneCtx<'_>) -> Outcome {
-        let Some(click) = self.def().and_then(|def| def.click) else {
+    /// A click on one of its widgets' clickable parts ([`Self::tell_hits`]).
+    fn click(&mut self, at: Position, double: bool, pane: &mut PaneCtx<'_>) -> Outcome {
+        let Some(widgets) = &mut self.widgets else {
             return Outcome::Ignored;
         };
-        let Some(hit) = self.hits.at(at).cloned() else {
-            return Outcome::Ignored;
-        };
-        let value = match &hit.value {
-            serde_json::Value::Number(n) => rune::to_value(n.as_i64().unwrap_or(0)),
-            serde_json::Value::String(text) => rune::to_value(text.clone()),
-            other => rune::to_value(other.to_string()),
-        };
-        let Ok(value) = value else {
-            return Outcome::Ignored;
-        };
-        let what = format!("pane {} click", self.name);
-        let _: Option<Value> = call(&what, &click, (hit.id, value));
-        self.changed = true;
-        Outcome::Handled
+        let _: Outcome = widgets.pane.click(at, double, pane);
+        self.tell_hits()
+    }
+
+    fn scroll_at(
+        &mut self,
+        at: Position,
+        down: bool,
+        lines: usize,
+        pane: &mut PaneCtx<'_>,
+    ) -> Outcome {
+        match &mut self.widgets {
+            Some(widgets) => widgets.pane.scroll_at(at, down, lines, pane),
+            None => Outcome::Ignored,
+        }
+    }
+
+    fn set_theme(&mut self, theme: &i3tui_tiles::Theme) {
+        self.theme = *theme;
+        if let Some(widgets) = &mut self.widgets {
+            Component::<i3tui_tiles::NoApp>::set_theme(&mut widgets.pane, theme);
+        }
     }
 
     fn stale(&self) -> bool {
-        self.changed
-            // A busy bar shown: drawn again as often as it moves a cell.
-            || (self.hits.moving && self.painted.is_none_or(|at| at.elapsed() >= SWEEP_FRAME))
+        // A busy bar shown moves by itself, its script not asked again.
+        let moved = self
+            .widgets
+            .as_ref()
+            .is_some_and(|widgets| Component::<i3tui_tiles::NoApp>::stale(&widgets.pane));
+        moved
+            || self.changed
             || match (self.drawn, self.def().and_then(|def| def.every)) {
                 (Some((at, ..)), Some(every)) => at.elapsed() >= every,
                 (None, _) => true,
                 (Some(_), None) => false,
             }
+    }
+
+    fn due(&self) -> Option<Duration> {
+        let widgets = self.widgets.as_ref()?;
+        Component::<i3tui_tiles::NoApp>::due(&widgets.pane)
     }
 
     fn save(&self) -> serde_json::Value {
@@ -4163,10 +4214,10 @@ mod tests {
         run(r#"
             pub fn main() {
                 imux::segment("where", |pane| if pane.focused { `${pane.component} ${pane.pane}` } else { () });
-                imux::segment("mode", |pane| "ctm's own");
+                imux::segment("mode", |pane| "i3tui's own");
             }
         "#);
-        assert_eq!(take_errors().len(), 1, "mode is ctm's");
+        assert_eq!(take_errors().len(), 1, "mode is i3tui's");
         let Ok(id) = serde_json::from_value::<i3tui_tiles::PaneId>(serde_json::json!(7)) else {
             panic!("a pane's number reads");
         };
@@ -4431,7 +4482,7 @@ mod tests {
         pane.render(area, &mut buf, &view);
         assert_eq!(pane.lines, ["count 0 in 30x3"]);
         assert!(pane.raw_keys());
-        // A key without a pane's context: called as ctm would.
+        // A key without a pane's context: called as i3tui would.
         let f = pane.def().and_then(|def| def.key);
         if let Some(f) = f {
             let _: Option<Value> = call("key", &f, ("j".to_owned(),));
@@ -4439,6 +4490,73 @@ mod tests {
         pane.changed = true;
         pane.render(area, &mut buf, &view);
         assert_eq!(pane.lines, ["count 1 in 30x3"]);
+    }
+
+    /// A click at `x`, `y` of the pane's inside, as the mouse gives it.
+    fn click_at(pane: &mut ScriptPane, x: u16, y: u16) {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let Some(widgets) = &mut pane.widgets else {
+            panic!("the pane shows widgets");
+        };
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            let event = MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            };
+            Component::<i3tui_tiles::NoApp>::mouse(&mut widgets.pane, event);
+        }
+        assert!(matches!(pane.tell_hits(), Outcome::Handled), "a hit");
+    }
+
+    /// Where `text` is drawn in `buf`.
+    fn place_of(buf: &Buffer, text: &str) -> (u16, u16) {
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let row: String = (x..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                if row.starts_with(text) {
+                    return (x, y);
+                }
+            }
+        }
+        panic!("no {text:?} drawn: {buf:?}");
+    }
+
+    #[test]
+    fn a_pane_s_render_may_build_its_widgets_with_the_ui_module() {
+        run(r#"
+            pub fn main() {
+                imux::pane(#{
+                    name: "built",
+                    render: |w, h| ui::rows([ui::text("built"), ui::gauge(40).label("disk")]),
+                });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let Some(mut pane) = ScriptPane::new("built") else {
+            panic!("the pane is defined");
+        };
+        let area = Rect::new(0, 0, 30, 4);
+        let mut buf = Buffer::empty(area);
+        let model = i3tui_tiles::Table::default();
+        let book = i3tui_tiles::metrics::Book::default();
+        let view = PaneView {
+            id: i3tui_tiles::Tree::new().new_pane(),
+            name: "built",
+            focused: true,
+            model: &model,
+            stats: &[],
+            metrics: &book,
+            sizes: true,
+            numbers: false,
+        };
+        pane.render(area, &mut buf, &view);
+        assert_eq!(place_of(&buf, "built"), (0, 0));
+        assert_eq!(place_of(&buf, "disk").1, 1);
     }
 
     #[test]
@@ -4479,19 +4597,7 @@ mod tests {
         let row: String = (2..8).map(|x| buf[(x, 1)].symbol()).collect();
         assert_eq!(row, "runs 0");
         // From the pane's own top-left: the buttons on its third line.
-        let Some(hit) = pane.hits.at(Position::new(1, 2)).cloned() else {
-            panic!("Run under the click: {:?}", pane.hits);
-        };
-        assert_eq!(
-            (hit.id.as_str(), hit.value),
-            ("go", serde_json::json!("Run"))
-        );
-        // The click as ctm hands it, its function told.
-        let f = pane.def().and_then(|def| def.click);
-        if let (Some(f), Ok(value)) = (f, rune::to_value("Run".to_owned())) {
-            let _: Option<Value> = call("click", &f, (hit.id, value));
-        }
-        pane.changed = true;
+        click_at(&mut pane, 2, 2);
         pane.render(area, &mut buf, &view);
         let row: String = (2..8).map(|x| buf[(x, 1)].symbol()).collect();
         assert_eq!(row, "runs 1");
@@ -4659,27 +4765,11 @@ mod tests {
         assert_eq!(take_errors(), Vec::<String>::new());
         let first: String = (0..30).map(|x| buf[(x, 0)].symbol()).collect();
         assert!(first.starts_with("Tasks: 0 running, 0 run"), "{first}");
-        let ids: Vec<(String, serde_json::Value)> = pane
-            .hits
-            .hits
-            .iter()
-            .map(|hit| (hit.id.clone(), hit.value.clone()))
-            .collect();
-        assert!(
-            ids.contains(&("tasks".to_owned(), serde_json::json!(2)))
-                && ids.contains(&("do".to_owned(), serde_json::json!("In a pane"))),
-            "{ids:?}"
-        );
         // The third task chosen, then run in a pane: a terminal opened.
-        let f = pane.def().and_then(|def| def.click);
-        if let (Some(f), Ok(two), Ok(in_pane)) = (
-            f,
-            rune::to_value(2_i64),
-            rune::to_value("In a pane".to_owned()),
-        ) {
-            let _: Option<Value> = call("click", &f, ("tasks".to_owned(), two));
-            let _: Option<Value> = call("click", &f, ("do".to_owned(), in_pane));
-        }
+        let (x, y) = place_of(&buf, "disk");
+        click_at(&mut pane, x, y);
+        let (x, y) = place_of(&buf, "In a pane");
+        click_at(&mut pane, x, y);
         assert_eq!(take_errors(), Vec::<String>::new());
         assert!(
             take_actions().iter().any(|action| matches!(action,
@@ -4801,7 +4891,7 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.contains("kill is imux's own command")),
-            "ctm's too: {errors:?}"
+            "i3tui's too: {errors:?}"
         );
         assert!(
             errors.iter().any(|e| e.contains("is no command name")),

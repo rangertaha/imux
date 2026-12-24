@@ -72,7 +72,7 @@ what each part is for, is in [MCP](../mcp.md).
 
 | tool | does | parameters |
 |---|---|---|
-| `perf_graph` | The architecture's graph as instrumented: each node (imux.draw, ctm.render, ctm.pane, imux.term.parse...) with its calls and time (total, p50, p95, max, in microseconds), each parent-to-child edge with its calls and time | `session?`, `since?`, `of?` |
+| `perf_graph` | The architecture's graph as instrumented: each node (imux.draw, i3tui.render, i3tui.pane, imux.term.parse...) with its calls and time (total, p50, p95, max, in microseconds), each parent-to-child edge with its calls and time | `session?`, `since?`, `of?` |
 | `perf_hot` | The slowest spans: each with its node, what it was about, its path from its root, its time and when | `session?`, `since?`, `of?`, `limit?` |
 | `perf_compare` | Each node's median time over the last window against the same window ending `before` ago, the most changed first (p50_ratio > 1: slower now) | `session?`, `of?`, `window?`, `before?` |
 

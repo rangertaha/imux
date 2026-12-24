@@ -109,7 +109,7 @@ The docs are on **[the site](https://rangertaha.github.io/imux/)**, on
 | [Systems and terminals](docs/platforms.md) | Linux, macOS, BSDs, Windows; colours and symbols; each system's keys; systemd |
 | [Performance](docs/performance.md) | what it costs, and the gates CI holds it to |
 | [Compared](docs/comparison.md) | imux, tmux, zellij and GNU screen |
-| [Development](docs/development.md) | the crates, `make check`, the ctm tutorial |
+| [Development](docs/development.md) | the crates, `make check` |
 
 ## License
 

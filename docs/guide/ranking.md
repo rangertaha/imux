@@ -29,7 +29,7 @@ What it does:
   here, goes to the workspace's most used other pane.
 
 In a debug build (or `IMUX_PROFILE=1`, `:instrument on`) every command
-run (`ctm.command`), a pane's action (`ctm.act`) and imux's host
+run (`i3tui.command`), a pane's action (`i3tui.act`) and imux's host
 commands (`imux.host`) are timed spans with the rest
 ([performance](../performance.md)): `perf.hot` names the slow ones. A span
 says a command's action, never its text, and a key's span no key: what

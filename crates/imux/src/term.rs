@@ -3969,7 +3969,7 @@ impl Component for Terminal {
         if self.scrolling {
             return false;
         }
-        // The line numbers are ctm's (Component::margin): the mouse
+        // The line numbers are i3tui's (Component::margin): the mouse
         // comes from the screen's first column.
         let bytes = {
             let parser = self.shared.parser();
@@ -4239,7 +4239,7 @@ impl Component for Terminal {
     }
 
     fn focus_lost(&mut self) {
-        // ctm has put the pane back in its first mode.
+        // i3tui has put the pane back in its first mode.
         self.scrolling = false;
         self.copy.anchor = None;
         self.copy.typing = None;

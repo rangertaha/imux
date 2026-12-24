@@ -1,6 +1,6 @@
 //! imux: an i3-style tiling terminal multiplexer.
 //!
-//! Every pane is a terminal; ctm tiles them in workspaces, splits, tabs
+//! Every pane is a terminal; i3tui tiles them in workspaces, splits, tabs
 //! and stacks, and its `$mod` keys (Alt) move between them. Each other
 //! key goes to the focused terminal's program. A session is a server of
 //! its own that outlives the terminals attached to it.
@@ -64,7 +64,7 @@ use i3tui_tiles::Config;
 
 use crate::term::Spawn;
 
-/// The keys imux adds to ctm's defaults; a config file is read over them.
+/// The keys imux adds to i3tui's defaults; a config file is read over them.
 pub(crate) const DEFAULTS: &str = "\
 # i3's $mod+Shift+c reads the config again; its $mod+Shift+e detaches:
 # the session runs on, `imux attach` comes back to it.
@@ -97,7 +97,7 @@ bindsym $mod+n split h; open terminal
 leader t i open iterm
 leader t t open terminal
 leader b pane blocks
-# imux's finders and tools under ctm's leader groups: the input history,
+# imux's finders and tools under i3tui's leader groups: the input history,
 # the notes, a pane found as Telescope finds files; a note, the chat.
 leader f i host input
 leader f n host notes
@@ -859,7 +859,7 @@ fn default_config() -> Option<PathBuf> {
     Some(config_dir()?.join("config")).filter(|path| path.is_file())
 }
 
-/// What a session is configured with: ctm's config, and imux's own
+/// What a session is configured with: i3tui's config, and imux's own
 /// settings, read from its variables.
 struct Settings {
     config: Config,
@@ -876,13 +876,13 @@ struct Settings {
     warnings: Vec<String>,
 }
 
-/// imux's own keywords and variables: lines ctm keeps for it, read as
+/// imux's own keywords and variables: lines i3tui keeps for it, read as
 /// every line is.
 const OWN_WORDS: [&str; 4] = ["exec-service", "service", "$scrollback", "$unshown_ttl"];
 
 /// What imux's own lines (`exec-service`, `service`, its variables), as
-/// ctm read them ([`Config::host_lines`]), say, from imux's defaults;
-/// refused as ctm refuses a line, by its number.
+/// i3tui read them ([`Config::host_lines`]), say, from imux's defaults;
+/// refused as i3tui refuses a line, by its number.
 fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, i3tui_tiles::ConfigError> {
     let mut own = Own::default();
     own_lines_over(lines, &mut own)?;
@@ -952,7 +952,7 @@ fn own_lines_over(
                     _ => {}
                 }
             }
-            // Every other line handed here does not read, as ctm says of
+            // Every other line handed here does not read, as i3tui says of
             // its own (a variable without `set`: `$scrollback 5000`).
             _ => {
                 let text = line.join(" ");
@@ -1017,7 +1017,7 @@ pub(crate) fn one_a_name(
     kept
 }
 
-/// A config's lines that are imux's own, not ctm's: what each says, or
+/// A config's lines that are imux's own, not i3tui's: what each says, or
 /// imux's default where none does.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Own {
@@ -1057,7 +1057,7 @@ impl Default for Own {
     }
 }
 
-/// ctm's defaults, imux's, then the person's file; the extensions from
+/// i3tui's defaults, imux's, then the person's file; the extensions from
 /// the config and the manifests.
 fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
     let own = Own::default();
@@ -1113,7 +1113,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
                 |(file, line)| format!("{} line {line}", file.display()),
             )
         };
-        // imux's own lines read by ctm as every line is (`$vars` put in,
+        // imux's own lines read by i3tui as every line is (`$vars` put in,
         // a quoted word one word), at the top level only, then taken here.
         settings.config.host_words = OWN_WORDS.map(str::to_owned).to_vec();
         settings

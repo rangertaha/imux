@@ -50,8 +50,9 @@ the same instrument; Chart (`a w`) turns the book through the intent.
 ## The channels pane
 
 `:open channels` (or `pane.open {"kind": "channels"}`) opens a pane that
-shows the agent in two tables. Tab switches between them, and `r` fills
-them again.
+shows the agent in two tables, each worked as [a table pane](table.md)
+is. Tab or a click on its name switches between them, and `r` fills them
+again.
 
 ![The channels pane between two of the market's tables, both on the Red channel](img/channels.svg)
 
@@ -59,7 +60,8 @@ them again.
   context broadcast on it, its description, colour and id. Enter goes
   to its first pane. Its actions (`a`): `e` edits its name, colour and
   description in a form that starts with what is there; `n` adds a
-  channel; `d` deletes it once the form says yes; `o` goes to its pane.
+  channel; `d` deletes it once the form says yes (Enter, Down, Enter,
+  then Ctrl+s); `o` goes to its pane.
 * **Intents**: each declared intent, its handler and the context types
   it takes. Enter goes to a pane handler. `a x` takes the intent from
   its handler.

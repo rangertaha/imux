@@ -47,7 +47,7 @@ import sys
 
 DEFAULT_TASKS = [
     "kernel=cargo test -q --offline -p imux-kernel",
-    "core=cargo test -q --offline -p ctm-core",
+    "dag=cargo test -q --offline -p imux-dag",
     "store=cargo test -q --offline -p imux-store",
 ]
 

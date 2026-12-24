@@ -162,7 +162,7 @@ pub(crate) enum Control {
         /// The keys, in turn.
         keys: Vec<String>,
     },
-    /// Runs a line of ctm's command line (`split v`, `workspace 2`).
+    /// Runs a line of i3tui's command line (`split v`, `workspace 2`).
     Command(String),
     /// Opens a terminal running `command` (the shell when empty) in
     /// `cwd`, beside the focused pane: answered with its number.

@@ -10,17 +10,19 @@
 //! session as it does from a table pane, by the shell's events.
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
-use imux_widgets::table::{Event, Table};
+use i3tui_components::Nav;
+use i3tui_tiles::{Chord, Component, ComponentPane, Key, Outcome, PaneCtx, PaneView, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::shell::Shell;
+use crate::table::view::{Rows, TableView};
 
 /// The component's name, as `:open channels` names it.
 pub(crate) const NAME: &str = "channels";
@@ -32,54 +34,80 @@ pub(crate) const VIEWED: &str = "view.fdc3";
 /// Its tabs.
 const TABS: [&str; 2] = ["Channels", "Intents"];
 
-struct Tables {
-    channels: Table,
-    intents: Table,
-    /// The tab shown: 0 Channels, 1 Intents.
-    tab: usize,
+/// One of its tables: its rows, and the table drawn.
+struct Tab {
+    /// Read by `pane.read` too, which only borrows the pane.
+    rows: RefCell<Rows>,
+    table: TableView,
 }
 
-impl Tables {
-    fn shown(&mut self) -> &mut Table {
-        if self.tab == 0 {
-            &mut self.channels
-        } else {
-            &mut self.intents
+impl Tab {
+    fn new(name: &str, schema: Value, shell: &Arc<Shell>) -> Self {
+        let (mut rows, changes) = Rows::new();
+        let _ = rows.apply(schema, "");
+        Self {
+            rows: RefCell::new(rows),
+            table: TableView::new(name, changes, shell, |table| table),
         }
     }
 }
 
 /// The channels pane.
 pub(crate) struct ChannelsPane {
-    tables: Mutex<Tables>,
+    /// Channels, Intents: as [`TABS`].
+    tabs: [Tab; 2],
+    /// The tab shown.
+    tab: usize,
+    /// The row of tabs, and the one clicked on it since last asked.
+    strip: ComponentPane,
+    clicked: Rc<Cell<Option<usize>>>,
+    theme: Theme,
     shell: Arc<Shell>,
     pane: u32,
+    /// The tables' size as last drawn: rows, columns.
+    size: (u16, u16),
+}
+
+/// The row of tabs, `tab` the one shown; one clicked goes to `clicked`.
+fn strip(tab: usize, clicked: &Rc<Cell<Option<usize>>>) -> ComponentPane {
+    let clicked = Rc::clone(clicked);
+    let nav = Nav::new(TABS)
+        .selected(tab)
+        .on_change(move |tab| clicked.set(Some(tab)));
+    ComponentPane::new(NAME, nav)
 }
 
 impl ChannelsPane {
     /// A channels pane, asking the session to fill it; `saved` its tab
     /// as kept.
     pub(crate) fn new(saved: Option<&Value>, shell: &Arc<Shell>) -> Self {
-        let mut channels = Table::new(Theme::default());
-        let _ = channels.apply(&channels_schema(), "");
-        let mut intents = Table::new(Theme::default());
-        let _ = intents.apply(&intents_schema(), "");
         shell.channel_views.fetch_add(1, Ordering::AcqRel);
+        let tab = usize::from(saved.is_some_and(|saved| saved["tab"] == TABS[1]));
+        let clicked = Rc::default();
         let pane = Self {
-            tables: Mutex::new(Tables {
-                channels,
-                intents,
-                tab: usize::from(saved.is_some_and(|saved| saved["tab"] == TABS[1])),
-            }),
+            tabs: [
+                Tab::new(TABS[0], channels_schema(), shell),
+                Tab::new(TABS[1], intents_schema(), shell),
+            ],
+            tab,
+            strip: strip(tab, &clicked),
+            clicked,
+            theme: Theme::default(),
             shell: Arc::clone(shell),
             pane: 0,
+            size: (0, 0),
         };
         pane.tell(json!({ "event": "fill" }));
         pane
     }
 
-    fn tables(&self) -> MutexGuard<'_, Tables> {
-        self.tables.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Tab `tab` shown.
+    fn show(&mut self, tab: usize) {
+        if tab != self.tab {
+            self.tab = tab;
+            self.strip = strip(tab, &self.clicked);
+            Component::<i3tui_tiles::NoApp>::set_theme(&mut self.strip, &self.theme);
+        }
     }
 
     /// Tells the session `event`, from this pane.
@@ -91,36 +119,20 @@ impl ChannelsPane {
         });
     }
 
-    /// What the table shown did, told to the session.
-    fn take_events(&mut self, pane: &mut PaneCtx<'_>) {
-        let (tab, events) = {
-            let mut tables = self.tables();
-            let tab = tables.tab;
-            (tab, tables.shown().take_events())
-        };
-        for event in events {
-            match event {
-                Event::Pick(row) => self.tell(json!({
-                    "event": "go", "tab": TABS[tab], "row": row.key, "cells": row.cells,
+    /// What the table shown did, told to the session; its view kept.
+    fn take_events(&mut self) {
+        let shown = &self.tabs[self.tab];
+        for event in shown.table.take_events() {
+            match event["event"].as_str() {
+                Some("pick") => self.tell(json!({
+                    "event": "go", "tab": TABS[self.tab],
+                    "row": event["row"], "cells": event["cells"],
                 })),
-                Event::Action {
-                    action,
-                    row,
-                    values,
-                    ..
-                } => {
-                    let values: Map<String, Value> = values
-                        .into_iter()
-                        .map(|(name, value)| (name, value.to_json()))
-                        .collect();
-                    self.tell(json!({
-                        "event": "action", "tab": TABS[tab], "action": action.to_string(),
-                        "row": row.key, "cells": row.cells, "values": values,
-                    }));
-                }
-                Event::Say(text) => pane.say(text),
-                // It sets no sources: none is asked for.
-                Event::Source { .. } => {}
+                Some("action") => self.tell(json!({
+                    "event": "action", "tab": TABS[self.tab], "action": event["action"],
+                    "row": event["row"], "cells": event["cells"], "values": event["values"],
+                })),
+                _ => shown.rows.borrow_mut().heard(&event),
             }
         }
     }
@@ -318,33 +330,13 @@ impl Component for ChannelsPane {
         if area.height < 4 || area.width < 12 {
             return;
         }
-        let mut tables = self.tables();
-        // The tabs, a row of their own.
-        i3tui_tiles::text::clear(buf, Rect::new(area.x, area.y, area.width, 1));
-        let mut x = area.x + 1;
-        for (n, tab) in TABS.iter().enumerate() {
-            let style = if n == tables.tab {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            };
-            let text = format!(" {tab} ");
-            let wide = u16::try_from(text.chars().count()).unwrap_or(0);
-            if x + wide > area.x + area.width {
-                break;
-            }
-            buf.set_string(x, area.y, &text, style);
-            x += wide + 1;
-        }
-        let hint = "Tab switches";
-        let hint_x = area.x + area.width.saturating_sub(13);
-        if hint_x > x {
-            buf.set_string(hint_x, area.y, hint, Style::default().fg(Color::DarkGray));
-        }
+        let strip = Rect::new(area.x, area.y, area.width, 1);
+        Component::<i3tui_tiles::NoApp>::render(&mut self.strip, strip, buf, view);
         let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
-        let table = tables.shown();
-        table.show_bar(view.focused);
-        table.render(body, buf);
+        self.size = (body.height, body.width);
+        let table = &mut self.tabs[self.tab].table.pane;
+        Component::<i3tui_tiles::NoApp>::render(table, body, buf, view);
+        self.take_events();
     }
 
     fn raw_keys(&self) -> bool {
@@ -353,85 +345,106 @@ impl Component for ChannelsPane {
 
     fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
         self.pane = pane.id.get();
-        {
-            let mut tables = self.tables();
-            let switch = chord.key == Key::Tab && !chord.ctrl && !chord.alt;
-            if switch && !tables.shown().has_popup() {
-                tables.tab = 1 - tables.tab;
-                return Outcome::Handled;
-            }
-            if chord == Chord::plain(Key::Char('r')) && !tables.shown().has_popup() {
-                drop(tables);
+        let pressed = self.tabs[self.tab].table.press(chord, self.size, pane);
+        self.take_events();
+        if pressed.unheard {
+            // Neither the table's nor a form's over it: the pane's own.
+            if chord == Chord::plain(Key::Tab) {
+                self.show(1 - self.tab);
+            } else if chord == Chord::plain(Key::Char('r')) {
                 self.tell(json!({ "event": "fill" }));
-                return Outcome::Handled;
-            }
-            if !tables.shown().key(chord) {
+            } else {
                 return Outcome::Ignored;
             }
         }
-        self.take_events(pane);
-        Outcome::Handled
+        pressed.outcome
     }
 
     /// A click on a tab shows it; one below is the table's (a row, a
     /// heading, a form's field or button).
-    fn click(&mut self, at: Position, _double: bool, pane: &mut PaneCtx<'_>) -> Outcome {
+    fn click(&mut self, at: Position, double: bool, pane: &mut PaneCtx<'_>) -> Outcome {
         self.pane = pane.id.get();
-        {
-            let mut tables = self.tables();
-            if at.y == 0 {
-                // As drawn: from the second cell, each " TAB " and a gap.
-                let mut x = 1u16;
-                for (n, tab) in TABS.iter().enumerate() {
-                    let wide = u16::try_from(tab.chars().count() + 2).unwrap_or(0);
-                    if (x..x + wide).contains(&at.x) {
-                        if !tables.shown().has_popup() {
-                            tables.tab = n;
-                        }
-                        return Outcome::Handled;
-                    }
-                    x += wide + 1;
-                }
-                return Outcome::Ignored;
+        if at.y == 0 {
+            let _: Outcome = self.strip.click(at, double, pane);
+            if let Some(tab) = self.clicked.take() {
+                self.show(tab);
             }
-            tables.shown().click(Position::new(at.x, at.y - 1));
+            return Outcome::Handled;
         }
-        self.take_events(pane);
-        Outcome::Handled
+        let at = Position::new(at.x, at.y - 1);
+        let clicked = self.tabs[self.tab].table.pane.click(at, double, pane);
+        self.take_events();
+        clicked
     }
 
-    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        use ratatui::crossterm::event::MouseEventKind;
-        let mut tables = self.tables();
-        match mouse.kind {
-            MouseEventKind::ScrollDown => tables.shown().scroll(true),
-            MouseEventKind::ScrollUp => tables.shown().scroll(false),
-            _ => return false,
+    fn scroll_at(
+        &mut self,
+        at: Position,
+        down: bool,
+        lines: usize,
+        pane: &mut PaneCtx<'_>,
+    ) -> Outcome {
+        let at = Position::new(at.x, at.y.saturating_sub(1));
+        self.tabs[self.tab]
+            .table
+            .pane
+            .scroll_at(at, down, lines, pane)
+    }
+
+    fn stale(&self) -> bool {
+        // Both asked: a hidden one's frame is taken there, else it would
+        // stay due.
+        let stale = self
+            .tabs
+            .each_ref()
+            .map(|tab| Component::<i3tui_tiles::NoApp>::stale(&tab.table.pane));
+        stale[self.tab]
+    }
+
+    fn due(&self) -> Option<std::time::Duration> {
+        Component::<i3tui_tiles::NoApp>::due(&self.tabs[self.tab].table.pane)
+    }
+
+    fn focus_lost(&mut self) {
+        for tab in &mut self.tabs {
+            Component::<i3tui_tiles::NoApp>::focus_lost(&mut tab.table.pane);
         }
-        true
+    }
+
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = *theme;
+        Component::<i3tui_tiles::NoApp>::set_theme(&mut self.strip, theme);
+        for tab in &mut self.tabs {
+            Component::<i3tui_tiles::NoApp>::set_theme(&mut tab.table.pane, theme);
+        }
+    }
+
+    fn set_keymap(&mut self, keymap: &i3tui_kernel::Keymap) {
+        for tab in &mut self.tabs {
+            tab.table.pane.set_keymap(keymap.clone());
+        }
+    }
+
+    fn own_keys(&self) -> Vec<(String, String)> {
+        Component::<i3tui_tiles::NoApp>::own_keys(&self.tabs[self.tab].table.pane)
     }
 
     fn cursor(&self) -> Option<Position> {
-        self.tables().shown().typing()
+        Component::<i3tui_tiles::NoApp>::cursor(&self.tabs[self.tab].table.pane)
     }
 
     fn text(&self, _: usize) -> Option<String> {
-        let mut tables = self.tables();
-        let tab = tables.tab;
-        Some(format!(
-            "{}\n{}",
-            TABS[tab],
-            crate::table::as_text(tables.shown())
-        ))
+        let rows = self.tabs[self.tab].rows.borrow_mut().text();
+        Some(format!("{}\n{rows}", TABS[self.tab]))
     }
 
     fn report(&self) -> Option<Value> {
-        let tables = self.tables();
+        let rows = |tab: usize| self.tabs[tab].rows.borrow().model.len();
         Some(json!({
             "kind": NAME,
-            "tab": TABS[tables.tab],
-            "channels": tables.channels.model().len(),
-            "intents": tables.intents.model().len(),
+            "tab": TABS[self.tab],
+            "channels": rows(0),
+            "intents": rows(1),
         }))
     }
 
@@ -451,18 +464,14 @@ impl Component for ChannelsPane {
                 let Ok(view) = serde_json::from_str::<Value>(rest) else {
                     return Outcome::Handled;
                 };
-                let mut tables = self.tables();
-                let _ = tables
-                    .channels
-                    .apply(&json!({ "rows": view["channels"] }), "");
-                let _ = tables
-                    .intents
-                    .apply(&json!({ "rows": view["intents"] }), "");
+                for (tab, rows) in self.tabs.iter().zip(["channels", "intents"]) {
+                    let _ = tab
+                        .rows
+                        .borrow_mut()
+                        .apply(json!({ "rows": view[rows] }), "");
+                }
             }
-            "tab" => {
-                let mut tables = self.tables();
-                tables.tab = 1 - tables.tab;
-            }
+            "tab" => self.show(1 - self.tab),
             // The session's: why what was asked was not done.
             "say" => pane.say(rest.to_owned()),
             "key" => {
@@ -485,7 +494,7 @@ impl Component for ChannelsPane {
     }
 
     fn save(&self) -> Value {
-        json!({ "tab": TABS[self.tables().tab] })
+        json!({ "tab": TABS[self.tab] })
     }
 }
 

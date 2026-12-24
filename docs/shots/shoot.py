@@ -76,7 +76,7 @@ def workspace():
 def dashboard():
     """Four terminals, each named: Rust in an editor, the history as a
     graph, the files as a tree, the session's panes."""
-    type_line("git show HEAD:crates/ctm/src/manager/panes.rs | nvim -R -u NONE -n "
+    type_line("git show HEAD:crates/imux/src/server.rs | nvim -R -u NONE -n "
               "-c 'syntax on' -c 'set ft=rust number' -c 'normal 40G' -", 1.2)
     command_line("label editor", 0.3)
     keys("M-Enter", pause=1.0)

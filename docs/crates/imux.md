@@ -1,6 +1,6 @@
 # imux
 
-`crates/imux` is the program: the `imux` binary. ctm tiles the panes
+`crates/imux` is the program: the `imux` binary. i3tui tiles the panes
 and draws the screen; this crate adds what makes it a multiplexer. A
 session is a server of its own that holds the panes and outlives the
 terminals attached to it. The panes are terminals and a few kinds of
@@ -30,8 +30,8 @@ to use it, and where the book covers it in depth.
 | MCP | `mcp.rs`, `mcp/context.rs`, `mcp/shell.rs`, `mcp/mesh.rs`, `mcp/shape.rs` |
 | cost and speed | `metrics.rs`, `speculate.rs`, `warmup.rs` |
 
-The other crates it builds on: ctm (the tiling and the drawing),
-ctm-widgets (the table, charts, forms), imux-kernel (the message
+The other crates it builds on: i3tui (the tiling, the drawing, the
+table, charts and forms), imux-kernel (the message
 router), and the extensions' crates, each started as `imux NAME`.
 
 ## Sessions: server and clients
@@ -40,7 +40,7 @@ router), and the extensions' crates, each started as `imux NAME`.
 
 A session is a server process with one socket. `imux new` starts the
 server apart from the terminal and attaches to it; the server holds the
-panes, their programs and ctm's tree, and draws a screen for each client
+panes, their programs and i3tui's tree, and draws a screen for each client
 attached. Close the terminal and the programs run on; `imux attach`
 comes back.
 
@@ -142,7 +142,7 @@ In depth: [the iterm](../guide/iterm.md#the-iterm-a-box-below-the-output-above).
 
 `:open nu` runs a live `nu --mcp` for the pane (`nu/`). Lines are typed
 in the iterm's box; each result is a block above it, a table shown as
-ctm-widgets' table. It takes part in FDC3: a context told to it is
+i3tui's table. It takes part in FDC3: a context told to it is
 `$env.CONTEXT` for the next line. It needs `nu` on the `PATH`.
 
 In depth: [the nushell pane](../nushell.md#the-nushell-pane).
@@ -173,7 +173,7 @@ them comes back on its `events` stream.
 - **feed** (`feed.rs`): what is written is terminal output, drawn as a
   terminal draws it. The pane an extension uses to draw anything.
 - **table** (`table/`): JSON lines of a schema, rows, upserts, actions
-  and alerts, drawn by ctm-widgets' table.
+  and alerts, drawn by i3tui's table.
 - **candles** and **ladder** (`fed_widget.rs`): a candlestick chart and
   a depth ladder, filled the way a table is.
 
@@ -414,9 +414,9 @@ pub fn main() {
 In depth: [scripting in Rune](../rune.md), [writing
 plugins](../rune-tutorial.md).
 
-## What imux binds over ctm's keys
+## What imux binds over i3tui's keys
 
-ctm's defaults come first; imux reads its own over them (`DEFAULTS` in
+i3tui's defaults come first; imux reads its own over them (`DEFAULTS` in
 `main.rs`), then your config. `imux keys` lists the result.
 
 | key | mode | command | does |
@@ -453,7 +453,7 @@ In depth: [keys](../keys.md), [panes and keys](../guide/panes.md#panes-and-keys)
 
 ## The config imux adds
 
-The config is i3's grammar, read by ctm. imux keeps a few lines for
+The config is i3's grammar, read by i3tui. imux keeps a few lines for
 itself (`own_lines` in `main.rs`):
 
 ```text
@@ -464,7 +464,7 @@ service dag on                  # one of imux's own on; dag is off unless said
 exec-service builds /usr/local/bin/builds-watch --serve   # a program kept running as a service
 ```
 
-ctm reads these too, and imux acts on them: `default_pane`,
+i3tui reads these too, and imux acts on them: `default_pane`,
 `iterm_editor`, `editor`, `input-history`, `desktop-notices`,
 `speculate`, `option_as_alt`, `glyphs` and `os`.
 

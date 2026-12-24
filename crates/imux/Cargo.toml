@@ -83,7 +83,6 @@ i3tui-kernel.workspace = true
 # The FDC3 desktop agent, embedded, and the wire to the desktop-wide one.
 i3tui-fdc3.workspace = true
 # Tables, charts, the ladder and what a script's render gives.
-imux-widgets = { workspace = true, default-features = false }
 imux-kernel.workspace = true
 i3tui-data.workspace = true
 i3tui-rows.workspace = true
@@ -105,11 +104,13 @@ portable-pty = "0.9.0"
 # The screen a pane's program draws, read from its output. Without
 # `std`, vte caps an OSC string at 1024 bytes: with it, a title never
 # ended (`printf '\e]2;'; yes A`) grows the server without end.
-# vt100 and rune with imux's patches (vendor/README.md), on crates.io as
-# imux-vt100 and imux-rune.
+# vt100 with imux's patches (vendor/README.md), on crates.io as
+# imux-vt100.
 vt100 = { package = "imux-vt100", version = "0.18.1", path = "../../vendor/vt100", default-features = false }
-# Scripting: init.rn and plugins (commands, keys, hooks, panes).
-rune = { package = "imux-rune", version = "0.14.2", path = "../../vendor/rune" }
+# Scripting: init.rn and plugins (commands, keys, hooks, panes), in the
+# Rune i3tui's own scripts are written in.
+i3tui-script.workspace = true
+rune.workspace = true
 # Copy mode's searches, as nvim's `/`.
 regex = "1.13"
 

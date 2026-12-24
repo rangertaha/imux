@@ -242,8 +242,7 @@ jobs:
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ steps.tags.outputs.tags }}
 
-  # The patched crates in vendor/ (imux-vt100, imux-rune,
-  # imux-libp2p-stream) go to crates.io first, then the workspace's crates
+  # The patched crates in vendor/ (imux-vt100, imux-libp2p-stream) go to crates.io first, then the workspace's crates
   # in dependency order, imux and imux-mesh among them. Tags only, after
   # the builds pass, and only while the repo is public.
   crates:
@@ -253,12 +252,12 @@ jobs:
     needs: [ci, build, freebsd, packages, release]
     if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.repository.private && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
-    # 17 crates, each new to crates.io the first time: its rate limit on new
+    # 11 crates, each new to crates.io the first time: its rate limit on new
     # crates makes the first publish take a while.
     timeout-minutes: 180
     environment:
       name: crates-io
-      url: https://crates.io/crates/imux-ctm
+      url: https://crates.io/crates/imux
     steps:
       - uses: actions/checkout@v7
       # rustup reads rust-toolchain.toml: the pinned channel.
@@ -270,7 +269,7 @@ jobs:
         # ours (src/): a patch changed without a new version fails here,
         # never published imux built against the old one.
         run: |
-          for dir in vendor/vt100 vendor/rune vendor/libp2p-stream; do
+          for dir in vendor/vt100 vendor/libp2p-stream; do
             read -r name version < <(cargo metadata --no-deps --format-version 1 \
               --manifest-path "$dir/Cargo.toml" | jq -r '.packages[0] | "\(.name) \(.version)"')
             code=$(curl -s -o /dev/null -w '%{http_code}' -A "$GITHUB_REPOSITORY release" \

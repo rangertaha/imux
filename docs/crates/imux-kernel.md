@@ -10,7 +10,7 @@ the messages are the same either way.
 Beside the router, the crate holds what every imux crate needs and must
 do one way: a service's client, the supervisor of extension programs,
 process groups, folders and private files, reading pipes, a pane's
-output as text, and method parameters. The `ctm` crates do not use it;
+output as text, and method parameters. i3tui does not use it;
 `imux` and each of its extensions do. How the kernel fits into the
 program is in [the architecture](../architecture.md); what the session
 publishes and answers is in [the kernel and the
@@ -32,7 +32,7 @@ extensions](../services.md#kernel-and-services).
 | [`params`](#params-a-methods-parameters) | a method's parameters, read one way |
 | [`typed`](#typed-and-kept) | the input history's kinds |
 | [`kept`](#typed-and-kept) | when a session's records may be deleted |
-| `duration` | ctm-core's reading of a length of time (`90s`, `10m`), re-exported so a config and the kernel agree |
+| `duration` | i3tui-core's reading of a length of time (`90s`, `10m`), re-exported so a config and the kernel agree |
 
 ## Messages
 
@@ -355,7 +355,7 @@ The folders imux and its extensions keep things in, found one way. A
 variable that is empty or not an absolute path is as if unset, as the
 XDG Base Directory spec says, so nothing is read from or written to the
 folder a program happens to run in. A test (`tests/one_door.rs`) reads
-every non-ctm crate and fails on a folder variable read any other way,
+every non-i3tui crate and fails on a folder variable read any other way,
 or a folder made or a mode picked at a call site; clippy's
 `disallowed-methods` holds the rest.
 

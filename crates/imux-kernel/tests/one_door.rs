@@ -9,9 +9,7 @@
 //! or relative one is the folder a program runs in), and, as a second
 //! net, on `create_dir_all(` or a mode picked at a call site.
 //!
-//! Code past a file's first `#[cfg(test)]` (its tests) is not read. The
-//! `ctm` crates, the UI below imux that takes no kernel, are not either:
-//! they read `HOME` only to show a path as `~/…`.
+//! Code past a file's first `#[cfg(test)]` (its tests) is not read.
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"
@@ -52,10 +50,7 @@ fn folders_and_private_files_are_reached_only_by_dirs() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&crates).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("ctm") {
-            rust_files(&entry.path().join("src"), &mut files);
-        }
+        rust_files(&entry.path().join("src"), &mut files);
     }
     assert!(files.len() > 20, "the crates' code was not found");
     let mut other_ways = Vec::new();

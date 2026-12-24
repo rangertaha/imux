@@ -43,14 +43,14 @@ floating pane.
 Every part of the architecture is a node of a graph, timed where it runs:
 a turn of the server's loop (`imux.turn`) and each of its phases
 (`imux.msg.input`, `imux.kernel`, `imux.scripts`, `imux.draw`), a key
-(`ctm.key`), a frame (`ctm.render`) and its parts (`ctm.tiling`, each
-pane's `ctm.pane`, `ctm.bar`, `ctm.overlay`), each command run
-(`ctm.command`, its action the detail) and pane action (`ctm.act`), each
-host command (`imux.host`), a pane drawn for a preview (`ctm.shot`), a
+(`i3tui.key`), a frame (`i3tui.render`) and its parts (`i3tui.tiling`, each
+pane's `i3tui.pane`, `i3tui.bar`, `i3tui.overlay`), each command run
+(`i3tui.command`, its action the detail) and pane action (`i3tui.act`), each
+host command (`imux.host`), a pane drawn for a preview (`i3tui.shot`), a
 terminal's output parsed (`imux.term.parse`, on its reader's thread):
 the latency of commands, actions and nodes, by name. Each span knows the span it
-ran inside, so the spans are the graph's calls: `imux.draw` → `ctm.render`
-→ `ctm.pane`.
+ran inside, so the spans are the graph's calls: `imux.draw` → `i3tui.render`
+→ `i3tui.pane`.
 
 It is compiled into every build and switched at run time: on in a debug
 build or with `IMUX_PROFILE=1`, off in a release one, where a span costs
@@ -77,7 +77,7 @@ after ten seconds rather than holding the store.
 An AI agent asks the same through the MCP server (`perf_graph`,
 `perf_hot`, `perf_compare`, [mcp](mcp.md)): to find what to make faster,
 and to see that a change did. A part of the code is instrumented with
-`ctm::trace::span("node.name")` (or `span_with`, its detail made only
+`i3tui::trace::span("node.name")` (or `span_with`, its detail made only
 while recording), held until the work is done.
 
 A detail never holds what a person typed or sent: a key's span has none

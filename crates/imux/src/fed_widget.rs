@@ -5,8 +5,7 @@
 //! on its `events` stream, as a table's source does; one piece of
 //! plumbing, [`FedPane`], serves each widget through [`Fed`].
 //!
-//! The source's lines are imux's, as `docs/components/candles.md` and
-//! `ladder.md` give them. Each widget reads them on the writer's thread,
+//! The source's lines are imux's, as `docs/charts.md` gives them. Each widget reads them on the writer's thread,
 //! keeps what `pane.read` and `pane.list` say, and sends the component
 //! what changed, in the component's own terms.
 
@@ -605,6 +604,7 @@ impl<W: Fed> FedPane<W> {
         let told: Told = Rc::default();
         let waking = Arc::clone(shell);
         let inner = ComponentPane::new(name.clone(), W::element(changes, &told))
+            .tree_keys(false)
             .with_waker(Arc::new(move || waking.waker.wake()));
         Self {
             id,

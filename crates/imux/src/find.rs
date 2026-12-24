@@ -132,7 +132,7 @@ impl Finder {
     }
 }
 
-/// How well `query` matches `text`: ctm's matcher, every finder's
+/// How well `query` matches `text`: i3tui's matcher, every finder's
 /// ([`i3tui_tiles::fuzzy`]: fzf's terms, smart case); none when it does not.
 pub(crate) fn score(query: &i3tui_tiles::fuzzy::Query, text: &str) -> Option<i64> {
     #[expect(

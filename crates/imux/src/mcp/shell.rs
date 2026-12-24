@@ -295,7 +295,7 @@ fn several_words(part: &str) -> bool {
     part.split_whitespace().nth(1).is_some()
 }
 
-/// Whether ctm's `command` only moves the focus, arranges the layout or
+/// Whether i3tui's `command` only moves the focus, arranges the layout or
 /// scrolls: never types into a pane, closes one, or ends the session.
 fn harmless(command: &i3tui_tiles::Command) -> bool {
     use i3tui_tiles::{Command, ErrorsArg};
@@ -325,7 +325,7 @@ fn harmless(command: &i3tui_tiles::Command) -> bool {
 /// Whether every command of command line `line` is [`harmless`], read
 /// as the session reads it (cut where it cuts it, each part of more than
 /// one word, so no pane's own command or host's one-word command is
-/// taken for ctm's). Anything else (`pane send`, `kill`, `exit`, `qa`,
+/// taken for i3tui's). Anything else (`pane send`, `kill`, `exit`, `qa`,
 /// `host …`, a name defined, a line not read here) may write to any
 /// pane or end the session.
 fn harmless_line(line: &str) -> bool {

@@ -142,7 +142,7 @@ they step its completions, as Tab and Shift+Tab do. Its menu is as
 narrow as Neovim's, from where the typing starts, what begins with what
 is typed first: two columns, each name as typed (`term`, `chat`,
 `search [regex]`) and what it does in a few words beside it (a command
-of ctm's, its key; a setting, its value and choices; `noh` `= nohl`),
+of i3tui's, its key; a setting, its value and choices; `noh` `= nohl`),
 as wide as they need, nothing cut. Up and Down move a finder's
 list, as `Ctrl+n`/`Ctrl+p` and
 `Ctrl+j`/`Ctrl+k` do, PageUp and PageDown a page. In the explorer's
@@ -172,7 +172,7 @@ pane "terminal" {
 Its keys come before COMMAND's while such a pane has the focus (a `$mod`
 key works from any mode, a plain one in COMMAND); its commands run as
 `:gs`, offered first among the command line's completions. A pane's own
-command comes before ctm's of the same name (one named `q` runs, not the
+command comes before i3tui's of the same name (one named `q` runs, not the
 quitting `q`), from the command line, the pane's box and a call alike. One pane can
 have its own while it runs: `:bind ctrl+g pane send make\n`, `:unbind
 ctrl+g`, `:define t pane send cargo test\n` (a script: `imux::command`

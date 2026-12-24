@@ -1,4 +1,4 @@
-//! A session's server: it holds the panes, their programs and ctm's
+//! A session's server: it holds the panes, their programs and i3tui's
 //! tree, and draws the screen for every client attached.
 //!
 //! The server lives apart from any terminal, so its programs run on while
@@ -333,7 +333,7 @@ fn flat_steps<'a>(command: &'a i3tui_tiles::Command, steps: &mut Vec<&'a i3tui_t
     }
 }
 
-/// Whether ctm's command `step` closes panes: the last of them closed,
+/// Whether i3tui's command `step` closes panes: the last of them closed,
 /// the session ends.
 const fn closes_panes(step: &i3tui_tiles::Command) -> bool {
     matches!(
@@ -475,7 +475,7 @@ pub(crate) struct Options {
     pub(crate) socket: PathBuf,
     /// What its first pane runs.
     pub(crate) first: Spawn,
-    /// ctm's config.
+    /// i3tui's config.
     pub(crate) config: Config,
     /// The lines of scrollback each terminal keeps.
     pub(crate) scrollback: usize,
@@ -504,7 +504,7 @@ pub(crate) struct Options {
 
 /// What reading the config again gives.
 pub(crate) struct Reloaded {
-    /// ctm's config.
+    /// i3tui's config.
     pub(crate) config: Config,
     /// The extensions.
     pub(crate) extensions: Vec<crate::ext::Manifest>,
@@ -833,7 +833,7 @@ fn program_row_name(program: &script::ProgramRow) -> String {
     )
 }
 
-/// Whether `name` is one of imux's own commands or ctm's (`kill`,
+/// Whether `name` is one of imux's own commands or i3tui's (`kill`,
 /// `split`), which neither an extension (`command.register`) nor a
 /// script (`imux::define`) may take: the command line would run theirs.
 pub(crate) fn own_command(name: &str) -> bool {
@@ -907,14 +907,14 @@ pub(crate) fn command_name_refused(name: &str) -> Option<String> {
 }
 
 /// Why `name` may not name a segment a script (`imux::segment`) or an
-/// extension (`bar.set`) adds, if it may not: one word, none of ctm's own
+/// extension (`bar.set`) adds, if it may not: one word, none of i3tui's own
 /// (`git`, `mode`), one rule for both.
 pub(crate) fn segment_name_refused(name: &str) -> Option<String> {
     (!matches!(
         i3tui_tiles::Segment::named(name),
         Some(i3tui_tiles::Segment::Own(_))
     ))
-    .then(|| format!("{name:?}: a segment is one word, none of ctm's own"))
+    .then(|| format!("{name:?}: a segment is one word, none of i3tui's own"))
 }
 
 /// Why `name` may not name a kind of pane a script (`imux::pane`) adds,
@@ -2081,7 +2081,7 @@ impl Session {
         self.effects(Some(id), effects);
     }
 
-    /// Does what ctm asked of the host, after client `by`'s key (none: a
+    /// Does what i3tui asked of the host, after client `by`'s key (none: a
     /// script's or a program's command).
     fn effects(&mut self, by: Option<u64>, effects: Vec<Effect>) {
         for effect in effects {
@@ -3986,7 +3986,7 @@ impl Session {
         }
     }
 
-    /// Runs `line` on ctm's command line for a script or a program.
+    /// Runs `line` on i3tui's command line for a script or a program.
     fn command(&mut self, line: &str) -> Result<(), String> {
         let effects = self.manager.command(line).map_err(|err| err.to_string())?;
         self.effects(None, effects);
@@ -5319,14 +5319,14 @@ impl Session {
         let keys = needed_line(call, "keys")?;
         let command = needed_line(call, "command")?;
         // Typed before anything is made of them: one chord, one
-        // command as ctm parses it, checked as it will run (run
+        // command as i3tui parses it, checked as it will run (run
         // later with no caller: held to the binder's role now),
         // and the config line written from them, not the text.
         let chord: i3tui_tiles::Chord = keys
             .parse()
             .map_err(|_| format!("\"keys\": {keys}: not one chord ($mod+k)"))?;
         // Read as the command line reads it (the host's commands, an
-        // extension's or a script's, then ctm's), no pane's own: it runs
+        // extension's or a script's, then i3tui's), no pane's own: it runs
         // wherever the focus is when the key is pressed.
         let parsed = self
             .manager
@@ -5347,7 +5347,7 @@ impl Session {
         }
         may_run_parsed(call.role, &stored)?;
         // Pressed, a key runs as the owner: one bound below admin runs
-        // ctm's own commands only, never a host line (a trigger, a
+        // i3tui's own commands only, never a host line (a trigger, a
         // script's or an extension's command) its binder could not.
         if call.role < imux_kernel::Role::Admin && runs_host(&stored) {
             return Err(format!(
@@ -7943,7 +7943,7 @@ mod id_tests {
     }
 }
 
-/// Makes the session: its scripts run, ctm made over their config, and
+/// Makes the session: its scripts run, i3tui made over their config, and
 /// its first panes opened.
 /// What every program of the session finds in its environment: the
 /// session's socket and name; its id (`IMUX_SESSION_ID`, which finds it
@@ -7964,7 +7964,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(("IMUX_SESSION_ID".to_owned(), session_id().to_owned()));
-    // The scripts run before ctm is made: their config lines are its.
+    // The scripts run before i3tui is made: their config lines are its.
     let mut config = options.config;
     let script_config = script::start(&options.name, &options.scripts, restoring.restores());
     let mut warnings = options.warnings;

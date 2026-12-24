@@ -18,7 +18,7 @@ def overview():
     for i, (a, b) in enumerate(clients):
         s.box(34, 80 + i * 66, 192, 52, a, b, size=14)
     group(s, 270, 54, 290, 400, "A session: imux server", edge=TEAL)
-    s.box(290, 80, 250, 52, "tiling tree", "ctm", size=14)
+    s.box(290, 80, 250, 52, "tiling tree", "i3tui", size=14)
     s.box(290, 168, 250, 52, "terminal panes", "PTY + vt100", size=14)
     s.box(290, 256, 250, 52, "pane streams", "bytes in and out", size=14)
     s.box(290, 368, 250, 56, "kernel", "every method, every role", edge=TEAL, size=15)

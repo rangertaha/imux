@@ -17,9 +17,9 @@ PROGRAMS := imux
 FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
-.PHONY: docs-check cli-reference help casts cluster-cast video shots build release systemd example examples-list run attach ls demo test test-imux clippy fmt fmt-check bench \
+.PHONY: docs-check cli-reference help casts cluster-cast video shots build release systemd  run attach ls demo test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean dist cluster cluster-test cluster-measure cluster-down \
-        book diagrams ctm-shots help-check perf-gate
+        book diagrams i3tui-reference help-check perf-gate
 
 ##@ General
 
@@ -45,17 +45,8 @@ release: ## Build optimized binaries of every program in target/release
 dist: ## Pack every program for a release in dist/ (TARGET=host triple)
 	contrib/release/package.sh $(TARGET)
 
-example: ## Run a ctm example (NAME=tutorial-1; see make examples-list)
-	$(CARGO) run -q --example $(or $(NAME),tutorial-1)
-
-examples-list: ## List the ctm examples
-	@$(CARGO) run --example 2>&1 | sed -n 's/^    //p'
-
 doc: ## Build the API docs and open them
 	$(CARGO) doc --workspace --no-deps --open
-
-ctm-shots: ## Draw the book's ctm pictures and widget keys again
-	$(CARGO) run -q -p ctm-app --example docshots
 
 # The docs' graphics are SVG only: any other image under docs/, or one
 # the README or a page links to, refused. The one exception is a video
@@ -68,6 +59,9 @@ docs-check: ## Check every imux command the book shows against the program
 cli-reference: ## Write docs/reference/cli.md from imux's own help
 	$(CARGO) build -q -p imux
 	python3 docs/reference/cli.py target/debug/imux
+
+i3tui-reference: ## Write the settings and commands pages from i3tui's
+	python3 docs/reference/i3tui.py
 
 images: ## Check the docs hold only SVG images, no Mermaid (make diagrams)
 	@found=$$(git ls-files docs README.md | grep -iE '\.($(IMAGES))$$' | grep -vE '^docs/video/[^/]+\.mp4$$' || true); \
@@ -107,7 +101,6 @@ test: ## Run every workspace test, and the vendored crates' own
 	$(CARGO) test --workspace
 	$(CARGO) test --manifest-path vendor/vt100/Cargo.toml --target-dir target/vendor
 	$(CARGO) test --manifest-path vendor/libp2p-stream/Cargo.toml --target-dir target/vendor
-	$(CARGO) test --manifest-path vendor/rune/Cargo.toml --target-dir target/vendor --lib imux_budget
 
 test-imux: ## Run the imux crate's tests only
 	$(CARGO) test -p imux

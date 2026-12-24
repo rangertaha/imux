@@ -1,7 +1,7 @@
 # TUI design patterns
 
 The patterns imux's screen is built from, each with the reason it is that
-way and where it lives in the code. They hold for every part of ctm (the
+way and where it lives in the code. They hold for every part of i3tui (the
 TUI library imux is built on): a new part follows them, or this page says
 why it does not. The keys' own pattern, and the conflicts it avoids, are
 in [why the keys are as they are](key-design.md).
@@ -15,7 +15,7 @@ pane's top left corner (`mode_chip`) and the focused pane's status line
 show the mode by its first letter (C, I, V, R) in its colour: COMMAND in the
 accent, INPUT (and PREFIX, PROMPT) in the indicator, the rest in their
 own (`mode "x" --colour`). *Why:* a key means one thing in one mode, and
-the screen always says which. `crates/ctm-core/src/modes.config`,
+the screen always says which. i3tui-core's `modes.config`,
 `chrome/bar.rs::mode_style`.
 
 **Esc comes back.** Esc leaves every mode for COMMAND; `$mod+Esc` leaves
@@ -29,7 +29,7 @@ in INPUT. imux's own keys are COMMAND's plain keys and the leader's tree
 (`Space` in COMMAND, `$mod+o` from every mode). *Why:* the tree is always
 one chord away while typing, and a shell keeps its Alt keys.
 
-**A pane's mode lives under ctm's.** A pane in a mode of its own that is
+**A pane's mode lives under i3tui's.** A pane in a mode of its own that is
 not text (a terminal's scrollback) is under VISUAL: the chip says `VISUAL
 › SCROLL`, the pane's keys first, VISUAL's for what it leaves free; out
 of VISUAL, the pane leaves its mode too. A pane taking text (a field)
@@ -76,7 +76,7 @@ scrollback fills.
 **Segments are named, so anyone can add one.** The config orders them
 (`statusline mode pane | program position` by default; `git path status | keys host percent`
 there too); a name
-that is none of ctm's is the host's or a plugin's (`Components::segment`,
+that is none of i3tui's is the host's or a plugin's (`Components::segment`,
 `imux::segment`). What does not fit gives way from the right's first
 segment, the mode last. *Why:* customisable by config and by plugins
 like everything else, with no fixed layout to fight.
@@ -91,7 +91,7 @@ counted (`git.rs`). *Why:* a frame never waits on a process.
 menu, settings, chooser, the command line, the timer) implements
 `Overlay`: while open it is handed every key, and its `Flow` says
 whether it stays, closes, or closes and has the manager do something.
-The way out (`$mod+Shift+e`: ctm's exit, imux's detach) works from any
+The way out (`$mod+Shift+e`: i3tui's exit, imux's detach) works from any
 of them but the timer, which locks every key but its unlock.
 `chrome/mod.rs`.
 
@@ -107,7 +107,7 @@ the bottom, by the prompt; help, read as a list, runs down from the
 top), the prompt box under it (`> `, how many
 match of how many), the preview beside them, each a rounded box titled
 on its top line; Esc and the screen is as it was. The pane search (`/`)
-previews a pane by drawing it: ctm draws the row's pane into a buffer
+previews a pane by drawing it: i3tui draws the row's pane into a buffer
 of its own just before the overlay draws (`Overlay::preview_pane`,
 `ChooserSource::preview_pane`), at the size it was drawn at, never
 sizing it. *Why:* searching is a moment, not a place to go; the preview
@@ -172,13 +172,13 @@ workspace's edge to the pane), the workspace's number on the bar, and
 the pane's title, each kind its own colour and mark with its count
 (`✗2`, `◆3`), never by colour alone, failures over matches where they
 meet; `Space e n` and `Space e m` follow them, `Space e c` clears. The component only
-counts (`Component::failures`, `Component::matches`); ctm owns the
+counts (`Component::failures`, `Component::matches`); i3tui owns the
 weights and the cleared and seen marks. *Why:* attention that leads to
 its cause from anywhere, without stealing the focus.
 `manager/weights.rs`, `render.rs::draw_weights`.
 
 **Use ranks.** Panes, chords and commands are ranked by frecency
-(`ctm_core::usage`); the ranking moves the focus (`rank more|less`),
+(`i3tui_core::usage`); the ranking moves the focus (`rank more|less`),
 orders the pane search, brightens titles, paces the drawing of little
 used panes and answers `focus predicted` (the leader's `n p`) where
 nothing is learned. A walk keeps its
@@ -227,13 +227,13 @@ completions; the KEYS menu lists them under "This pane's own".
 
 **Defaults shown, commented out.** `default.config` shows the built-in
 modes' keys, the status line's segments and a pane block commented out,
-ready to copy and change; a test keeps the comment equal to what ctm
+ready to copy and change; a test keeps the comment equal to what i3tui
 reads. *Why:* the config documents itself, and never drifts.
 
 ## Drawing
 
 **One place draws around a pane.** A component draws its content and
-nothing else; ctm draws its border, title, badge, status line and gutter
+nothing else; i3tui draws its border, title, badge, status line and gutter
 around it (`chrome/frame.rs`, `chrome/statusline.rs`). *Why:* every pane
 looks the same, and no component can get it wrong.
 

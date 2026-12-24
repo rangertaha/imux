@@ -2,24 +2,24 @@
 
 Every command of imux's own: typed after `:` on the command line,
 bound to a key (`bindsym $mod+f fullscreen toggle`), chained with
-`;`, or sent from outside (`imux cmd …`). Scripts and extensions add
+`;` or `,`, or sent from outside (`imux cmd …`). Scripts and extensions add
 their own, listed by `:` and Tab. How the command line works is in
 [the bar](../guide/bar.md).
 
-<!-- Made from the code (enum Command's docs): BLESS=1 cargo test -p ctm-core reference -->
+<!-- Made from i3tui's page: make i3tui-reference -->
 
 | command | does |
 |---|---|
 | `focus left\|right\|up\|down`, `focus parent\|child`, `focus child N`, `focus sibling next\|prev\|first\|last`, `focus next\|prev`, `focus pane next\|prev`, `focus mode_toggle\|floating\|tiling`, `focus back\|forward`, `focus predicted` | The focus moved that way, up or down the tree, to a sibling, between the tiling and the floating layer, along the jump list (vim's Ctrl+o, Ctrl+i), or to the pane likeliest next. |
 | `move left\|right\|up\|down` | Moves the focused node. |
 | `timer [+\|-TIME] [LINE]`, `timer cancel` | A timer over the whole screen, taking every key until it is done, then `LINE` run where the focused pane runs (what is left out, the config's); `cancel` stops it, its line not run. |
-| `move container to workspace N` | Sends the focused node there. |
-| `workspace N`, `workspace back_and_forth\|predicted\|next\|prev\|new` | To workspace 1 to 10, the one shown before, the likeliest next, the next or the one before round the numbers, or the first free one. |
+| `move container to workspace N` | Sends the focused node there. `move window to` and `move to` work too, as in i3. |
+| `workspace N`, `workspace back_and_forth\|predicted\|next\|prev\|new` | To workspace 1 to 10, the one shown before, the likeliest next, the next or the one before round the numbers, or the first free one (the empty one showing when the rest are in use). |
 | `rename workspace to NAME` | Names the workspace showing. |
 | `split h\|v` (`horizontal`, `vertical`) | Where the next pane opens, beside the focused one or below it. |
-| `layout default\|toggle split\|splith\|splitv\|stacking\|cards\|carousel`, `layout tabbed [top\|left\|bottom\|right]` | The focused container's layout, its tabs on the side named. |
+| `layout default\|toggle split\|splith\|splitv\|stacked\|cards\|carousel`, `layout tabbed [top\|left\|bottom\|right]` | The focused container's layout, its tabs on the side named. `stacking`, i3's name, works too. `cards` is a deck, one child open with the titles of those before it above and of those after it below. |
 | `kill` | Closes the focused node. |
-| `resize grow\|shrink width\|height` | The focused node made bigger or smaller that way. |
+| `resize grow\|shrink width\|height` | The focused node made bigger or smaller that way. i3's amounts after it (`10 px or 10 ppt`) are read, the step imux's own. i3's `left\|right` is the width, `up\|down` the height. |
 | `resize even` | The focused container's children given the same size. |
 | `floating toggle` | The focused pane floated over the tiling, or put back in it. |
 | `floating back` | A floating pane put back in the tiling where it floated from (beside the node it was next to), or a tiled one floated. imux's own: i3's `floating toggle` tiles a pane beside the focused one instead. |
@@ -27,7 +27,8 @@ their own, listed by `:` and Tab. How the command line works is in
 | `mode NAME` | Enters a binding mode; `default` leaves it. |
 | `mode --once NAME` | Enters a binding mode for one key, then goes back to the mode it was entered from (INPUT, say): a key of its runs, any other key or Escape only goes back. |
 | `pass` | The next key goes to the focused terminal's program as it was typed, a `$mod` key too (as vim's Ctrl+v takes the next key verbatim). |
-| `open [COMPONENT]` (`term`, `terminal` | A terminal): a new pane, of the default component when none is named. |
+| `open [COMPONENT]` (`term`, `terminal`) | A new pane, of the default component when none is named; `term` and `terminal` open a terminal. |
+| `program NAME` | A new pane running program `NAME` from the program folders (a `bin/` beside the app, and each config `bin` line). |
 | `collapse` | Folds the focused pane's split into tabs. |
 | `expand` | Unfolds it. |
 | `fold toggle` | Folds the focused pane's split, or unfolds the folded container above it (vim's `za`). |
@@ -44,6 +45,7 @@ their own, listed by `:` and Tab. How the command line works is in
 | `picker [TAB]` | Opens the picker. |
 | `map` | Opens the map of every workspace. |
 | `settings` | Opens the settings of the focused node. |
+| `config issues` (`config`) | Lists each line of the config read that is not used as written, its number and why: one that does not read, one read and not used, a key bound twice. |
 | `explode`, `implode`, `explode toggle` (none) | The tree drawn exploded, each container outlined with a gap inside it and each pane boxed, or back as it was. |
 | `set [NAME [VALUE]]` | A setting of the config set for this session and kept in the config file (as vim's `:set`); `set NAME` says its value, `set` alone offers them all. |
 | `help` | Lists the keys. |
@@ -75,7 +77,7 @@ their own, listed by `:` and Tab. How the command line works is in
 | `exit` | Asks the host to end. |
 | `nop` | Nothing, to unbind a key. |
 | `explore` | The files under the focused pane's directory, as a tree, a path picked typed into the pane (`:Ex`, as Neovim's). |
-| `a; b` | Commands run one after another, as i3 chains them (`layout tabbed; mode "default"`). A `;` inside double quotes is the command's own. |
+| `a; b`, `a, b` | Commands run one after another, as i3 chains them (`layout tabbed; mode "default"`, `exec a, focus left`). A `;` or `,` inside double quotes is the command's own. In a quoted name or text, `\"` is a quote and `\\` a backslash (`rename workspace to "say \"hi\""`). |
 
 Vim's names work too, as their vim command does: `:q`, `:qa`, `:sp`,
 `:vs`, `:tabnew`, `:tabnext`, `:bn`, `:Ex` and the rest.

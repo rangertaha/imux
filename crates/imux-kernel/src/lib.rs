@@ -30,7 +30,7 @@ pub mod client;
 pub mod dirs;
 pub mod kept;
 mod meter;
-/// Lengths of time, read one way: ctm-core's, so a config and the kernel agree.
+/// Lengths of time, read one way: i3tui-core's, so a config and the kernel agree.
 pub use i3tui_core::duration;
 pub mod params;
 pub mod plain;

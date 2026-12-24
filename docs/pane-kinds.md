@@ -19,7 +19,7 @@ of work, and each is opened by name (`:open NAME`, or
 
 [Tables and charts](guide/tables-and-charts.md) shows the table, chart
 and ladder panes at work. A Rune [plugin](plugins.md) can make a kind of
-its own, drawn from [widgets](components/index.md).
+its own, drawn from [i3tui](https://rangertaha.github.io/i3tui/)'s components.
 
 ```{toctree}
 :hidden:
