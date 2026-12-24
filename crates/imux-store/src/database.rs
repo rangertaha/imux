@@ -2036,9 +2036,12 @@ pub(crate) fn chat_message(message: &Value, peer: Option<&str>, now_ms: u64) -> 
 
 impl Drop for Database {
     /// What was queued written before the runtime stops: a store let
-    /// go loses no event it was told.
+    /// go loses no event it was told. Then the file closed, and waited
+    /// for: its thread still at it as the program ends uses what
+    /// `SQLCipher` frees then, and crashes.
     fn drop(&mut self) {
         let _ = self.settled();
+        let _ = self.run(None, |conn| async move { conn.db.close().await });
     }
 }
 
@@ -2225,6 +2228,8 @@ mod tests {
         })
         .unwrap_or_else(|err| panic!("{err}"));
         drop(db);
+        // Closed by then, not left to a thread: its log (WAL) is gone.
+        assert!(!dir.join("store.sqlite3-wal").exists());
         let holds = |name: &str| {
             std::fs::read(dir.join(name))
                 .is_ok_and(|all| all.windows(word.len()).any(|at| at == word.as_bytes()))
