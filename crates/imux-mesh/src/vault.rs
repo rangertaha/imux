@@ -440,14 +440,14 @@ impl Place {
                 }
                 // Moved, and cut off before the file was put aside.
                 let key = self.kept(id)?;
-                self.put_aside(&open)?;
+                node_put_aside(&open)?;
                 return Ok(key);
             }
             (None, filed) => filed.unwrap_or_else(Keypair::generate_ed25519),
         };
         self.put(&key)?;
         if open.exists() {
-            self.put_aside(&open)?;
+            node_put_aside(&open)?;
         }
         Ok(key)
     }
@@ -458,18 +458,6 @@ impl Place {
         let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
         self.keychain.set(&entry(id), &bytes, self.wait())?;
         self.write(NODE_ID, &format!("{id}\n"))
-    }
-
-    /// The open key's file, its key safe in the keychain, out of the way:
-    /// kept for the person to delete, and no longer read.
-    fn put_aside(&self, open: &Path) -> Result<(), String> {
-        let moved = self.dir.join(NODE_MOVED);
-        std::fs::rename(open, &moved).map_err(|err| format!("{}: {err}", open.display()))?;
-        eprintln!(
-            "imux mesh: the node's key is in the system keychain now; the old file is {}, delete it once the mesh runs",
-            moved.display()
-        );
-        Ok(())
     }
 
     /// The ID of the node whose key the keychain keeps for this folder.
@@ -513,7 +501,11 @@ impl Place {
     /// How long the keychain is waited for: a person at a command has the
     /// time to unlock it, the session's node starts without.
     fn wait(&self) -> Duration {
-        Duration::from_secs(if self.ask { 60 } else { 5 })
+        if self.ask {
+            Duration::from_secs(60)
+        } else {
+            crate::keychain::SHORT
+        }
     }
 
     fn write(&self, file: &str, text: &str) -> Result<(), String> {
@@ -608,7 +600,7 @@ impl Place {
         self.put(key)?;
         let open = self.dir.join(NODE_PLAIN);
         if open.exists() {
-            self.put_aside(&open)?;
+            node_put_aside(&open)?;
         }
         match was {
             Some(was) if was != key.public().to_peer_id() => {
@@ -709,6 +701,27 @@ fn credential() -> Result<Option<Keypair>, String> {
     }
 }
 
+/// The open key's file, its key safe in the keychain, out of the way:
+/// kept for the person to delete, and no longer read.
+fn node_put_aside(open: &Path) -> Result<(), String> {
+    let moved = put_aside(open)?;
+    eprintln!(
+        "imux mesh: the node's key is in the system keychain now; the old file is {}, delete it once the mesh runs",
+        moved.display()
+    );
+    Ok(())
+}
+
+/// Key file `path`, its key safe elsewhere, renamed `PATH.moved`: where
+/// it is now.
+pub fn put_aside(path: &Path) -> Result<PathBuf, String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".moved");
+    let moved = path.with_file_name(name);
+    std::fs::rename(path, &moved).map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(moved)
+}
+
 /// `path` gone, there or not.
 fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
@@ -717,6 +730,94 @@ fn remove(path: &Path) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+/// Whether the CA's key `file` names is the keychain's: one in imux's own
+/// folder. A folder the person names (a disk kept offline, a server's)
+/// keeps its keys in files.
+#[must_use]
+pub fn ours(file: &Path) -> bool {
+    config::state_dir().is_some_and(|state| file.parent() == Some(&state.join("ca")))
+}
+
+/// Beside where a CA's key file would be: whose key the keychain keeps.
+fn ca_id_file(file: &Path) -> PathBuf {
+    file.with_extension("id")
+}
+
+/// Whether there is a CA's key `file` names, in the keychain or a file.
+#[must_use]
+pub fn has_ca_key(file: &Path) -> bool {
+    file.exists() || (ours(file) && ca_id_file(file).exists())
+}
+
+/// The CA's key `file` names, which must be there. One an older imux left
+/// open in its own folder is moved to the keychain first; used from its
+/// file, and said, when no keychain takes it.
+pub fn ca_key(file: &Path) -> Result<Keypair, String> {
+    if file.exists() || !ours(file) {
+        let key = config::existing_key(file)?;
+        if ours(file) {
+            match keep_ca_key(file, &key).and_then(|()| put_aside(file)) {
+                Ok(moved) => eprintln!(
+                    "imux mesh: the CA's key is in the system keychain now; the old file is {}, delete it once a certificate is signed",
+                    moved.display()
+                ),
+                Err(why) => eprintln!("imux mesh: the CA's key stays in its file: {why}"),
+            }
+        }
+        return Ok(key);
+    }
+    let id_file = ca_id_file(file);
+    let id: PeerId = match std::fs::read_to_string(&id_file) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .map_err(|_| format!("{}: not a key's ID", id_file.display()))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: no key there", file.display()));
+        }
+        Err(err) => return Err(format!("{}: {err}", id_file.display())),
+    };
+    let bytes = Keychain::here()
+        .get(&ca_entry(id), crate::keychain::SHORT)?
+        .ok_or_else(|| format!("the system keychain holds no key for this CA ({id})"))?;
+    let key = Keypair::from_protobuf_encoding(&bytes)
+        .map_err(|err| format!("the system keychain's {}: {err}", ca_entry(id)))?;
+    if key.public().to_peer_id() == id {
+        Ok(key)
+    } else {
+        Err(format!(
+            "the system keychain's {} is another key",
+            ca_entry(id)
+        ))
+    }
+}
+
+/// The CA's key `file` names, made (P-256) when there is none.
+pub fn make_ca_key(file: &Path) -> Result<Keypair, String> {
+    if has_ca_key(file) {
+        return ca_key(file);
+    }
+    if !ours(file) {
+        return config::key_of_kind(file, true);
+    }
+    let key = Keypair::generate_ecdsa();
+    keep_ca_key(file, &key)?;
+    Ok(key)
+}
+
+fn ca_entry(id: PeerId) -> String {
+    format!("mesh/ca/{id}")
+}
+
+fn keep_ca_key(file: &Path, key: &Keypair) -> Result<(), String> {
+    let id = key.public().to_peer_id();
+    let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
+    Keychain::here().set(&ca_entry(id), &bytes, crate::keychain::SHORT)?;
+    let id_file = ca_id_file(file);
+    imux_kernel::dirs::write_whole(&id_file, format!("{id}\n").as_bytes())
+        .map_err(|err| format!("{}: {err}", id_file.display()))
 }
 
 /// The node's key opened from `sealed`.

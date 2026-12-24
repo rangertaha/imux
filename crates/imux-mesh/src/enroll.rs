@@ -123,7 +123,7 @@ fn issuing(dir: &Path, now: u64) -> Result<(crate::identity::Keypair, cert::Body
     let shown = dir.display();
     // The issuing CA's own: one made here would not be the key its
     // certificate names.
-    let key = crate::config::existing_key(&dir.join("ca.key"))?;
+    let key = crate::vault::ca_key(&dir.join("ca.key"))?;
     let text = std::fs::read_to_string(dir.join("ca.cert"))
         .map_err(|err| format!("{}: {err}", dir.join("ca.cert").display()))?;
     let text = text.trim().to_owned();

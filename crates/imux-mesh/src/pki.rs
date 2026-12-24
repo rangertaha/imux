@@ -22,7 +22,8 @@ pub(crate) enum Ca {
     /// print the root's key, for `[ca] root` in every node's mesh.toml
     Init {
         /// With --pkcs11: the root's slot on the token too (else the root
-        /// is a software key in the CA's folder, to keep offline)
+        /// is a software key: in the system keychain, or with --dir in that
+        /// folder, to keep offline)
         #[arg(long)]
         root_slot: Option<String>,
         /// The root's key, a file there already (the first CA's
@@ -30,7 +31,8 @@ pub(crate) enum Ca {
         #[arg(long, value_name = "FILE", conflicts_with = "root_slot")]
         root_key: Option<PathBuf>,
         /// An issuing CA, for a node to enroll servers with (`[ca]
-        /// issue`): its key a file in the folder, whatever the token
+        /// issue`): its key in the keychain (with --dir, a file in that
+        /// folder), whatever the token
         /// holds, the root's slot alone on it
         #[arg(long)]
         issuing: bool,
@@ -270,6 +272,9 @@ pub(crate) fn signer(
             Some(&pin),
         )?));
     }
+    if crate::vault::ours(file) && crate::vault::has_ca_key(file) {
+        return Ok(Box::new(crate::vault::ca_key(file)?));
+    }
     if !file.exists() {
         return Err(format!(
             "{}: no key there (on a token? --pkcs11 MODULE --slot SLOT)",
@@ -337,16 +342,17 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             if dir.join("ca.cert").exists() {
                 return Err(format!("{}: a CA is there already", dir.display()));
             }
-            // P-256, as a YubiKey holds them: on the token, or in files.
+            // P-256, as a YubiKey holds them: on the token, in the
+            // keychain, or in the files of a folder the person names.
             let make = |file: &str| -> Result<Box<dyn Signer>, String> {
-                Ok(Box::new(config::key_of_kind(&dir.join(file), true)?))
+                Ok(Box::new(crate::vault::make_ca_key(&dir.join(file))?))
             };
             // The fleet's root: on the token, or a file there already. Made
             // only for the first CA, never for an issuing one, which a
             // root no node trusts would leave signing for no one.
             let root: Box<dyn Signer> = match (&token.pkcs11, root_slot, root_key) {
                 (Some(_), Some(slot), _) => signer(token, Some(slot), &dir.join("root.key"))?,
-                (_, _, Some(file)) => Box::new(config::existing_key(file)?),
+                (_, _, Some(file)) => Box::new(crate::vault::ca_key(file)?),
                 (None, Some(_), None) => {
                     return Err("--root-slot is a slot of --pkcs11's token".to_owned());
                 }
@@ -373,11 +379,15 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             let ca_cert = Cert::sign(&body, root.as_ref())?;
             write(&dir.join("ca.cert"), &(ca_cert.to_text() + "\n"))?;
             Ok(format!(
-                "# In every node's mesh.toml; keep the root ({}) offline.\n[ca]\nroot = \"{}\"\n",
+                "# In every node's mesh.toml; the root's key is {}.\n[ca]\nroot = \"{}\"\n",
                 match (root_slot, root_key) {
                     (Some(_), _) if token.pkcs11.is_some() => "on the token".to_owned(),
-                    (_, Some(file)) => file.display().to_string(),
-                    _ => dir.join("root.key").display().to_string(),
+                    (_, Some(file)) => format!("{}: keep it offline", file.display()),
+                    _ if crate::vault::ours(&dir.join("root.key")) => {
+                        "in the system keychain (--dir FOLDER keeps it in a file, to put offline)"
+                            .to_owned()
+                    }
+                    _ => format!("{}: keep it offline", dir.join("root.key").display()),
                 },
                 cert::key_to_text(&root.public())
             ))

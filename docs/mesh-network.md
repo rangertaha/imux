@@ -6,15 +6,17 @@ or an agent's `mesh_join`) adds the network's addresses (`--bootstrap`,
 `--relay`), its private key (`--pnet-key FILE`), its CA (`--ca-root`,
 `--ca-most`) with this node's chain (`--chain FILE`), and with
 `mesh.join`'s `peers`, peers named outright. The secrets are read from
-files, never typed where `ps` shows them, and kept in files of their own
-in the state folder (`network-N.pnet`, `network-N.chain`, mode 0600). The
-configuration, in the store or in mesh.toml, names those files. No
-answer repeats a secret. With no `--listen` and none before, the node
+files, never typed where `ps` shows them. The private key goes to the
+system's keychain, the chain to a file in the state folder
+(`network-N.chain`, mode 0600), and the configuration, in the store or in
+mesh.toml, names them (`pnet = "keychain:network-N"`). A machine with no
+keychain takes the private key in a file of yours: `pnet = "PATH"` in
+mesh.toml. No answer repeats a secret. With no `--listen` and none before, the node
 listens on port 4001: TCP with a private key (QUIC cannot carry one),
 QUIC without.
 
 `imux mesh leave` takes the network out again: its addresses, key and
-CA, and with `--forget-peers` its peers. It deletes the secrets' files
+CA, and with `--forget-peers` its peers. It deletes the secrets
 its configuration names, never another session's; a join that fails
 deletes those it wrote.
 Both restart the node, since where it listens, its key and its CA are

@@ -625,15 +625,16 @@ fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
     read(a).is_some_and(|a| Some(a) == read(b))
 }
 
-/// The private network key at `path`, for a node listening on `listen`
+/// The private network key at `path` (a file, or `keychain:NAME`), for a node listening on `listen`
 /// (QUIC refused: it cannot carry the key).
 fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
-    let path = expand(path)?;
-    let text =
-        std::fs::read_to_string(&path).map_err(|err| format!("pnet {}: {err}", path.display()))?;
-    let key: PreSharedKey = text
-        .parse()
-        .map_err(|err| format!("pnet {}: {err}", path.display()))?;
+    let text = if let Some(name) = path.strip_prefix(crate::keychain::NAMED) {
+        crate::join::kept_key(name)?
+    } else {
+        let file = expand(path)?;
+        std::fs::read_to_string(&file).map_err(|err| format!("pnet {}: {err}", file.display()))?
+    };
+    let key: PreSharedKey = text.parse().map_err(|err| format!("pnet {path}: {err}"))?;
     if let Some(quic) = listen.iter().find(|addr| {
         addr.iter().any(|part| {
             matches!(

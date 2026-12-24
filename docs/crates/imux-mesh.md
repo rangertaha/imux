@@ -165,12 +165,12 @@ imux mesh leave --forget-peers
 | `--chain FILE` | this node's chain from that CA (`ca sign node`); needs `--ca-root` |
 | `--mdns` | find peers on the LAN too |
 
-The secrets are read from files and kept in files of their own in the
-state folder (`network-N.pnet`, `network-N.chain`, mode 0600); the
-configuration names those files, and no answer repeats them. With no
+The secrets are read from files; the private key is kept in the system's
+keychain, the chain in the state folder (`network-N.chain`, mode 0600);
+the configuration names them, and no answer repeats them. With no
 `--listen` and none before, the node listens on port 4001: TCP with a
 private key, QUIC without. `leave` takes the addresses, key and CA out
-(`--forget-peers`: its peers too) and deletes those files. Both restart
+(`--forget-peers`: its peers too) and deletes both. Both restart
 the node and wait up to 30 seconds for it. More in
 [joining a network](../mesh-network.md#joining-a-network-and-leaving-it).
 
@@ -272,8 +272,8 @@ Options of every `ca` command:
 
 | command | flag | default | what it gives |
 |---|---|---|---|
-| `ca init` | `--root-slot SLOT` | | with `--pkcs11`: the root's slot on the token too (else `root.key` in the folder) |
-| | `--issuing` | | an issuing CA, for enrollment: its key a file in the folder whatever the token holds |
+| `ca init` | `--root-slot SLOT` | | with `--pkcs11`: the root's slot on the token too (else in the keychain; with `--dir`, `root.key` in the folder) |
+| | `--issuing` | | an issuing CA, for enrollment: its key in the keychain (with `--dir`, a file in the folder) whatever the token holds |
 | | `--days N` | 1825 (30 with `--issuing`) | how long the CA's certificate lasts, 1 to 36500 |
 | `ca sign node\|user NAME` | `--key KEY` | | their key: `ed25519:…`, `ecdsa:…`, or a node's peer ID (required) |
 | | `--role ROLE` | `viewer` | `none`, `viewer`, `operator`, `admin` |
@@ -409,7 +409,7 @@ Top level:
 | `relays` | none | relays to be reached through behind NAT, each ending `/p2p/ID` |
 | `relay` | `false` | serve as a relay, for allowed peers only |
 | `mdns` | `false` | find allowed peers on the LAN |
-| `pnet` | none | a private network key's file; TCP only (a QUIC `listen` is refused) |
+| `pnet` | none | a private network key: a file, or `keychain:NAME` (`mesh.join`'s); TCP only (a QUIC `listen` is refused) |
 | `subscribe` | none | mesh topics taken from peers allowed to publish them, published here as `mesh.event.TOPIC` |
 | `share` | none | this session's events sent to the mesh, by topic |
 
@@ -686,8 +686,8 @@ In the state folder, `$XDG_STATE_HOME/imux/mesh` (else
 | `revocations` | the CA's lists taken |
 | `audit.log`, `audit.log.1` | the audit trail, a JSON line a request |
 | `session.chain` | `login`'s chain, by default |
-| `network-N.pnet`, `network-N.chain` | a joined network's secrets (mode 0600) |
-| `ca/` | the CA's folder by default: `ca.key`, `ca.cert`, `root.key`, `revoked`, `revocations` |
+| `network-N.chain` | this node's chain for a joined network's CA (mode 0600) |
+| `ca/` | the CA's folder by default: `ca.id` and `root.id` (whose keys the keychain holds), `ca.cert`, `revoked`, `revocations`; a CA folder `--dir` names has its keys as files, `ca.key` and `root.key` |
 
 ## Features
 

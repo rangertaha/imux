@@ -207,3 +207,26 @@ fn a_person_logs_in_with_their_key_and_chain() {
     assert!(!out.status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_ca_in_imux_s_own_folder_keeps_its_keys_in_the_keychain() {
+    let dir = std::env::temp_dir().join(format!("imux-mesh-pki-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = dir.join("imux/mesh/ca");
+    let said = mesh(&["ca", "init"], &dir);
+    assert!(said.contains("in the system keychain"), "{said}");
+    assert!(!ca.join("ca.key").exists() && !ca.join("root.key").exists());
+    let node = mesh(&["id"], &dir);
+    let sign = || mesh(&["ca", "sign", "node", "web1", "--key", node.trim()], &dir);
+    assert_eq!(sign().lines().count(), 2, "a chain");
+    // As an older imux left it: the key open in the folder.
+    let id = std::fs::read_to_string(ca.join("ca.id")).unwrap();
+    let held = dir.join("keychain").join(format!("mesh.ca.{}", id.trim()));
+    std::fs::rename(&held, ca.join("ca.key")).unwrap();
+    std::fs::remove_file(ca.join("ca.id")).unwrap();
+    assert_eq!(sign().lines().count(), 2, "signed as it moves");
+    assert!(held.exists() && !ca.join("ca.key").exists());
+    assert!(ca.join("ca.key.moved").exists());
+    assert_eq!(sign().lines().count(), 2, "signed from the keychain");
+    let _ = std::fs::remove_dir_all(&dir);
+}

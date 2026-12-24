@@ -5,21 +5,24 @@
 //! A network is what its nodes share: where to find them (bootstrap and
 //! relay addresses), its private key when it has one (pnet: no node
 //! without it connects), the CA whose certificates it trusts with this
-//! node's own chain, and the peers named outright. The secrets given (the
-//! pnet key, the chain) are written to files of their own, mode 0600, in
-//! the mesh's state folder, and the configuration names those files, as
-//! a person's would: no secret is kept in the configuration, the store,
-//! or an answer. Leaving takes all of that out again and deletes those
-//! files; what the node is (its key, where it listens) stays.
+//! node's own chain, and the peers named outright. The private key goes
+//! to the system's keychain and the chain (no secret, but the node's own)
+//! to a file, mode 0600, in the mesh's state folder; the configuration
+//! names both: no secret is kept in the configuration, the store, or an
+//! answer. Leaving takes all of that out again and deletes them; what the
+//! node is (its key, where it listens) stays.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-/// A joined network's private key is kept in the state folder as
-/// `network-N.pnet`, this node's chain for its CA as `network-N.chain`:
-/// each join writes files of its own, so a join that fails deletes only
-/// what it wrote, never what the configuration still names.
+use crate::keychain::{Keychain, NAMED, SHORT};
+
+/// A joined network's private key is kept in the keychain as
+/// `mesh/network/network-N` (an older imux's in the state folder, as
+/// `network-N.pnet`), this node's chain for its CA in the state folder as
+/// `network-N.chain`: each join writes its own, so a join that fails
+/// deletes only what it wrote, never what the configuration still names.
 const SECRET_STEM: &str = "network-";
 const PNET: &str = "pnet";
 const CHAIN: &str = "chain";
@@ -103,31 +106,30 @@ impl Join {
 pub struct Joined {
     /// The configuration, joined.
     pub config: Value,
-    /// The secrets' files written.
-    pub written: Vec<PathBuf>,
+    /// The secrets written, as the configuration names them.
+    pub written: Vec<String>,
     /// What it says: the addresses, whether a key and a CA, the peers.
     pub said: Value,
 }
 
 /// `config` (none: a node configured from nothing) with `join` added; the
-/// secrets written into `dir`. One that fails leaves no file it wrote.
+/// secrets written into the keychain and `dir`. One that fails leaves
+/// none it wrote.
 pub fn join(config: Option<Value>, join: &Join, dir: &Path) -> Result<Joined, String> {
     let mut written = Vec::new();
     let joined = joining(config, join, dir, &mut written);
     if joined.is_err() {
-        for path in &written {
-            let _ = std::fs::remove_file(path);
-        }
+        forget(&written);
     }
     joined
 }
 
-/// [`join`], each secret's file written put in `written` as it is.
+/// [`join`], each secret written named in `written` as it is.
 fn joining(
     config: Option<Value>,
     join: &Join,
     dir: &Path,
-    written: &mut Vec<PathBuf>,
+    written: &mut Vec<String>,
 ) -> Result<Joined, String> {
     let mut config = config.unwrap_or_else(|| json!({}));
     let object = config
@@ -155,9 +157,9 @@ fn joining(
         object.insert("mdns".to_owned(), json!(on));
     }
     if let Some(key) = &join.pnet_key {
-        let path = secret(dir, PNET, key)?;
-        object.insert("pnet".to_owned(), json!(path.display().to_string()));
-        written.push(path);
+        let name = keep_key(key)?;
+        object.insert("pnet".to_owned(), json!(name));
+        written.push(name);
     }
     if let Some(root) = &join.ca_root {
         let ca = object.entry("ca").or_insert_with(|| json!({}));
@@ -177,8 +179,8 @@ fn joining(
             ca["most"] = json!(most);
         }
         if let Some(chain) = &join.chain {
-            let path = secret(dir, CHAIN, chain)?;
-            ca["chain"] = json!(path.display().to_string());
+            let path = keep_chain(dir, chain)?.display().to_string();
+            ca["chain"] = json!(path);
             written.push(path);
         }
         if let Some(issuer) = &join.issuer {
@@ -216,12 +218,12 @@ fn joining(
 }
 
 /// `config` with the network taken out: its addresses, key, CA and (when
-/// `forget_peers`) its peers; the secrets' files to delete with it: those
+/// `forget_peers`) its peers; the secrets to delete with it: those
 /// a join wrote that this configuration names, never another's (a
 /// session's whose configuration is its own, sharing the state folder).
 #[must_use]
-pub fn leave(mut config: Value, forget_peers: bool, dir: &Path) -> (Value, Vec<PathBuf>) {
-    let files = named(&config, dir);
+pub fn leave(mut config: Value, forget_peers: bool, dir: &Path) -> (Value, Vec<String>) {
+    let secrets = named(&config, dir);
     if let Some(object) = config.as_object_mut() {
         for key in ["bootstrap", "relays", "pnet", "ca", "mdns"] {
             object.remove(key);
@@ -230,53 +232,120 @@ pub fn leave(mut config: Value, forget_peers: bool, dir: &Path) -> (Value, Vec<P
             object.remove("peer");
         }
     }
-    (config, files)
+    (config, secrets)
 }
 
-/// The secrets' files a join wrote that `before` named and `after` does
+/// The secrets a join wrote that `before` named and `after` does
 /// not: the ones a join replaced, to delete once `after` is kept. Only
 /// ever this configuration's own.
 #[must_use]
-pub fn replaced(before: Option<&Value>, after: &Value, dir: &Path) -> Vec<PathBuf> {
+pub fn replaced(before: Option<&Value>, after: &Value, dir: &Path) -> Vec<String> {
     let after = named(after, dir);
     before
         .map(|before| named(before, dir))
         .unwrap_or_default()
         .into_iter()
-        .filter(|path| !after.contains(path))
+        .filter(|name| !after.contains(name))
         .collect()
 }
 
-/// The secrets' files a join wrote into `dir` that `config` names.
-fn named(config: &Value, dir: &Path) -> Vec<PathBuf> {
+/// The secrets a join wrote (into the keychain, or `dir`) that `config`
+/// names.
+fn named(config: &Value, dir: &Path) -> Vec<String> {
     [&config["pnet"], &config["ca"]["chain"]]
         .into_iter()
         .filter_map(Value::as_str)
-        .map(PathBuf::from)
-        .filter(|path| {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("");
-            path.parent() == Some(dir)
-                && name.starts_with(SECRET_STEM)
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension == PNET || extension == CHAIN)
+        .filter(|name| {
+            name.strip_prefix(NAMED)
+                .is_some_and(|name| name.starts_with(SECRET_STEM))
+                || in_file(name, dir, PNET)
+                || in_file(name, dir, CHAIN)
         })
+        .map(str::to_owned)
         .collect()
 }
 
-/// `text` written to a new file of `kind` in `dir`, mode 0600: its path.
-fn secret(dir: &Path, kind: &str, text: &str) -> Result<PathBuf, String> {
-    imux_kernel::dirs::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+/// Whether `path` is a file of `kind` a join wrote into `dir`.
+fn in_file(path: &str, dir: &Path, kind: &str) -> bool {
+    let path = Path::new(path);
+    path.parent() == Some(dir)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(SECRET_STEM))
+        && path.extension().is_some_and(|extension| extension == kind)
+}
+
+/// The secrets a join wrote deleted, as the configuration named them.
+pub fn forget(secrets: &[String]) {
+    for name in secrets {
+        let gone = match name.strip_prefix(NAMED) {
+            Some(name) => Keychain::here().delete(&entry(name), SHORT),
+            None => match std::fs::remove_file(name) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
+                _ => Ok(()),
+            },
+        };
+        if let Err(err) = gone {
+            eprintln!("imux mesh: {name}, no longer used, is still there: {err}");
+        }
+    }
+}
+
+/// What the keychain keeps a network's key `name` as.
+fn entry(name: &str) -> String {
+    format!("mesh/network/{name}")
+}
+
+/// The network's key the configuration names `name` (after `keychain:`).
+pub fn kept_key(name: &str) -> Result<String, String> {
+    let held = Keychain::here().get(&entry(name), SHORT)?.ok_or_else(|| {
+        format!("the system keychain holds no network key {name}: join the network again")
+    })?;
+    String::from_utf8(held.to_vec()).map_err(|_| format!("the network key {name} is not text"))
+}
+
+/// The configuration `config` with the network key an older imux's join
+/// left in a file moved to the keychain, and that file; none when it names
+/// no such file.
+pub fn moved(config: &Value, dir: &Path) -> Result<Option<(Value, PathBuf)>, String> {
+    let Some(path) = config["pnet"]
+        .as_str()
+        .filter(|path| in_file(path, dir, PNET))
+    else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(path).map_err(|err| format!("{path}: {err}"))?;
+    let mut moved = config.clone();
+    moved["pnet"] = json!(keep_key(&text)?);
+    Ok(Some((moved, PathBuf::from(path))))
+}
+
+/// A name no other join's secret has.
+fn fresh() -> String {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let path = dir.join(format!("{SECRET_STEM}{stamp:x}.{kind}"));
-    let mut text = text.trim().to_owned();
-    text.push('\n');
-    imux_kernel::dirs::write_whole(&path, text.as_bytes())
+    format!("{SECRET_STEM}{stamp:x}")
+}
+
+/// A network's private key put in the keychain: how the configuration
+/// names it.
+fn keep_key(text: &str) -> Result<String, String> {
+    let name = fresh();
+    Keychain::here()
+        .set(&entry(&name), format!("{}\n", text.trim()).as_bytes(), SHORT)
+        .map_err(|err| {
+            format!("the network's key: {err}; or keep it in a file of yours, named in mesh.toml: pnet = \"PATH\"")
+        })?;
+    Ok(format!("{NAMED}{name}"))
+}
+
+/// This node's chain written to a new file in `dir`, mode 0600: its path.
+fn keep_chain(dir: &Path, text: &str) -> Result<PathBuf, String> {
+    imux_kernel::dirs::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let path = dir.join(format!("{}.{CHAIN}", fresh()));
+    imux_kernel::dirs::write_whole(&path, format!("{}\n", text.trim()).as_bytes())
         .map_err(|err| format!("{}: {err}", path.display()))?;
     Ok(path)
 }
@@ -333,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn a_network_joined_keeps_its_secrets_in_files_of_their_own() {
+    fn a_network_joined_keeps_its_key_in_the_keychain_and_its_chain_in_a_file() {
         let dir = dir("join");
         let join = Join::from_params(&json!({
             "bootstrap": ["/ip4/10.0.0.1/tcp/4001/p2p/12D3KooWAbc"],
@@ -359,14 +428,12 @@ mod tests {
         );
         assert_eq!(config["ca"]["root"], "ed25519:ROOT");
         assert!(config["peer"]["old"].is_object() && config["peer"]["hub"].is_object());
-        let pnet = config["pnet"]
-            .as_str()
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        assert!(pnet.starts_with(&dir), "{}", pnet.display());
+        let pnet = config["pnet"].as_str().unwrap_or_default().to_owned();
+        let held = pnet.strip_prefix(NAMED).map(kept_key);
         assert_eq!(
-            std::fs::read_to_string(&pnet).ok().as_deref(),
-            Some("/key/swarm/psk/1.0.0/\n/base16/\nabc\n")
+            held,
+            Some(Ok("/key/swarm/psk/1.0.0/\n/base16/\nabc\n".to_owned())),
+            "{pnet}"
         );
         #[cfg(unix)]
         {
@@ -392,9 +459,7 @@ mod tests {
             vec![pnet.clone()]
         );
         assert_eq!(rejoined.config["ca"]["root"], "ed25519:ROOT", "the CA kept");
-        for path in rejoined.written {
-            let _ = std::fs::remove_file(path);
-        }
+        forget(&rejoined.written);
         // No secret in what it says.
         let said = joined.said.to_string();
         assert!(!said.contains("abc") && !said.contains("CHAIN"), "{said}");
@@ -410,8 +475,37 @@ mod tests {
         assert!(!files.contains(&theirs[0]), "only its own: {files:?}");
         // A file named outside the state folder is the person's: kept.
         let (_, files) = leave(json!({ "pnet": "/etc/imux/network-1.pnet" }), false, &dir);
-        assert_eq!(files, Vec::<PathBuf>::new());
+        assert_eq!(files, Vec::<String>::new());
+        forget(&joined.written);
+        forget(&theirs);
+        assert!(
+            pnet.strip_prefix(NAMED)
+                .is_some_and(|n| kept_key(n).is_err())
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_join_s_key_file_moves_to_the_keychain() -> Result<(), String> {
+        let dir = dir("older");
+        let path = dir.join("network-1.pnet");
+        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        std::fs::write(&path, "KEY\n").map_err(|err| err.to_string())?;
+        let config = json!({ "pnet": path.display().to_string(), "mdns": true });
+        let (now, was) = moved(&config, &dir)?.ok_or("moved")?;
+        assert_eq!(was, path);
+        assert_eq!(now["mdns"], true);
+        let name = now["pnet"].as_str().unwrap_or_default().to_owned();
+        assert_eq!(
+            name.strip_prefix(NAMED).map(kept_key),
+            Some(Ok("KEY\n".to_owned()))
+        );
+        // Moved once; a file of the person's own is left where it is.
+        assert_eq!(moved(&now, &dir)?, None);
+        assert_eq!(moved(&json!({ "pnet": "/etc/net.key" }), &dir)?, None);
+        forget(&[name]);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

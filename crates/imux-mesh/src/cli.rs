@@ -1153,6 +1153,36 @@ impl Extension {
         self.redraw_tree();
     }
 
+    /// `config` with the network key an older imux left in a file moved
+    /// to the keychain, and kept so; as it was when it cannot be.
+    fn network_key_moved(&mut self, config: Value) -> Value {
+        let Some(dir) = config::state_dir() else {
+            return config;
+        };
+        let moved = crate::join::moved(&config, &dir).and_then(|moved| {
+            let Some((now, file)) = moved else {
+                return Ok(None);
+            };
+            if let Err(why) = self.keep(&now) {
+                crate::join::forget(&crate::join::replaced(Some(&now), &config, &dir));
+                return Err(why);
+            }
+            let aside = vault::put_aside(&file)?;
+            eprintln!(
+                "imux mesh: the network's key is in the system keychain now; the old file is {}, delete it once the mesh runs",
+                aside.display()
+            );
+            Ok(Some(now))
+        });
+        match moved {
+            Ok(now) => now.unwrap_or(config),
+            Err(why) => {
+                eprintln!("imux mesh: the network's key stays in its file: {why}");
+                config
+            }
+        }
+    }
+
     /// The configuration taken (the store's, else mesh.toml's: one the
     /// store has none of is kept there from now) and the node started
     /// with it; off, saying why, when there is none.
@@ -1161,9 +1191,18 @@ impl Extension {
             let on_token = self.keys.as_ref().is_some_and(|place| {
                 matches!(crate::tokenkey::Where::read(&place.dir), Ok(Some(_)))
             });
-            let what = if on_token { "on" } else { "sealed to" };
-            format!("locked: its key is {what} a YubiKey; imux mesh unlock (its PIN, a touch)")
-                .clone_into(&mut self.off);
+            let sealed = self
+                .keys
+                .as_ref()
+                .is_some_and(|place| !matches!(place.unlock(), Ok(None)));
+            let off = match (on_token, sealed) {
+                (true, _) => "locked: its key is on a YubiKey; imux mesh unlock (its PIN, a touch)",
+                (_, true) => {
+                    "locked: its key is sealed to a YubiKey; imux mesh unlock (its PIN, a touch)"
+                }
+                _ => "locked: its key is in the system keychain, which is locked; imux mesh unlock",
+            };
+            off.clone_into(&mut self.off);
             return Ok(());
         }
         let configured = match self.configured() {
@@ -1176,6 +1215,7 @@ impl Extension {
             }
             configured => configured?,
         };
+        let configured = configured.map(|value| self.network_key_moved(value));
         self.configured.clone_from(&configured);
         let Some(value) = configured else {
             self.off = format!(
@@ -1532,7 +1572,7 @@ impl Extension {
 
     /// `mesh.join {bootstrap?, relays?, listen?, mdns?, pnet_key?, ca_root?,
     /// ca_most?, chain?, peers?}`: a network joined ([`crate::join`]): its
-    /// secrets written to files of their own, the configuration kept and
+    /// key in the keychain, its chain in a file, the configuration kept and
     /// taken. What it answers names no secret.
     fn join(&mut self, params: &Value) -> Result<Value, String> {
         let join = crate::join::Join::from_params(params)?;
@@ -1541,23 +1581,23 @@ impl Extension {
         let joined = crate::join::join(before.clone(), &join, &dir)?;
         let kept = Config::from_value(&joined.config).and_then(|_| self.keep(&joined.config));
         if let Err(why) = kept {
-            for path in &joined.written {
-                let _ = std::fs::remove_file(path);
-            }
+            crate::join::forget(&joined.written);
             return Err(why);
         }
         // The secrets this join replaced: its configuration's, no longer
         // named (never another session's).
-        for path in crate::join::replaced(before.as_ref(), &joined.config, &dir) {
-            let _ = std::fs::remove_file(path);
-        }
+        crate::join::forget(&crate::join::replaced(
+            before.as_ref(),
+            &joined.config,
+            &dir,
+        ));
         let taken = self.restart()?;
         Ok(json!({ "network": joined.said, "node": taken }))
     }
 
     /// `mesh.leave {forget_peers?}`: the network left: its addresses, key
     /// and CA taken out of the configuration (its peers too, when asked),
-    /// its secrets' files deleted.
+    /// its secrets deleted.
     fn leave(&mut self, params: &Value) -> Result<Value, String> {
         let forget = imux_kernel::params::flag(params, "forget_peers")?;
         let current = self
@@ -1567,9 +1607,7 @@ impl Extension {
         let (config, files) = crate::join::leave(current, forget, &dir);
         Config::from_value(&config)?;
         self.keep(&config)?;
-        for path in &files {
-            let _ = std::fs::remove_file(path);
-        }
+        crate::join::forget(&files);
         let taken = self.restart()?;
         Ok(json!({ "left": true, "secrets_deleted": files.len(), "node": taken }))
     }
@@ -1786,7 +1824,12 @@ impl Extension {
     /// (and a touch), and the node started with it.
     fn unlock(&mut self, params: &Value) -> Result<Value, String> {
         if self.key.is_some() {
-            return Ok(json!({ "id": self.id, "unlocked": true }));
+            // Open, but a network key in a keychain that was locked had
+            // kept the node from starting.
+            if self.node.is_none() {
+                self.begin()?;
+            }
+            return Ok(json!({ "id": self.id, "unlocked": true, "off": self.off }));
         }
         let pin = imux_kernel::params::text(params, "pin")?;
         let need = "mesh.unlock takes {pin}: imux mesh unlock asks for it";

@@ -133,16 +133,18 @@ an issuing CA on one locked-down machine, which enrolls servers by
 one-time codes and renews their certificates as they come due.
 
 The issuing CA is signed by the root on its YubiKey, plugged in for
-that one touch, then put away; the issuing CA's key stays a file in its
-folder:
+that one touch, then put away; the issuing CA's key stays a file in the
+folder `--dir` names (without `--dir`, in the system's keychain, where
+the machine has one):
 
 ```sh
 imux mesh ca init --dir /srv/issuing --issuing \
     --pkcs11 /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --root-slot 9c   # 30 days
 ```
 
-A root kept as a file (the first `ca init` without a token leaves it as
-`root.key` in that CA's folder) is named with `--root-key`:
+A root kept as a file (the first `ca init --dir FOLDER` without a token
+leaves it as `root.key` in that folder; without `--dir` it is in the
+system's keychain) is named with `--root-key`:
 
 ```sh
 imux mesh ca init --dir /srv/issuing --issuing --root-key /media/offline/ca/root.key

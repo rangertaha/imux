@@ -44,6 +44,9 @@ version may break things).
 - A mesh node's key is kept in the system's keychain on a machine with no
   YubiKey, no longer in an open file. A key already there is moved at the
   node's next start, and its old file put aside as `key.moved`, to delete.
+  So are a joined network's private key (the configuration names it,
+  `pnet = "keychain:…"`) and the keys of a CA in imux's own folder; a
+  key file you name, or a CA folder given with `--dir`, stays files.
   With no keychain (most servers and containers) the node needs a YubiKey,
   or its key given by systemd
   (`LoadCredentialEncrypted=imux-mesh-node`); `--key FILE` still names a

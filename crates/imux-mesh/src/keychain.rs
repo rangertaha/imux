@@ -16,6 +16,13 @@ const SERVICE: &str = "imux";
 /// What says the keychain is there and closed: unlocked, it may answer.
 pub const CLOSED: &str = "the system keychain is locked";
 
+/// How the configuration names a secret kept here (`pnet =
+/// "keychain:NAME"`), in place of a file's path.
+pub const NAMED: &str = "keychain:";
+
+/// How long a session's node waits for an answer.
+pub const SHORT: Duration = Duration::from_secs(5);
+
 /// A keychain, and where it is.
 #[derive(Clone, Debug)]
 pub enum Keychain {
@@ -38,6 +45,16 @@ impl Keychain {
     /// names instead, so that a test never touches a person's.
     #[must_use]
     pub fn here() -> Self {
+        #[cfg(test)]
+        return Self::Folder(
+            std::env::temp_dir().join(format!("imux-keychain-{}", std::process::id())),
+        );
+        #[cfg(not(test))]
+        Self::named()
+    }
+
+    #[cfg(not(test))]
+    fn named() -> Self {
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("IMUX_KEYCHAIN_DIR") {
             return Self::Folder(dir.into());

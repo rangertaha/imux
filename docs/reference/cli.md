@@ -1186,12 +1186,13 @@ Usage: imux mesh ca init [OPTIONS]
 
 Options:
       --root-slot <ROOT_SLOT>  With --pkcs11: the root's slot on the token too (else the root is a
-                               software key in the CA's folder, to keep offline)
+                               software key: in the system keychain, or with --dir in that folder,
+                               to keep offline)
       --root-key <FILE>        The root's key, a file there already (the first CA's root.key): the
                                root a second CA is signed by
       --issuing                An issuing CA, for a node to enroll servers with (`[ca] issue`): its
-                               key a file in the folder, whatever the token holds, the root's slot
-                               alone on it
+                               key in the keychain (with --dir, a file in that folder), whatever the
+                               token holds, the root's slot alone on it
       --days <DAYS>            How long the CA's certificate lasts, 1 to 36500 days [default: 1825,
                                five years; 30 with --issuing]
       --dir <DIR>              The CA's folder [default: `$XDG_STATE_HOME/imux/mesh/ca`]
