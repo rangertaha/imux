@@ -4635,7 +4635,9 @@ fn text_key_of(bytes: u64, screen: &vt100::Screen) -> u64 {
 /// prompt drawn with no editor after it, as a shell with editing off.
 fn await_editor(shared: &Shared, tty: &Path) {
     let since = std::time::Instant::now();
+    let pid = lock(&shared.child).process_id();
     let mut prompted: Option<std::time::Instant> = None;
+    let mut idle = Idle::new();
     // The editor reading with nothing waiting for it, for a while: a
     // line typed ahead (the person's, as the files ran) is read, then
     // run with the terminal cooked again, where a Ctrl+V would be the
@@ -4654,9 +4656,16 @@ fn await_editor(shared: &Shared, tty: &Path) {
         && !shared.exited.load(Ordering::Acquire)
         && !ready(&mut steady)
     {
+        // A shell at a prompt waits, asleep: one working (its files, its
+        // prompt's command, a machine too loaded to run it) is not there
+        // yet, however quiet its screen.
+        let waits = idle.look(pid.and_then(work_done)) >= EDITOR_AFTER_PROMPT;
         // A prompt drawn with no editor reading after it (editing turned
         // off): its shell reads lines.
-        if prompted.is_some_and(|at| at.elapsed() >= EDITOR_AFTER_PROMPT) {
+        if waits
+            && prompted.is_some_and(|at| at.elapsed() >= EDITOR_AFTER_PROMPT)
+            && !pid.is_some_and(runs_a_program)
+        {
             break;
         }
         let prompt = shared.marks.load(Ordering::Acquire) > 0 || lock(&shared.osc_cwd).is_some();
@@ -4665,7 +4674,7 @@ fn await_editor(shared: &Shared, tty: &Path) {
         }
         // A shell not given the hooks draws no mark: its screen gone
         // quiet after it wrote is its prompt.
-        if !shared.given_hooks && quiet_after_output(shared, tty) {
+        if waits && !shared.given_hooks && quiet_after_output(shared, tty) {
             break;
         }
         std::thread::sleep(EDITOR_LOOK);
@@ -4807,6 +4816,60 @@ fn quiet_after_output(shared: &Shared, tty: &Path) -> bool {
         && shell_in_front(pid)
         && !pid.is_some_and(runs_a_program)
         && echoing(tty)
+}
+
+/// How long a shell has done nothing, look by look.
+struct Idle {
+    since: std::time::Instant,
+    /// What it had done by the last look ([`work_done`]).
+    done: Option<Work>,
+}
+
+impl Idle {
+    fn new() -> Self {
+        Self {
+            since: std::time::Instant::now(),
+            done: None,
+        }
+    }
+
+    /// How long it has slept with nothing done, `work` as it is now.
+    fn look(&mut self, work: Option<Work>) -> std::time::Duration {
+        let slept = !matches!(work, Some(Work::Awake));
+        if !slept || work != self.done {
+            self.since = std::time::Instant::now();
+            self.done = work;
+        }
+        self.since.elapsed()
+    }
+}
+
+/// What a process had done when looked at.
+#[derive(Debug, PartialEq, Eq)]
+enum Work {
+    /// Running, or waiting for a processor or the disk.
+    Awake,
+    /// Asleep: its page faults and processor time so far, its ended
+    /// children's too, as the system writes them.
+    Asleep(String),
+}
+
+/// What process `pid` has done, where the system tells (Linux): `None`
+/// elsewhere, and a shell is taken to wait there as its screen says.
+fn work_done(pid: u32) -> Option<Work> {
+    work_said(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// [`work_done`] from its `stat` file: the state after the name (which
+/// may hold spaces and parentheses), then the counts, `minflt` to
+/// `cstime`.
+fn work_said(stat: &str) -> Option<Work> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    if fields.next()? != "S" {
+        return Some(Work::Awake);
+    }
+    let counts: Vec<&str> = fields.skip(6).take(8).collect();
+    Some(Work::Asleep(counts.join(" ")))
 }
 
 /// Whether process `pid` runs a program of its own (a child waited for:
@@ -5295,6 +5358,40 @@ mod tests {
         assert_eq!(order, "person\nscript\n");
     }
 
+    /// Bash whose files work a while in bash itself, no program of theirs
+    /// running and nothing written (a big completion file): not taken for
+    /// a prompt with no editor, whether or not they said a folder first
+    /// (as a prompt does). The script waits, its tabs kept.
+    #[test]
+    fn a_startup_script_waits_for_a_bash_busy_in_its_own_files() {
+        let Ok(bash) = which_bash() else {
+            return;
+        };
+        for (name, says) in [
+            ("startup-busy", ""),
+            ("startup-busy-said", "printf '\\e]7;file:///tmp\\a'\n"),
+        ] {
+            let Some((here, order, _)) = typed_startup(
+                name,
+                |dir| {
+                    let rc = dir.join("busy.rc");
+                    let busy = "touch started\nSECONDS=0\nwhile ((SECONDS < 4)); do :; done\n";
+                    let _ = std::fs::write(&rc, format!("{says}{busy}"));
+                    vec![
+                        bash.clone(),
+                        "--rcfile".to_owned(),
+                        rc.display().to_string(),
+                    ]
+                },
+                |dir, _| dir.join("started").exists(),
+            ) else {
+                return;
+            };
+            assert_eq!(here, "\tkept\n", "{name}");
+            assert_eq!(order, "person\nscript\n", "{name}");
+        }
+    }
+
     /// A shell's files asking (a passphrase, `read -s`) while a startup
     /// script waits: the person's answer reaches them, and the script
     /// runs after, its tabs kept.
@@ -5429,6 +5526,38 @@ mod tests {
         assert_eq!(here, "\tkept\n");
     }
 
+    /// A shell is idle while it sleeps and its counts stand still: not
+    /// one waiting for a processor, nor one that ran something between
+    /// two looks. Where the system says nothing, its screen decides.
+    #[test]
+    fn a_shell_is_idle_only_asleep_with_nothing_done() {
+        let stat = |state: &str, faults: u32| {
+            work_said(&format!(
+                "7 (a (b) c) {state} 1 7 7 34816 7 4194304 {faults} 20 0 0 3 1 2 0 20 0 1 0 99"
+            ))
+        };
+        assert_eq!(stat("R", 5), Some(Work::Awake));
+        assert_eq!(stat("D", 5), Some(Work::Awake));
+        assert_eq!(
+            stat("S", 5),
+            Some(Work::Asleep("5 20 0 0 3 1 2 0".to_owned()))
+        );
+        let moment = std::time::Duration::from_millis(20);
+        for (then, idle) in [
+            (stat("S", 5), true),
+            (stat("S", 6), false),
+            (stat("R", 5), false),
+        ] {
+            let mut slept = Idle::new();
+            slept.look(stat("S", 5));
+            std::thread::sleep(moment);
+            assert_eq!(slept.look(then) >= moment, idle);
+        }
+        let mut unsaid = Idle::new();
+        std::thread::sleep(moment);
+        assert!(unsaid.look(None) >= moment);
+    }
+
     /// A children file that cannot be read (a kernel keeping none, a
     /// system with no `/proc`) is asked of `pgrep`: a process with a
     /// child runs a program, as on macOS.
@@ -5474,7 +5603,7 @@ mod tests {
             };
             assert_eq!(here, "\tkept\n", "{name}");
             assert_eq!(order, "script\nperson\n", "{name}");
-            assert!(took < std::time::Duration::from_secs(5), "{name}: {took:?}");
+            assert!(took < EDITOR_WAIT / 2, "{name}: {took:?}");
         }
     }
 

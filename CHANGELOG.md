@@ -109,6 +109,9 @@ version may break things).
 
 ### Fixed
 
+- A pane's startup script no longer loses its tabs when the shell's own
+  files take over a second of work: it went in before the line editor
+  was there, taken for a prompt.
 - Mesh, a second bug hunt:
   - A peer can no longer have a shared file swapped for a link while it
     is sent: each file is sent from the one it walked, opened without
