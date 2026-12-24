@@ -3087,6 +3087,10 @@ fn environment(
     command.env("IMUX_TERMINAL", id.to_string());
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
+    // A test's shell keeps no history: bash writes the person's own file
+    // anew as it ends, cut to its last 500 lines.
+    #[cfg(test)]
+    command.env("HISTFILE", "/dev/null");
     for (key, value) in shell
         .env
         .read()
