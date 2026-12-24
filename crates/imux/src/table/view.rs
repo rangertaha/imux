@@ -123,7 +123,7 @@ pub(crate) struct Pressed {
 pub(crate) struct TableView {
     pub(crate) pane: ComponentPane,
     /// What was done in it, not yet taken.
-    told: Rc<RefCell<Vec<Value>>>,
+    pub(super) told: Rc<RefCell<Vec<Value>>>,
     selected: Rc<RefCell<Option<String>>>,
     /// Tab came past the table: its kernel keeps no note of that one.
     tab_unheard: Rc<Cell<bool>>,

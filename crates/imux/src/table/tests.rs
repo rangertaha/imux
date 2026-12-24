@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Fed, LONGEST_LINE, Partial, read_lines};
+use super::{Fed, LONGEST_LINE, Partial, TablePane, read_lines};
 
 fn read(line: Option<&Result<Value, String>>) -> Value {
     match line {
@@ -98,4 +98,29 @@ fn a_chunk_s_lines_are_counted_and_the_last_refused_is_said() {
     );
     fed.apply(vec![Ok(json!({"status": "ok"}))]);
     assert!(fed.last_error.is_some(), "kept till another is refused");
+}
+
+/// A source chosen with the mouse in the table already focused: gone to,
+/// as with a key.
+#[test]
+fn what_the_mouse_chose_in_a_focused_table_is_asked_of_the_session() {
+    use i3tui_tiles::{Component as _, Outcome};
+    let shell = std::sync::Arc::new(crate::shell::Shell::default());
+    let mut pane = TablePane::new(None, &shell);
+    pane.senders.1 = vec![std::sync::Arc::new(crate::streams::senders::Sender {
+        pid: 1,
+        name: "prices".to_owned(),
+        by: None,
+        script: None,
+        terminal: Some(7),
+    })];
+    let chosen = json!({"event": "source", "value": 0, "state": "go"});
+    pane.table.told.borrow_mut().push(chosen);
+    let went = pane.asked();
+    assert!(
+        matches!(&went, Outcome::Host(line) if line == "reveal terminal:7"),
+        "{went:?}"
+    );
+    let again = pane.asked();
+    assert!(matches!(again, Outcome::Handled), "asked once: {again:?}");
 }

@@ -485,9 +485,13 @@ impl Component for TablePane {
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        let taken = <ComponentPane as Component>::mouse(&mut self.table.pane, mouse);
-        let _ = self.take_events();
-        taken
+        <ComponentPane as Component>::mouse(&mut self.table.pane, mouse)
+    }
+
+    /// What a mouse event or a paste did, told and asked as a click's is.
+    fn asked(&mut self) -> Outcome {
+        let asked = <ComponentPane as Component>::asked(&mut self.table.pane);
+        self.take_events().unwrap_or(asked)
     }
 
     fn click(&mut self, at: Position, double: bool, pane: &mut PaneCtx<'_>) -> Outcome {

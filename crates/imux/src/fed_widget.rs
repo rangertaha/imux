@@ -627,8 +627,8 @@ impl<W: Fed> FedPane<W> {
 
     /// Hands `chord` to the component, and what it doesn't take to the
     /// source.
-    fn press(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) {
-        let _ = <ComponentPane as Component>::key(&mut self.inner, chord, pane);
+    fn press(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        let outcome = <ComponentPane as Component>::key(&mut self.inner, chord, pane);
         if !self.inner.take_unheard().is_empty() {
             self.shell.streams.event(
                 self.id,
@@ -636,6 +636,7 @@ impl<W: Fed> FedPane<W> {
             );
         }
         self.tell_events();
+        outcome
     }
 }
 
@@ -670,8 +671,7 @@ impl<W: Fed> Component for FedPane<W> {
     }
 
     fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
-        self.press(chord, pane);
-        Outcome::Handled
+        self.press(chord, pane)
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
@@ -680,10 +680,14 @@ impl<W: Fed> Component for FedPane<W> {
         taken
     }
 
+    fn asked(&mut self) -> Outcome {
+        <ComponentPane as Component>::asked(&mut self.inner)
+    }
+
     fn click(&mut self, at: Position, double: bool, pane: &mut PaneCtx<'_>) -> Outcome {
-        let _ = <ComponentPane as Component>::click(&mut self.inner, at, double, pane);
+        let clicked = <ComponentPane as Component>::click(&mut self.inner, at, double, pane);
         self.tell_events();
-        Outcome::Handled
+        clicked
     }
 
     fn scroll(&mut self, down: bool, lines: usize, pane: &mut PaneCtx<'_>) -> Outcome {
@@ -757,17 +761,16 @@ impl<W: Fed> Component for FedPane<W> {
         if let Some(keys) = line.trim().strip_prefix("key ") {
             for key in keys.split_whitespace() {
                 match key.parse::<Chord>() {
-                    Ok(chord) => self.press(chord, pane),
+                    Ok(chord) => {
+                        let _ = self.press(chord, pane);
+                    }
                     Err(_) => pane.say(format!("no key {key}")),
                 }
             }
             return Outcome::Handled;
         }
         match W::command_key(line) {
-            Some(chord) => {
-                self.press(chord, pane);
-                Outcome::Handled
-            }
+            Some(chord) => self.press(chord, pane),
             None => Outcome::Ignored,
         }
     }

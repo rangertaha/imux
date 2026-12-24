@@ -133,6 +133,8 @@ version may break things).
 
 ### Fixed
 
+- A link, a copy or a source chosen with the mouse in a table or a widget
+  that already has the focus acts at once; a source chosen so did nothing.
 - The time a running command has taken moves on by itself in an iterm's
   header, where it stood still until something else was drawn.
 - A pane's startup script no longer loses its tabs when the shell's own
