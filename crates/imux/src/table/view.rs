@@ -255,6 +255,38 @@ mod tests {
     }
 
     #[test]
+    fn a_move_at_the_table_s_edge_is_the_table_s_own() {
+        let (mut rows, changes) = Rows::new();
+        let schema = json!({"schema": {"columns": ["name"]}});
+        assert_eq!(rows.apply(schema, ""), Ok(()));
+        let row = json!({"rows": [{"key": "a", "name": "Red"}]});
+        assert_eq!(rows.apply(row, ""), Ok(()));
+        let shell = Arc::new(Shell::default());
+        let mut table = TableView::new("t", changes, &shell, |table| table);
+        let view = table.pane.view();
+        table.catch_up((0, 0));
+        let unheard = |code| {
+            let key = Event::Key(KeyEvent::new(code, Mods::NONE));
+            table.pane.with_kernel(|kernel| kernel.event(view, key));
+            !table.pane.take_unheard().is_empty()
+        };
+        // One row, one column: each of these is at an edge.
+        for code in [
+            KeyCode::Char('h'),
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('l'),
+            KeyCode::Left,
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Right,
+        ] {
+            assert!(!unheard(code), "{code:?}");
+        }
+        assert!(unheard(KeyCode::F(9)), "one it has no use for");
+    }
+
+    #[test]
     fn an_action_s_form_takes_what_is_typed_and_is_told_with_it() {
         let told = told(&[
             (KeyCode::Char('a'), Mods::NONE),
