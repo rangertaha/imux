@@ -153,6 +153,7 @@ layer's (above). Pasting is typing: it goes in in INPUT.
 | keys | does |
 |---|---|
 | `$mod+Esc` | back to COMMAND |
+| `Esc` `Esc` | the same, the two within 0.3 s: the program has the first. With `keys simple`, where INPUT is home, both are the program's |
 | `$mod+i` | back to COMMAND, for a terminal that sends `$mod+Esc` as two Escapes (one within 1.5 s of INPUT ending by itself is taken as that leave, not as `i`) |
 | `$mod+Shift+Esc`, `$mod+o v` | the next key to the program as typed, a `$mod` key too |
 | `$mod+o` | the leader: one key run, then back in INPUT |

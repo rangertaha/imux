@@ -41,6 +41,9 @@ version may break things).
 
 ### Changed
 
+- Escape twice, quickly, leaves INPUT, as `$mod+Escape` does, for terminals
+  that send `$mod+Escape` as a plain Escape. The program still gets the
+  first. Not with `keys simple`, where INPUT is home.
 - A mesh node's key is kept in the system's keychain on a machine with no
   YubiKey, no longer in an open file. A key already there is moved at the
   node's next start, and its old file put aside as `key.moved`, to delete.

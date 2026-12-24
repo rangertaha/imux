@@ -83,6 +83,9 @@ const REVEAL: &str = "reveal";
 /// `input`: the input history found (as Telescope finds files), the one
 /// picked pasted into the focused terminal (`input paste N`).
 const TYPED: &str = "input";
+
+/// The mode in which what is typed is the pane's.
+const INPUT: &str = "input";
 /// `note [TITLE]`: a new note, in the editor; `note open ID`, `note
 /// delete ID`.
 const NOTE: &str = "note";
@@ -1295,8 +1298,29 @@ impl Write for Sink {
     }
 }
 
+/// Two Escapes at most this far apart leave INPUT.
+const DOUBLE_ESCAPE: Duration = Duration::from_millis(300);
+
+/// Whether the key pressed at `now` is the second of two Escapes, `last`
+/// when the first was. A third in a row begins again; any other key
+/// between them ends it.
+fn second_escape(last: &mut Option<Instant>, escape: bool, now: Instant) -> bool {
+    let first = last.take();
+    if !escape {
+        return false;
+    }
+    if first.is_some_and(|first| now.duration_since(first) <= DOUBLE_ESCAPE) {
+        return true;
+    }
+    *last = Some(now);
+    false
+}
+
 /// An attached client.
 struct Client {
+    /// When Escape was last typed into a pane, nothing typed since
+    /// ([`second_escape`]).
+    escaped: Option<Instant>,
     /// Its terminal's size, columns by rows.
     size: (u16, u16),
     /// Whether its terminal has the focus, as it reports (taken so until
@@ -1905,6 +1929,7 @@ impl Session {
         self.clients.insert(
             id,
             Client {
+                escaped: None,
                 size: (cols, rows),
                 focused: true,
                 replies,
@@ -2073,7 +2098,31 @@ impl Session {
         // Typed into the view it shows: one it follows to type, else its own.
         let view = client.shown().to_owned();
         self.enter(&view);
-        let effects = self.manager.update(handed);
+        // Escape twice leaves INPUT, for the terminals whose $mod+Escape
+        // arrives as Escape alone: the program has had the first. Not where
+        // INPUT is home (`keys simple`): there is nowhere to go, and both
+        // are the program's.
+        let typing = self.manager.mode() == INPUT
+            && self.manager.config().home != INPUT
+            && !self.manager.overlay_open();
+        let escape = typing
+            && matches!(
+                &handed,
+                i3tui_tiles::Event::Key(key)
+                    if key.code == ratatui::crossterm::event::KeyCode::Esc && key.modifiers.is_empty()
+            );
+        // The mouse moved between them is nothing typed.
+        let mouse = matches!(&handed, i3tui_tiles::Event::Mouse(_));
+        let twice = self
+            .clients
+            .get_mut(&id)
+            .filter(|_| !mouse)
+            .is_some_and(|client| second_escape(&mut client.escaped, escape, Instant::now()));
+        let effects = if twice {
+            self.manager.command("mode \"home\"").unwrap_or_default()
+        } else {
+            self.manager.update(handed)
+        };
         // The pane worked in takes this view's size.
         if let Some(focused) = self.manager.tree().focused() {
             self.owners.insert(focused, self.active.clone());
@@ -8695,6 +8744,24 @@ mod tests {
         assert_eq!(put_back_safely("a\nb", true), ("a\nb", 0));
     }
 
+    #[test]
+    fn two_escapes_close_together_are_the_way_out_and_nothing_else_is() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut last = None;
+        assert!(!second_escape(&mut last, true, at(0)));
+        assert!(second_escape(&mut last, true, at(200)));
+        // A third begins again.
+        assert!(!second_escape(&mut last, true, at(250)));
+        // Too far apart: the later one is a first.
+        assert!(!second_escape(&mut last, true, at(900)));
+        assert!(second_escape(&mut last, true, at(1200)));
+        // Another key between them.
+        assert!(!second_escape(&mut last, true, at(2000)));
+        assert!(!second_escape(&mut last, false, at(2050)));
+        assert!(!second_escape(&mut last, true, at(2100)));
+    }
+
     #[cfg(unix)]
     fn client(read_only: bool, following: Option<Follow>) -> Client {
         let (closer, _other) =
@@ -8703,6 +8770,7 @@ mod tests {
         let sink = Sink::default();
         let area = Rect::new(0, 0, 80, 24);
         Client {
+            escaped: None,
             size: (80, 24),
             focused: true,
             replies,
