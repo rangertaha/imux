@@ -243,7 +243,7 @@ fn key_place(cli: &Cli) -> Result<vault::Place, String> {
 /// The node's key: the file `--key` names, as it is (made there when
 /// there is none, and said, so a path mistyped is seen); else the one
 /// kept sealed (`vault`).
-fn node_key(cli: &Cli) -> Result<libp2p::identity::Keypair, String> {
+fn node_key(cli: &Cli) -> Result<crate::identity::Keypair, String> {
     if cli.key.is_none()
         && let Some(at) = crate::tokenkey::Where::read(&key_place(cli)?.dir)?
     {
@@ -648,10 +648,7 @@ fn key_on_token(cli: &Cli, off: bool, token: &pki::TokenArgs) -> Result<String, 
 
 /// `key` made this node's, in place of the one it had (sealed to the
 /// `YubiKey` when one is set up): the ID it had, when there was one.
-fn put_key(
-    place: &vault::Place,
-    key: &libp2p::identity::Keypair,
-) -> Result<Option<String>, String> {
+fn put_key(place: &vault::Place, key: &crate::identity::Keypair) -> Result<Option<String>, String> {
     // The key it had, read as it is (never made, no PIN asked): the
     // open file's, else the one the store keeps sealed (its ID is
     // kept beside it).
@@ -683,7 +680,7 @@ fn put_key(
 fn put_node_key(
     cli: &Cli,
     place: &vault::Place,
-    key: &libp2p::identity::Keypair,
+    key: &crate::identity::Keypair,
 ) -> Result<Option<String>, String> {
     let Some(file) = &cli.key else {
         return put_key(place, key);
@@ -739,7 +736,7 @@ fn rotate(cli: &Cli, place: &vault::Place, status: bool) -> Result<Value, String
         Err(err) => return Err(format!("the session's node: {err}")),
     }
     let old = node_key(cli)?;
-    let new = libp2p::identity::Keypair::generate_ed25519();
+    let new = crate::identity::Keypair::generate_ed25519();
     let at_s = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -818,7 +815,7 @@ struct Extension {
     /// This machine's key: the node is started with it, at the start or
     /// when a configuration first comes (the store's, `mesh.reload`).
     /// None while it is locked: sealed to a `YubiKey`, no PIN given yet.
-    key: Option<libp2p::identity::Keypair>,
+    key: Option<crate::identity::Keypair>,
     /// Where that key is kept sealed (none: a file `--key` named, as it
     /// is): sealed into the store as the store comes up.
     keys: Option<vault::Place>,
@@ -1715,7 +1712,7 @@ impl Extension {
         if let Some(err) = made["error"].as_str() {
             return Err(err.to_owned());
         }
-        let from: libp2p::PeerId = made["from"]
+        let from: crate::identity::PeerId = made["from"]
             .as_str()
             .and_then(|id| id.parse().ok())
             .ok_or("the node's ID")?;
@@ -1762,7 +1759,7 @@ impl Extension {
         if let Some(at) = crate::tokenkey::Where::read(&place.dir)? {
             // Its own key on the token: a key made now, for this run, and
             // its day's session certificate signed there (the PIN, a touch).
-            let key = libp2p::identity::Keypair::generate_ed25519();
+            let key = crate::identity::Keypair::generate_ed25519();
             let token = crate::tokenkey::NodeToken::new(at, pin);
             let session = token.sign(&key.public(), crate::node::now_ms() / 1000)?;
             self.id = key.public().to_peer_id().to_string();
@@ -2234,7 +2231,7 @@ impl Extension {
 /// The key a command runs with: the node's; none for the session's node
 /// while locked; on a token, one of its own for a command that reaches
 /// the mesh through the session's node.
-fn run_key(cli: &Cli) -> Result<Option<libp2p::identity::Keypair>, String> {
+fn run_key(cli: &Cli) -> Result<Option<crate::identity::Keypair>, String> {
     Ok(match node_key(cli) {
         Ok(key) => Some(key),
         // The session's node, its key sealed to a YubiKey and no PIN to
@@ -2250,7 +2247,7 @@ fn run_key(cli: &Cli) -> Result<Option<libp2p::identity::Keypair>, String> {
                     Some(Command::Id | Command::Accept { .. } | Command::Enroll { .. })
                 ) =>
         {
-            Some(libp2p::identity::Keypair::generate_ed25519())
+            Some(crate::identity::Keypair::generate_ed25519())
         }
         Err(err) => return Err(err),
     })
@@ -2341,7 +2338,7 @@ fn run(cli: &Cli) -> Result<(), String> {
 /// How a shell command of `cli` reaches the mesh: through its session's
 /// node (the one it runs in, or the one named, else any), unless another
 /// key or configuration is named than the sessions' nodes use.
-fn reach(cli: &Cli, key: libp2p::identity::Keypair, path: PathBuf) -> remote::Reach {
+fn reach(cli: &Cli, key: crate::identity::Keypair, path: PathBuf) -> remote::Reach {
     remote::Reach {
         key,
         path,
@@ -2367,7 +2364,7 @@ fn config_path(given: Option<PathBuf>) -> Result<PathBuf, String> {
 /// session ends.
 fn extension(
     cli: &Cli,
-    key: Option<libp2p::identity::Keypair>,
+    key: Option<crate::identity::Keypair>,
     path: PathBuf,
 ) -> Result<(), String> {
     let id = key
@@ -2679,7 +2676,7 @@ mod tests {
         assert!(std::fs::write(&imux, script).is_ok());
         assert!(std::fs::set_permissions(&imux, std::fs::Permissions::from_mode(0o700)).is_ok());
         let file = dir.join("node.key");
-        let old = libp2p::identity::Keypair::generate_ed25519();
+        let old = crate::identity::Keypair::generate_ed25519();
         let bytes = old.to_protobuf_encoding().unwrap_or_default();
         assert!(imux_kernel::dirs::write_whole(&file, &bytes).is_ok());
         let cli = Cli::parse_from([

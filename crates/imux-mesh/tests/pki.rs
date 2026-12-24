@@ -175,7 +175,7 @@ fn a_person_logs_in_with_their_key_and_chain() {
     )
     .unwrap();
     assert_eq!(chain.len(), 3, "session, user, CA");
-    let peer: libp2p::PeerId = mesh(&["id"], &dir).trim().parse().unwrap();
+    let peer: imux_mesh::identity::PeerId = mesh(&["id"], &dir).trim().parse().unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

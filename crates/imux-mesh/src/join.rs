@@ -183,7 +183,7 @@ fn joining(
         }
         if let Some(issuer) = &join.issuer {
             issuer
-                .parse::<libp2p::PeerId>()
+                .parse::<crate::identity::PeerId>()
                 .map_err(|_| format!("issuer: {issuer}: not a peer ID"))?;
             ca["issuer"] = json!(issuer);
         }

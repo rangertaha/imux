@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use imux_mesh::cert::{self, Cert, Kind};
+use imux_mesh::identity::{Keypair, PeerId};
 use imux_mesh::{Ask, Audit, Config, Here, Local, Node, Started};
-use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -186,8 +186,9 @@ struct Raw {
 }
 
 /// A bare libp2p node of `key`, speaking the mesh's protocols.
-fn raw(key: Keypair) -> libp2p::Swarm<Raw> {
+fn raw(key: &Keypair) -> libp2p::Swarm<Raw> {
     use libp2p::{StreamProtocol, gossipsub, identify, kad, noise, yamux};
+    let key = libp2p::identity::Keypair::try_from(key).unwrap();
     libp2p::SwarmBuilder::with_existing_identity(key)
         .with_tokio()
         .with_quic()
@@ -230,12 +231,13 @@ struct Told {
 async fn drive(
     swarm: &mut libp2p::Swarm<Raw>,
     long: Duration,
-    of: libp2p::PeerId,
-    looked_for: libp2p::PeerId,
+    of: PeerId,
+    looked_for: PeerId,
     told: &mut Told,
 ) {
     use futures::StreamExt as _;
     use libp2p::{gossipsub, identify, kad, relay, swarm::SwarmEvent};
+    let [of, looked_for] = [of, looked_for].map(libp2p::PeerId::from);
     let end = tokio::time::Instant::now() + long;
     loop {
         let event = tokio::select! {
@@ -293,8 +295,10 @@ async fn drive(
 /// What `key`, dialling `node`, is told and given in `long`, while
 /// `node` publishes on `secret`.
 async fn asked_as(key: Keypair, node: &Started, long: Duration) -> Told {
-    let at = node.listening[0].clone().with(Protocol::P2p(node.id));
-    let mut swarm = raw(key);
+    let at = node.listening[0]
+        .clone()
+        .with(Protocol::P2p(node.id.into()));
+    let mut swarm = raw(&key);
     swarm
         .behaviour_mut()
         .events
@@ -453,10 +457,13 @@ async fn a_revoked_bootstrap_is_not_handed_out_by_kademlia() {
     stop(hub).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     // q, a peer of a's, looks the revoked hub up through a.
-    let at = a.listening[0].clone().with(Protocol::P2p(a.id));
-    let mut q_swarm = raw(q_key);
-    q_swarm.behaviour_mut().kad.add_address(&a.id, at);
-    let _ = q_swarm.behaviour_mut().kad.get_closest_peers(hub_id);
+    let at = a.listening[0].clone().with(Protocol::P2p(a.id.into()));
+    let mut q_swarm = raw(&q_key);
+    q_swarm.behaviour_mut().kad.add_address(&a.id.into(), at);
+    let _ = q_swarm
+        .behaviour_mut()
+        .kad
+        .get_closest_peers(libp2p::PeerId::from(hub_id));
     let mut found = Told::default();
     drive(
         &mut q_swarm,
@@ -492,8 +499,8 @@ async fn a_peer_of_many_addresses_is_found_at_the_one_it_is_reached_at() {
             Keypair::generate_ed25519(),
         )
         .await;
-        let at = hub.listening[0].clone().with(Protocol::P2p(hub.id));
-        let mut p_swarm = raw(p_key);
+        let at = hub.listening[0].clone().with(Protocol::P2p(hub.id.into()));
+        let mut p_swarm = raw(&p_key);
         p_swarm
             .listen_on("/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap())
             .unwrap();
@@ -532,9 +539,12 @@ async fn a_peer_of_many_addresses_is_found_at_the_one_it_is_reached_at() {
             )
             .await;
         });
-        let mut q_swarm = raw(q_key);
-        q_swarm.behaviour_mut().kad.add_address(&hub.id, at);
-        let _ = q_swarm.behaviour_mut().kad.get_closest_peers(p);
+        let mut q_swarm = raw(&q_key);
+        q_swarm.behaviour_mut().kad.add_address(&hub.id.into(), at);
+        let _ = q_swarm
+            .behaviour_mut()
+            .kad
+            .get_closest_peers(libp2p::PeerId::from(p));
         let mut found = Told::default();
         drive(&mut q_swarm, Duration::from_secs(5), hub.id, p, &mut found).await;
         p_task.abort();

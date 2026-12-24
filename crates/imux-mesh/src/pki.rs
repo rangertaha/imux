@@ -465,7 +465,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
         imux_kernel::dirs::read_kept(path).map_err(|err| format!("{}: {err}", path.display()))
     };
     let well_formed =
-        |item: &str| serial_of(item).is_some() || item.parse::<libp2p::PeerId>().is_ok();
+        |item: &str| serial_of(item).is_some() || item.parse::<crate::identity::PeerId>().is_ok();
     let mut revoked: Vec<String> = Vec::new();
     // The list's version: after the one before it always, a clock read
     // in whole seconds or set back notwithstanding (two lists in one
@@ -493,7 +493,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
             before
                 .keys
                 .iter()
-                .filter_map(|key| libp2p::PeerId::from_bytes(key).ok())
+                .filter_map(|key| crate::identity::PeerId::from_bytes(key).ok())
                 .map(|peer| peer.to_string()),
         );
         for item in carried {
@@ -515,7 +515,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
         ..cert::RevocationList::default()
     };
     for item in &revoked {
-        match (serial_of(item), item.parse::<libp2p::PeerId>()) {
+        match (serial_of(item), item.parse::<crate::identity::PeerId>()) {
             (Some(serial), _) => list.serials.push(serial),
             (None, Ok(peer)) => list.keys.push(peer.to_bytes()),
             (None, Err(_)) => {}
@@ -680,7 +680,7 @@ fn yubikey_slots(_: Option<u32>) -> Result<String, String> {
 pub(crate) fn login(
     how: &LoginHow,
     token: &TokenArgs,
-    node: &libp2p::identity::Keypair,
+    node: &crate::identity::Keypair,
 ) -> Result<String, String> {
     if how.role != "none" {
         how.role.parse::<imux_kernel::Role>()?;
@@ -749,7 +749,7 @@ pub(crate) fn certs(what: &Certs) -> Result<String, String> {
 /// A certificate's body, as a person reads it.
 fn shown(body: &cert::Body) -> Value {
     let hex = cert::hex;
-    let key = libp2p::identity::PublicKey::try_decode_protobuf(&body.key).ok();
+    let key = crate::identity::PublicKey::try_decode_protobuf(&body.key).ok();
     json!({
         "kind": Kind::try_from(body.kind).map_or("?", Kind::name),
         "name": body.name,
@@ -763,7 +763,7 @@ fn shown(body: &cert::Body) -> Value {
         "publish": body.publish,
         "not_before": body.not_before,
         "not_after": body.not_after,
-        "issuer": libp2p::PeerId::from_bytes(&body.issuer).map(|issuer| issuer.to_string()).ok(),
+        "issuer": crate::identity::PeerId::from_bytes(&body.issuer).map(|issuer| issuer.to_string()).ok(),
     })
 }
 

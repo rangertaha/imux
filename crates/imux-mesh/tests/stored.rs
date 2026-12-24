@@ -130,8 +130,7 @@ fn the_mesh_keeps_its_records_in_the_store() {
         .unwrap();
     }
     let peer = |n: u8| {
-        libp2p::identity::Keypair::ed25519_from_bytes([n; 32])
-            .unwrap()
+        imux_mesh::identity::Keypair::ed25519_from_seed(&[n; 32])
             .public()
             .to_peer_id()
             .to_string()
@@ -419,7 +418,7 @@ fn the_node_key_is_sealed_to_a_token_into_the_store_and_moves_with_export_and_im
     };
     // The key as a machine with no YubiKey keeps it: open.
     let open = state.join("key");
-    let before = libp2p::identity::Keypair::generate_ed25519();
+    let before = imux_mesh::identity::Keypair::generate_ed25519();
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(&open, before.to_protobuf_encoding().unwrap()).unwrap();
     std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
@@ -478,8 +477,8 @@ fn the_node_key_is_sealed_to_a_token_into_the_store_and_moves_with_export_and_im
     let out = dir.join("exported.key");
     let exported = mesh(&["key", "export", out.to_str().unwrap()]);
     assert!(exported.status.success(), "{exported:?}");
-    let back =
-        libp2p::identity::Keypair::from_protobuf_encoding(&std::fs::read(&out).unwrap()).unwrap();
+    let back = imux_mesh::identity::Keypair::from_protobuf_encoding(&std::fs::read(&out).unwrap())
+        .unwrap();
     assert_eq!(back.public().to_peer_id().to_string(), id);
     let mode =
         std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&out).unwrap().permissions());
@@ -487,7 +486,7 @@ fn the_node_key_is_sealed_to_a_token_into_the_store_and_moves_with_export_and_im
     let refused = mesh(&["key", "export", out.to_str().unwrap()]);
     assert!(!refused.status.success(), "never over a file there");
 
-    let other = libp2p::identity::Keypair::generate_ed25519();
+    let other = imux_mesh::identity::Keypair::generate_ed25519();
     let other_id = other.public().to_peer_id().to_string();
     let file = dir.join("other.key");
     std::fs::write(&file, other.to_protobuf_encoding().unwrap()).unwrap();
@@ -567,8 +566,8 @@ fn a_node_whose_key_is_on_a_token_starts_locked_and_runs_with_a_key_of_its_own_o
         .unwrap()
         .as_secs();
     let (root, ca) = (
-        libp2p::identity::Keypair::generate_ecdsa(),
-        libp2p::identity::Keypair::generate_ecdsa(),
+        imux_mesh::identity::Keypair::generate_ecdsa(),
+        imux_mesh::identity::Keypair::generate_ecdsa(),
     );
     let ca_cert = imux_mesh::cert::Cert::sign(
         &imux_mesh::cert::body(

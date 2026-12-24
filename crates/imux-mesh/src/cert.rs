@@ -4,11 +4,11 @@
 //! work from, and so does a node whose own key is on a token, for the
 //! key it runs with. A chain, leaf first, is checked up to the root's key.
 
+use crate::identity::PeerId;
+use crate::identity::{Keypair, PublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use imux_kernel::Role;
-use libp2p::PeerId;
-use libp2p::identity::{Keypair, PublicKey};
 use prost::Message as _;
 
 /// What a certificate is for.
@@ -63,7 +63,7 @@ impl Signer for Keypair {
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
-        Keypair::sign(self, message).map_err(|err| err.to_string())
+        Ok(Keypair::sign(self, message))
     }
 }
 
@@ -171,12 +171,12 @@ pub fn chain_from_text(text: &str) -> Result<Vec<Cert>, String> {
         .collect()
 }
 
-/// A public key as text: `ed25519:BASE64` or `ecdsa:BASE64` (libp2p's
+/// A public key as text: `ed25519:BASE64` or `ecdsa:BASE64` (its
 /// Protobuf encoding).
 #[must_use]
 pub fn key_to_text(key: &PublicKey) -> String {
     let kind = match key.key_type() {
-        libp2p::identity::KeyType::Ecdsa => "ecdsa",
+        crate::identity::KeyType::Ecdsa => "ecdsa",
         _ => "ed25519",
     };
     format!("{kind}:{}", STANDARD.encode(key.encode_protobuf()))
@@ -198,13 +198,10 @@ pub fn key_from_text(text: &str) -> Result<PublicKey, String> {
     key_of(&peer).ok_or_else(|| format!("{text}: this peer ID holds no key: give the key"))
 }
 
-/// The key an Ed25519 peer ID holds (an identity multihash).
+/// The key an Ed25519 peer ID holds itself.
 #[must_use]
 pub fn key_of(peer: &PeerId) -> Option<PublicKey> {
-    let hash: &libp2p::multihash::Multihash<64> = peer.as_ref();
-    (hash.code() == 0)
-        .then(|| PublicKey::try_decode_protobuf(hash.digest()).ok())
-        .flatten()
+    peer.key()
 }
 
 /// What a chain that checks out grants its peer.
@@ -275,7 +272,7 @@ pub fn check(
                 PublicKey::try_decode_protobuf(&next.key).map_err(|err| err.to_string())?,
                 Kind::try_from(next.kind).ok(),
             ),
-            None => (root.clone(), None),
+            None => (*root, None),
         };
         if !kind.issued_by(issuer_kind) {
             return Err(format!("{what}: issued by the wrong kind of certificate"));

@@ -22,6 +22,7 @@ pub mod forward;
 mod gate;
 pub mod guard;
 pub mod handover;
+pub mod identity;
 pub mod invite;
 pub mod join;
 pub mod node;

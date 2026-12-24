@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use libp2p::PeerId;
+use crate::identity::PeerId;
 use serde_json::{Value, json};
 
 /// The revocations a node holds.
@@ -194,7 +194,7 @@ pub fn kept_form(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libp2p::identity::Keypair;
+    use crate::identity::Keypair;
 
     fn id() -> PeerId {
         Keypair::generate_ed25519().public().to_peer_id()

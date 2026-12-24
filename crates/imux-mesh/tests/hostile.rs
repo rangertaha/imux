@@ -15,9 +15,9 @@
 use std::sync::{Arc, Mutex};
 
 use imux_kernel::Role;
+use imux_mesh::identity::Keypair;
 use imux_mesh::node::request;
 use imux_mesh::{Ask, Audit, Config, Local, Node, Started};
-use libp2p::identity::Keypair;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 

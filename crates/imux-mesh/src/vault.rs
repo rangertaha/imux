@@ -21,10 +21,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::identity::Keypair;
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead as _, Payload};
 use chacha20poly1305::{KeyInit as _, XChaCha20Poly1305, XNonce};
-use libp2p::identity::Keypair;
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
@@ -363,7 +363,7 @@ impl Place {
     pub fn take_in(&self, unlock: &Unlock, key: &Keypair) -> Result<(), String> {
         let plain = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
         let sealed = unlock.seal(NODE, &plain)?;
-        if unlock.open(NODE, &sealed, self.pin().as_deref())? != plain {
+        if unlock.open(NODE, &sealed, self.pin().as_deref())? != *plain {
             return Err("the sealed key did not open as it was".to_owned());
         }
         let params = json!({
@@ -495,8 +495,8 @@ fn opened(unlock: &Unlock, sealed: &str, pin: Option<&str>) -> Result<Keypair, S
 /// A key's kind, as the store lists it.
 fn kind(key: &Keypair) -> &'static str {
     match key.key_type() {
-        libp2p::identity::KeyType::Ed25519 => "ed25519",
-        libp2p::identity::KeyType::Ecdsa => "ecdsa",
+        crate::identity::KeyType::Ed25519 => "ed25519",
+        crate::identity::KeyType::Ecdsa => "ecdsa",
         _ => "other",
     }
 }

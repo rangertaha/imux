@@ -9,8 +9,8 @@
 
 use std::time::Duration;
 
+use imux_mesh::identity::{Keypair, PeerId};
 use imux_mesh::{Ask, Audit, Config, Here, Local, Node, Started};
-use libp2p::identity::Keypair;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -364,8 +364,9 @@ struct Raw {
 }
 
 /// A bare libp2p node of `key`, speaking the mesh's protocols.
-fn raw(key: Keypair) -> libp2p::Swarm<Raw> {
+fn raw(key: &Keypair) -> libp2p::Swarm<Raw> {
     use libp2p::{StreamProtocol, gossipsub, identify, kad, noise, yamux};
+    let key = libp2p::identity::Keypair::try_from(key).unwrap();
     libp2p::SwarmBuilder::with_existing_identity(key)
         .with_tokio()
         .with_quic()
@@ -409,12 +410,13 @@ struct Told {
 async fn drive(
     swarm: &mut libp2p::Swarm<Raw>,
     long: Duration,
-    of: libp2p::PeerId,
-    looked_for: libp2p::PeerId,
+    of: PeerId,
+    looked_for: PeerId,
     told: &mut Told,
 ) {
     use futures::StreamExt as _;
     use libp2p::{gossipsub, identify, kad, relay, swarm::SwarmEvent};
+    let [of, looked_for] = [of, looked_for].map(libp2p::PeerId::from);
     let end = tokio::time::Instant::now() + long;
     loop {
         let event = tokio::select! {
@@ -481,11 +483,14 @@ async fn drive(
 /// A bare node of `key` asking `hub` (at `addr`) everything it can: its
 /// identify, its topics, an event it publishes on `secret`, a relay
 /// reservation, and where peer `a` is.
-async fn ask_as(key: Keypair, hub: &Started, a: libp2p::PeerId) -> Told {
+async fn ask_as(key: Keypair, hub: &Started, a: PeerId) -> Told {
     use libp2p::multiaddr::Protocol;
-    let mut swarm = raw(key);
-    let at = hub.listening[0].clone().with(Protocol::P2p(hub.id));
-    swarm.behaviour_mut().kad.add_address(&hub.id, at.clone());
+    let mut swarm = raw(&key);
+    let at = hub.listening[0].clone().with(Protocol::P2p(hub.id.into()));
+    swarm
+        .behaviour_mut()
+        .kad
+        .add_address(&hub.id.into(), at.clone());
     swarm
         .behaviour_mut()
         .events
@@ -512,7 +517,10 @@ async fn ask_as(key: Keypair, hub: &Started, a: libp2p::PeerId) -> Told {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
     });
-    let _ = swarm.behaviour_mut().kad.get_closest_peers(a);
+    let _ = swarm
+        .behaviour_mut()
+        .kad
+        .get_closest_peers(libp2p::PeerId::from(a));
     drive(&mut swarm, Duration::from_secs(5), hub.id, a, &mut told).await;
     publishing.await.unwrap();
     told
@@ -521,7 +529,7 @@ async fn ask_as(key: Keypair, hub: &Started, a: libp2p::PeerId) -> Told {
 /// A hub with `[ca]` (stranger's time: thirty seconds), serving as a
 /// relay, subscribed to `secret`, knowing `a` and, by `knows`, the peer
 /// of key `bare`; and `a`, connected to it.
-async fn ca_hub(knows: Option<libp2p::PeerId>) -> (Started, Started, libp2p::PeerId) {
+async fn ca_hub(knows: Option<PeerId>) -> (Started, Started, PeerId) {
     let (hub_key, a_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
     let a = a_key.public().to_peer_id();
     let root = Keypair::generate_ecdsa();
@@ -608,8 +616,8 @@ async fn a_peer_telling_new_addresses_again_and_again_keeps_at_most_sixteen() {
         "hub",
     )
     .await;
-    let at = hub.listening[0].clone().with(Protocol::P2p(hub.id));
-    let mut p_swarm = raw(p_key);
+    let at = hub.listening[0].clone().with(Protocol::P2p(hub.id.into()));
+    let mut p_swarm = raw(&p_key);
     p_swarm.dial(at.clone()).unwrap();
     let mut ignored = Told::default();
     drive(
@@ -633,7 +641,7 @@ async fn a_peer_telling_new_addresses_again_and_again_keeps_at_most_sixteen() {
             p_swarm.add_external_address(addr.clone());
             told.push(addr);
         }
-        p_swarm.behaviour_mut().identify.push([hub.id]);
+        p_swarm.behaviour_mut().identify.push([hub.id.into()]);
         drive(
             &mut p_swarm,
             Duration::from_millis(150),
@@ -654,9 +662,12 @@ async fn a_peer_telling_new_addresses_again_and_again_keeps_at_most_sixteen() {
         )
         .await;
     });
-    let mut q_swarm = raw(q_key);
-    q_swarm.behaviour_mut().kad.add_address(&hub.id, at);
-    let _ = q_swarm.behaviour_mut().kad.get_closest_peers(p);
+    let mut q_swarm = raw(&q_key);
+    q_swarm.behaviour_mut().kad.add_address(&hub.id.into(), at);
+    let _ = q_swarm
+        .behaviour_mut()
+        .kad
+        .get_closest_peers(libp2p::PeerId::from(p));
     let mut found = Told::default();
     // Its addresses made up: each dial fails, in turn.
     drive(&mut q_swarm, Duration::from_secs(25), hub.id, p, &mut found).await;
@@ -693,12 +704,15 @@ async fn a_peer_gone_is_no_longer_handed_out_by_kademlia() {
     let config = Box::new(Config::parse(&format!("{listen}{q_entry}")).unwrap());
     hub.asks.send(Ask::Reload { config, reply }).await.unwrap();
     said.await.unwrap();
-    let mut q_swarm = raw(q_key);
+    let mut q_swarm = raw(&q_key);
     let at = hub.listening[0]
         .clone()
-        .with(libp2p::multiaddr::Protocol::P2p(hub.id));
-    q_swarm.behaviour_mut().kad.add_address(&hub.id, at);
-    let _ = q_swarm.behaviour_mut().kad.get_closest_peers(a);
+        .with(libp2p::multiaddr::Protocol::P2p(hub.id.into()));
+    q_swarm.behaviour_mut().kad.add_address(&hub.id.into(), at);
+    let _ = q_swarm
+        .behaviour_mut()
+        .kad
+        .get_closest_peers(libp2p::PeerId::from(a));
     let mut found = Told::default();
     drive(&mut q_swarm, Duration::from_secs(5), hub.id, a, &mut found).await;
     assert_eq!(found.found, None);

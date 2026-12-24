@@ -23,9 +23,9 @@
 
 use std::path::Path;
 
+use crate::identity::PeerId;
+use crate::identity::PublicKey;
 use base64::Engine as _;
-use libp2p::PeerId;
-use libp2p::identity::PublicKey;
 use serde_json::{Value, json};
 
 use crate::cert::{self, Cert, Kind};
@@ -119,10 +119,7 @@ pub struct Grant {
 /// key the one its certificate names, a CA named `issuing` (never the
 /// fleet's own, whose chains are signed by hand), valid at `now`. Its
 /// key, its certificate, and the certificate as text.
-fn issuing(
-    dir: &Path,
-    now: u64,
-) -> Result<(libp2p::identity::Keypair, cert::Body, String), String> {
+fn issuing(dir: &Path, now: u64) -> Result<(crate::identity::Keypair, cert::Body, String), String> {
     let shown = dir.display();
     // The issuing CA's own: one made here would not be the key its
     // certificate names.
@@ -245,7 +242,7 @@ pub fn due(chain: &[Cert], now: u64) -> bool {
 #[expect(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
-    use libp2p::identity::Keypair;
+    use crate::identity::Keypair;
 
     /// A CA named `name` in a folder of its own, under `root`, valid
     /// from `now` for `days`.

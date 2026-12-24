@@ -5,13 +5,13 @@
 
 use std::path::Path;
 
+use crate::identity::PublicKey;
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use cryptoki::mechanism::Mechanism;
 use cryptoki::mechanism::elliptic_curve::{EcKdf, Ecdh1DeriveParams};
 use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass, ObjectHandle};
 use cryptoki::session::{Session, UserType};
 use cryptoki::types::AuthPin;
-use libp2p::identity::PublicKey;
 use sha2::Digest as _;
 
 use crate::cert::Signer;
@@ -260,14 +260,12 @@ fn sec1_of(point: &[u8]) -> &[u8] {
 /// a DER OCTET STRING.
 pub(crate) fn public_of_point(point: &[u8]) -> Result<PublicKey, String> {
     let sec1 = sec1_of(point);
-    libp2p::identity::ecdsa::PublicKey::try_from_bytes(sec1)
-        .map(PublicKey::from)
-        .map_err(|err| format!("the token's key is not P-256: {err}"))
+    PublicKey::ecdsa_from_point(sec1).map_err(|err| format!("the token's key is not P-256: {err}"))
 }
 
 impl Signer for Token {
     fn public(&self) -> PublicKey {
-        self.public.clone()
+        self.public
     }
 
     /// Signed on the token: ECDSA over SHA-256, as libp2p checks it (DER).

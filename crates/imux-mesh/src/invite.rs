@@ -18,9 +18,9 @@
 //! chose. It holds no node's key, only the throwaway one, worth one
 //! `mesh.invited` for a few minutes. Keep it as a password until used.
 
+use crate::identity::PeerId;
+use crate::identity::{Keypair, PublicKey};
 use base64::Engine as _;
-use libp2p::PeerId;
-use libp2p::identity::{Keypair, PublicKey};
 use serde_json::{Value, json};
 
 /// How an invitation's code begins.
@@ -94,8 +94,8 @@ impl Code {
 }
 
 /// The throwaway key of seed `seed`.
-pub fn throwaway(mut seed: [u8; 32]) -> Result<Keypair, String> {
-    Keypair::ed25519_from_bytes(&mut seed).map_err(|err| err.to_string())
+pub fn throwaway(seed: [u8; 32]) -> Result<Keypair, String> {
+    Ok(Keypair::ed25519_from_seed(&seed))
 }
 
 /// What an invitation's acceptance signs under: never taken for an
@@ -135,9 +135,7 @@ pub fn accepted_under(
     addrs: &[String],
 ) -> Result<Value, String> {
     let id = key.public().to_peer_id();
-    let signature = key
-        .sign(&signed(domain, inviter, throwaway, &id))
-        .map_err(|err| err.to_string())?;
+    let signature = key.sign(&signed(domain, inviter, throwaway, &id));
     let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(json!({
         "id": id.to_string(),

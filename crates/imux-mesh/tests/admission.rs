@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use imux_kernel::Role;
 use imux_mesh::cert::{self, Cert, Kind};
+use imux_mesh::identity::Keypair;
 use imux_mesh::{Ask, Audit, Config, Here, Local, Node, Started};
-use libp2p::identity::Keypair;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 

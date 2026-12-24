@@ -171,7 +171,7 @@ pub fn new_key(
     name: &str,
     force: bool,
     pin_text: &str,
-) -> Result<libp2p::identity::PublicKey, String> {
+) -> Result<crate::identity::PublicKey, String> {
     let slot = slot(slot_name)?;
     let (pins, touches) = (pin_policy(pins)?, touch_policy(touches)?);
     let mut yubikey = open(serial)?;

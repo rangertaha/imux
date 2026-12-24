@@ -9,11 +9,11 @@ use imux_kernel::Role;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::identity::Keypair;
 use crate::node::OLDER;
 use crate::wire;
 use crate::{Ask, Audit, Config, Here, LEAVE_WAIT, Node};
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
-use libp2p::identity::Keypair;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{mpsc, oneshot};

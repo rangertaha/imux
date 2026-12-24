@@ -17,9 +17,9 @@
 //! A revoked key hands nothing over, and revoking a key revokes every key
 //! it handed over to: a stolen key cannot move itself out of reach.
 
+use crate::identity::PeerId;
+use crate::identity::{Keypair, PublicKey};
 use base64::Engine as _;
-use libp2p::PeerId;
-use libp2p::identity::{Keypair, PublicKey};
 use serde_json::{Value, json};
 
 /// How a handover begins.
@@ -77,13 +77,13 @@ pub fn make(old: &Keypair, new: &Keypair, at_s: u64) -> Result<String, String> {
     }
     let message = signed(&old_id, &new_id, at_s);
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
-    let sign = |key: &Keypair| key.sign(&message).map_err(|err| err.to_string());
+    let sign = |key: &Keypair| key.sign(&message);
     let body = json!({
         "old": b64(&old.public().encode_protobuf()),
         "new": b64(&new.public().encode_protobuf()),
         "at": at_s,
-        "old_sig": b64(&sign(old)?),
-        "new_sig": b64(&sign(new)?),
+        "old_sig": b64(&sign(old)),
+        "new_sig": b64(&sign(new)),
     });
     Ok(format!(
         "{CODE}{}",

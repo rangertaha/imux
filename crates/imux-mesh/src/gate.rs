@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::task::{Context, Poll};
 
+use libp2p::Multiaddr;
 use libp2p::core::Endpoint;
 use libp2p::core::transport::PortUse;
 use libp2p::swarm::handler::ConnectionEvent;
@@ -35,7 +36,8 @@ use libp2p::swarm::{
     NetworkBehaviour, NotifyHandler, SubstreamProtocol, THandler, THandlerInEvent,
     THandlerOutEvent, ToSwarm,
 };
-use libp2p::{Multiaddr, PeerId};
+
+use crate::identity::PeerId;
 
 /// The peers a node lets in: everyone, without `[ca]`; with it, the
 /// peers it knows (by mesh.toml or a certificate), its bootstrap nodes
@@ -139,11 +141,11 @@ pub(crate) struct Gated<B> {
     inner: B,
     gate: Arc<Gate>,
     /// The connections held shut, and their peers.
-    shut: HashMap<ConnectionId, PeerId>,
+    shut: HashMap<ConnectionId, libp2p::PeerId>,
     /// The gate's generation last looked at.
     seen: u64,
     /// Connections let in since, to be told so.
-    opening: VecDeque<(PeerId, ConnectionId)>,
+    opening: VecDeque<(libp2p::PeerId, ConnectionId)>,
 }
 
 impl<B> Gated<B> {
@@ -160,8 +162,13 @@ impl<B> Gated<B> {
 
     /// A handler for a new connection to `peer`: open when the gate lets
     /// it in, else shut (and kept, to be opened).
-    fn handler<H>(&mut self, connection: ConnectionId, peer: PeerId, inner: H) -> GatedHandler<H> {
-        let open = self.gate.lets_in(&peer);
+    fn handler<H>(
+        &mut self,
+        connection: ConnectionId,
+        peer: libp2p::PeerId,
+        inner: H,
+    ) -> GatedHandler<H> {
+        let open = self.gate.lets_in(&peer.into());
         if !open {
             self.shut.insert(connection, peer);
         }
@@ -199,7 +206,7 @@ impl<B: NetworkBehaviour> NetworkBehaviour for Gated<B> {
     fn handle_established_inbound_connection(
         &mut self,
         connection: ConnectionId,
-        peer: PeerId,
+        peer: libp2p::PeerId,
         local: &Multiaddr,
         remote: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
@@ -212,7 +219,7 @@ impl<B: NetworkBehaviour> NetworkBehaviour for Gated<B> {
     fn handle_pending_outbound_connection(
         &mut self,
         connection: ConnectionId,
-        peer: Option<PeerId>,
+        peer: Option<libp2p::PeerId>,
         addrs: &[Multiaddr],
         role: Endpoint,
     ) -> Result<Vec<Multiaddr>, ConnectionDenied> {
@@ -223,7 +230,7 @@ impl<B: NetworkBehaviour> NetworkBehaviour for Gated<B> {
     fn handle_established_outbound_connection(
         &mut self,
         connection: ConnectionId,
-        peer: PeerId,
+        peer: libp2p::PeerId,
         addr: &Multiaddr,
         role: Endpoint,
         port: PortUse,
@@ -252,7 +259,7 @@ impl<B: NetworkBehaviour> NetworkBehaviour for Gated<B> {
 
     fn on_connection_handler_event(
         &mut self,
-        peer: PeerId,
+        peer: libp2p::PeerId,
         connection: ConnectionId,
         event: THandlerOutEvent<Self>,
     ) {
@@ -269,10 +276,10 @@ impl<B: NetworkBehaviour> NetworkBehaviour for Gated<B> {
         if generation != self.seen {
             self.seen = generation;
             let gate = &self.gate;
-            let opened: Vec<(ConnectionId, PeerId)> = self
+            let opened: Vec<(ConnectionId, libp2p::PeerId)> = self
                 .shut
                 .iter()
-                .filter(|(_, peer)| gate.lets_in(peer))
+                .filter(|(_, peer)| gate.lets_in(&(**peer).into()))
                 .map(|(connection, peer)| (*connection, *peer))
                 .collect();
             for (connection, peer) in opened {

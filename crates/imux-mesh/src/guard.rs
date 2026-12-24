@@ -13,8 +13,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::identity::PeerId;
 use imux_kernel::Role;
-use libp2p::PeerId;
 
 use serde_json::Value;
 
@@ -556,7 +556,7 @@ fn typed_bytes(method: &str, params: &Value) -> Result<f64, String> {
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
-    use libp2p::identity::Keypair;
+    use crate::identity::Keypair;
     use serde_json::json;
 
     const NOW: u64 = 1_800_000_000_000;

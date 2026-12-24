@@ -10,8 +10,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use imux_mesh::identity::Keypair;
 use imux_mesh::{Ask, Audit, Config, Here, Local, Node, Started};
-use libp2p::identity::Keypair;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 

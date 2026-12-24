@@ -12,8 +12,8 @@
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use imux_mesh::cert::{self, Cert, Kind, Signer as _};
+use imux_mesh::identity::Keypair;
 use imux_mesh::token::Token;
-use libp2p::identity::Keypair;
 
 /// One test at a time on the token: a PKCS#11 library is the process's,
 /// and the first test done finalizes it under the other.

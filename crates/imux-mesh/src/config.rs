@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::identity::Keypair;
+use crate::identity::PeerId;
 use imux_kernel::Role;
-use libp2p::identity::Keypair;
+use libp2p::Multiaddr;
 use libp2p::pnet::PreSharedKey;
-use libp2p::{Multiaddr, PeerId};
 use serde::{Deserialize, Serialize};
 
 /// A peer's requests a second, at most, by default.
@@ -61,7 +62,7 @@ pub struct Config {
 #[derive(Debug, Clone)]
 pub struct Ca {
     /// The root's key, every chain checked up to it.
-    pub root: libp2p::identity::PublicKey,
+    pub root: crate::identity::PublicKey,
     /// The most a certificate gets here.
     pub most: Option<Role>,
     /// This node's tags: a certificate for other tags is not for it.
@@ -766,7 +767,7 @@ fn named(key: &str, addrs: &[String]) -> Result<Vec<(PeerId, Multiaddr)>, String
 /// The peer ID an address ends with (`…/p2p/ID`).
 fn peer_of(addr: &Multiaddr) -> Option<PeerId> {
     match addr.iter().last() {
-        Some(libp2p::multiaddr::Protocol::P2p(id)) => Some(id),
+        Some(libp2p::multiaddr::Protocol::P2p(id)) => Some(id.into()),
         _ => None,
     }
 }

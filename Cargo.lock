@@ -3226,12 +3226,14 @@ version = "0.0.4"
 dependencies = [
  "base64 0.23.1",
  "blake3",
+ "bs58",
  "bytes",
  "chacha20poly1305",
  "clap",
  "crossterm",
  "cryptoki",
  "der",
+ "ed25519-dalek",
  "fastcdc",
  "futures",
  "imux-kernel",
@@ -3251,6 +3253,7 @@ dependencies = [
  "toml_edit",
  "x509-cert",
  "yubikey",
+ "zeroize",
 ]
 
 [[package]]

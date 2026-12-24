@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use libp2p::identity::PublicKey;
+use crate::identity::PublicKey;
 use serde::{Deserialize, Serialize};
 
 use crate::cert::{self, Cert, Kind};
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn a_session_is_due_with_a_third_of_its_day_left() {
-        let key = libp2p::identity::Keypair::generate_ed25519();
+        let key = crate::identity::Keypair::generate_ed25519();
         let now = 1_800_000_000;
         let mut body = cert::body(Kind::Session, "db1", &key.public(), "admin", now, 0);
         body.not_before = now;
