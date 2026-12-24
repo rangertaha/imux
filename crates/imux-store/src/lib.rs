@@ -17,3 +17,4 @@ mod pane;
 mod perf;
 #[cfg(test)]
 mod scratch;
+pub mod state;

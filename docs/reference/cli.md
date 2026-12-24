@@ -12,7 +12,7 @@ typed after `:` inside imux are in [commands](commands.md).
 | [Panes](#panes) | `open`, `popup`, `panes`, `pane`, `send-keys`, `capture`, `run`, `keys`, `reload`, `trigger` |
 | [Programs and services](#programs-and-services) | `stream`, `streams`, `service`, `services`, `call`, `api`, `ext`, `publish`, `subscribe`, `channel` |
 | [Signals](#signals) | `notify`, `progress`, `fdc3` |
-| [History](#history) | `history`, `search`, `store` |
+| [History](#history) | `history`, `search`, `store`, `notes-export` |
 | [Automation and agents](#automation-and-agents) | `dag`, `agents`, `mcp` |
 | [Networking](#networking) | `mesh`, `cp`, `forward`, `fleet` |
 
@@ -984,6 +984,22 @@ Options:
                                      [env: IMUX_BIN=]
   -h, --help                         Print help
   -V, --version                      Print version
+```
+
+### `imux notes-export`
+
+Writes every note to a folder, each a Markdown file (`:notes` finds and edits them in a session)
+
+```text
+Usage: imux notes-export [OPTIONS] <FOLDER>
+
+Arguments:
+  <FOLDER>  The folder; a file there is never written over
+
+Options:
+      --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
+                       [default: `$XDG_CONFIG_HOME/imux/config`]
+  -h, --help           Print help
 ```
 
 ## Automation and agents

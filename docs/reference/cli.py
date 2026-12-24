@@ -22,7 +22,7 @@ GROUPS = (
     ("Signals", "Tell the session and the person how things are going.",
      ("notify", "progress", "fdc3")),
     ("History", "Find what happened and what you typed.",
-     ("history", "search", "store")),
+     ("history", "search", "store", "notes-export")),
     ("Automation and agents", "Plans of tasks, agent CLIs, and the MCP server.",
      ("dag", "agents", "mcp")),
     ("Networking", "Other machines: the mesh, files, ports and the fleet.",

@@ -9,6 +9,10 @@
 
 use std::path::Path;
 
+/// What a saved layout in imux's database leaves in the state folder, by
+/// its extension: `NAME.kept`, JSON with the layout's `id` alone.
+pub const MARK: &str = "kept";
+
 /// Whether `id` is plainly an id, as the extensions take one: letters
 /// and digits, at most 64.
 #[must_use]
@@ -34,14 +38,16 @@ fn id_held(state: &Path, id: &str) -> bool {
         .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
-/// Whether a saved layout in `state` (`NAME.json`, its `id`) names `id`.
+/// Whether a saved layout in `state` (`NAME.json`, or the mark of one in
+/// the database, [`MARK`]) names `id`.
 fn named_by_a_layout(state: &Path, id: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(state) else {
         return false;
     };
     entries.flatten().any(|entry| {
         let path = entry.path();
-        path.extension().is_some_and(|ext| ext == "json")
+        path.extension()
+            .is_some_and(|ext| ext == "json" || ext == MARK)
             && crate::dirs::read_kept(&path)
                 .ok()
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())

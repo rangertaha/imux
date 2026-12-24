@@ -960,6 +960,9 @@ impl Session {
     fn start_served(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("imux-dag-e2e-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        // With no keychain its layout is a file, which some here read.
+        std::fs::create_dir_all(dir.join("state/keychain")).unwrap();
+        std::fs::write(dir.join("state/keychain/NONE"), "").unwrap();
         std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
         dag_on(&dir);
         std::fs::write(

@@ -57,7 +57,8 @@ comes back.
   view of its own: its own workspaces, layouts and focus. `--view NAME`
   picks one; `imux views` lists them.
 - **The saved layout.** A session's layout is saved as it changes in
-  `$XDG_STATE_HOME/imux/NAME.json`. `imux new -s NAME` brings it back;
+  imux's encrypted database (a file with no keychain to keep its key:
+  `kept.rs`, `layouts.rs`). `imux new -s NAME` brings it back;
   `--fresh` starts over; `imux forget NAME` deletes it.
 - **Inside a pane.** Programs see `IMUX` (the socket), `IMUX_SESSION`
   and `IMUX_TERMINAL` (the pane's terminal number). Attaching from
@@ -201,7 +202,7 @@ Not kinds of pane, but parts of the session drawn over it:
 
 | command | file | what it is |
 |---|---|---|
-| `:note TITLE`, `:notes` | `notes.rs` | notes in your editor, kept in `$XDG_DATA_HOME/imux/notes`; the finder lists them |
+| `:note TITLE`, `:notes` | `notes.rs` | notes in your editor, kept in imux's database; the finder lists them |
 | `host find` | `find.rs` | one fuzzy search over the panes, their output and the shell's history |
 | `host panes` | `status.rs` | the panes and how each is; Tab ticks, Enter brings them here |
 | `:input` | `typed_finder.rs` | the input history; Enter pastes one into the focused terminal |

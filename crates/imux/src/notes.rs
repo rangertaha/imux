@@ -1,22 +1,26 @@
-//! Notes: text the person writes in their editor, kept. Each note is a
-//! file of its own (`$XDG_DATA_HOME/imux/notes/<id>.md`, theirs alone),
-//! the editor's to write; its first line is its title. The session looks
-//! at the folder each second, and a note saved (or taken away) since is
-//! published (`note.saved`, `note.deleted`) for imux store, which keeps
-//! them for full text search (`store.notes`). `:notes` finds them, the
-//! titles in a list and the one on beside it; Enter opens it again.
+//! Notes: text the person writes in their editor, kept. Each has a name
+//! of digits; its first line is its title. The session looks for changes
+//! each second, and a note saved (or taken away) since is published
+//! (`note.saved`, `note.deleted`) for imux store, which keeps them for
+//! full text search (`store.notes`). `:notes` finds them, the titles in a
+//! list and the one on beside it; Enter opens it again.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+#[cfg(feature = "store")]
+use std::time::Duration;
 use std::time::SystemTime;
 
 use i3tui_tiles::{Choice, ChooserSource, Outcome};
 use serde::Serialize;
 
+use crate::kept::State;
+
 /// A note.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Note {
-    /// Its name: the file's, digits only (when it was made, in ms).
+    /// Its name, digits only (when it was made, in ms).
     pub(crate) id: String,
     /// Its first line.
     pub(crate) title: String,
@@ -40,38 +44,48 @@ fn valid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn millis(time: SystemTime) -> u64 {
-    time.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// The notes' folder, and what of it was told.
+/// The notes, and what of them was told.
+///
+/// They are kept in imux's database ([`crate::kept`]), and in the notes'
+/// folder where there is none; a file in that folder is moved into the
+/// database as it is found. An editor is given a file to write: the
+/// note's own, or, from the database, a copy in the sockets' folder (in
+/// memory on most systems), each save of which is kept.
 #[derive(Debug, Default)]
 pub(crate) struct Notes {
-    /// The folder; none: the default one.
-    dir: Option<PathBuf>,
+    /// The notes' folder and the state folder, when not the person's (a
+    /// test's).
+    at: Option<(PathBuf, PathBuf)>,
+    /// What went wrong with a note, by its name, as last logged: looked
+    /// for each second, it is said once.
+    #[cfg(feature = "store")]
+    logged: std::cell::RefCell<HashMap<String, String>>,
     /// Each note's time as last told.
-    told: HashMap<String, SystemTime>,
+    told: HashMap<String, u64>,
     /// The editor's pane each note was opened in: opened again, it is
     /// gone to, not a second editor on the file.
     pub(crate) editors: HashMap<String, i3tui_tiles::PaneId>,
 }
 
+/// The database's name for notes.
+#[cfg(feature = "store")]
+const KIND: &str = "note";
+
 impl Notes {
-    /// The notes in folder `dir`.
+    /// The notes in folder `dir`, files all.
     #[cfg(test)]
     pub(crate) fn at(dir: PathBuf) -> Self {
+        let state = dir.with_extension("state");
         Self {
-            dir: Some(dir),
-            told: HashMap::new(),
-            editors: HashMap::new(),
+            at: Some((dir, state)),
+            ..Self::default()
         }
     }
 
     /// The folder, made the person's alone when it is not there.
     pub(crate) fn dir(&self) -> Result<PathBuf, String> {
-        let dir = match &self.dir {
-            Some(dir) => dir.clone(),
+        let dir = match &self.at {
+            Some((dir, _)) => dir.clone(),
             None => imux_kernel::dirs::data_home()
                 .ok_or("no data folder for notes: set XDG_DATA_HOME or HOME")?
                 .join("imux")
@@ -81,12 +95,61 @@ impl Notes {
         Ok(dir)
     }
 
-    /// Note `id`'s file.
-    pub(crate) fn path(&self, id: &str) -> Result<PathBuf, String> {
+    /// The database they are in; none where they are files.
+    fn state(&self) -> Result<Option<Arc<State>>, String> {
+        let folder = match &self.at {
+            Some((_, state)) => state.clone(),
+            // A unit test's never the person's.
+            None if cfg!(test) => return Ok(None),
+            None => crate::paths::state_dir().map_err(|err| err.to_string())?,
+        };
+        crate::kept::state(&folder).map_err(|why| format!("notes: {why}"))
+    }
+
+    /// The folder of the copies editors write.
+    #[cfg(feature = "store")]
+    fn desk(&self) -> Result<PathBuf, String> {
+        let dir = match &self.at {
+            Some((_, state)) => state.join("run"),
+            None => crate::paths::socket_dir().map_err(|err| err.to_string())?,
+        }
+        .join("notes");
+        imux_kernel::dirs::private_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        Ok(dir)
+    }
+
+    /// Note `id`'s file in the notes' folder.
+    fn path(&self, id: &str) -> Result<PathBuf, String> {
         if !valid(id) {
             return Err(format!("no note {id}"));
         }
         Ok(self.dir()?.join(format!("{id}.md")))
+    }
+
+    /// The file an editor is given to write note `id`.
+    pub(crate) fn for_editor(&self, id: &str) -> Result<PathBuf, String> {
+        let path = self.path(id)?;
+        match self.state()? {
+            None => Ok(path),
+            Some(state) => self.copy_out(&state, id),
+        }
+    }
+
+    /// The editors closed among those of `open` panes: what they wrote is
+    /// kept, and their copies go.
+    pub(crate) fn editors_open(&mut self, open: &[i3tui_tiles::PaneId]) {
+        let closed: Vec<String> = self
+            .editors
+            .iter()
+            .filter(|(_, pane)| !open.contains(pane))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in closed {
+            self.editors.remove(&id);
+            if let Ok(Some(state)) = self.state() {
+                self.put_away(&state, &id);
+            }
+        }
     }
 
     /// A new note, its first line `title` when given: its name.
@@ -94,13 +157,17 @@ impl Notes {
     /// there), never by looking first: two sessions making notes at once
     /// never get the same name, the second write in place of the first.
     pub(crate) fn create(&self, title: &str) -> Result<String, String> {
-        let dir = self.dir()?;
         let text = if title.trim().is_empty() {
             String::new()
         } else {
             format!("{}\n\n", title.trim())
         };
-        let mut id = millis(SystemTime::now());
+        let now = crate::kept::millis(SystemTime::now());
+        if let Some(state) = self.state()? {
+            return new_in(&state, &text, now);
+        }
+        let dir = self.dir()?;
+        let mut id = now;
         loop {
             let path = dir.join(format!("{id}.md"));
             match imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New) {
@@ -128,6 +195,9 @@ impl Notes {
     /// Note `id` written whole (made when new): its owner's alone.
     pub(crate) fn write(&self, id: &str, text: &str) -> Result<(), String> {
         let path = self.path(id)?;
+        if let Some(state) = self.state()? {
+            return write_in(&state, id, text);
+        }
         imux_kernel::dirs::write_whole(&path, text.as_bytes())
             .map_err(|err| format!("{}: {err}", path.display()))
     }
@@ -135,6 +205,9 @@ impl Notes {
     /// Note `id` taken away.
     pub(crate) fn delete(&self, id: &str) -> Result<(), String> {
         let path = self.path(id)?;
+        if let Some(state) = self.state()? {
+            return self.delete_in(&state, id);
+        }
         std::fs::remove_file(&path).map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => format!("no note {id}"),
             _ => format!("note {id}: {err}"),
@@ -142,69 +215,52 @@ impl Notes {
     }
 
     /// Note `id`, as it is now; "no note" only when it is not there, any
-    /// other failure said as it is. A note not in UTF-8 (written by
-    /// another editor) is read as near as it can be, never left out.
+    /// other failure said as it is.
     pub(crate) fn read(&self, id: &str) -> Result<Note, String> {
         let path = self.path(id)?;
-        let told = |err: std::io::Error| match err.kind() {
-            std::io::ErrorKind::NotFound => format!("no note {id}"),
-            _ => format!("note {id}: {err}"),
-        };
-        let bytes = imux_kernel::dirs::read_private(&path).map_err(told)?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let at = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .map_err(told)?;
-        Ok(Note {
-            id: id.to_owned(),
-            title: title_of(&text),
-            text,
-            at_ms: millis(at),
-        })
+        match self.state()? {
+            Some(state) => read_in(&state, id),
+            None => read_file(&path, id),
+        }
     }
 
-    /// Every note's name and when it was saved.
-    fn times(&self) -> Vec<(String, SystemTime)> {
-        let Ok(dir) = self.dir() else {
-            return Vec::new();
-        };
-        let Ok(read) = std::fs::read_dir(dir) else {
-            return Vec::new();
-        };
-        read.filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let id = name.strip_suffix(".md")?.to_owned();
-                let at = entry.metadata().and_then(|m| m.modified()).ok()?;
-                valid(&id).then_some((id, at))
-            })
-            .collect()
+    /// Every note's name and when it was saved; none when that cannot be
+    /// read.
+    fn times(&self) -> Option<Vec<(String, u64)>> {
+        let files = files_in(&self.dir().ok()?)?;
+        match self.state().ok()? {
+            None => Some(files),
+            Some(state) => self.times_in(&state, &files),
+        }
     }
 
     /// Every note, the newest saved first.
-    pub(crate) fn all(&self) -> Vec<Note> {
+    pub(crate) fn all(&self) -> Result<Vec<Note>, String> {
+        // Why, when it is the database that cannot be read.
+        self.state()?;
         let mut notes: Vec<Note> = self
             .times()
+            .unwrap_or_default()
             .into_iter()
             .filter_map(|(id, _)| self.read(&id).ok())
             .collect();
         notes.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then(b.id.cmp(&a.id)));
-        notes
+        Ok(notes)
     }
 
     /// The notes saved and taken away since last asked, kept as told: the
-    /// folder read once, so a save that lands meanwhile is the next
+    /// times read once, so a save that lands meanwhile is the next
     /// change, never lost between two readings, and a note that cannot
     /// be read now is tried again the next time.
     pub(crate) fn changes(&mut self) -> (Vec<Note>, Vec<String>) {
-        // A folder that cannot be read now (gone, swapped for a link) is
-        // no news: never every note taken away.
-        if self.all_ids().is_none() {
+        // Notes that cannot be read now (the folder gone or swapped for a
+        // link, the keychain locked) are no news: never every one taken
+        // away.
+        let Some(now) = self.times() else {
             return (Vec::new(), Vec::new());
-        }
-        let now = self.times();
+        };
         let mut saved = Vec::new();
-        let mut told = std::collections::HashMap::new();
+        let mut told = HashMap::new();
         for (id, at) in &now {
             if self.told.get(id) == Some(at) {
                 told.insert(id.clone(), *at);
@@ -227,12 +283,261 @@ impl Notes {
         (saved, gone)
     }
 
-    /// Every note's id, none when the folder cannot be read (never an
-    /// empty list then, which would take every note away from a store).
+    /// Every note's id, none when they cannot be read (never an empty
+    /// list then, which would take every note away from a store).
     pub(crate) fn all_ids(&self) -> Option<Vec<String>> {
-        std::fs::read_dir(self.dir().ok()?).ok()?;
-        Some(self.times().into_iter().map(|(id, _)| id).collect())
+        Some(self.times()?.into_iter().map(|(id, _)| id).collect())
     }
+
+    /// Every note written to a file of its own, `ID.md`, in folder `to`:
+    /// how many. One there already with other text is an error, never
+    /// written over.
+    pub(crate) fn export(&self, to: &Path) -> Result<usize, String> {
+        use std::io::Write as _;
+        let notes = self.all()?;
+        imux_kernel::dirs::their_dir(to).map_err(|err| format!("{}: {err}", to.display()))?;
+        for note in &notes {
+            let path = to.join(format!("{}.md", note.id));
+            let told = |err: std::io::Error| format!("{}: {err}", path.display());
+            match imux_kernel::dirs::new_theirs(&path) {
+                Ok(mut file) => file.write_all(note.text.as_bytes()).map_err(told)?,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if std::fs::read(&path).map_err(told)? != note.text.as_bytes() {
+                        return Err(format!("{}: there already, and different", path.display()));
+                    }
+                }
+                Err(err) => return Err(told(err)),
+            }
+        }
+        Ok(notes.len())
+    }
+}
+
+fn note(id: &str, text: String, at_ms: u64) -> Note {
+    Note {
+        id: id.to_owned(),
+        title: title_of(&text),
+        text,
+        at_ms,
+    }
+}
+
+/// The note in file `path`. One not in UTF-8 (written by another editor)
+/// is read as near as it can be, never left out.
+fn read_file(path: &Path, id: &str) -> Result<Note, String> {
+    let told = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound => format!("no note {id}"),
+        _ => format!("note {id}: {err}"),
+    };
+    let bytes = imux_kernel::dirs::read_private(path).map_err(told)?;
+    let at = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map_err(told)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(note(id, text, crate::kept::millis(at)))
+}
+
+/// The notes that are files in `dir`, and when each was written; none
+/// when it cannot be read.
+fn files_in(dir: &Path) -> Option<Vec<(String, u64)>> {
+    let files = std::fs::read_dir(dir).ok()?;
+    Some(
+        files
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".md")?.to_owned();
+                let at = entry.metadata().and_then(|m| m.modified()).ok()?;
+                valid(&id).then(|| (id, crate::kept::millis(at)))
+            })
+            .collect(),
+    )
+}
+
+/// The notes in the database.
+#[cfg(feature = "store")]
+impl Notes {
+    /// Every note's time, the files `there` in the notes' folder and what
+    /// editors wrote since moved in first.
+    fn times_in(&self, state: &State, there: &[(String, u64)]) -> Option<Vec<(String, u64)>> {
+        for (id, at) in there {
+            if let Err(why) = self.move_in(state, id, *at) {
+                self.log(id, format!("it stays a file: {why}"));
+            }
+        }
+        let desk = self.desk().ok()?;
+        for (id, at) in files_in(&desk).unwrap_or_default() {
+            if let Err(why) = take_in(state, &desk, &id, at) {
+                self.log(&id, why);
+            }
+        }
+        state.names(KIND).ok()
+    }
+
+    fn log(&self, id: &str, why: String) {
+        let mut logged = self.logged.borrow_mut();
+        if logged.get(id) != Some(&why) {
+            eprintln!("imux: note {id}: {why}");
+            logged.insert(id.to_owned(), why);
+        }
+    }
+
+    /// The file of note `id`, written at `at`, kept in the database, read
+    /// back the same, then set aside. One the database has a later text
+    /// of is only set aside.
+    fn move_in(&self, state: &State, id: &str, at: u64) -> Result<(), String> {
+        let path = self.path(id)?;
+        let file = read_file(&path, id)?;
+        let newer = state.get(KIND, id)?.is_some_and(|kept| kept.at_ms > at);
+        if !newer {
+            state.put(KIND, id, &file.text, at)?;
+            if state
+                .get(KIND, id)?
+                .is_none_or(|kept| kept.text != file.text)
+            {
+                return Err("the database did not give it back as it was".to_owned());
+            }
+        }
+        crate::kept::set_aside(&path).map_err(|err| err.to_string())
+    }
+
+    /// Note `id` as a file for an editor, unless one is written already.
+    fn copy_out(&self, state: &State, id: &str) -> Result<PathBuf, String> {
+        let kept = state
+            .get(KIND, id)?
+            .ok_or_else(|| format!("no note {id}"))?;
+        let desk = self.desk()?;
+        let path = desk.join(format!("{id}.md"));
+        // Another session's editor may have it open: what it wrote is
+        // taken in, and the file left to it.
+        if let Some((_, at)) = files_in(&desk)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(there, _)| there == id)
+        {
+            take_in(state, &desk, id, at)?;
+            if read_file(&path, id).is_ok_and(|file| {
+                state
+                    .get(KIND, id)
+                    .is_ok_and(|kept| kept.is_some_and(|kept| kept.text == file.text))
+            }) {
+                return Ok(path);
+            }
+        }
+        let told = |err: std::io::Error| format!("{}: {err}", path.display());
+        imux_kernel::dirs::write_whole(&path, kept.text.as_bytes()).map_err(told)?;
+        // As old as the note: only an editor's save is newer.
+        std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .and_then(|file| {
+                file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(kept.at_ms))
+            })
+            .map_err(told)?;
+        Ok(path)
+    }
+
+    /// The copy of note `id` taken in, and gone once it is.
+    fn put_away(&self, state: &State, id: &str) {
+        let Ok(desk) = self.desk() else {
+            return;
+        };
+        let path = desk.join(format!("{id}.md"));
+        let Ok(file) = read_file(&path, id) else {
+            return;
+        };
+        let kept = take_in(state, &desk, id, file.at_ms).and_then(|()| state.get(KIND, id));
+        match kept {
+            Ok(Some(kept)) if kept.text == file.text => {
+                let _ = std::fs::remove_file(&path);
+            }
+            // Deleted meanwhile, or written since: left, to be taken in
+            // the next time.
+            Ok(_) => {}
+            Err(why) => eprintln!("imux: note {id}: {why}: it is in {}", path.display()),
+        }
+    }
+
+    fn delete_in(&self, state: &State, id: &str) -> Result<(), String> {
+        // Its copy first, never taken in again.
+        let _ = std::fs::remove_file(self.desk()?.join(format!("{id}.md")));
+        if state.delete(KIND, id)? {
+            Ok(())
+        } else {
+            Err(format!("no note {id}"))
+        }
+    }
+}
+
+/// What an editor wrote of note `id` in `desk` at `at`, kept when it is
+/// later than what is.
+#[cfg(feature = "store")]
+fn take_in(state: &State, desk: &Path, id: &str, at: u64) -> Result<(), String> {
+    let kept = state.get(KIND, id)?;
+    if kept.as_ref().is_some_and(|kept| kept.at_ms >= at) {
+        return Ok(());
+    }
+    let file = read_file(&desk.join(format!("{id}.md")), id)?;
+    state.put(KIND, id, &file.text, at)
+}
+
+#[cfg(feature = "store")]
+fn write_in(state: &State, id: &str, text: &str) -> Result<(), String> {
+    let was = state.get(KIND, id)?.map_or(0, |kept| kept.at_ms);
+    // Later than it was, always: a change is told by its time.
+    let now = crate::kept::millis(SystemTime::now()).max(was + 1);
+    state.put(KIND, id, text, now)
+}
+
+#[cfg(feature = "store")]
+fn read_in(state: &State, id: &str) -> Result<Note, String> {
+    let kept = state
+        .get(KIND, id)?
+        .ok_or_else(|| format!("no note {id}"))?;
+    Ok(note(id, kept.text, kept.at_ms))
+}
+
+/// A new note in the database, named by `now` or the first free after.
+#[cfg(feature = "store")]
+fn new_in(state: &State, text: &str, now: u64) -> Result<String, String> {
+    (now..u64::MAX)
+        .map(|id| id.to_string())
+        .find_map(|id| match state.put_new(KIND, &id, text, now) {
+            Ok(true) => Some(Ok(id)),
+            Ok(false) => None,
+            Err(why) => Some(Err(why)),
+        })
+        .unwrap_or_else(|| Err("no note name left".to_owned()))
+}
+
+/// A build without the store never has a [`State`] to do these with.
+#[cfg(not(feature = "store"))]
+#[expect(clippy::unused_self, reason = "as the store's")]
+impl Notes {
+    fn times_in(&self, state: &State, _: &[(String, u64)]) -> Option<Vec<(String, u64)>> {
+        match *state {}
+    }
+    fn copy_out(&self, state: &State, _: &str) -> Result<PathBuf, String> {
+        match *state {}
+    }
+    fn put_away(&self, state: &State, _: &str) {
+        match *state {}
+    }
+    fn delete_in(&self, state: &State, _: &str) -> Result<(), String> {
+        match *state {}
+    }
+}
+#[cfg(not(feature = "store"))]
+fn write_in(state: &State, _: &str, _: &str) -> Result<(), String> {
+    match *state {}
+}
+#[cfg(not(feature = "store"))]
+fn read_in(state: &State, _: &str) -> Result<Note, String> {
+    match *state {}
+}
+#[cfg(not(feature = "store"))]
+fn new_in(state: &State, _: &str, _: u64) -> Result<String, String> {
+    match *state {}
 }
 
 /// The notes as `:notes` finds them: the titles in a list, the one on
@@ -375,7 +680,11 @@ mod tests {
         });
         let names: std::collections::BTreeSet<&String> = made.iter().collect();
         assert_eq!(names.len(), 320, "each its own name");
-        assert_eq!(n.all().len(), 320, "none written over another");
+        assert_eq!(
+            n.all().unwrap_or_default().len(),
+            320,
+            "none written over another"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -395,7 +704,7 @@ mod tests {
         std::fs::write(&path, b"Caf\xe9 list\nbeans\n").map_err(|err| err.to_string())?;
         let note = n.read(&id)?;
         assert!(note.text.contains("beans") && note.title.starts_with("Caf"));
-        assert_eq!(n.all().len(), 1);
+        assert_eq!(n.all()?.len(), 1);
         assert_eq!(n.read("3999").err().as_deref(), Some("no note 3999"));
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
@@ -460,6 +769,90 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(n.changes(), (Vec::new(), vec![id]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Notes in a database, its keychain a folder.
+    #[cfg(feature = "store")]
+    fn in_database(name: &str) -> Result<(Notes, PathBuf), String> {
+        let (n, dir) = notes(name);
+        let state = dir.with_extension("state");
+        let _ = std::fs::remove_dir_all(&state);
+        imux_kernel::dirs::private_dir(&state.join("keychain")).map_err(|err| err.to_string())?;
+        Ok((n, dir))
+    }
+
+    #[cfg(feature = "store")]
+    #[test]
+    fn note_files_move_to_the_database_and_an_editor_writes_a_copy() -> Result<(), String> {
+        let told = |err: std::io::Error| err.to_string();
+        let (mut n, dir) = in_database("database")?;
+        std::fs::write(n.path("1000")?, "Old\nfrom a file\n").map_err(told)?;
+        let (saved, gone) = n.changes();
+        assert_eq!((saved.len(), gone.len()), (1, 0));
+        assert_eq!(n.read("1000")?.text, "Old\nfrom a file\n");
+        assert!(!n.path("1000")?.exists());
+        assert!(dir.join("1000.md.moved").exists(), "never deleted");
+
+        let id = n.create("Ideas")?;
+        assert!(!n.path(&id)?.exists(), "no file in the folder");
+        let copy = n.for_editor(&id)?;
+        assert_eq!(n.changes().0.len(), 1, "made, told once");
+        assert_eq!(n.changes(), (Vec::new(), Vec::new()));
+        // Saved in the editor, and closed.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&copy, "Better ideas\n").map_err(told)?;
+        let (saved, _) = n.changes();
+        assert_eq!(
+            saved.first().map(|note| note.title.as_str()),
+            Some("Better ideas")
+        );
+        assert_eq!(n.for_editor(&id)?, copy);
+        let pane = serde_json::from_str("7").map_err(|err| err.to_string())?;
+        n.editors.insert(id.clone(), pane);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&copy, "Best ideas\n").map_err(told)?;
+        n.editors_open(&[]);
+        assert!(!copy.exists(), "put away");
+        assert_eq!(n.read(&id)?.text, "Best ideas\n");
+
+        // Written by a program, while an editor has it.
+        let copy = n.for_editor(&id)?;
+        n.write(&id, "From an agent")?;
+        assert_eq!(n.for_editor(&id)?, copy);
+        assert_eq!(
+            std::fs::read_to_string(&copy).map_err(told)?,
+            "From an agent"
+        );
+        assert_eq!(n.all()?.len(), 2);
+
+        let to = dir.join("out");
+        assert_eq!(n.export(&to)?, 2);
+        assert_eq!(n.export(&to)?, 2, "the same again is no error");
+        n.write(&id, "Changed")?;
+        assert!(n.export(&to).is_err(), "never written over");
+
+        let _ = n.changes();
+        n.delete(&id)?;
+        assert!(n.delete(&id).is_err());
+        assert_eq!(n.changes(), (Vec::new(), vec![id]));
+        crate::kept::close();
+        let _ = std::fs::remove_dir_all(dir.with_extension("state"));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(feature = "store")]
+    #[test]
+    fn a_locked_keychain_says_so_and_no_note_is_told_gone() -> Result<(), String> {
+        let (mut n, dir) = in_database("locked")?;
+        let state = dir.with_extension("state");
+        std::fs::write(state.join("keychain/LOCKED"), "").map_err(|err| err.to_string())?;
+        n.told.insert("1".to_owned(), 1);
+        assert!(n.all().is_err() && n.create("x").is_err() && n.all_ids().is_none());
+        assert_eq!(n.changes(), (Vec::new(), Vec::new()));
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

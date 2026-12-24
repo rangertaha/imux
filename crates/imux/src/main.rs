@@ -29,7 +29,9 @@ mod find;
 mod hooks;
 mod host;
 mod iterm;
+mod kept;
 mod keys;
+mod layouts;
 mod mcp;
 mod metrics;
 mod notes;
@@ -238,6 +240,13 @@ enum Command {
         /// Read the passphrase from stdin's first line, not the terminal
         #[arg(long)]
         passphrase_stdin: bool,
+    },
+    /// Writes every note to a folder, each a Markdown file (`:notes` finds
+    /// and edits them in a session)
+    #[command(name = "notes-export")]
+    NotesExport {
+        /// The folder; a file there is never written over
+        folder: PathBuf,
     },
     /// Serves the Model Context Protocol on stdin and stdout, for an AI
     /// agent to drive sessions
@@ -743,7 +752,7 @@ fn forget(dir: &Path, state: &Path, names: &[String]) -> Result<Vec<String>, Str
                 "session {name} is running: imux kill -t {name} ends it and forgets its layout"
             ));
         }
-        if !paths::saved(state, name).exists() {
+        if !layouts::exists(&paths::saved(state, name)) {
             return Err(format!("no saved session {name} (imux ls lists them)"));
         }
     }
@@ -755,8 +764,8 @@ fn forget(dir: &Path, state: &Path, names: &[String]) -> Result<Vec<String>, Str
             // goes with it, unless a live session holds that id or another
             // saved layout names it: deleted after the layout, never
             // before ([`server::forget_kept`]).
-            let id = server::layout_id(&path);
-            std::fs::remove_file(&path)
+            let id = layouts::id(&path);
+            layouts::remove(&path)
                 .map(|()| {
                     if let Some(id) = id {
                         server::forget_kept(&id);
@@ -1377,7 +1386,7 @@ fn start(
     // leaves that layout as it is and keeps none of this one (`serve`).
     let left = !fresh
         && !command.is_empty()
-        && paths::state_dir().is_ok_and(|state| paths::saved(&state, name).exists());
+        && paths::state_dir().is_ok_and(|state| layouts::exists(&paths::saved(&state, name)));
     let started = || {
         // Its log is the session's now.
         let _ = std::fs::rename(&log, paths::log(dir, name));
@@ -2391,6 +2400,9 @@ fn run(cli: Cli) -> Result<(), String> {
             kill(&dir, &target(name)?, server::KillLayout::kept(keep))
         }
         Some(Command::Forget { names }) => forget_saved(&dir, &names),
+        Some(Command::NotesExport { folder }) => notes::Notes::default()
+            .export(&folder)
+            .map(|count| println!("{count} notes in {}", folder.display())),
         Some(command @ (Command::Backup { .. } | Command::Restore { .. })) => {
             back_up_or_restore(&dir, command)
         }
@@ -2476,7 +2488,7 @@ fn serve(
         // Started with a command over a saved layout: that layout is left
         // as it is, for `imux new -s NAME` to bring back later, this
         // session neither saving over it nor forgetting it when it ends.
-        .filter(|path| fresh || command.is_empty() || !path.exists());
+        .filter(|path| fresh || command.is_empty() || !layouts::exists(path));
     let listener = server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
     if let Some(pid) = die_with {
         die_with_process(pid, socket.clone())?;
@@ -2829,7 +2841,9 @@ fn main() -> ExitCode {
     {
         return wrap::run(*split, *gate, *no_echo, command);
     }
-    match run(cli) {
+    let done = run(cli);
+    kept::close();
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("imux: {why}");

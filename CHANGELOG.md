@@ -9,6 +9,10 @@ version may break things).
 
 ### Added
 
+- Sessions' layouts and the notes are kept in an encrypted database, its
+  key in the system keychain, no longer in files. Those there are moved in
+  and renamed `.moved`, never deleted. With no keychain they stay files.
+  `imux notes-export FOLDER` writes the notes out as Markdown files.
 - `imux backup FILE` writes all imux keeps on a machine to one file sealed
   with a passphrase: layouts, notes, settings, the history's database and
   the keys the system keychain holds. `imux restore FILE` puts it back,

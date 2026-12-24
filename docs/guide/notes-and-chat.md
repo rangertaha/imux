@@ -10,12 +10,17 @@ Notes you write in your editor, kept and found again.
   `$VISUAL`, else `$EDITOR`, else the first of nvim, vim, vi and nano
   there is. Its first line is its title (a Markdown heading's `#`s left
   out). Each time you save, it is kept: no command, no step of imux's.
-- **Where it is kept.** Each note is a file of its own, yours alone, in
-  `$XDG_DATA_HOME/imux/notes` (`~/.local/share/imux/notes`): your
-  editor writes it as it writes any file. With `imux store` running,
-  each save goes to its database too (looked for each second), for full
-  text search across them (`store.notes`); a store that comes later is
-  given every note.
+- **Where it is kept.** In imux's own encrypted database, its key in the
+  system keychain ([Where layouts and notes are kept](sessions.md#where-layouts-and-notes-are-kept)).
+  Your editor writes a copy in the sockets' folder (`$XDG_RUNTIME_DIR`, in
+  memory on most systems), each save of which is taken in within a second;
+  the copy goes when the editor closes. An editor's own swap, undo and
+  backup files are its settings' to place. With `imux store` running, each
+  save goes to its database too, for full text search across them
+  (`store.notes`); a store that comes later is given every note.
+- **As files.** `imux notes-export FOLDER` writes each note to a Markdown
+  file. A file named by digits (`1000.md`) put in
+  `~/.local/share/imux/notes` becomes a note while a session runs.
 - **Finding them.** `:notes` (or Space f n) lists their titles, the
   newest saved first, with the note on beside them, as the pane finder
   shows a pane. Typing finds titles fuzzily first, then notes holding

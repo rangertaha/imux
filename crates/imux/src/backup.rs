@@ -38,8 +38,8 @@ const MOST_WORK: u8 = 20;
 /// The person may have to unlock the keychain.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// The database, in the state folder.
-const DATABASE: &str = "store/store.sqlite3";
+/// The databases, in the state folder: the store's, and imux's own.
+const DATABASES: [&str; 2] = ["store/store.sqlite3", "kept/state.sqlite3"];
 
 /// How a folder a restore makes in one of imux's begins.
 const STAGED: &str = ".restoring-";
@@ -97,7 +97,7 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 
 /// The files of folder `root` (named `name` in a backup) worth keeping,
 /// each by its path in it, sorted. Not: what only a running session has
-/// use of (locks, sockets, ids), an old key file set aside, the database
+/// use of (locks, sockets, ids), an old key file set aside, the databases
 /// (copied apart), agents' worktrees (their repositories').
 fn files(name: &str, root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
@@ -148,7 +148,9 @@ fn left_out(name: &str, path: &Path) -> bool {
     name == "state"
         && (path == Path::new("ids")
             || path == Path::new("worktrees")
-            || path.starts_with("store") && file.starts_with("store.sqlite3")
+            || DATABASES
+                .iter()
+                .any(|database| path.to_string_lossy().starts_with(database))
             || file.contains(".new-")
             || [".lock", ".sock", ".socket", ".moved"]
                 .iter()
@@ -224,37 +226,45 @@ impl Drop for Removed {
     }
 }
 
-/// The database copied, encrypted as it is, until the backup is written.
+/// The databases copied, encrypted as they are, until the backup is
+/// written.
 #[derive(Default)]
 struct Snapshot {
-    file: Option<Removed>,
-    key: Option<String>,
+    /// Each copy, and which it is of.
+    files: Vec<(Removed, &'static str)>,
+    keys: Vec<String>,
     mesh: Option<String>,
 }
 
 impl Snapshot {
     #[cfg(feature = "store")]
     fn take(state: &Path) -> Result<Self, String> {
-        let folder = state.join("store");
-        let to = Removed(folder.join(format!("store.sqlite3.copy-{}", std::process::id())));
-        let _ = std::fs::remove_file(&to.0);
-        Ok(match imux_store::backup::copy(&folder, &to.0)? {
-            None => Self::default(),
-            Some(copied) => Self {
-                file: Some(to),
-                key: copied.key,
-                mesh: copied.mesh,
-            },
-        })
+        use imux_store::backup::{copy, copy_state};
+        let mut taken = Self::default();
+        for (database, copy) in DATABASES.into_iter().zip([copy, copy_state]) {
+            let file = state.join(database);
+            let folder = file.parent().unwrap_or(state);
+            let to = file.with_extension(format!("sqlite3.copy-{}", std::process::id()));
+            let to = Removed(to);
+            let _ = std::fs::remove_file(&to.0);
+            if let Some(copied) = copy(folder, &to.0)? {
+                taken.files.push((to, database));
+                taken.keys.extend(copied.key);
+                taken.mesh = taken.mesh.or(copied.mesh);
+            }
+        }
+        Ok(taken)
     }
 
     #[cfg(not(feature = "store"))]
     fn take(state: &Path) -> Result<Self, String> {
-        if state.join(DATABASE).exists() {
-            return Err(format!(
-                "{}: this imux was built without the store, and cannot copy its database",
-                state.join(DATABASE).display()
-            ));
+        for database in DATABASES {
+            if state.join(database).exists() {
+                return Err(format!(
+                    "{}: this imux was built without the store, and cannot copy its database",
+                    state.join(database).display()
+                ));
+            }
         }
         Ok(Self::default())
     }
@@ -269,7 +279,7 @@ fn secrets(
 ) -> Result<(Secrets, Vec<String>), String> {
     let (mut held, mut missing) = (Secrets::new(), Vec::new());
     let mut names = mesh_secrets(folders, snapshot);
-    names.extend(snapshot.key.clone());
+    names.extend(snapshot.keys.iter().cloned());
     for name in names {
         match keychain.get(&name, WAIT)? {
             Some(secret) => {
@@ -354,10 +364,10 @@ fn seal(
             count += 1;
         }
     }
-    if let Some(copy) = &snapshot.file {
+    for (copy, database) in &snapshot.files {
         let file = std::fs::File::open(&copy.0).map_err(at(&copy.0))?;
         let size = file.metadata().map_err(at(&copy.0))?.len();
-        tar.append_data(&mut header(size), format!("state/{DATABASE}"), file)
+        tar.append_data(&mut header(size), format!("state/{database}"), file)
             .map_err(at(to))?;
         count += 1;
     }
@@ -404,9 +414,9 @@ struct Contents {
     secrets: Secrets,
     files: usize,
     bytes: u64,
-    /// How many files of each folder, and whether the database is there.
+    /// How many files of each folder, and which databases.
     folders: BTreeMap<String, usize>,
-    database: bool,
+    databases: Vec<&'static str>,
 }
 
 impl Contents {
@@ -425,8 +435,12 @@ impl Contents {
         for (name, count) in &self.folders {
             let _ = writeln!(said, "  {name}: {}", counted(*count, "file"));
         }
-        if self.database {
-            said.push_str("  the database: the history, the mesh's records\n");
+        for database in &self.databases {
+            said.push_str(if *database == DATABASES[0] {
+                "  the store's database: the history, the mesh's records\n"
+            } else {
+                "  imux's database: layouts and notes\n"
+            });
         }
         for name in self.secrets.keys() {
             let _ = writeln!(said, "  key {name}");
@@ -474,7 +488,7 @@ fn open(
         files: 0,
         bytes: 0,
         folders: BTreeMap::new(),
-        database: false,
+        databases: Vec::new(),
     };
     for entry in tar.entries().map_err(at(file))? {
         let mut entry = entry.map_err(at(file))?;
@@ -526,8 +540,10 @@ fn open(
         }
         read.files += 1;
         read.bytes += entry.size();
-        if folder == "state" && inner == Path::new(DATABASE) {
-            read.database = true;
+        if folder == "state"
+            && let Some(database) = DATABASES.iter().find(|name| inner == Path::new(name))
+        {
+            read.databases.push(database);
         } else {
             *read.folders.entry(folder.clone()).or_default() += 1;
         }
@@ -585,13 +601,15 @@ fn there(folders: &Folders, how: &Restore) -> Result<Vec<(&'static str, Vec<Path
         }
         let mut found = files(name, root)?;
         if *name == "state" {
-            // The database with its log: of no use one without the other.
-            found.extend(
-                ["", "-wal", "-shm"]
-                    .iter()
-                    .map(|end| PathBuf::from(format!("{DATABASE}{end}")))
-                    .filter(|path| root.join(path).exists()),
-            );
+            // Each with its log: of no use one without the other.
+            for database in DATABASES {
+                found.extend(
+                    ["", "-wal", "-shm"]
+                        .iter()
+                        .map(|end| PathBuf::from(format!("{database}{end}")))
+                        .filter(|path| root.join(path).exists()),
+                );
+            }
         }
         there.push((*name, found));
     }

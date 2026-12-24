@@ -17,8 +17,8 @@ encrypted, and the mesh has no node key. A backup has the keys in it.
 
 | | |
 |---|---|
-| Layouts | each session's saved layout |
-| Notes, extensions | the folder `$XDG_DATA_HOME/imux` |
+| Layouts, notes | imux's own database |
+| Extensions' files | the folder `$XDG_DATA_HOME/imux` |
 | Settings | the folder `$XDG_CONFIG_HOME/imux`, `mesh.toml` too |
 | History | the store's database, copied as of one moment while sessions run |
 | Mesh | the node's records, chains and revocations, its audit log |

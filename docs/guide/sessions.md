@@ -96,8 +96,9 @@ service, a gated pane's gate) is not counted against anything, however
 many there are and however long they last, so `imux panes`, `imux run`
 and `imux kill` are answered with hundreds of them open.
 
-A session's layout is saved as it changes, in `$XDG_STATE_HOME/imux/`
-(each terminal's program and directory). A session that was *stopped*
+A session's layout is saved as it changes, in imux's database
+([below](#where-layouts-and-notes-are-kept)): each terminal's program and
+directory. A session that was *stopped*
 (a signal, the machine going down, a crash) keeps it, and so does one
 ended with `imux kill --keep`: `imux ls` lists it, and `imux new -s
 NAME` brings its panes back (`--fresh` forgets it;
@@ -111,7 +112,9 @@ disk) is said on the bar; `imux kill --keep` then leaves the session
 running, why on the bar, and fails rather than end it with its layout
 lost (`imux kill` alone ends it). A saved layout that does not read, or
 nests containers more than 64 deep or holds more than 4096 nodes, is
-set aside as `NAME.json.unreadable`, never brought back.
+never brought back: one in a file is set aside as `NAME.json.unreadable`,
+one in the database is left there, that session saving nothing until
+`imux new -s NAME --fresh`.
 
 **Startup scripts.** `startup SCRIPT` gives the focused pane a startup
 script, run in it each time it loads: when its session brings it back
@@ -159,3 +162,26 @@ that shows it. From a shell:
 them only with the admin role: they read and write files as the session.
 
 **Next:** [Panes and keys](panes.md), or back to [the guide](../usage.md).
+
+(where-layouts-and-notes-are-kept)=
+## Where layouts and notes are kept
+
+In `$XDG_STATE_HOME/imux/kept/state.sqlite3`, an encrypted database apart
+from the store's: it is there with the store off, and every session uses
+it at once. Its key is in the system keychain. `NAME.kept` beside it holds
+a saved session's id, nothing of its layout. [Back it up](backup.md) with
+`imux backup`; a copy of the folder alone cannot be read.
+
+- **From an older imux.** A layout file is moved in as its session starts,
+  and the note files as a session runs: each copied, read back, then
+  renamed to `NAME.json.moved` or `ID.md.moved`. Those are still readable:
+  delete them once you have seen your panes and notes. An older imux does
+  not see what has moved.
+- **No keychain** (most servers and containers): layouts and notes are
+  files, as before, unless systemd gives a key
+  (`LoadCredentialEncrypted=imux-store`).
+- **A locked keychain.** A session started before you log in (by systemd,
+  at boot) starts with no panes of its own, says why in its log, and saves
+  nothing over the layout kept. Once you have logged in,
+  `imux kill -t NAME --keep` and `imux new -s NAME` bring it back. Notes
+  come back by themselves within half a minute.

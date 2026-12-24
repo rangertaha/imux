@@ -173,6 +173,9 @@ fn folder(
         std::io::ErrorKind::NotFound => Ok(None),
         _ => Err(err),
     };
+    if dir.join("NONE").exists() {
+        return Err(std::io::Error::other(NONE));
+    }
     if dir.join("LOCKED").exists() {
         return Err(std::io::Error::other(CLOSED));
     }

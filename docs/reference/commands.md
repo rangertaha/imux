@@ -57,7 +57,7 @@ their own, listed by `:` and Tab. How the command line works is in
 | `cmdline [text]` | Starts typing a command on the global command line, `text` (and a space) typed already: `cmdline layout save`. |
 | `menu` | Opens the menu, the one there is, on the focused pane (as a right-click on it). |
 | `menu workspace` | Opens the same menu, as a click on its name at the bar's left end does; kept for configs that name it. |
-| `close workspace` | Closes every pane of the workspace showing. |
+| `close workspace` | Closes every pane of the workspace showing. By hand it asks first (`confirm_kill`). |
 | `tab next` / `tab previous` | The next or the previous tab of the nearest tabbed container (`gt` `gT`). |
 | `statusbar` | The focused pane's status bar, pinned shown or hidden (`zS`). |
 | `numbers [on\|off]` | The focused pane's line numbers (a terminal's, absolute on the cursor's row, relative on the others), the other way from how they show, or as said. |

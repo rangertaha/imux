@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::database::{FILE, Kind, LOCK};
 
-/// The folder the database is in, unless told otherwise.
+/// The folder the store's database is in, unless told otherwise.
 #[must_use]
 pub fn folder() -> Option<PathBuf> {
     crate::cli::default_db()
@@ -26,7 +26,17 @@ pub struct Copied {
 /// The database in `folder` copied to the new file `to`, encrypted with
 /// the same key; none when there is no database.
 pub fn copy(folder: &Path, to: &Path) -> Result<Option<Copied>, String> {
-    let file = folder.join(FILE);
+    copy_of(folder, FILE, to)
+}
+
+/// imux's own database ([`crate::state`]) in `folder` copied as [`copy`]
+/// copies the store's.
+pub fn copy_state(folder: &Path, to: &Path) -> Result<Option<Copied>, String> {
+    copy_of(folder, crate::state::FILE, to)
+}
+
+fn copy_of(folder: &Path, name: &str, to: &Path) -> Result<Option<Copied>, String> {
+    let file = folder.join(name);
     let kind = Kind::of(&file)?;
     let (key, entry) = match kind {
         Kind::New => return Ok(None),

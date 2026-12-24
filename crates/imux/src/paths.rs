@@ -34,7 +34,11 @@ pub(crate) fn saved(dir: &Path, name: &str) -> PathBuf {
 
 /// The sessions with a saved layout in `dir`, sorted.
 pub(crate) fn saved_sessions(dir: &Path) -> Vec<String> {
-    with_suffix(dir, ".json")
+    let mut names = with_suffix(dir, ".json");
+    names.extend(with_suffix(dir, &format!(".{}", imux_kernel::kept::MARK)));
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Whether `name` can name a session: a file name's worth of letters,
@@ -171,7 +175,7 @@ impl Owned {
         // renamed to it writes over it.
         self.saved
             .as_ref()
-            .is_some_and(|saved| saved.exists())
+            .is_some_and(|saved| crate::layouts::exists(saved))
             .then(|| format!("there is a saved session {name} (imux new -s {name} restores it)"))
     }
 }

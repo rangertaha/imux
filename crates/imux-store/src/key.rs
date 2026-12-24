@@ -57,20 +57,29 @@ fn here(folder: &Path) -> Keychain {
 /// The key of the database in `folder`; made when it has none and
 /// `encrypted` says no database needs the one missing.
 pub(crate) fn key(folder: &Path, encrypted: bool) -> Result<Key, String> {
+    key_in(&here(folder), WAIT, folder, encrypted)
+}
+
+/// [`key`], of keychain `chain`, waited for as long as `wait`.
+pub(crate) fn key_in(
+    chain: &Keychain,
+    wait: Duration,
+    folder: &Path,
+    encrypted: bool,
+) -> Result<Key, String> {
     if let Some(given) = keychain::credential(CREDENTIAL)? {
         return raw(&given);
     }
     let path = folder.join(ID);
-    let chain = here(folder);
     let id = match std::fs::read_to_string(&path) {
         Ok(id) => Some(id.trim().to_owned()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(format!("{}: {err}", path.display())),
     };
     if let Some(id) = id {
-        return match chain.get(&format!("store/{id}"), WAIT).map_err(asked)? {
+        return match chain.get(&format!("store/{id}"), wait).map_err(asked)? {
             Some(bytes) => raw(&bytes),
-            None if !encrypted => make(&chain, &path),
+            None if !encrypted => make(chain, wait, &path),
             None => Err(format!(
                 "the system keychain no longer holds the key of {}: what it keeps cannot be read. Bring the keychain back, or move the folder away to begin afresh",
                 folder.display()
@@ -83,7 +92,7 @@ pub(crate) fn key(folder: &Path, encrypted: bool) -> Result<Key, String> {
             path.display()
         ));
     }
-    make(&chain, &path)
+    make(chain, wait, &path)
 }
 
 /// The keychain's entry the key of the database in `folder` is, if one
@@ -98,11 +107,11 @@ pub(crate) fn entry(folder: &Path) -> Result<Option<String>, String> {
 }
 
 /// A new key in the keychain, `path` then saying which.
-fn make(chain: &Keychain, path: &Path) -> Result<Key, String> {
+fn make(chain: &Keychain, wait: Duration, path: &Path) -> Result<Key, String> {
     let bytes = zeroize::Zeroizing::new(rand::random::<[u8; 32]>());
     let id = format!("{:032x}", rand::random::<u128>());
     chain
-        .set(&format!("store/{id}"), &*bytes, WAIT)
+        .set(&format!("store/{id}"), &*bytes, wait)
         .map_err(asked)?;
     imux_kernel::dirs::write_whole(path, format!("{id}\n").as_bytes())
         .map_err(|err| format!("{}: {err}", path.display()))?;

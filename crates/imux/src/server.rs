@@ -1508,7 +1508,7 @@ struct Session {
     metrics: crate::metrics::Metrics,
     /// The desktop, told of notices no one is looking at.
     desktop: crate::desktop::Desktop,
-    /// The notes' folder, and when it was last looked at.
+    /// The notes, and when they were last looked at.
     notes: crate::notes::Notes,
     notes_at: Instant,
     /// What `find` lists, kept while the same, made early when `find`
@@ -2282,7 +2282,7 @@ impl Session {
                     BRING => self.bring(rest),
                     TYPED => self.typed_command(rest),
                     NOTE => self.note_command(rest),
-                    NOTES => Ok(self.notes_finder()),
+                    NOTES => self.notes_finder(),
                     CHAT | UNAME | STATUS | WHO | ME | MSG => self.chat_command(word, rest),
                     VIEW => self.view_command(by, rest),
                     SERVICES => self.services_command(rest),
@@ -2587,6 +2587,7 @@ impl Session {
         share_iterm_editor(self.manager.config(), &self.shell);
         // The changes only: a store reads every note when it comes
         // (note.list whole), so no one else is told them all again.
+        self.notes.editors_open(&self.manager.all_panes());
         let (saved, gone) = self.notes.changes();
         if !self.kernel.heard("note.saved") {
             return;
@@ -2601,7 +2602,6 @@ impl Session {
 
     /// Note `id` in the editor, in a pane of its own: each save kept.
     fn open_note(&mut self, id: &str) -> Result<String, String> {
-        let path = self.notes.path(id)?;
         // Open already: gone to, typing into it, as the chat is.
         if let Some(&pane) = self.notes.editors.get(id)
             && self.manager.all_panes().contains(&pane)
@@ -2612,6 +2612,7 @@ impl Session {
                 .map(|()| String::new())
                 .map_err(|why| format!("note: {why}"));
         }
+        let path = self.notes.for_editor(id)?;
         let title = self
             .notes
             .read(id)
@@ -2811,14 +2812,14 @@ impl Session {
     }
 
     /// `notes`: the finder over the notes.
-    fn notes_finder(&mut self) -> String {
-        let notes = self.notes.all();
+    fn notes_finder(&mut self) -> Result<String, String> {
+        let notes = self.notes.all()?;
         if notes.is_empty() {
-            return "no notes yet: :note TITLE writes one".to_owned();
+            return Ok("no notes yet: :note TITLE writes one".to_owned());
         }
         let finder = crate::notes::Finder::new(notes, crate::term::now_ms());
         self.manager.choose(Box::new(finder));
-        String::new()
+        Ok(String::new())
     }
 
     /// `note.*`: the notes listed, read, written, taken away.
@@ -2829,12 +2830,12 @@ impl Session {
                 // Whole, for a store to keep only these: never an empty
                 // list for a folder that cannot be read.
                 if whole && self.notes.all_ids().is_none() {
-                    return Err("the notes' folder cannot be read".to_owned());
+                    return Err("the notes cannot be read".to_owned());
                 }
                 let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
                 let notes: Vec<serde_json::Value> = self
                     .notes
-                    .all()
+                    .all()?
                     .into_iter()
                     .filter(|note| {
                         let lower = note.text.to_lowercase();
@@ -3971,7 +3972,7 @@ impl Session {
         // after the move.
         self.saver.settle();
         if let (Some(saved), Some(moved)) = (self.saved.clone(), to_files.saved)
-            && crate::paths::move_new(&saved, &moved).is_ok()
+            && crate::layouts::rename(&saved, &moved).is_ok()
         {
             self.saved = Some(moved);
             self.saver.forget();
@@ -5032,6 +5033,8 @@ impl Session {
     /// `--keep`; forgets it when it was ended on purpose (killed, quit)
     /// or its last pane closed.
     fn finish(&mut self) {
+        // What the notes' editors wrote last.
+        self.notes.editors_open(&[]);
         // The scripts' programs end with the session, given their grace.
         for ending in script::end_programs() {
             let _ = ending.join();
@@ -5055,8 +5058,10 @@ impl Session {
             // A write begun before is done first: never one that brings
             // the file back after it is taken away.
             self.saver.settle();
-            if let Some(path) = &self.saved {
-                let _ = std::fs::remove_file(path);
+            if let Some(path) = &self.saved
+                && let Err(why) = crate::layouts::remove(path)
+            {
+                eprintln!("imux: the layout is not forgotten: {why}");
             }
             // Ended on purpose: its extensions' logs go with its layout,
             // and what they kept by its id.
@@ -7399,14 +7404,9 @@ fn restoring(options: &Options, named: bool) -> Start {
 /// it `kept` its layout's id, and its layout, read again once the id is
 /// held, is at `saved` still and names id `id`.
 fn gates_kept(kept: bool, saved: Option<&Path>, id: &str) -> bool {
-    kept && saved.and_then(layout_id).is_some_and(|named| named == id)
-}
-
-/// The id saved layout `path` keeps, when it reads and keeps one.
-pub(crate) fn layout_id(path: &Path) -> Option<String> {
-    let text = imux_kernel::dirs::read_kept(path).ok()?;
-    let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
-    saved["id"].as_str().map(str::to_owned)
+    kept && saved
+        .and_then(crate::layouts::id)
+        .is_some_and(|named| named == id)
 }
 
 /// [`restoring`]'s layout.
@@ -7417,11 +7417,13 @@ fn layout_to_start(options: &Options, named: bool) -> Start {
     }
     match &options.saved {
         Some(path) if options.fresh => {
-            let _ = std::fs::remove_file(path);
+            if let Err(why) = crate::layouts::remove(path) {
+                eprintln!("imux: the layout before: {why}");
+            }
             Start::Fresh
         }
         // A command named starts the session anew; its layout is kept.
-        Some(path) if !named => match i3tui_tiles::persist::load(path) {
+        Some(path) if !named => match crate::layouts::load(path) {
             Ok(i3tui_tiles::persist::Loaded::Session(state)) => Start::Restore(state),
             Ok(i3tui_tiles::persist::Loaded::Missing) => Start::Fresh,
             Ok(i3tui_tiles::persist::Loaded::SetAside { to, why }) => {

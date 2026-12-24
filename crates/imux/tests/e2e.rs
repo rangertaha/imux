@@ -19,8 +19,21 @@ struct Session {
 
 impl Session {
     fn start(name: &str) -> Self {
+        Self::started(name, true)
+    }
+
+    /// One with no keychain, as on a server: its layout is a file.
+    fn start_with_no_keychain(name: &str) -> Self {
+        Self::started(name, false)
+    }
+
+    fn started(name: &str, keychain: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        if !keychain {
+            std::fs::create_dir_all(dir.join("state/keychain")).unwrap();
+            std::fs::write(dir.join("state/keychain/NONE"), "").unwrap();
+        }
         std::fs::create_dir_all(dir.join("config/imux")).unwrap();
         let session = Self {
             name: name.to_owned(),
@@ -1402,7 +1415,7 @@ fn a_machine_going_down_ends_the_programs_first_and_the_layout_is_kept() {
 #[test]
 fn kill_keep_that_cannot_keep_the_layout_leaves_the_session_running_and_says_so() {
     use std::os::unix::fs::PermissionsExt as _;
-    let session = Session::start("nokeep");
+    let session = Session::start_with_no_keychain("nokeep");
     let folder = session.dir.join("state/imux");
     wait_for("the layout saved once", || {
         folder.join("nokeep.json").exists()
@@ -3587,7 +3600,7 @@ fn a_listener_retrying_a_failing_command_that_runs_a_while_stops_at_the_depth() 
 
 /// Session `name`'s saved layout's id, in `session`'s state folder.
 fn saved_id(session: &Session, name: &str) -> String {
-    let saved = session.dir.join(format!("state/imux/{name}.json"));
+    let saved = session.dir.join(format!("state/imux/{name}.kept"));
     let saved: serde_json::Value = serde_json::from_str(&read(&saved)).unwrap();
     saved["id"].as_str().unwrap().to_owned()
 }
@@ -3630,7 +3643,7 @@ fn forgetting_a_copy_of_a_layout_keeps_the_records_the_first_needs() {
     let out = session.imux(&["kill", "--keep", "-t", "fga"]);
     assert!(out.status.success(), "{out:?}");
     let state = session.dir.join("state/imux");
-    std::fs::copy(state.join("fga.json"), state.join("fgb.json")).unwrap();
+    std::fs::copy(state.join("fga.kept"), state.join("fgb.kept")).unwrap();
     let id = saved_id(&session, "fga");
     std::fs::create_dir_all(state.join("agents")).unwrap();
     let record = state.join(format!("agents/{id}.json"));
@@ -5771,9 +5784,10 @@ fn a_backup_made_while_a_session_runs_is_restored_after_it() {
             .write_all(b"four plain words here\n");
         child.wait_with_output().unwrap()
     };
-    let layout = session.dir.join("state/imux/backup.json");
+    let layout = session.dir.join("state/imux/backup.kept");
     wait_for("the layout is saved", || layout.exists());
     std::fs::write(session.dir.join("config/imux/config"), "keys i3\n").unwrap();
+    session.call("note.save", r#"{"text": "Kept"}"#);
     let file = session.dir.join("it.age");
     let file = file.to_str().unwrap();
     let out = run(&["backup", file, "--passphrase-stdin"]);
@@ -5798,4 +5812,52 @@ fn a_backup_made_while_a_session_runs_is_restored_after_it() {
     assert!(layout.exists());
     let out = session.imux(&["new", "-s", "backup", "-d"]);
     assert!(out.status.success(), "{out:?}");
+    assert_eq!(session.call("note.list", "{}")["notes"][0]["title"], "Kept");
+}
+
+#[test]
+fn a_session_keeps_no_layout_and_no_note_in_a_file() {
+    let session = Session::start("nofiles");
+    let mark = session.dir.join("state/imux/nofiles.kept");
+    wait_for("the layout is saved", || mark.exists());
+    let open = serde_json::json!({ "command": ["sh", "-c", "sleep 61.7"], "name": "sleeper" });
+    session.call("pane.open", &open.to_string());
+    session.call("note.save", r#"{"text": "Plans\nzebra crossing"}"#);
+    let out = session.imux(&["kill", "--keep", "-t", "nofiles"]);
+    assert!(out.status.success(), "{out:?}");
+    // Nothing of either in any file it left.
+    let mut folders = vec![session.dir.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() {
+                let bytes = std::fs::read(&path).unwrap();
+                for said in ["sleep 61.7", "zebra crossing"] {
+                    assert!(
+                        !bytes.windows(said.len()).any(|at| at == said.as_bytes()),
+                        "{said:?} in {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    let out = session.imux(&["ls"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("nofiles"),
+        "{out:?}"
+    );
+    let out = session.imux(&["new", "-s", "nofiles", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("both panes back", || {
+        session.call("pane.list", "{}").as_array().unwrap().len() == 2
+    });
+    let to = session.dir.join("out");
+    let out = session.imux(&["notes-export", to.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let note = std::fs::read_dir(&to).unwrap().flatten().next().unwrap();
+    assert!(read(&note.path()).contains("zebra crossing"));
 }
