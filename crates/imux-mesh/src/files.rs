@@ -517,7 +517,7 @@ pub fn chunks_of(path: &Path) -> Result<Vec<Chunk>, String> {
 /// The chunks of `file` (at `path`, to say), cut by content, each hashed.
 fn chunks_in(file: std::fs::File, path: &Path) -> Result<Vec<Chunk>, String> {
     let mut chunks = Vec::new();
-    for cut in fastcdc::v2020::StreamCDC::new(file, MIN, AVG, MAX) {
+    for cut in fastcdc::v2020::StreamCDC::new(file, MIN as usize, AVG as usize, MAX as usize) {
         let cut = cut.map_err(|err| format!("{}: {err}", path.display()))?;
         chunks.push(Chunk {
             hash: *blake3::hash(&cut.data).as_bytes(),
@@ -2707,5 +2707,29 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, [1; 32]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file is cut where every imux before this one cut it: nodes of
+    /// two versions find the chunks they share, and send only the rest.
+    #[test]
+    fn a_file_is_cut_where_it_always_was() {
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let bytes: Vec<u8> = (0..600_001)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()[0]
+            })
+            .collect();
+        let path = std::env::temp_dir().join(format!("imux-cuts-{}", std::process::id()));
+        assert!(std::fs::write(&path, bytes).is_ok());
+        let chunks = chunks_of(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        let lens: Vec<u32> = chunks.iter().map(|chunk| chunk.len).collect();
+        assert_eq!(
+            lens,
+            [96_993, 169_265, 45_787, 64_402, 66_790, 88_956, 67_808]
+        );
     }
 }
