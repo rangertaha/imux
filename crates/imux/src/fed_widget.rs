@@ -715,6 +715,11 @@ impl<W: Fed> Component for FedPane<W> {
         <ComponentPane as Component>::cursor(&self.inner)
     }
 
+    /// What it is doing with the keys, for the bar's mode.
+    fn shown_mode(&self) -> i3tui_kernel::KeyMode {
+        self.inner.key_mode()
+    }
+
     fn own_keys(&self) -> Vec<(String, String)> {
         <ComponentPane as Component>::own_keys(&self.inner)
     }

@@ -255,6 +255,31 @@ mod tests {
     }
 
     #[test]
+    fn what_the_table_does_with_the_keys_is_its_mode() {
+        use i3tui_kernel::KeyMode;
+        let (mut rows, changes) = Rows::new();
+        let schema = json!({"schema": {"columns": ["name"]}});
+        assert_eq!(rows.apply(schema, ""), Ok(()));
+        let row = json!({"rows": [{"key": "a", "name": "Red"}]});
+        assert_eq!(rows.apply(row, ""), Ok(()));
+        let shell = Arc::new(Shell::default());
+        let mut table = TableView::new("t", changes, &shell, |table| table);
+        let view = table.pane.view();
+        table.catch_up((0, 0));
+        let mut after = |code| {
+            let key = Event::Key(KeyEvent::new(code, Mods::NONE));
+            table.pane.with_kernel(|kernel| kernel.event(view, key));
+            table.catch_up((0, 0));
+            table.pane.key_mode()
+        };
+        assert_eq!(after(KeyCode::Char('j')), KeyMode::Normal);
+        assert_eq!(after(KeyCode::Char('v')), KeyMode::Visual, "choosing rows");
+        assert_eq!(after(KeyCode::Esc), KeyMode::Normal);
+        assert_eq!(after(KeyCode::Char('/')), KeyMode::Input, "searching");
+        assert_eq!(after(KeyCode::Esc), KeyMode::Normal);
+    }
+
+    #[test]
     fn a_move_at_the_table_s_edge_is_the_table_s_own() {
         let (mut rows, changes) = Rows::new();
         let schema = json!({"schema": {"columns": ["name"]}});

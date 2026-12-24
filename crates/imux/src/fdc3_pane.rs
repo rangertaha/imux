@@ -425,6 +425,11 @@ impl Component for ChannelsPane {
         }
     }
 
+    /// What it is doing with the keys, for the bar's mode.
+    fn shown_mode(&self) -> i3tui_kernel::KeyMode {
+        self.tabs[self.tab].table.pane.key_mode()
+    }
+
     fn own_keys(&self) -> Vec<(String, String)> {
         Component::<i3tui_tiles::NoApp>::own_keys(&self.tabs[self.tab].table.pane)
     }

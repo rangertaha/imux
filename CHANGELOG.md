@@ -41,6 +41,9 @@ version may break things).
 
 ### Changed
 
+- The mode on the bar and the status line follows the focused pane: a
+  table choosing rows says VISUAL, a field being typed in INPUT. COMMAND
+  stays COMMAND, its keys being the tiling's.
 - The store's database is encrypted, its key in the system keychain. A
   plain one is encrypted as the store starts, and kept beside it as
   `store.sqlite3.plain` for you to delete. Without a keychain the store

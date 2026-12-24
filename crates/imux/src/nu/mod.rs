@@ -739,6 +739,15 @@ impl Component for NuPane {
         }
     }
 
+    /// The table's walked to, for the bar's mode; the shell's line has none.
+    fn shown_mode(&self) -> i3tui_kernel::KeyMode {
+        self.picked
+            .and_then(|id| self.views.tables.get(&id))
+            .map_or_else(i3tui_kernel::KeyMode::default, |table| {
+                table.pane.key_mode()
+            })
+    }
+
     fn cursor(&self) -> Option<Position> {
         if self.picked.is_some() {
             return None;

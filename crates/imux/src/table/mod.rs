@@ -526,6 +526,11 @@ impl Component for TablePane {
         <ComponentPane as Component>::cursor(&self.table.pane)
     }
 
+    /// What it is doing with the keys, for the bar's mode.
+    fn shown_mode(&self) -> i3tui_kernel::KeyMode {
+        self.table.pane.key_mode()
+    }
+
     fn own_keys(&self) -> Vec<(String, String)> {
         <ComponentPane as Component>::own_keys(&self.table.pane)
     }
