@@ -17,9 +17,10 @@ default is the safe one.
 
 - **A node** is `imux mesh` running as an extension of one session on
   one machine (`role = "admin"`: it calls every host method for its
-  peers). It has a libp2p identity: an Ed25519 key in
-  `$XDG_STATE_HOME/imux/mesh/key` (mode 0600), its peer ID derived from
-  it.
+  peers). It has a libp2p identity: an Ed25519 key in the system's
+  keychain, or sealed to a YubiKey
+  ([where it is kept](mesh-records.md#the-node-s-key)), its peer ID
+  derived from it.
 - **Transports**: QUIC (UDP), and TCP with Noise and Yamux where UDP is
   blocked. Both encrypt and authenticate the peer's key.
 - **Finding peers**: static addresses in the config first; then a

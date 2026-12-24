@@ -41,6 +41,7 @@ revocations, the files' and the store's, and refuses to start when
 they cannot be read. Each session's peers' states are forgotten as its
 store starts and as it ends.
 
+(the-node-s-key)=
 On a machine with a YubiKey, the node's key is kept there too, sealed to
 the YubiKey (`mesh_key`). The node seals it before it goes, so the
 database never holds it open, and nothing on the disk opens it: a copy
@@ -53,10 +54,35 @@ starts.
 
 The state folder keeps the sealed key's copy (`key.sealed`), which the
 node starts from, and which the store gives back when it is lost, and
-`unlock`, which names the YubiKey's slot (no secret). A machine with no
-YubiKey set up keeps its key as it always did, open in the state folder
-(`key`, mode 0600), and never in the store. `--key FILE` names a key that
-is used as it is and never sealed.
+`unlock`, which names the YubiKey's slot (no secret). `--key FILE` names
+a key that is used as it is and never sealed.
+
+A machine with no YubiKey set up keeps its key in the system's keychain,
+as `mesh/node/ID`, and never in the store or an open file: GNOME Keyring,
+KWallet or KeePassXC on Linux (the Secret Service), Keychain on macOS,
+Credential Manager on Windows. The state folder's `node.id` says which ID
+is the node's; a keychain that no longer holds its key is an error, never
+a new node in its place. With the keychain locked, the node starts locked:
+unlock it (logging in on the desktop does), then `imux mesh unlock`.
+
+The keychain keeps the key from who copies the disk or a backup. A program
+running as you can still ask an open keychain for it; a YubiKey that wants
+a touch stops that too.
+
+A server or a container often has no keychain. There the node does not
+start without a YubiKey, unless systemd gives it the key: encrypted on the
+disk, open in memory only while the service runs.
+
+```sh
+imux mesh key export node.key         # on a machine with a keychain
+systemd-creds encrypt --name=imux-mesh-node node.key /etc/credstore.encrypted/imux-mesh-node
+# in imux's unit, under [Service]:
+#   LoadCredentialEncrypted=imux-mesh-node
+```
+
+A key an older imux left open in the state folder (`key`) is moved to the
+keychain at the node's next start and read back; the file is then
+`key.moved`, no longer read, for you to delete once the mesh runs.
 
 ```sh
 ykman piv keys generate --touch-policy ALWAYS 9d pub.pem   # once, on the YubiKey

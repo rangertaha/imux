@@ -158,7 +158,8 @@ pub(crate) enum Keys {
         /// The file
         file: Option<PathBuf>,
     },
-    /// This node's keys: the store's (sealed) and the state folder's
+    /// This node's keys: the keychain's, the store's (sealed) and the
+    /// state folder's
     List,
     /// Write this node's key, open, to a new file (mode 0600): to move it
     /// to another machine, or keep it somewhere safe
@@ -177,8 +178,9 @@ pub(crate) enum Keys {
     /// Make the key in a file this node's (sealed to the `YubiKey` when
     /// one is set up). Its peer ID changes: peers know it by the old one
     Import {
-        /// The file (as `export` writes, or an old `key`)
-        file: PathBuf,
+        /// The file (as `export` writes, or an old `key`); none: the key a
+        /// rotation kept and could not put in place
+        file: Option<PathBuf>,
     },
     /// Keep this node's own key on a `YubiKey` (--pkcs11 MODULE, --slot,
     /// 9e by default; ykman piv keys generate --touch-policy CACHED 9e):

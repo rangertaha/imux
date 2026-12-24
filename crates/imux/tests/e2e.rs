@@ -44,6 +44,7 @@ impl Session {
             .env("IMUX_DIR", self.dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("IMUX_KEYCHAIN_DIR", self.dir.join("state").join("keychain"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             // Never the desktop-wide FDC3 agent of whoever runs the
             // tests: one a test binds there, if any.
@@ -817,6 +818,10 @@ fn a_client_stopped_by_a_signal_puts_its_terminal_back() {
     command.args(["attach", "-t", "signalled"]);
     command.env("IMUX_DIR", session.dir.join("run"));
     command.env("XDG_STATE_HOME", session.dir.join("state"));
+    command.env(
+        "IMUX_KEYCHAIN_DIR",
+        session.dir.join("state").join("keychain"),
+    );
     command.env("XDG_CONFIG_HOME", session.dir.join("config"));
     command.env_remove("IMUX");
     command.env_remove("IMUX_SESSION");
@@ -1020,6 +1025,10 @@ fn a_server_whose_binary_was_replaced_still_opens_wrapped_panes() {
             .env("IMUX_DIR", session.dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", session.dir.join("state"))
+            .env(
+                "IMUX_KEYCHAIN_DIR",
+                session.dir.join("state").join("keychain"),
+            )
             .env("XDG_CONFIG_HOME", session.dir.join("config"))
             .env("I3TUI_FDC3_SOCKET", session.dir.join("fdc3.sock"))
             .env_remove("IMUX")
@@ -1700,6 +1709,7 @@ fn mcp_wait_for_without_a_pane_reads_the_one_focused_as_it_began() {
             .env("IMUX_DIR", dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", dir.join("state"))
+            .env("IMUX_KEYCHAIN_DIR", dir.join("state").join("keychain"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env_remove("IMUX")
             .env_remove("IMUX_SESSION")
@@ -2190,6 +2200,7 @@ fn mcp_run_shell_command_answers_with_its_own_end_not_the_one_typed_after() {
             .env("IMUX_DIR", dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", dir.join("state"))
+            .env("IMUX_KEYCHAIN_DIR", dir.join("state").join("keychain"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env_remove("IMUX")
             .env_remove("IMUX_SESSION")
@@ -3842,6 +3853,10 @@ impl Attached {
         command.args(["attach", "-t", &session.name]);
         command.env("IMUX_DIR", session.dir.join("run"));
         command.env("XDG_STATE_HOME", session.dir.join("state"));
+        command.env(
+            "IMUX_KEYCHAIN_DIR",
+            session.dir.join("state").join("keychain"),
+        );
         command.env("XDG_CONFIG_HOME", session.dir.join("config"));
         command.env("TERM", "xterm-256color");
         command.env_remove("IMUX");

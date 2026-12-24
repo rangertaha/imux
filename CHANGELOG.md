@@ -41,6 +41,13 @@ version may break things).
 
 ### Changed
 
+- A mesh node's key is kept in the system's keychain on a machine with no
+  YubiKey, no longer in an open file. A key already there is moved at the
+  node's next start, and its old file put aside as `key.moved`, to delete.
+  With no keychain (most servers and containers) the node needs a YubiKey,
+  or its key given by systemd
+  (`LoadCredentialEncrypted=imux-mesh-node`); `--key FILE` still names a
+  file.
 - The iterm, nushell and chat panes draw their block headers, input box
   and completions with i3tui's parts, in the theme's colours; so do a
   terminal's line numbers and the strip over a program that ended.

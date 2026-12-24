@@ -639,7 +639,7 @@ Commands:
   intents    The handlers of an intent, or of a context type (either: any)
   raise      Raises an intent with a context (`-`: from stdin); prints its id and handler, or with
              --wait, its result when it comes
-  result     A handler's result for raise ID (JSON; none: null)
+  result     A handler's result for raise ID: a context (JSON), or none
   raised     A raise as it stands: its handler, its result once it came
   help       Print this message or the help of the given subcommand(s)
 
@@ -849,7 +849,7 @@ Options:
 
 #### `imux fdc3 result`
 
-A handler's result for raise ID (JSON; none: null)
+A handler's result for raise ID: a context (JSON), or none
 
 ```text
 Usage: imux fdc3 result [OPTIONS] <ID> [RESULT]
@@ -1062,7 +1062,7 @@ Options:
   -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the
                           command's name alike
       --config <CONFIG>   The mesh's configuration [default: ~/.config/imux/mesh.toml]
-      --key <KEY>         The node's key [default: `$XDG_STATE_HOME/imux/mesh/key`]
+      --key <KEY>         The node's key, in a file [default: the system keychain's]
       --imux <IMUX>       The imux program [default: beside this one, else imux on PATH] [env:
                           IMUX_BIN=]
   -h, --help              Print help
@@ -1326,7 +1326,7 @@ Commands:
           key there), `show` the one there
   slots   What each PIV slot of the `YubiKey` holds: a key, a certificate, a chain
   show    Print a key's public key: a file's, or (--pkcs11) a token's
-  list    This node's keys: the store's (sealed) and the state folder's
+  list    This node's keys: the keychain's, the store's (sealed) and the state folder's
   export  Write this node's key, open, to a new file (mode 0600): to move it to another machine, or
           keep it somewhere safe
   rotate  Give this node a new key its peers follow it to: each is handed it over, signed by both
@@ -1481,7 +1481,7 @@ Options:
 
 ##### `imux mesh key list`
 
-This node's keys: the store's (sealed) and the state folder's
+This node's keys: the keychain's, the store's (sealed) and the state folder's
 
 ```text
 Usage: imux mesh key list [OPTIONS]
@@ -1539,10 +1539,11 @@ Options:
 Make the key in a file this node's (sealed to the `YubiKey` when one is set up). Its peer ID changes: peers know it by the old one
 
 ```text
-Usage: imux mesh key import [OPTIONS] <FILE>
+Usage: imux mesh key import [OPTIONS] [FILE]
 
 Arguments:
-  <FILE>  The file (as `export` writes, or an old `key`)
+  [FILE]  The file (as `export` writes, or an old `key`); none: the key a rotation kept and could
+          not put in place
 
 Options:
       --pkcs11 <PKCS11>   A PKCS#11 module: the key is on a token (a `YubiKey`: `libykcs11.so`), its

@@ -35,7 +35,9 @@ the crate's map: every module, command, setting and method.
 | `enroll` | enrollment codes, issuing and renewing node certificates |
 | `invite` | invitations: two nodes made peers by a code |
 | `handover` | a node's key changed, signed over to the new one by both keys, for its peers to follow |
-| `vault` | the node's key sealed to a YubiKey, in the store and the state folder |
+| `vault` | the node's key: sealed to a YubiKey, in the store and the state folder, else in the keychain |
+| `keychain` | the system's keychain: a secret kept, given back, taken out |
+| `identity` | keys and peer IDs, as libp2p writes them |
 | `token` | keys on a token over PKCS#11: signing, ECDH, a chain read from a slot |
 | `tokenkey` | the node's own key on a token: a key made at each start, a day's session certificate signed for it |
 | `piv` | a YubiKey's PIV applet over PC/SC: keys made with policies, chains written (the `piv` feature) |
@@ -76,7 +78,7 @@ The options before the command:
 |---|---|
 | `-t`, `--target SESSION` | the session (default: the one this runs in, else `0`); before or after the command's name |
 | `--config FILE` | the configuration (default `~/.config/imux/mesh.toml`); one named that is not there is an error |
-| `--key FILE` | the node's key (default `$XDG_STATE_HOME/imux/mesh/key`): used as it is, never sealed |
+| `--key FILE` | the node's key, in a file (default: the system keychain's, or the one sealed to a YubiKey): used as it is, never sealed |
 | `--imux PATH` | the imux program (default: beside this one, else `imux` on `PATH`; or `IMUX_BIN`) |
 
 `--config` and `--key` go before the command (`imux mesh --key k id`);
@@ -242,16 +244,16 @@ imux mesh key token --pkcs11 /usr/lib/libykcs11.so   # or: the key stays on the 
 
 | command | argument | what it does |
 |---|---|---|
-| `key seal [SLOT]` | `SLOT`, default `9d`; `--pkcs11 MODULE` needed | seal the node's key to the key in that PIV slot; the open file removed |
-| `key list` | | the store's keys, the YubiKey they are sealed to, and whether the state folder holds `key.sealed` or `key` |
+| `key seal [SLOT]` | `SLOT`, default `9d`; `--pkcs11 MODULE` needed | seal the node's key to the key in that PIV slot; it leaves the keychain |
+| `key list` | | the store's keys, the YubiKey they are sealed to, the ID whose key the keychain holds, and whether the state folder holds `key.sealed`, `key` or `key.moved` |
 | `key export FILE` | `FILE`, made new | the node's key, open (mode 0600): to move it, or keep it safe |
-| `key import FILE` | `FILE` | that key made this node's, sealed when a YubiKey is set up; its peer ID changes |
+| `key import [FILE]` | `FILE`; none: the key a rotation kept and could not put in place | that key made this node's, sealed when a YubiKey is set up, else in the keychain; its peer ID changes |
 | `key rotate` | `--status` for how far it has got | a new key made, handed over to every peer by the running node, then put in place; peers follow it with what they let it do ([rotating](../mesh-records.md#rotating-a-nodes-key)) |
 | `key token` | `--pkcs11 MODULE` needed, `--slot` (default `9e`); `--off` to stop | the node's own key kept on the token: it never leaves it, and signs a day's session certificate for a key the node makes at each start; prints the key for `ca sign node` ([PKI](../pki.md#a-node-s-own-key-on-a-yubikey)) |
-| `unlock` | | the PIN from `IMUX_PKCS11_PIN` or asked; given to the session's node (`mesh.unlock`), which opens its key and starts; with `key token`, makes its key for this run and has the token sign its session (a touch) |
+| `unlock` | | with the key in the keychain: the keychain asked, then the node started. On a YubiKey: the PIN from `IMUX_PKCS11_PIN` or asked; given to the session's node (`mesh.unlock`), which opens its key and starts; with `key token`, makes its key for this run and has the token sign its session (a touch) |
 
-`seal` opens the sealed key again (a touch) before it removes the open
-file, so a key that would not open is never the only one left. After
+`seal` opens the sealed key again (a touch) before the keychain lets go
+of it, so a key that would not open is never the only one left. After
 `import`, restart the node (`imux mesh stop; imux mesh start`). How the
 sealing works is under [vault](#vault-token-piv-slotcert), and in
 [where its records are kept](../mesh-records.md#where-its-records-are-kept).
@@ -632,7 +634,8 @@ secret that key agrees with the token's (ECDH), its name bound in.
 Sealing needs only the token's public key; opening needs the token: its
 PIN and a touch. The state folder's `unlock` names the module, the slot
 and the token key's point (no secret). With no `unlock`, the node's key
-stays an open file, `key`, as always.
+is the system keychain's (`keychain`: asked on a thread of its own, and
+only so long, since a locked one waits for the person).
 
 `token` signs and agrees secrets with a key on a token over PKCS#11
 (`cryptoki`). A slot is `9a`, `9c`, `9d`, `9e` (object IDs 1 to 4, as
@@ -673,7 +676,9 @@ In the state folder, `$XDG_STATE_HOME/imux/mesh` (else
 
 | file | what it holds |
 |---|---|
-| `key` | the node's key, open (mode 0600): a machine with no YubiKey set up |
+| `node.id` | the ID whose key the system's keychain holds: a machine with no YubiKey set up |
+| `node.next` | a rotation's new key until it is in place: its ID, or itself sealed |
+| `key.moved` | the open key of an older imux, moved to the keychain: yours to delete |
 | `key.sealed` | the node's key sealed to a YubiKey |
 | `unlock` | which token's key opens it (no secret) |
 | `config.json` | the store's configuration, copied |

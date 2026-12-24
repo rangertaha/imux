@@ -61,6 +61,7 @@ impl Session {
             .env("IMUX_DIR", self.dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("IMUX_KEYCHAIN_DIR", self.dir.join("state").join("keychain"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("IMUX_BIN", imux_bin())
             .env_remove("IMUX")
@@ -469,6 +470,10 @@ fn an_approval_gate_waits_for_a_person() {
         .env("IMUX_DIR", session.dir.join("run"))
         .env("IMUX_DIE_WITH", std::process::id().to_string())
         .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env(
+            "IMUX_KEYCHAIN_DIR",
+            session.dir.join("state").join("keychain"),
+        )
         .env("XDG_CONFIG_HOME", session.dir.join("config"))
         .env("IMUX_BIN", imux_bin())
         .env_remove("IMUX")
@@ -530,6 +535,10 @@ fn every_run_s_end_reaches_a_subscriber() {
         .env("IMUX_DIR", session.dir.join("run"))
         .env("IMUX_DIE_WITH", std::process::id().to_string())
         .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env(
+            "IMUX_KEYCHAIN_DIR",
+            session.dir.join("state").join("keychain"),
+        )
         .env("XDG_CONFIG_HOME", session.dir.join("config"))
         .env_remove("IMUX")
         .env_remove("IMUX_SESSION")
@@ -620,6 +629,7 @@ impl Session {
             .env("IMUX_DIR", self.dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("IMUX_KEYCHAIN_DIR", self.dir.join("state").join("keychain"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("IMUX_BIN", imux_bin())
             .env_remove("IMUX")
@@ -747,6 +757,10 @@ fn a_run_its_extension_left_is_ended_by_the_next() {
         .env("IMUX_DIR", session.dir.join("run"))
         .env("IMUX_DIE_WITH", std::process::id().to_string())
         .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env(
+            "IMUX_KEYCHAIN_DIR",
+            session.dir.join("state").join("keychain"),
+        )
         .env("XDG_CONFIG_HOME", session.dir.join("config"))
         .env_remove("IMUX")
         .env_remove("IMUX_SESSION")

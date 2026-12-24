@@ -156,6 +156,7 @@ fn a_persons_chain_kept_on_the_token_is_read_back_for_login() {
         ])
         .arg(&out)
         .env("XDG_STATE_HOME", dir.join("state"))
+        .env("IMUX_KEYCHAIN_DIR", dir.join("state").join("keychain"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("IMUX_PKCS11_PIN", &pin)
         .env_remove("IMUX_SESSION")

@@ -25,6 +25,7 @@ pub mod handover;
 pub mod identity;
 pub mod invite;
 pub mod join;
+pub mod keychain;
 pub mod node;
 #[cfg(feature = "piv")]
 pub mod piv;

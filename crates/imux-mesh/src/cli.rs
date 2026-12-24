@@ -43,7 +43,7 @@ struct Cli {
     /// The mesh's configuration [default: ~/.config/imux/mesh.toml]
     #[arg(long)]
     config: Option<PathBuf>,
-    /// The node's key [default: `$XDG_STATE_HOME/imux/mesh/key`]
+    /// The node's key, in a file [default: the system keychain's]
     #[arg(long)]
     key: Option<PathBuf>,
     /// The imux program [default: beside this one, else imux on PATH]
@@ -236,7 +236,9 @@ fn key_place(cli: &Cli) -> Result<vault::Place, String> {
         dir: config::state_dir()
             .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())?,
         pin: None,
-        ask: true,
+        // The session's node starts with no one to ask.
+        ask: cli.command.is_some(),
+        keychain: crate::keychain::Keychain::here(),
     })
 }
 
@@ -538,11 +540,20 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
 /// which opens its key (a touch) and starts.
 fn unlock_node(cli: &Cli) -> Result<Value, String> {
     let imux = imux_program(cli.imux.clone());
-    let pin = std::env::var("IMUX_PKCS11_PIN")
-        .ok()
-        .or_else(vault::ask_pin)
-        .ok_or("the YubiKey's PIN: asked on a terminal, or IMUX_PKCS11_PIN")?;
-    eprintln!("imux mesh: touch the YubiKey when it blinks");
+    let place = key_place(cli)?;
+    let pin = if place.unlock()?.is_some() || crate::tokenkey::Where::read(&place.dir)?.is_some() {
+        let pin = std::env::var("IMUX_PKCS11_PIN")
+            .ok()
+            .or_else(vault::ask_pin)
+            .ok_or("the YubiKey's PIN: asked on a terminal, or IMUX_PKCS11_PIN")?;
+        eprintln!("imux mesh: touch the YubiKey when it blinks");
+        Some(pin)
+    } else {
+        // Asked here first, where the person can unlock it: the node
+        // then finds it open.
+        place.node_key()?;
+        None
+    };
     stored::call_waiting(
         &imux,
         cli.session.as_deref(),
@@ -567,8 +578,14 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
                 .to_string())
         }
         pki::Keys::Import { file } => {
-            let key = config::existing_key(file)?;
+            let key = match file {
+                Some(file) => config::existing_key(file)?,
+                None => place.next()?,
+            };
             let was = put_node_key(cli, &place, &key)?;
+            if file.is_none() {
+                place.drop_next()?;
+            }
             Ok(json!({
                 "id": key.public().to_peer_id().to_string(),
                 "was": was,
@@ -650,16 +667,17 @@ fn key_on_token(cli: &Cli, off: bool, token: &pki::TokenArgs) -> Result<String, 
 /// `YubiKey` when one is set up): the ID it had, when there was one.
 fn put_key(place: &vault::Place, key: &crate::identity::Keypair) -> Result<Option<String>, String> {
     // The key it had, read as it is (never made, no PIN asked): the
-    // open file's, else the one the store keeps sealed (its ID is
-    // kept beside it).
+    // open file's, else the keychain's or the store's sealed one (its
+    // ID is kept beside it).
     let open = place.dir.join(vault::NODE_PLAIN);
     let was = config::existing_key(&open)
         .ok()
         .map(|was| was.public().to_peer_id().to_string())
+        .or_else(|| place.kept_id().ok().flatten().map(|id| id.to_string()))
         .or_else(|| place.sealed_id());
     // The new key kept first; the old one goes only as it is
     // replaced (take_in removes the open file once the sealed copy
-    // opens; keep_open writes over it whole), so a failure on the
+    // opens, keep the keychain's), so a failure on the
     // way (a PIN, a touch, a disk full) leaves the old key there.
     match place.unlock()? {
         Some(unlock) => place.take_in(&unlock, key)?,
@@ -669,7 +687,7 @@ fn put_key(place: &vault::Place, key: &crate::identity::Keypair) -> Result<Optio
                 place.dir.join(vault::NODE_SEALED).display()
             ));
         }
-        None => place.keep_open(key)?,
+        None => place.keep(key)?,
     }
     Ok(was)
 }
@@ -694,16 +712,40 @@ fn put_node_key(
     Ok(was)
 }
 
-/// Where a rotation's new key waits, kept, until it is in place: beside
-/// the file `--key` names, else in the state folder.
-fn next_key_file(cli: &Cli, place: &vault::Place) -> PathBuf {
-    match &cli.key {
-        Some(file) => {
-            let mut name = file.file_name().unwrap_or_default().to_os_string();
-            name.push(".next");
-            file.with_file_name(name)
-        }
-        None => place.dir.join("node.key.next"),
+/// Where a rotation's new key waits when `--key` names the node's file:
+/// beside it.
+fn next_key_file(file: &std::path::Path) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".next");
+    file.with_file_name(name)
+}
+
+/// A rotation's new key kept until it is in place, where the node's own
+/// is: how it is imported from there.
+fn keep_next(
+    cli: &Cli,
+    place: &vault::Place,
+    key: &crate::identity::Keypair,
+) -> Result<String, String> {
+    let Some(file) = &cli.key else {
+        place.keep_next(key)?;
+        return Ok("imux mesh key import".to_owned());
+    };
+    let next = next_key_file(file);
+    let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
+    imux_kernel::dirs::write_whole(&next, &bytes)
+        .map_err(|err| format!("{}: {err}", next.display()))?;
+    Ok(format!("imux mesh key import {}", next.display()))
+}
+
+/// The key [`keep_next`] kept, no longer waiting.
+fn drop_next(cli: &Cli, place: &vault::Place) {
+    let dropped = match &cli.key {
+        Some(file) => std::fs::remove_file(next_key_file(file)).map_err(|err| err.to_string()),
+        None => place.drop_next(),
+    };
+    if let Err(err) = dropped {
+        eprintln!("imux mesh: the rotation's key, kept until now: {err}");
     }
 }
 
@@ -741,22 +783,18 @@ fn rotate(cli: &Cli, place: &vault::Place, status: bool) -> Result<Value, String
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let text = crate::handover::make(&old, &new, at_s)?;
-    let next = next_key_file(cli, place);
-    let bytes = new.to_protobuf_encoding().map_err(|err| err.to_string())?;
-    imux_kernel::dirs::write_whole(&next, &bytes)
-        .map_err(|err| format!("{}: {err}", next.display()))?;
+    let import = keep_next(cli, place, &new)?;
     if let Err(err) = stored::call(&imux, session, "mesh.rotate", &json!({ "text": text })) {
-        let _ = std::fs::remove_file(&next);
+        drop_next(cli, place);
         return Err(err);
     }
     if let Err(err) = put_node_key(cli, place, &new) {
         return Err(format!(
-            "the peers are handed {id}, but it was not put in place: {err}; it is kept at {next}: imux mesh key import {next}",
+            "the peers are handed {id}, but it was not put in place: {err}; it is kept: {import}",
             id = new.public().to_peer_id(),
-            next = next.display()
         ));
     }
-    let _ = std::fs::remove_file(&next);
+    drop_next(cli, place);
     // The peers' answers, a while: those not reached have it as they
     // connect, until the node restarts.
     let deadline = Instant::now() + ROTATE_WAIT;
@@ -1750,8 +1788,8 @@ impl Extension {
         if self.key.is_some() {
             return Ok(json!({ "id": self.id, "unlocked": true }));
         }
-        let pin = imux_kernel::params::text(params, "pin")?
-            .ok_or("mesh.unlock takes {pin}: imux mesh unlock asks for it")?;
+        let pin = imux_kernel::params::text(params, "pin")?;
+        let need = "mesh.unlock takes {pin}: imux mesh unlock asks for it";
         let mut place = self
             .keys
             .clone()
@@ -1760,7 +1798,7 @@ impl Extension {
             // Its own key on the token: a key made now, for this run, and
             // its day's session certificate signed there (the PIN, a touch).
             let key = crate::identity::Keypair::generate_ed25519();
-            let token = crate::tokenkey::NodeToken::new(at, pin);
+            let token = crate::tokenkey::NodeToken::new(at, pin.ok_or(need)?);
             let session = token.sign(&key.public(), crate::node::now_ms() / 1000)?;
             self.id = key.public().to_peer_id().to_string();
             self.key = Some(key);
@@ -1768,7 +1806,10 @@ impl Extension {
             self.begin()?;
             return Ok(json!({ "id": self.id, "unlocked": true, "off": self.off }));
         }
-        place.pin = Some(pin);
+        if pin.is_none() && place.unlock()?.is_some() {
+            return Err(need.to_owned());
+        }
+        place.pin = pin;
         place.ask = false;
         let key = place.node_key()?;
         self.id = key.public().to_peer_id().to_string();
@@ -2235,8 +2276,14 @@ fn run_key(cli: &Cli) -> Result<Option<crate::identity::Keypair>, String> {
     Ok(match node_key(cli) {
         Ok(key) => Some(key),
         // The session's node, its key sealed to a YubiKey and no PIN to
-        // open it with: it starts locked, for imux mesh unlock.
-        Err(err) if cli.command.is_none() && err.contains(vault::LOCKED) => None,
+        // open it with, or its keychain locked: it starts locked, for
+        // imux mesh unlock.
+        Err(err)
+            if cli.command.is_none()
+                && (err.contains(vault::LOCKED) || err.contains(crate::keychain::CLOSED)) =>
+        {
+            None
+        }
         // On a token, a command reaches the mesh through the session's
         // node (its door): a key of its own for the call alone. Not one
         // that says who this node is.
@@ -2692,6 +2739,7 @@ mod tests {
             dir: dir.join("state"),
             pin: None,
             ask: false,
+            keychain: crate::keychain::Keychain::Folder(dir.join("keychain")),
         };
         let id = |path: &std::path::Path| {
             config::existing_key(path).map(|key| key.public().to_peer_id().to_string())

@@ -27,6 +27,7 @@ impl Session {
             .env("IMUX_DIR", self.dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("IMUX_KEYCHAIN_DIR", self.dir.join("state").join("keychain"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             // Claude Code's files: the test's own, never the person's.
             .env("CLAUDE_CONFIG_DIR", self.dir.join("claude"))
@@ -499,6 +500,10 @@ fn a_prompt_past_what_one_argument_may_be_is_refused_at_once() {
             .env("IMUX_DIR", session.dir.join("run"))
             .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", session.dir.join("state"))
+            .env(
+                "IMUX_KEYCHAIN_DIR",
+                session.dir.join("state").join("keychain"),
+            )
             .env("XDG_CONFIG_HOME", session.dir.join("config"))
             .env_remove("IMUX")
             .env_remove("IMUX_SESSION")

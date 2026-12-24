@@ -10,8 +10,11 @@
 //! token to agree the secret (ECDH): its PIN (PKCS#11 shows a private key
 //! only once logged in) and a touch. Nothing on the disk opens the keys.
 //!
-//! A machine with no token set up keeps its node key as it always did,
-//! open in the state folder (`key`, mode 0600), and never in the store.
+//! A machine with no token set up keeps its node key in the system's
+//! keychain (`keychain`), as `mesh/node/ID`, and never in the store; the
+//! state folder's `node.id` says which ID is the node's, so a keychain
+//! emptied is an error and never a new node in the old one's place. A key
+//! an older imux left open in the state folder (`key`) is moved there.
 //!
 //! A sealed key is text, `imux-sealed-1:piv:SLOT:` and, in base64, a
 //! throwaway P-256 public key (65 bytes), a 24-byte nonce and the key
@@ -20,6 +23,7 @@
 //! in (a key sealed as one name never opens as another).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::identity::Keypair;
 use base64::Engine as _;
@@ -29,6 +33,8 @@ use serde_json::{Value, json};
 use sha2::Digest as _;
 
 use crate::config;
+use crate::identity::PeerId;
+use crate::keychain::Keychain;
 use crate::stored;
 
 /// How a sealed key begins.
@@ -40,8 +46,22 @@ pub const UNLOCK: &str = "unlock";
 /// The node's key, sealed, in the state folder: the store's copy.
 pub const NODE_SEALED: &str = "key.sealed";
 
-/// The node's key, open: a machine's with no token set up.
+/// The node's key, open, as older versions kept it.
 pub const NODE_PLAIN: &str = "key";
+
+/// The open key once it is in the keychain: no longer read, the person's
+/// to delete.
+pub const NODE_MOVED: &str = "key.moved";
+
+/// Whose key the keychain keeps for this state folder: the node's ID.
+pub const NODE_ID: &str = "node.id";
+
+/// The new key of a rotation under way: its ID when the keychain keeps
+/// it, itself when it is sealed to a token.
+const NEXT: &str = "node.next";
+
+/// The node's key as systemd may give it (`LoadCredentialEncrypted`).
+pub const CREDENTIAL: &str = "imux-mesh-node";
 
 /// The node's key's name in the store.
 pub const NODE: &str = "node";
@@ -266,6 +286,8 @@ pub struct Place {
     /// Whether the PIN may be asked on the terminal (a shell command's
     /// place; never the session's node's).
     pub ask: bool,
+    /// Where the key is kept on a machine with no token set up.
+    pub keychain: Keychain,
 }
 
 /// Shown with the PIN left out: a `Place` printed (a log, an error) never
@@ -278,6 +300,7 @@ impl std::fmt::Debug for Place {
             .field("dir", &self.dir)
             .field("pin", &self.pin.as_ref().map(|_| "…"))
             .field("ask", &self.ask)
+            .field("keychain", &self.keychain)
             .finish()
     }
 }
@@ -303,8 +326,8 @@ impl Place {
 
     /// The node's key. With a token set up: its sealed copy in the state
     /// folder (no store asked), else the store's (its copy written), else
-    /// the open file's, taken in. With none: the open file, made when
-    /// there is none, as always.
+    /// the open file's or the keychain's, taken in. With none: the one
+    /// systemd gives, else the keychain's.
     pub fn node_key(&self) -> Result<Keypair, String> {
         let open = self.dir.join(NODE_PLAIN);
         let Some(unlock) = self.unlock()? else {
@@ -315,7 +338,10 @@ impl Place {
                     self.dir.join(UNLOCK).display(),
                 ));
             }
-            return config::key(&open);
+            return match credential()? {
+                Some(key) => Ok(key),
+                None => self.keychain_key(),
+            };
         };
         // A failure is never taken for "none": a key made then would be a
         // new identity in the old one's place. Only a copy not there, and
@@ -344,13 +370,15 @@ impl Place {
         // store, which answered, holds one: the node's first.
         let key = if open.exists() {
             config::existing_key(&open)?
+        } else if let Some(id) = self.kept_id()? {
+            self.kept(id)?
         } else if let Err(why) = held {
             return Err(format!(
                 "{}: no sealed copy here, and the store did not answer ({why}): start the session (its store keeps the node's key) and try again",
                 sealed_at.display()
             ));
         } else {
-            config::key(&open)?
+            Keypair::generate_ed25519()
         };
         self.take_in(&unlock, &key)?;
         Ok(key)
@@ -380,12 +408,172 @@ impl Place {
             Err(err) => eprintln!("imux mesh: the store takes the sealed key later: {err}"),
         }
         self.keep_copy(&sealed)?;
-        let open = self.dir.join(NODE_PLAIN);
-        match std::fs::remove_file(&open) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("{}: {err}", open.display())),
+        remove(&self.dir.join(NODE_PLAIN))?;
+        if let Some(id) = self.kept_id()? {
+            self.keychain.delete(&entry(id), self.wait())?;
+            remove(&self.dir.join(NODE_ID))?;
         }
+        Ok(())
+    }
+
+    /// The node's key on a machine with no token: the keychain's, an open
+    /// file from an older version moved there first; made when there is
+    /// neither. One at a time (`key.lock`), so two starting at once end
+    /// with the same key.
+    fn keychain_key(&self) -> Result<Keypair, String> {
+        let _lock = self.lock()?;
+        let open = self.dir.join(NODE_PLAIN);
+        let filed = if open.exists() {
+            Some(config::existing_key(&open)?)
+        } else {
+            None
+        };
+        let key = match (self.kept_id()?, filed) {
+            (Some(id), None) => return self.kept(id),
+            (Some(id), Some(filed)) => {
+                let other = filed.public().to_peer_id();
+                if other != id {
+                    return Err(format!(
+                        "{}: another key ({other}) than the node's in the keychain ({id}): `imux mesh key import {0}` makes it the node's, or remove it to keep the keychain's",
+                        open.display(),
+                    ));
+                }
+                // Moved, and cut off before the file was put aside.
+                let key = self.kept(id)?;
+                self.put_aside(&open)?;
+                return Ok(key);
+            }
+            (None, filed) => filed.unwrap_or_else(Keypair::generate_ed25519),
+        };
+        self.put(&key)?;
+        if open.exists() {
+            self.put_aside(&open)?;
+        }
+        Ok(key)
+    }
+
+    /// `key` in the keychain, read back, and then said to be the node's.
+    fn put(&self, key: &Keypair) -> Result<(), String> {
+        let id = key.public().to_peer_id();
+        let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
+        self.keychain.set(&entry(id), &bytes, self.wait())?;
+        self.write(NODE_ID, &format!("{id}\n"))
+    }
+
+    /// The open key's file, its key safe in the keychain, out of the way:
+    /// kept for the person to delete, and no longer read.
+    fn put_aside(&self, open: &Path) -> Result<(), String> {
+        let moved = self.dir.join(NODE_MOVED);
+        std::fs::rename(open, &moved).map_err(|err| format!("{}: {err}", open.display()))?;
+        eprintln!(
+            "imux mesh: the node's key is in the system keychain now; the old file is {}, delete it once the mesh runs",
+            moved.display()
+        );
+        Ok(())
+    }
+
+    /// The ID of the node whose key the keychain keeps for this folder.
+    pub fn kept_id(&self) -> Result<Option<PeerId>, String> {
+        self.id_in(NODE_ID)
+    }
+
+    fn id_in(&self, file: &str) -> Result<Option<PeerId>, String> {
+        let path = self.dir.join(file);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => text
+                .trim()
+                .parse()
+                .map(Some)
+                .map_err(|_| format!("{}: not a peer ID", path.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        }
+    }
+
+    /// `id`'s key from the keychain, which must hold it.
+    fn kept(&self, id: PeerId) -> Result<Keypair, String> {
+        let bytes = self.keychain.get(&entry(id), self.wait())?.ok_or_else(|| {
+            format!(
+                "the system keychain holds no key for this node ({id}): bring it back with imux mesh key import FILE, or remove {} to begin as a new node",
+                self.dir.join(NODE_ID).display()
+            )
+        })?;
+        let key = Keypair::from_protobuf_encoding(&bytes)
+            .map_err(|err| format!("the system keychain's {}: {err}", entry(id)))?;
+        if key.public().to_peer_id() == id {
+            Ok(key)
+        } else {
+            Err(format!(
+                "the system keychain's {} is another key",
+                entry(id)
+            ))
+        }
+    }
+
+    /// How long the keychain is waited for: a person at a command has the
+    /// time to unlock it, the session's node starts without.
+    fn wait(&self) -> Duration {
+        Duration::from_secs(if self.ask { 60 } else { 5 })
+    }
+
+    fn write(&self, file: &str, text: &str) -> Result<(), String> {
+        let path = self.dir.join(file);
+        imux_kernel::dirs::write_whole(&path, text.as_bytes())
+            .map_err(|err| format!("{}: {err}", path.display()))
+    }
+
+    /// The folder's lock for its key, held until dropped.
+    fn lock(&self) -> Result<std::fs::File, String> {
+        let path = self.dir.join("key.lock");
+        let said = |err: std::io::Error| format!("{}: {err}", path.display());
+        imux_kernel::dirs::private_dir(&self.dir).map_err(said)?;
+        let lock = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
+            .map_err(said)?;
+        lock.lock().map_err(said)?;
+        Ok(lock)
+    }
+
+    /// A rotation's new key kept before any peer hears of it: sealed to
+    /// the token, or in the keychain beside the node's.
+    pub fn keep_next(&self, key: &Keypair) -> Result<(), String> {
+        let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
+        let id = key.public().to_peer_id();
+        let text = if let Some(unlock) = self.unlock()? {
+            unlock.seal(NODE, &bytes)?
+        } else {
+            self.keychain.set(&entry(id), &bytes, self.wait())?;
+            id.to_string()
+        };
+        self.write(NEXT, &format!("{text}\n"))
+    }
+
+    /// The new key a rotation kept and did not put in place.
+    pub fn next(&self) -> Result<Keypair, String> {
+        let path = self.dir.join(NEXT);
+        let text = std::fs::read_to_string(&path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => {
+                "no rotation left a key behind: name a file to import".to_owned()
+            }
+            _ => format!("{}: {err}", path.display()),
+        })?;
+        if text.starts_with(SEALED) {
+            let unlock = self.unlock()?.ok_or("no YubiKey is set up to open it")?;
+            return opened(&unlock, text.trim(), self.pin().as_deref());
+        }
+        self.kept(self.id_in(NEXT)?.ok_or("no key kept")?)
+    }
+
+    /// The rotation's key no longer waits: in place, or not to be used.
+    pub fn drop_next(&self) -> Result<(), String> {
+        let path = self.dir.join(NEXT);
+        let sealed = std::fs::read_to_string(&path).is_ok_and(|text| text.starts_with(SEALED));
+        if !sealed
+            && let Some(id) = self.id_in(NEXT)?
+            && self.kept_id()? != Some(id)
+        {
+            self.keychain.delete(&entry(id), self.wait())?;
+        }
+        remove(&path)
     }
 
     /// The sealed copy in the state folder given to the store when the
@@ -412,13 +600,22 @@ impl Place {
         self.ask("store.mesh.seal", &params).map(drop)
     }
 
-    /// `key` made the node's key on a machine with no token set up: the
-    /// open file, written over.
-    pub fn keep_open(&self, key: &Keypair) -> Result<(), String> {
+    /// `key` made the node's key on a machine with no token set up: in the
+    /// keychain, and the one it had taken out once it is.
+    pub fn keep(&self, key: &Keypair) -> Result<(), String> {
+        let _lock = self.lock()?;
+        let was = self.kept_id()?;
+        self.put(key)?;
         let open = self.dir.join(NODE_PLAIN);
-        let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
-        imux_kernel::dirs::write_whole(&open, &bytes)
-            .map_err(|err| format!("{}: {err}", open.display()))
+        if open.exists() {
+            self.put_aside(&open)?;
+        }
+        match was {
+            Some(was) if was != key.public().to_peer_id() => {
+                self.keychain.delete(&entry(was), self.wait())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// What `imux mesh key list` says: the store's keys (none when no
@@ -442,6 +639,11 @@ impl Place {
                 "path": self.dir.display().to_string(),
                 "sealed": has(NODE_SEALED),
                 "open": has(NODE_PLAIN),
+                "moved": has(NODE_MOVED),
+            },
+            "keychain": match self.kept_id() {
+                Ok(id) => json!(id.map(|id| id.to_string())),
+                Err(err) => json!({ "error": err }),
             },
         })
     }
@@ -483,6 +685,37 @@ impl Place {
 
     fn ask(&self, method: &str, params: &Value) -> Result<Value, String> {
         stored::call(&self.imux, self.session.as_deref(), method, params)
+    }
+}
+
+/// What the keychain keeps `id`'s key as.
+fn entry(id: PeerId) -> String {
+    format!("mesh/node/{id}")
+}
+
+/// The key systemd gives the service imux runs in, when it gives one: a
+/// file in memory only, there while the service runs.
+fn credential() -> Result<Option<Keypair>, String> {
+    let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") else {
+        return Ok(None);
+    };
+    let path = Path::new(&dir).join(CREDENTIAL);
+    match std::fs::read(&path) {
+        Ok(bytes) => Keypair::from_protobuf_encoding(&bytes)
+            .map(Some)
+            .map_err(|err| format!("{}: {err}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// `path` gone, there or not.
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {err}", path.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -560,27 +793,135 @@ mod tests {
         assert!(open("ca").is_err());
     }
 
-    #[test]
-    fn with_no_yubikey_the_node_key_stays_an_open_file() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!("imux-vault-node-{}", std::process::id()));
+    fn place(name: &str) -> Place {
+        let dir = std::env::temp_dir().join(format!("imux-vault-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let place = Place {
+        Place {
             imux: dir.join("no-imux"),
             session: None,
-            dir: dir.clone(),
+            keychain: Keychain::Folder(dir.join("keychain")),
+            dir: dir.join("mesh"),
             pin: None,
             ask: false,
-        };
+        }
+    }
+
+    fn gone(place: &Place) {
+        let _ = std::fs::remove_dir_all(place.dir.parent().unwrap_or(&place.dir));
+    }
+
+    fn refused(place: &Place) -> String {
+        place.node_key().err().unwrap_or_default()
+    }
+
+    #[test]
+    fn with_no_yubikey_the_node_key_is_the_keychain_s() -> Result<(), String> {
+        let place = place("kept");
         let first = place.node_key()?;
-        assert!(dir.join(NODE_PLAIN).exists(), "made open, as always");
         assert_eq!(place.node_key()?.public(), first.public());
-        assert!(!dir.join(NODE_SEALED).exists());
+        assert!(!place.dir.join(NODE_PLAIN).exists(), "no open file");
+        // Another folder's node is another node, in the same keychain.
+        let other = Place {
+            dir: place.dir.with_file_name("other"),
+            ..place.clone()
+        };
+        assert_ne!(other.node_key()?.public(), first.public());
+        assert_eq!(place.node_key()?.public(), first.public());
         // A sealed copy with no token named: said, never a new key made.
-        std::fs::write(dir.join(NODE_SEALED), "imux-sealed-1:piv:9d:AAAA")
-            .map_err(|e| e.to_string())?;
-        let refused = place.node_key().err().unwrap_or_default();
-        assert!(refused.contains("sealed to a YubiKey"), "{refused}");
-        let _ = std::fs::remove_dir_all(&dir);
+        place.write(NODE_SEALED, "imux-sealed-1:piv:9d:AAAA")?;
+        assert!(refused(&place).contains("sealed to a YubiKey"));
+        gone(&place);
+        Ok(())
+    }
+
+    #[test]
+    fn a_keychain_locked_or_emptied_never_makes_a_new_node() -> Result<(), String> {
+        let place = place("locked");
+        let key = place.node_key()?;
+        let Keychain::Folder(chain) = &place.keychain else {
+            return Err("a folder".to_owned());
+        };
+        std::fs::write(chain.join("LOCKED"), "").map_err(|e| e.to_string())?;
+        assert!(refused(&place).contains(crate::keychain::CLOSED));
+        // Nor when the folder is new: no answer is not "none".
+        let fresh = Place {
+            dir: place.dir.with_file_name("fresh"),
+            ..place.clone()
+        };
+        assert!(refused(&fresh).contains(crate::keychain::CLOSED));
+        assert!(!fresh.dir.join(NODE_ID).exists());
+        remove(&chain.join("LOCKED"))?;
+        assert_eq!(place.node_key()?.public(), key.public());
+        std::fs::remove_dir_all(chain).map_err(|e| e.to_string())?;
+        assert!(refused(&place).contains("holds no key for this node"));
+        // Brought back.
+        place.keep(&key)?;
+        assert_eq!(place.node_key()?.public(), key.public());
+        gone(&place);
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_version_s_open_key_moves_to_the_keychain() -> Result<(), String> {
+        let place = place("moved");
+        let open = place.dir.join(NODE_PLAIN);
+        let key = config::key(&open)?;
+        let bytes = std::fs::read(&open).map_err(|e| e.to_string())?;
+        assert_eq!(place.node_key()?.public(), key.public());
+        assert!(!open.exists());
+        let moved = std::fs::read(place.dir.join(NODE_MOVED)).map_err(|e| e.to_string())?;
+        assert!(moved == bytes, "the old file as it was");
+        // Cut off before the file was put aside: finished.
+        std::fs::rename(place.dir.join(NODE_MOVED), &open).map_err(|e| e.to_string())?;
+        assert_eq!(place.node_key()?.public(), key.public());
+        assert!(!open.exists());
+        // Another key put there: whose the node is, the person says.
+        config::key(&open)?;
+        assert!(refused(&place).contains("another key"));
+        assert_eq!(place.kept_id()?, Some(key.public().to_peer_id()));
+        gone(&place);
+        Ok(())
+    }
+
+    #[test]
+    fn two_starting_at_once_are_one_node() -> Result<(), String> {
+        let place = place("once");
+        let ids = std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..8).map(|_| scope.spawn(|| place.node_key())).collect();
+            starts
+                .into_iter()
+                .map(|start| start.join().map_err(|_| "a start".to_owned())?)
+                .map(|key| key.map(|key| key.public().to_peer_id()))
+                .collect::<Result<std::collections::BTreeSet<_>, String>>()
+        })?;
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        gone(&place);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rotation_s_key_waits_and_is_put_in_place_or_dropped() -> Result<(), String> {
+        let place = place("next");
+        let old = place.node_key()?;
+        let new = Keypair::generate_ed25519();
+        assert!(place.next().is_err());
+        place.keep_next(&new)?;
+        assert_eq!(place.node_key()?.public(), old.public());
+        place.drop_next()?;
+        let held = |key: &Keypair| {
+            place
+                .keychain
+                .get(&entry(key.public().to_peer_id()), place.wait())
+                .map(|held| held.is_some())
+        };
+        assert!(!held(&new)?, "refused: not left behind");
+        place.keep_next(&new)?;
+        assert_eq!(place.next()?.public(), new.public());
+        place.keep(&new)?;
+        place.drop_next()?;
+        assert_eq!(place.node_key()?.public(), new.public());
+        assert!(held(&new)? && !held(&old)?);
+        gone(&place);
         Ok(())
     }
 }

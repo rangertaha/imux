@@ -12,6 +12,7 @@ fn mesh(args: &[&str], state: &std::path::Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
         .args(args)
         .env("XDG_STATE_HOME", state)
+        .env("IMUX_KEYCHAIN_DIR", state.join("keychain"))
         .output()
         .unwrap();
     assert!(out.status.success(), "{args:?}: {out:?}");
@@ -96,6 +97,7 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
     let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
         .args(["ca", "revoke", "--dir", ca, other.trim()])
         .env("XDG_STATE_HOME", &dir)
+        .env("IMUX_KEYCHAIN_DIR", dir.join("keychain"))
         .output()
         .unwrap();
     assert!(!out.status.success(), "{out:?}");
@@ -120,6 +122,7 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
     let again = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
         .args(["ca", "init", "--dir", ca])
         .env("XDG_STATE_HOME", &dir)
+        .env("IMUX_KEYCHAIN_DIR", dir.join("keychain"))
         .output()
         .unwrap();
     assert!(!again.status.success());
@@ -198,6 +201,7 @@ fn a_person_logs_in_with_their_key_and_chain() {
             &path("alice.chain"),
         ])
         .env("XDG_STATE_HOME", &dir)
+        .env("IMUX_KEYCHAIN_DIR", dir.join("keychain"))
         .output()
         .unwrap();
     assert!(!out.status.success());
