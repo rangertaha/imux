@@ -88,8 +88,10 @@ runs, the mesh, moves them here), and registers the `output` command.
 
 ## The tables
 
-One file, `store.sqlite3`, written ahead (WAL), its free pages given
-back by incremental vacuum. Each table is a SeaORM entity in
+One file, `store.sqlite3`, encrypted (SQLCipher; `src/key.rs` gets its
+key from the system keychain, `Database::open` encrypts a plain one an
+older imux left), written ahead (WAL), its free pages given back by
+incremental vacuum. Each table is a SeaORM entity in
 `src/entity.rs`; a store made before a column was added gets the column
 added as it opens the file. Times a person reads are `at` (UTC, said as
 RFC 3339). A value kept as `Json` reads as its text in `store.query`.

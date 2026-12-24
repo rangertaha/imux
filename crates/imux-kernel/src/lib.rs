@@ -29,6 +29,8 @@
 pub mod client;
 pub mod dirs;
 pub mod kept;
+#[cfg(feature = "keychain")]
+pub mod keychain;
 mod meter;
 /// Lengths of time, read one way: i3tui-core's, so a config and the kernel agree.
 pub use i3tui_core::duration;

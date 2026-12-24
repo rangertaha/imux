@@ -20,7 +20,7 @@ clap.workspace = true
 toml.workspace = true
 # mesh.toml changed in place: its comments and order kept.
 toml_edit = "0.25"
-imux-kernel.workspace = true
+imux-kernel = { workspace = true, features = ["keychain"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "net", "signal"] }
 # A door's socket (tokio's) joined to a stream between nodes (futures').
 tokio-util = { version = "0.7", features = ["compat", "codec"] }
@@ -65,17 +65,6 @@ blake3 = "1.8"
 # A file sent opened as walked: not through a link, nor held by a pipe.
 rustix = { version = "1", features = ["fs"] }
 fastcdc = "5"
-# The node's key in the system's keychain (keychain.rs).
-keyring-core = "1.1"
-
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["rt-default", "crypto-rust"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1", features = ["keychain"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-native-keyring-store = { version = "1.1", default-features = false }
 
 [dev-dependencies]
 # Time paused in a test: a minute's idle waited for at once.

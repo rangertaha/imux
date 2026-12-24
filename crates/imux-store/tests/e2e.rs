@@ -143,14 +143,24 @@ fn a_store_asked_to_end_forgets_its_session_s_peers() {
     // What the session's mesh node said of a peer (`mesh.peer`, a topic
     // of the session's own): its row, as the store keeps it, written into
     // the store's database beside it.
-    let file = session.dir.join("state/imux/store/store.sqlite3");
+    let folder = session.dir.join("state/imux/store");
+    let file = folder.join("store.sqlite3");
+    let id = std::fs::read_to_string(folder.join("key.id")).unwrap();
+    let sealed = format!("state/keychain/store.{}", id.trim());
+    let mut key = String::new();
+    for byte in std::fs::read(session.dir.join(sealed)).unwrap() {
+        std::fmt::Write::write_fmt(&mut key, format_args!("{byte:02x}")).unwrap();
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
             use sqlx::Connection as _;
-            let mut db = sqlx::SqliteConnection::connect(&format!("sqlite://{}", file.display()))
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&file)
+                .pragma("key", format!("\"x'{key}'\""));
+            let mut db = sqlx::SqliteConnection::connect_with(&options)
                 .await
                 .unwrap();
             sqlx::query(

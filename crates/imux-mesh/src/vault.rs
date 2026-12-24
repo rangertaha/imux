@@ -340,7 +340,13 @@ impl Place {
             }
             return match credential()? {
                 Some(key) => Ok(key),
-                None => self.keychain_key(),
+                None => self.keychain_key().map_err(|err| {
+                    if err.contains(crate::keychain::NONE) {
+                        format!("{err}: keep the key on a YubiKey (imux mesh key seal), or give it with systemd (LoadCredentialEncrypted={CREDENTIAL})")
+                    } else {
+                        err
+                    }
+                }),
             };
         };
         // A failure is never taken for "none": a key made then would be a
@@ -688,17 +694,11 @@ fn entry(id: PeerId) -> String {
 /// The key systemd gives the service imux runs in, when it gives one: a
 /// file in memory only, there while the service runs.
 fn credential() -> Result<Option<Keypair>, String> {
-    let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") else {
-        return Ok(None);
-    };
-    let path = Path::new(&dir).join(CREDENTIAL);
-    match std::fs::read(&path) {
-        Ok(bytes) => Keypair::from_protobuf_encoding(&bytes)
-            .map(Some)
-            .map_err(|err| format!("{}: {err}", path.display())),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(format!("{}: {err}", path.display())),
-    }
+    crate::keychain::credential(CREDENTIAL)?
+        .map(|bytes| {
+            Keypair::from_protobuf_encoding(&bytes).map_err(|err| format!("{CREDENTIAL}: {err}"))
+        })
+        .transpose()
 }
 
 /// The open key's file, its key safe in the keychain, out of the way:
@@ -779,7 +779,7 @@ pub fn ca_key(file: &Path) -> Result<Keypair, String> {
         }
         Err(err) => return Err(format!("{}: {err}", id_file.display())),
     };
-    let bytes = Keychain::here()
+    let bytes = crate::keychain::here()
         .get(&ca_entry(id), crate::keychain::SHORT)?
         .ok_or_else(|| format!("the system keychain holds no key for this CA ({id})"))?;
     let key = Keypair::from_protobuf_encoding(&bytes)
@@ -814,7 +814,7 @@ fn ca_entry(id: PeerId) -> String {
 fn keep_ca_key(file: &Path, key: &Keypair) -> Result<(), String> {
     let id = key.public().to_peer_id();
     let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
-    Keychain::here().set(&ca_entry(id), &bytes, crate::keychain::SHORT)?;
+    crate::keychain::here().set(&ca_entry(id), &bytes, crate::keychain::SHORT)?;
     let id_file = ca_id_file(file);
     imux_kernel::dirs::write_whole(&id_file, format!("{id}\n").as_bytes())
         .map_err(|err| format!("{}: {err}", id_file.display()))

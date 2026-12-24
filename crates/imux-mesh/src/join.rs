@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::keychain::{Keychain, NAMED, SHORT};
+use crate::keychain::{NAMED, SHORT};
 
 /// A joined network's private key is kept in the keychain as
 /// `mesh/network/network-N` (an older imux's in the state folder, as
@@ -280,7 +280,7 @@ fn in_file(path: &str, dir: &Path, kind: &str) -> bool {
 pub fn forget(secrets: &[String]) {
     for name in secrets {
         let gone = match name.strip_prefix(NAMED) {
-            Some(name) => Keychain::here().delete(&entry(name), SHORT),
+            Some(name) => crate::keychain::here().delete(&entry(name), SHORT),
             None => match std::fs::remove_file(name) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
                 _ => Ok(()),
@@ -299,9 +299,11 @@ fn entry(name: &str) -> String {
 
 /// The network's key the configuration names `name` (after `keychain:`).
 pub fn kept_key(name: &str) -> Result<String, String> {
-    let held = Keychain::here().get(&entry(name), SHORT)?.ok_or_else(|| {
-        format!("the system keychain holds no network key {name}: join the network again")
-    })?;
+    let held = crate::keychain::here()
+        .get(&entry(name), SHORT)?
+        .ok_or_else(|| {
+            format!("the system keychain holds no network key {name}: join the network again")
+        })?;
     String::from_utf8(held.to_vec()).map_err(|_| format!("the network key {name} is not text"))
 }
 
@@ -333,7 +335,7 @@ fn fresh() -> String {
 /// names it.
 fn keep_key(text: &str) -> Result<String, String> {
     let name = fresh();
-    Keychain::here()
+    crate::keychain::here()
         .set(&entry(&name), format!("{}\n", text.trim()).as_bytes(), SHORT)
         .map_err(|err| {
             format!("the network's key: {err}; or keep it in a file of yours, named in mesh.toml: pnet = \"PATH\"")

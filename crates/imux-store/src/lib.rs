@@ -10,6 +10,7 @@ pub mod cli;
 mod database;
 mod entity;
 mod fleet;
+mod key;
 mod mesh;
 mod pane;
 mod perf;

@@ -41,6 +41,10 @@ version may break things).
 
 ### Changed
 
+- The store's database is encrypted, its key in the system keychain. A
+  plain one is encrypted as the store starts, and kept beside it as
+  `store.sqlite3.plain` for you to delete. Without a keychain the store
+  does not start unless systemd gives the key.
 - Escape twice, quickly, leaves INPUT, as `$mod+Escape` does, for terminals
   that send `$mod+Escape` as a plain Escape. The program still gets the
   first. Not with `keys simple`, where INPUT is home.

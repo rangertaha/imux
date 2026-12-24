@@ -3242,11 +3242,16 @@ dependencies = [
 name = "imux-kernel"
 version = "0.0.4"
 dependencies = [
+ "apple-native-keyring-store",
  "i3tui-core",
+ "keyring-core",
  "rustix",
  "serde",
  "serde_json",
  "vte 0.15.0",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
+ "zeroize",
 ]
 
 [[package]]
@@ -3265,7 +3270,6 @@ dependencies = [
 name = "imux-mesh"
 version = "0.0.4"
 dependencies = [
- "apple-native-keyring-store",
  "base64 0.23.1",
  "blake3",
  "bs58",
@@ -3280,7 +3284,6 @@ dependencies = [
  "futures",
  "imux-kernel",
  "imux-libp2p-stream",
- "keyring-core",
  "libp2p",
  "p256",
  "prost",
@@ -3294,10 +3297,8 @@ dependencies = [
  "tokio-util",
  "toml",
  "toml_edit",
- "windows-native-keyring-store",
  "x509-cert",
  "yubikey",
- "zbus-secret-service-keyring-store",
  "zeroize",
 ]
 
@@ -3328,11 +3329,14 @@ dependencies = [
  "clap",
  "imux-fleet",
  "imux-kernel",
+ "libsqlite3-sys",
+ "rand 0.10.5",
  "sea-orm",
  "serde_json",
  "signal-hook 0.4.6",
  "sqlx",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -4231,7 +4235,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "cc",
+ "openssl-sys",
  "pkg-config",
+ "sqlcipher-src",
  "vcpkg",
 ]
 
@@ -5215,6 +5221,28 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "openssl-src"
+version = "400.1.0+4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beb32669a3bd9a4c093f25e7a91a39e6ccc8cf66f60e5acc3c6e1dbd5140ee0e"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "openssl-sys"
+version = "0.9.119"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22848cd05d6e4ca75458b03a9723dfec6c9d8827032e53a0d1dc32f2a6e06608"
+dependencies = [
+ "cc",
+ "libc",
+ "openssl-src",
+ "pkg-config",
+ "vcpkg",
+]
 
 [[package]]
 name = "option-ext"
@@ -7200,6 +7228,12 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+
+[[package]]
+name = "sqlcipher-src"
+version = "420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd6b5280ed2593d07b2816ec531821c15c306903bcca224716f1fbcc2bbfedfe"
 
 [[package]]
 name = "sqlx"

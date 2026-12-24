@@ -28,8 +28,29 @@ by its id; a month of them, `--chat-days 30`), searched with
 are kept as well (`fdc3.channels.saved`) and given to each session as
 its store starts, in place of the config's ([FDC3](fdc3.md)).
 The input history holds what was typed at a password prompt too: the
-database is the person's alone (`0700`), and `input-history off` in the
-config keeps nothing.
+database is the person's alone (`0700`) and encrypted, and
+`input-history off` in the config keeps nothing.
+
+(the-database-is-encrypted)=
+## The database is encrypted
+
+The whole file is encrypted (SQLCipher, AES-256), its write-ahead log
+with it. The key is 32 random bytes, made with the database and kept in
+the system keychain (GNOME Keyring, KWallet or KeePassXC; Keychain on
+macOS; Credential Manager on Windows) as `store/ID`, the ID written in
+`key.id` beside the database. A copy of the file, a backup or a disk
+taken out, opens for nobody without that key; a program running as you,
+with the keychain unlocked, can ask for it as imux does.
+
+- **Lose the key and the history is lost.** Nothing else opens it. The
+  store then says so and leaves the file as it is.
+- **No keychain** (most servers and containers): the store does not
+  start, unless systemd gives the key
+  (`LoadCredentialEncrypted=imux-store`, 32 random bytes).
+- **From an older imux**, the plain database is encrypted as the store
+  first starts, each table's rows counted, and the old one kept beside it
+  as `store.sqlite3.plain`. It is still readable: delete it once you have
+  seen your history is there.
 
 ![Events flow into the store; finders, search and MCP read it](diagrams/store-flow.svg)
 

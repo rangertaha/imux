@@ -32,9 +32,12 @@ allow = [
   "Unlicense",
 ]
 confidence-threshold = 0.8
-# pwd (nu-path's, for imux-nu): a public domain dedication, for it alone.
+# Each for that crate alone, all fine with the GPL: pwd (nu-path's, for
+# imux-nu) is given to the public domain; so is SQLite in sqlcipher-src
+# (the store's encrypted database), and LibTomCrypt there is WTFPL.
 exceptions = [
   { allow = ["CC-PDDC"], crate = "pwd" },
+  { allow = ["blessing", "WTFPL"], crate = "sqlcipher-src" },
 ]
 
 [bans]

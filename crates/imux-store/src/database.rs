@@ -346,7 +346,12 @@ impl Database {
             .map_err(|err| err.to_string())?;
         let deadline = Arc::new(AtomicU64::new(0));
         let file = path.join(FILE);
-        let conn = runtime.block_on(connect(&file, Arc::clone(&deadline)))?;
+        let was = Kind::of(&file)?;
+        let key = crate::key::key(path, was == Kind::Encrypted)?;
+        if was == Kind::Plain {
+            runtime.block_on(encrypt(&file, &key))?;
+        }
+        let conn = runtime.block_on(connect(&file, &key, Arc::clone(&deadline)))?;
         let (jobs, mut queued) = tokio::sync::mpsc::channel::<Job>(MOST_QUEUED);
         let worker = Conn { db: conn, deadline };
         runtime.spawn(async move {
@@ -1727,10 +1732,136 @@ impl Database {
     }
 }
 
+/// What a database's file is, by how it begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Not there, or empty.
+    New,
+    /// SQLite's own, as an older imux wrote it.
+    Plain,
+    /// Encrypted: its first bytes are `SQLCipher`'s salt.
+    Encrypted,
+}
+
+impl Kind {
+    fn of(file: &Path) -> Result<Self, String> {
+        use std::io::Read as _;
+        let mut begins = Vec::new();
+        match std::fs::File::open(file) {
+            Ok(file) => file.take(16).read_to_end(&mut begins),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::New),
+            Err(err) => Err(err),
+        }
+        .map_err(|err| format!("{}: {err}", file.display()))?;
+        Ok(match begins.as_slice() {
+            [] => Self::New,
+            b"SQLite format 3\0" => Self::Plain,
+            _ => Self::Encrypted,
+        })
+    }
+}
+
+/// The plain database `file` an older imux left, encrypted with `key` in
+/// its place; the plain one kept beside it (`.plain`), the person's to
+/// delete. Copied and checked first, then put in place in one step: cut
+/// off anywhere, `file` is whole, one or the other.
+async fn encrypt(file: &Path, key: &crate::key::Key) -> Result<(), String> {
+    use sqlx::{AssertSqlSafe, Connection as _, Row as _, sqlite::SqliteConnectOptions};
+    let said = |err: sqlx::Error| format!("{}: encrypting it: {err}", file.display());
+    let beside = |end: &str| {
+        let mut name = file.as_os_str().to_owned();
+        name.push(end);
+        std::path::PathBuf::from(name)
+    };
+    let (next, plain) = (beside(".next"), beside(".plain"));
+    // One left half made.
+    let _ = std::fs::remove_file(&next);
+    // Free to create, as the copy it attaches is a new file.
+    let options = SqliteConnectOptions::new()
+        .filename(file)
+        .create_if_missing(true)
+        .busy_timeout(Duration::from_secs(5));
+    let mut db = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .map_err(said)?;
+    let run = async {
+        // The log (WAL) written into the file and taken away, which only
+        // a connection alone on it may do: "locked", with another. One
+        // left beside the encrypted file would be read as its own.
+        let mode: String = sqlx::query("PRAGMA main.journal_mode = DELETE")
+            .fetch_one(&mut db)
+            .await?
+            .try_get(0)?;
+        if mode != "delete" {
+            return Err(sqlx::Error::Protocol("database is locked".to_owned()));
+        }
+        sqlx::query("ATTACH DATABASE ? AS next KEY ?")
+            .bind(next.display().to_string())
+            .bind(key.as_str())
+            .execute(&mut db)
+            .await?;
+        for step in [
+            "PRAGMA next.auto_vacuum = INCREMENTAL",
+            "SELECT sqlcipher_export('next')",
+        ] {
+            sqlx::query(step).fetch_all(&mut db).await?;
+        }
+        let tables = sqlx::query("SELECT name FROM main.sqlite_schema WHERE type = 'table'")
+            .fetch_all(&mut db)
+            .await?;
+        for table in tables {
+            let table = table.try_get::<String, _>(0)?.replace('"', "\"\"");
+            let mut rows = [0_i64; 2];
+            for (rows, of) in rows.iter_mut().zip(["main", "next"]) {
+                *rows = sqlx::query(AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {of}.\"{table}\""
+                )))
+                .fetch_one(&mut db)
+                .await?
+                .try_get(0)?;
+            }
+            if rows[0] != rows[1] {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{table}: {} rows of {}",
+                    rows[1], rows[0]
+                )));
+            }
+        }
+        sqlx::query("DETACH DATABASE next").execute(&mut db).await?;
+        Ok(())
+    };
+    let copied: Result<(), sqlx::Error> = run.await;
+    db.close().await.map_err(said)?;
+    copied.map_err(said)?;
+    let moved = std::fs::File::open(&next)
+        .and_then(|next| next.sync_all())
+        .and_then(|()| match std::fs::remove_file(&plain) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        })
+        .and_then(|()| std::fs::hard_link(file, &plain))
+        .and_then(|()| std::fs::rename(&next, file));
+    moved.map_err(|err| {
+        format!(
+            "{}: putting the encrypted one in place: {err}",
+            file.display()
+        )
+    })?;
+    eprintln!(
+        "imux store: the database is encrypted now, its key in the system keychain; the old one, still readable, is {}: delete it once you have seen your history",
+        plain.display()
+    );
+    Ok(())
+}
+
 /// The one connection to the database file at `file`, made when missing:
 /// written ahead (WAL), its free pages given back on asking (incremental
 /// vacuum), and interrupted past `deadline`.
-async fn connect(file: &Path, deadline: Arc<AtomicU64>) -> Result<DatabaseConnection, String> {
+async fn connect(
+    file: &Path,
+    key: &crate::key::Key,
+    deadline: Arc<AtomicU64>,
+) -> Result<DatabaseConnection, String> {
     use sqlx::sqlite::{
         SqliteAutoVacuum, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions,
         SqliteSynchronous,
@@ -1738,6 +1869,7 @@ async fn connect(file: &Path, deadline: Arc<AtomicU64>) -> Result<DatabaseConnec
     let options = SqliteConnectOptions::new()
         .filename(file)
         .create_if_missing(true)
+        .pragma("key", format!("\"{}\"", key.as_str()))
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .auto_vacuum(SqliteAutoVacuum::Incremental)
@@ -2079,6 +2211,104 @@ mod tests {
             database.keep_channels(&json!({ "channels": [] }));
             assert_eq!(database.channels(), Ok(json!([])), "the config's again");
         });
+    }
+
+    #[test]
+    fn the_file_is_unreadable_without_its_key_and_a_lost_key_is_an_error() {
+        let scratch = crate::scratch::Scratch::new("sealed");
+        let dir = scratch.path();
+        let word = "correct-horse-battery";
+        let db = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+        let line = format!("CREATE TABLE t AS SELECT '{word}' AS a");
+        db.run(None, move |conn| async move {
+            conn.db.execute_unprepared(&line).await.map(drop)
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+        drop(db);
+        let holds = |name: &str| {
+            std::fs::read(dir.join(name))
+                .is_ok_and(|all| all.windows(word.len()).any(|at| at == word.as_bytes()))
+        };
+        assert_eq!(Kind::of(&dir.join(FILE)), Ok(Kind::Encrypted));
+        assert!(!holds(FILE) && !holds("store.sqlite3-wal"));
+        let db = Database::open(dir).unwrap_or_else(|err| panic!("again: {err}"));
+        let found = db.query("SELECT a FROM t", &[]);
+        assert_eq!(found, Ok(vec![json!({ "a": word })]));
+        drop(db);
+        let _ = std::fs::rename(dir.join("keychain"), dir.join("away"));
+        let refused = Database::open(dir).err().unwrap_or_default();
+        assert!(refused.contains("no longer holds the key"), "{refused}");
+        let _ = std::fs::rename(dir.join("away"), dir.join("keychain"));
+        let db = Database::open(dir).unwrap_or_else(|err| panic!("key back: {err}"));
+        let found = db.query("SELECT a FROM t", &[]);
+        assert_eq!(found, Ok(vec![json!({ "a": word })]), "all there still");
+    }
+
+    #[test]
+    fn an_older_imux_s_plain_database_is_encrypted_with_all_it_holds() {
+        let scratch = crate::scratch::Scratch::new("plain");
+        let dir = scratch.path();
+        assert!(imux_kernel::dirs::private_dir(dir).is_ok());
+        let (file, live) = (dir.join(FILE), dir.join("live"));
+        let made = tokio::runtime::Runtime::new().map(|runtime| {
+            runtime.block_on(async {
+                use sqlx::Connection as _;
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&live)
+                    .create_if_missing(true)
+                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+                let mut db = sqlx::SqliteConnection::connect_with(&options).await?;
+                sqlx::query("CREATE TABLE old (a INTEGER PRIMARY KEY, b TEXT)")
+                    .execute(&mut db)
+                    .await?;
+                sqlx::query("CREATE INDEX by_b ON old (b)")
+                    .execute(&mut db)
+                    .await?;
+                for n in 0..500 {
+                    sqlx::query("INSERT INTO old (b) VALUES (?)")
+                        .bind(format!("row-{n}"))
+                        .execute(&mut db)
+                        .await?;
+                }
+                // As a store cut off leaves it: rows in the log alone.
+                std::fs::copy(&live, &file)?;
+                std::fs::copy(dir.join("live-wal"), dir.join("store.sqlite3-wal"))?;
+                db.close().await?;
+                // Open in another program: left alone.
+                let mut held =
+                    sqlx::SqliteConnection::connect_with(&options.filename(&file)).await?;
+                sqlx::query("SELECT count(*) FROM old")
+                    .fetch_one(&mut held)
+                    .await?;
+                let folder = dir.to_owned();
+                let refused = tokio::task::spawn_blocking(move || Database::open(&folder).err())
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                assert!(refused.contains("locked"), "{refused}");
+                assert_eq!(Kind::of(&file), Ok(Kind::Plain));
+                held.close().await
+            })
+        });
+        assert!(matches!(made, Ok(Ok(()))), "{made:?}");
+        assert_eq!(Kind::of(&file), Ok(Kind::Plain));
+        // One half made by a run cut off.
+        assert!(std::fs::write(dir.join("store.sqlite3.next"), "half").is_ok());
+        let db = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+        let found = db.query("SELECT count(*) AS n, max(b) AS b FROM old", &[]);
+        assert_eq!(found, Ok(vec![json!({ "n": 500, "b": "row-99" })]));
+        let vacuum = db.query("SELECT * FROM pragma_auto_vacuum", &[]);
+        assert_eq!(
+            vacuum,
+            Ok(vec![json!({ "auto_vacuum": 2 })]),
+            "given back when freed"
+        );
+        drop(db);
+        assert_eq!(Kind::of(&file), Ok(Kind::Encrypted));
+        assert_eq!(Kind::of(&dir.join("store.sqlite3.plain")), Ok(Kind::Plain));
+        assert!(!dir.join("store.sqlite3.next").exists());
+        assert!(Database::open(dir).is_ok(), "once: opened as it is now");
     }
 
     #[test]

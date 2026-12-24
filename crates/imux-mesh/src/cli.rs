@@ -238,7 +238,7 @@ fn key_place(cli: &Cli) -> Result<vault::Place, String> {
         pin: None,
         // The session's node starts with no one to ask.
         ask: cli.command.is_some(),
-        keychain: crate::keychain::Keychain::here(),
+        keychain: crate::keychain::here(),
     })
 }
 
