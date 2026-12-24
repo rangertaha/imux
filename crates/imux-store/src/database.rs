@@ -32,11 +32,11 @@ use crate::entity::{
 };
 
 /// The database's file, in the folder it is given.
-const FILE: &str = "store.sqlite3";
+pub(crate) const FILE: &str = "store.sqlite3";
 
 /// The file held while a store has the database open: one store opens it
 /// at a time (another session's waits, `open_waiting`).
-const LOCK: &str = "store.lock";
+pub(crate) const LOCK: &str = "store.lock";
 
 /// How long a query a caller asks for may run: one asked of a database
 /// grown large (a day of spans) fails, rather than holding the store,
@@ -1734,7 +1734,7 @@ impl Database {
 
 /// What a database's file is, by how it begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     /// Not there, or empty.
     New,
     /// SQLite's own, as an older imux wrote it.
@@ -1744,7 +1744,7 @@ enum Kind {
 }
 
 impl Kind {
-    fn of(file: &Path) -> Result<Self, String> {
+    pub(crate) fn of(file: &Path) -> Result<Self, String> {
         use std::io::Read as _;
         let mut begins = Vec::new();
         match std::fs::File::open(file) {

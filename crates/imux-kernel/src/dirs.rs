@@ -173,6 +173,15 @@ pub fn their_dir(dir: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// The folders above `path` that are missing made, its owner's alone
+/// (0700); those there left as they are, links too: for a file moved to
+/// `path`, as [`private_file`] makes them for one written.
+pub fn folders_above(path: &std::path::Path) -> std::io::Result<()> {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map_or(Ok(()), make_dirs)
+}
+
 /// File `path`, the person's, new: made only where nothing is (never a
 /// link followed, never a file written over), as a program they run
 /// makes one (the umask's mode). The one way a file of theirs is made
@@ -190,12 +199,7 @@ pub fn new_theirs(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// left as they are (a folder the person named keeps its mode). The one
 /// way a private file is written: no call site picks a mode.
 pub fn private_file(path: &std::path::Path, how: Private) -> std::io::Result<std::fs::File> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        make_dirs(parent)?;
-    }
+    folders_above(path)?;
     open_private(path, how)
 }
 

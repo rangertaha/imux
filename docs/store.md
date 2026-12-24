@@ -42,8 +42,9 @@ macOS; Credential Manager on Windows) as `store/ID`, the ID written in
 taken out, opens for nobody without that key; a program running as you,
 with the keychain unlocked, can ask for it as imux does.
 
-- **Lose the key and the history is lost.** Nothing else opens it. The
-  store then says so and leaves the file as it is.
+- **Lose the key and the history is lost.** Nothing else opens it: the
+  store says so and leaves the file as it is. `imux backup` takes the key
+  too ([Backup](guide/backup.md)).
 - **No keychain** (most servers and containers): the store does not
   start, unless systemd gives the key
   (`LoadCredentialEncrypted=imux-store`, 32 random bytes).

@@ -5748,3 +5748,54 @@ fn contract_candles_and_ladder_panes_take_their_sources_lines() {
     assert_eq!(status["lines"], 2);
     assert!(status["last_error"].is_string(), "{status}");
 }
+
+/// `imux backup` of a session that runs, its layout restored once it has
+/// ended, over what is there since.
+#[test]
+fn a_backup_made_while_a_session_runs_is_restored_after_it() {
+    use std::io::Write as _;
+    let session = Session::start("backup");
+    let run = |args: &[&str]| {
+        let mut child = session
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // One that refuses before it reads it closes the pipe.
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"four plain words here\n");
+        child.wait_with_output().unwrap()
+    };
+    let layout = session.dir.join("state/imux/backup.json");
+    wait_for("the layout is saved", || layout.exists());
+    std::fs::write(session.dir.join("config/imux/config"), "keys i3\n").unwrap();
+    let file = session.dir.join("it.age");
+    let file = file.to_str().unwrap();
+    let out = run(&["backup", file, "--passphrase-stdin"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = run(&["backup", file, "--passphrase-stdin"]);
+    assert!(!out.status.success(), "written over: {out:?}");
+    let out = run(&["restore", file, "--list", "--passphrase-stdin"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("  config: "),
+        "{out:?}"
+    );
+    let out = run(&["restore", file, "--replace", "--passphrase-stdin"]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("sessions run here (backup)"),
+        "{out:?}"
+    );
+    let out = session.imux(&["kill", "-t", "backup"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!layout.exists());
+    let out = run(&["restore", file, "--replace", "--passphrase-stdin"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(layout.exists());
+    let out = session.imux(&["new", "-s", "backup", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+}

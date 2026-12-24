@@ -139,7 +139,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// The database's folder by default.
-fn default_db() -> Option<PathBuf> {
+pub(crate) fn default_db() -> Option<PathBuf> {
     imux_kernel::dirs::state_home().map(|state| state.join("imux/store"))
 }
 

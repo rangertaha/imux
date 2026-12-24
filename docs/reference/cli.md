@@ -8,7 +8,7 @@ typed after `:` inside imux are in [commands](commands.md).
 
 | group | commands |
 |---|---|
-| [Sessions](#sessions) | `new`, `attach`, `list`, `kill`, `forget`, `rename`, `views`, `server` |
+| [Sessions](#sessions) | `new`, `attach`, `list`, `kill`, `forget`, `rename`, `views`, `backup`, `restore`, `server` |
 | [Panes](#panes) | `open`, `popup`, `panes`, `pane`, `send-keys`, `capture`, `run`, `keys`, `reload`, `trigger` |
 | [Programs and services](#programs-and-services) | `stream`, `streams`, `service`, `services`, `call`, `api`, `ext`, `publish`, `subscribe`, `channel` |
 | [Signals](#signals) | `notify`, `progress`, `fdc3` |
@@ -133,6 +133,43 @@ Options:
                        [default: `$XDG_CONFIG_HOME/imux/config`]
   -t, --target <NAME>  The session [default: this one, else 0]
   -h, --help           Print help
+```
+
+### `imux backup`
+
+Writes what imux keeps to one file, sealed with a passphrase: the layouts, notes, history, settings and keys, for `restore`
+
+```text
+Usage: imux backup [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The file to write; one there is never written over
+
+Options:
+      --config <FILE>     A config in i3's grammar, read over the defaults when a session starts
+                          [default: `$XDG_CONFIG_HOME/imux/config`]
+      --passphrase-stdin  Read the passphrase from stdin's first line, not the terminal
+  -h, --help              Print help
+```
+
+### `imux restore`
+
+Puts back what `backup` wrote (every session ended first)
+
+```text
+Usage: imux restore [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The backup
+
+Options:
+      --config <FILE>     A config in i3's grammar, read over the defaults when a session starts
+                          [default: `$XDG_CONFIG_HOME/imux/config`]
+      --list              Say what is in it, and change nothing
+      --replace           Put it in place of what is here, which is set aside
+      --keep-config       Leave the config folder here as it is
+      --passphrase-stdin  Read the passphrase from stdin's first line, not the terminal
+  -h, --help              Print help
 ```
 
 ### `imux server`

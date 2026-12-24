@@ -83,7 +83,7 @@ i3tui-kernel.workspace = true
 # The FDC3 desktop agent, embedded, and the wire to the desktop-wide one.
 i3tui-fdc3.workspace = true
 # Tables, charts, the ladder and what a script's render gives.
-imux-kernel.workspace = true
+imux-kernel = { workspace = true, features = ["keychain"] }
 i3tui-data.workspace = true
 i3tui-rows.workspace = true
 ratatui.workspace = true
@@ -111,6 +111,11 @@ vt100 = { package = "imux-vt100", version = "0.18.1", path = "../../vendor/vt100
 # Rune i3tui's own scripts are written in.
 i3tui-script.workspace = true
 rune.workspace = true
+# `imux backup`: a tar of what imux keeps, sealed with a passphrase as an
+# age file, which the `age` program opens too.
+age = { version = "0.13", default-features = false }
+tar = { version = "0.4", default-features = false }
+zeroize = "1.8"
 # Copy mode's searches, as nvim's `/`.
 regex = "1.13"
 

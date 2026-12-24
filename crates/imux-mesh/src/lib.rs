@@ -10,6 +10,7 @@
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+pub mod backup;
 pub mod cert;
 pub mod cli;
 pub mod config;

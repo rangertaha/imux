@@ -58,7 +58,7 @@ pub const NODE_ID: &str = "node.id";
 
 /// The new key of a rotation under way: its ID when the keychain keeps
 /// it, itself when it is sealed to a token.
-const NEXT: &str = "node.next";
+pub(crate) const NEXT: &str = "node.next";
 
 /// The node's key as systemd may give it (`LoadCredentialEncrypted`).
 pub const CREDENTIAL: &str = "imux-mesh-node";
@@ -687,7 +687,7 @@ impl Place {
 }
 
 /// What the keychain keeps `id`'s key as.
-fn entry(id: PeerId) -> String {
+pub(crate) fn entry(id: PeerId) -> String {
     format!("mesh/node/{id}")
 }
 
@@ -807,7 +807,7 @@ pub fn make_ca_key(file: &Path) -> Result<Keypair, String> {
     Ok(key)
 }
 
-fn ca_entry(id: PeerId) -> String {
+pub(crate) fn ca_entry(id: PeerId) -> String {
     format!("mesh/ca/{id}")
 }
 

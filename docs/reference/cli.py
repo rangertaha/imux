@@ -14,7 +14,7 @@ OUT = Path(__file__).with_name("cli.md")
 
 GROUPS = (
     ("Sessions", "Start, attach, list and end sessions.",
-     ("new", "attach", "list", "kill", "forget", "rename", "views", "server")),
+     ("new", "attach", "list", "kill", "forget", "rename", "views", "backup", "restore", "server")),
     ("Panes", "Drive a session's panes from a shell or a script, as tmux's commands do.",
      ("open", "popup", "panes", "pane", "send-keys", "capture", "run", "keys", "reload", "trigger")),
     ("Programs and services", "Read and write panes' streams, join the kernel, publish and subscribe.",

@@ -293,7 +293,7 @@ pub fn forget(secrets: &[String]) {
 }
 
 /// What the keychain keeps a network's key `name` as.
-fn entry(name: &str) -> String {
+pub(crate) fn entry(name: &str) -> String {
     format!("mesh/network/{name}")
 }
 

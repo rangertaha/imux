@@ -10,6 +10,7 @@
 )]
 
 mod api;
+mod backup;
 mod blocks;
 mod caps;
 mod chat;
@@ -211,6 +212,32 @@ enum Command {
         /// The saved sessions, by name, as `ls` lists them
         #[arg(required = true)]
         names: Vec<String>,
+    },
+    /// Writes what imux keeps to one file, sealed with a passphrase: the
+    /// layouts, notes, history, settings and keys, for `restore`
+    Backup {
+        /// The file to write; one there is never written over
+        file: PathBuf,
+        /// Read the passphrase from stdin's first line, not the terminal
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+    /// Puts back what `backup` wrote (every session ended first)
+    Restore {
+        /// The backup
+        file: PathBuf,
+        /// Say what is in it, and change nothing
+        #[arg(long, conflicts_with_all = ["replace", "keep_config"])]
+        list: bool,
+        /// Put it in place of what is here, which is set aside
+        #[arg(long)]
+        replace: bool,
+        /// Leave the config folder here as it is
+        #[arg(long)]
+        keep_config: bool,
+        /// Read the passphrase from stdin's first line, not the terminal
+        #[arg(long)]
+        passphrase_stdin: bool,
     },
     /// Serves the Model Context Protocol on stdin and stdout, for an AI
     /// agent to drive sessions
@@ -2364,12 +2391,40 @@ fn run(cli: Cli) -> Result<(), String> {
             kill(&dir, &target(name)?, server::KillLayout::kept(keep))
         }
         Some(Command::Forget { names }) => forget_saved(&dir, &names),
+        Some(command @ (Command::Backup { .. } | Command::Restore { .. })) => {
+            back_up_or_restore(&dir, command)
+        }
         Some(Command::Server {
             name,
             fresh,
             die_with,
             command,
         }) => serve(&dir, cli.config.as_ref(), &name, fresh, die_with, command),
+    }
+}
+
+/// `imux backup` and `imux restore`.
+fn back_up_or_restore(dir: &Path, command: Command) -> Result<(), String> {
+    match command {
+        Command::Backup {
+            file,
+            passphrase_stdin,
+        } => backup::write(&file, passphrase_stdin),
+        Command::Restore {
+            file,
+            list,
+            replace,
+            keep_config,
+            passphrase_stdin,
+        } => {
+            let how = backup::Restore {
+                list,
+                replace,
+                keep_config,
+            };
+            backup::restore(dir, &file, &how, passphrase_stdin)
+        }
+        _ => unreachable!("only the two come here"),
     }
 }
 

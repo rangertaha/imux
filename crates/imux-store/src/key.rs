@@ -86,6 +86,17 @@ pub(crate) fn key(folder: &Path, encrypted: bool) -> Result<Key, String> {
     make(&chain, &path)
 }
 
+/// The keychain's entry the key of the database in `folder` is, if one
+/// is noted there.
+pub(crate) fn entry(folder: &Path) -> Result<Option<String>, String> {
+    let path = folder.join(ID);
+    match std::fs::read_to_string(&path) {
+        Ok(id) => Ok(Some(format!("store/{}", id.trim()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
 /// A new key in the keychain, `path` then saying which.
 fn make(chain: &Keychain, path: &Path) -> Result<Key, String> {
     let bytes = zeroize::Zeroizing::new(rand::random::<[u8; 32]>());

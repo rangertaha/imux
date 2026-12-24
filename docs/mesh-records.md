@@ -65,7 +65,8 @@ is the node's; a keychain that no longer holds its key is an error, never
 a new node in its place. With the keychain locked, the node starts locked:
 unlock it (logging in on the desktop does), then `imux mesh unlock`.
 
-The keychain keeps the key from who copies the disk or a backup. A program
+The keychain keeps the key from who copies the disk; `imux backup`
+puts it in a file only your passphrase opens ([Backup](guide/backup.md)). A program
 running as you can still ask an open keychain for it; a YubiKey that wants
 a touch stops that too.
 

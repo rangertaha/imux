@@ -8,6 +8,7 @@ for you.
 | page | you learn |
 |---|---|
 | [Sessions](sessions.md) | start, detach, attach again; several views of one session |
+| [Backup](backup.md) | everything imux keeps in one sealed file, and back |
 | [Panes](panes.md) | open, move, close and name panes; the keys |
 | [Layouts](layouts.md) | splits, tabs, stacks, the carousel, floating |
 | [Scrollback](scrollback.md) | back through output, find, copy; the panes list |
@@ -34,6 +35,7 @@ Next: [Intermediate](intermediate.md).
 :hidden:
 
 Sessions <sessions>
+Backup <backup>
 Panes <panes>
 Layouts <layouts>
 Scrollback <scrollback>
