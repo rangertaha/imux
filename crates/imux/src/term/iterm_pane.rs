@@ -20,15 +20,17 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use i3tui_tiles::widget::blocks::{Completions, LabelledRule, PromptBox, Status};
 use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Modifier;
 
 use super::{
     Events, KEPT_LINES, OutputRows, QUOTED_TAB, Shared, Terminal, draw_cells, lock, now_ms, pasted,
     quotes_tabs, row_of, rows_of, tty_of,
 };
+use crate::blocks::{self, Clock, Head, Typed};
 use crate::iterm::{self, Did, Iterm};
 
 /// How long a look at the terminal's modes (reading keys one by one,
@@ -136,6 +138,27 @@ impl Said {
             |line| line.trim().replace('\n', " ⏎ "),
         )
     }
+
+    /// Its header, `picked` when walked to.
+    fn head(&self, folded: bool, picked: bool) -> Head<'_> {
+        let status = match self.ended {
+            None => Status::Running(Duration::from_millis(
+                now_ms().saturating_sub(self.started_ms),
+            )),
+            Some((Some(0), took)) => Status::Ok(blocks::took(took)),
+            Some((Some(code), took)) => {
+                Status::Failed(Some(code.cast_signed()), blocks::took(took))
+            }
+            Some((None, took)) => Status::Ended(blocks::took(took)),
+        };
+        Head {
+            command: self.command.as_deref().unwrap_or("(a command)"),
+            cwd: self.cwd.as_deref(),
+            status,
+            folded,
+            picked,
+        }
+    }
 }
 
 /// What the terminal's modes are, as last looked at.
@@ -204,6 +227,7 @@ type Branch = (Instant, Option<PathBuf>, Option<String>);
 /// is shown.
 #[derive(Default)]
 pub(super) struct ItermPane {
+    clock: Clock,
     /// The input box.
     pub(super) edit: Iterm,
     /// The blocks folded, their output hidden.
@@ -418,10 +442,17 @@ impl Terminal {
     /// change: the shell has had its time to complete a line.
     pub(super) fn iterm_stale(&self) -> bool {
         self.iterm.as_ref().is_some_and(|pane| {
-            pane.handoff
-                .as_ref()
-                .is_some_and(|handoff| handoff.since.elapsed() >= HANDOFF_WAIT)
+            pane.clock.stale()
+                || pane
+                    .handoff
+                    .as_ref()
+                    .is_some_and(|handoff| handoff.since.elapsed() >= HANDOFF_WAIT)
         })
+    }
+
+    /// How long until the time of the command running is to be drawn.
+    pub(super) fn iterm_due(&self) -> Option<Duration> {
+        self.iterm.as_ref()?.clock.due()
     }
 
     /// Draws the pane as an iterm into `area`; false when it is drawn as
@@ -507,21 +538,20 @@ impl Terminal {
                 Line::Row(row) => {
                     let at = Rect::new(area.x, y, area.width, 1);
                     match sent_at(pane, &parser, hooked, row) {
-                        Some(line) => draw_sent(line, at, buf),
+                        Some(line) => {
+                            // How it went is not known.
+                            PromptBox::new([line]).draw(at, buf, &self.theme);
+                        }
                         None => draw_row(&mut parser, top, row, at, buf),
                     }
                 }
                 Line::Header(n) => {
                     let said = &blocks[n];
                     let folded = pane.folded.contains(&said.key());
-                    draw_header(
-                        said,
-                        folded,
-                        selected == Some(n),
-                        area.x,
-                        y,
-                        area.width,
+                    said.head(folded, selected == Some(n)).draw(
+                        Rect::new(area.x, y, area.width, 1),
                         buf,
+                        &self.theme,
                     );
                     pane.headers.push((y - area.y, said.key()));
                 }
@@ -540,18 +570,23 @@ impl Terminal {
         drop(parser);
         // The completions, over the output's last rows.
         if let Some(completing) = &pane.edit.completing {
-            draw_menu(
-                completing,
-                Rect::new(area.x, area.y, area.width, out_rows),
-                buf,
-            );
+            let over = Rect::new(area.x, area.y, area.width, out_rows);
+            Completions::new(&completing.list, completing.at).draw(over, buf, &self.theme);
         }
+        pane.clock.drawn(running && hooked);
         let border = self.border_text(pane, running, echo, hooked, blocks.last());
-        draw_border(&border, area.x, border_y, area.width, buf);
+        let rule = Rect::new(area.x, border_y, area.width, 1);
+        LabelledRule::new(&border.0, &border.1).draw(rule, buf, &self.theme);
         // The box.
-        self.cursor = Some(match shell_cursor {
-            Some(at) => at,
-            None => draw_box(pane, running, echo, box_area, buf),
+        self.cursor = shell_cursor.or_else(|| {
+            let typed = if pane.edit.colon {
+                Typed::Colon
+            } else if echo {
+                Typed::Line(&pane.edit.line)
+            } else {
+                Typed::Hidden("(hidden: the program is not echoing)")
+            };
+            blocks::input(&typed, running, box_area, buf, &self.theme)
         });
     }
 
@@ -1393,22 +1428,6 @@ fn waits_bare(pane: &ItermPane, parser: &vt100::Parser<Events>) -> bool {
     !prompt.trim().is_empty() && whole.trim_end() == prompt.trim_end()
 }
 
-/// A line sent to a shell without marks, as a header would say it.
-fn draw_sent(line: &str, at: Rect, buf: &mut Buffer) {
-    i3tui_tiles::text::clear(buf, at);
-    let mark = Style::default()
-        .fg(Color::Cyan)
-        .add_modifier(Modifier::BOLD);
-    buf.set_stringn(at.x, at.y, "❯ ", 2, mark);
-    buf.set_stringn(
-        at.x + 2,
-        at.y,
-        line,
-        usize::from(at.width.saturating_sub(2)),
-        Style::default().add_modifier(Modifier::BOLD),
-    );
-}
-
 /// Screen row `row` (counted as [`row_of`] counts) drawn in `at`: from the
 /// scrollback, a view set back so far that it is the first shown, or from
 /// the screen itself. `top` is the screen's first row, scrolled.
@@ -1525,195 +1544,6 @@ fn last_lines(pieces: &[Piece], want: usize) -> Vec<Line> {
     }
     lines.reverse();
     lines
-}
-
-/// A block's header: its command, then where it ran, how it ended and
-/// how long it took, to the right. `picked`: walked to (reversed).
-fn draw_header(
-    said: &Said,
-    folded: bool,
-    picked: bool,
-    x: u16,
-    y: u16,
-    width: u16,
-    buf: &mut Buffer,
-) {
-    let base = if picked {
-        Style::default().add_modifier(Modifier::REVERSED)
-    } else {
-        Style::default()
-    };
-    let row = Rect::new(x, y, width, 1);
-    i3tui_tiles::text::clear(buf, row);
-    buf.set_style(row, base);
-    let (mark, colour) = match said.ended {
-        None => ("…", Color::Yellow),
-        Some((Some(0), _)) => ("✓", Color::Green),
-        Some((Some(_), _)) => ("✗", Color::Red),
-        Some((None, _)) => ("·", Color::DarkGray),
-    };
-    let status = match said.ended {
-        None => format!(
-            "{mark} running {}",
-            iterm::took(now_ms().saturating_sub(said.started_ms))
-        ),
-        Some((code, took)) => {
-            let took = took.map(iterm::took).unwrap_or_default();
-            match code {
-                Some(0) | None => format!("{mark} {took}"),
-                Some(code) => format!("{mark} {code} · {took}"),
-            }
-        }
-    };
-    let place = said
-        .cwd
-        .as_deref()
-        .map(iterm::shown_path)
-        .unwrap_or_default();
-    let right = if place.is_empty() {
-        format!(" {status} ")
-    } else {
-        format!(" {place}  {status} ")
-    };
-    let right_wide =
-        u16::try_from(usize::from(i3tui_text::cells::width(&right).get())).unwrap_or(width);
-    let fold = if folded { "▸ " } else { "❯ " };
-    let room = usize::from(width.saturating_sub(right_wide).saturating_sub(2));
-    buf.set_stringn(
-        x,
-        y,
-        fold,
-        2,
-        base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
-    );
-    buf.set_stringn(
-        x + 2,
-        y,
-        said.shown_command(),
-        room,
-        base.add_modifier(Modifier::BOLD),
-    );
-    if right_wide + 4 < width {
-        let at = x + width - right_wide;
-        buf.set_stringn(at, y, &right, usize::from(right_wide), base.fg(colour));
-    }
-}
-
-/// The border between the output and the box: `left` (where the shell
-/// is), `right` (what keys do now), a rule between.
-fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf: &mut Buffer) {
-    let dim = Style::default().fg(Color::DarkGray);
-    let row = Rect::new(x, y, width, 1);
-    i3tui_tiles::text::clear(buf, row);
-    for col in x..x + width {
-        buf[(col, y)].set_symbol("─").set_style(dim);
-    }
-    // What keys do now first: where the shell is gives way to it.
-    let mut room = usize::from(width.saturating_sub(2));
-    if !right.is_empty() {
-        let right = format!(" {right} ");
-        let wide = usize::from(i3tui_text::cells::width(&right).get()).min(room);
-        let at = x + width - 1 - u16::try_from(wide).unwrap_or(0);
-        buf.set_stringn(at, y, &right, wide, dim);
-        room = room.saturating_sub(wide + 1);
-    }
-    if !left.is_empty() && room > 4 {
-        let style = Style::default().fg(Color::Blue);
-        buf.set_stringn(x + 1, y, format!(" {left} "), room, style);
-    }
-}
-
-/// The box: what is typed after its prompt (`❯`, `↳` while a program
-/// reads), its later lines indented; hidden while the terminal does not
-/// echo. Where the cursor is.
-fn draw_box(pane: &ItermPane, running: bool, echo: bool, area: Rect, buf: &mut Buffer) -> Position {
-    i3tui_tiles::text::clear(buf, area);
-    let prompt = if running { "↳ " } else { "❯ " };
-    let prompt_style = Style::default().fg(if running { Color::Yellow } else { Color::Cyan });
-    buf.set_stringn(
-        area.x,
-        area.y,
-        prompt,
-        2,
-        prompt_style.add_modifier(Modifier::BOLD),
-    );
-    let width = area.width.saturating_sub(2);
-    if pane.edit.colon {
-        buf.set_stringn(
-            area.x + 2,
-            area.y,
-            ":",
-            1,
-            Style::default().fg(Color::Yellow),
-        );
-        return Position::new(area.x + 3, area.y);
-    }
-    if !echo {
-        let hint = "(hidden: the program is not echoing)";
-        buf.set_stringn(
-            area.x + 2,
-            area.y,
-            hint,
-            usize::from(width),
-            Style::default().fg(Color::DarkGray),
-        );
-        return Position::new(area.x + 2, area.y);
-    }
-    let (lines, (row, col)) = iterm::box_lines(&pane.edit.line, area.height, width);
-    for (y, line) in (area.y..).zip(&lines) {
-        buf.set_stringn(area.x + 2, y, line, usize::from(width), Style::default());
-    }
-    Position::new(area.x + 2 + col, area.y + row)
-}
-
-/// The box's completions, over the bottom of the output area `area`: a
-/// window of them round the one in the line.
-fn draw_menu(completing: &iterm::Completing, area: Rect, buf: &mut Buffer) {
-    let rows = completing
-        .list
-        .len()
-        .min(iterm::MENU_ROWS)
-        .min(usize::from(area.height));
-    if rows == 0 {
-        return;
-    }
-    let first = completing
-        .at
-        .saturating_sub(rows - 1)
-        .min(completing.list.len() - rows);
-    let widest = completing.list[first..first + rows]
-        .iter()
-        .map(|word| usize::from(i3tui_text::cells::width(word).get()))
-        .max()
-        .unwrap_or(0);
-    let wide = u16::try_from(widest + 2)
-        .unwrap_or(area.width)
-        .min(area.width);
-    let height = u16::try_from(rows).unwrap_or(0);
-    let menu = Rect::new(
-        area.x + 2.min(area.width - wide),
-        area.y + area.height - height,
-        wide,
-        height,
-    );
-    i3tui_tiles::text::clear(buf, menu);
-    for (y, (n, word)) in (menu.y..).zip(completing.list.iter().enumerate().skip(first).take(rows))
-    {
-        let style = if n == completing.at {
-            Style::default().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::default().bg(Color::DarkGray)
-        };
-        let row = Rect::new(menu.x, y, menu.width, 1);
-        buf.set_style(row, style);
-        buf.set_stringn(
-            menu.x + 1,
-            y,
-            word,
-            usize::from(wide.saturating_sub(2)),
-            style,
-        );
-    }
 }
 
 /// `text` pasted into the box as it may hold it: its line ends as `\n`,

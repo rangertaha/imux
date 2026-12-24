@@ -10,6 +10,7 @@
 )]
 
 mod api;
+mod blocks;
 mod caps;
 mod chat;
 mod client;

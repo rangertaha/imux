@@ -20,13 +20,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
+use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::blocks::{self, Typed};
 use crate::shell::Shell;
 
 /// The component's name: `:chat` opens one.
@@ -772,20 +773,13 @@ impl imux_kernel::Service for Listener {
     }
 }
 
-/// A colour for `name`, the same on every node.
-fn colour_of(name: &str) -> Color {
-    const COLOURS: [Color; 6] = [
-        Color::Cyan,
-        Color::Green,
-        Color::Magenta,
-        Color::Yellow,
-        Color::LightBlue,
-        Color::LightRed,
-    ];
+/// A colour for `name`: the theme's series of the same number on every
+/// node.
+fn style_of(name: &str, theme: &Theme) -> Style {
     let sum = name.bytes().fold(0usize, |sum, b| {
         sum.wrapping_mul(31).wrapping_add(usize::from(b))
     });
-    COLOURS[sum % COLOURS.len()]
+    Theme::coloured(theme.series[sum % theme.series.len()])
 }
 
 /// How many columns `text` takes.
@@ -826,6 +820,7 @@ pub(crate) struct ChatPane {
     drawn: u64,
     /// Where the cursor is in the line typed, as last drawn.
     cursor: Option<ratatui::layout::Position>,
+    theme: Theme,
 }
 
 impl ChatPane {
@@ -843,11 +838,17 @@ impl ChatPane {
             page: 10,
             drawn: u64::MAX,
             cursor: None,
+            theme: Theme::default(),
         }
     }
 
     /// A message as the lines it takes, `width` wide, with their styles.
-    fn lines_of(message: &Message, me: &str, width: usize) -> Vec<Vec<(String, Style)>> {
+    fn lines_of(
+        message: &Message,
+        me: &str,
+        width: usize,
+        theme: &Theme,
+    ) -> Vec<Vec<(String, Style)>> {
         let time =
             chrono::DateTime::from_timestamp_millis(i64::try_from(message.at_ms).unwrap_or(0))
                 .map(|at| {
@@ -856,18 +857,16 @@ impl ChatPane {
                         .to_string()
                 })
                 .unwrap_or_default();
-        let dim = Style::default().fg(Color::DarkGray);
-        let who = Style::default()
-            .fg(colour_of(&message.name))
-            .add_modifier(Modifier::BOLD);
+        let dim = theme.dim();
+        let who = style_of(&message.name, theme).add_modifier(Modifier::BOLD);
         // A mention as a notice is one: `@bob`, never `@bobby`.
         let mentioned = !message.system && names(&message.text, me);
         let text_style = if message.system {
             dim.add_modifier(Modifier::ITALIC)
         } else if mentioned {
-            Style::default().fg(Color::Black).bg(Color::Yellow)
+            Theme::chip(theme.warning)
         } else if message.to.is_some() {
-            Style::default().fg(Color::Magenta)
+            Theme::coloured(theme.info)
         } else {
             Style::default()
         };
@@ -927,14 +926,14 @@ impl Component for ChatPane {
         let width = usize::from(area.width);
         let mut lines: Vec<Vec<(String, Style)>> = Vec::new();
         for message in &chat.messages {
-            lines.extend(Self::lines_of(message, &me, width));
+            lines.extend(Self::lines_of(message, &me, width, &self.theme));
         }
         drop(chat);
         if lines.is_empty() {
             lines.push(vec![(
                 "No messages yet: type one below (i, then Enter). /me /msg /who /uname /status"
                     .to_owned(),
-                Style::default().fg(Color::DarkGray),
+                self.theme.dim(),
             )]);
         }
         let rows = usize::from(area.height.saturating_sub(1));
@@ -957,19 +956,13 @@ impl Component for ChatPane {
                 }
             }
         }
-        let y = area.y + area.height - 1;
-        let (typed, at) = i3tui_tiles::text::shown(&self.line, width.saturating_sub(2));
-        let shown = format!("› {typed}");
-        self.cursor = u16::try_from(at + 2)
-            .ok()
-            .map(|at| ratatui::layout::Position::new(area.x + at.min(area.width - 1), y));
-        buf.set_stringn(
-            area.x,
-            y,
-            &shown,
-            width,
-            Style::default().add_modifier(Modifier::BOLD),
-        );
+        let line = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+        let typed = Typed::Line(&self.line);
+        self.cursor = blocks::input(&typed, false, line, buf, &self.theme);
+    }
+
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = *theme;
     }
 
     fn stale(&self) -> bool {

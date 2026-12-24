@@ -41,6 +41,10 @@ version may break things).
 
 ### Changed
 
+- The iterm, nushell and chat panes draw their block headers, input box
+  and completions with i3tui's parts, in the theme's colours; so do a
+  terminal's line numbers and the strip over a program that ended.
+  Nushell's headers say `✓` or `✗` too.
 - The table, nushell and FDC3 channels panes and the scripts' widgets
   are drawn by i3tui's components. Copying in a table pane reaches the
   terminal's clipboard.
@@ -109,6 +113,8 @@ version may break things).
 
 ### Fixed
 
+- The time a running command has taken moves on by itself in an iterm's
+  header, where it stood still until something else was drawn.
 - A pane's startup script no longer loses its tabs when the shell's own
   files take over a second of work: it went in before the line editor
   was there, taken for a prompt.

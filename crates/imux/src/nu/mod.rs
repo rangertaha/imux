@@ -18,14 +18,17 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use i3tui_components::{Case, Headings};
+use i3tui_tiles::widget::blocks::{LabelledRule, Status};
 use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use serde_json::{Map, Value, json};
 
+use crate::blocks::{self, Clock, Head, Typed};
 use crate::iterm::{self, Did, Iterm};
 use crate::shell::Shell;
 use crate::table::view::{Changes, Rows, TableView};
@@ -101,8 +104,28 @@ struct Block {
     id: u64,
     line: String,
     cwd: Option<String>,
+    /// When it was sent.
+    since: Instant,
     took_ms: Option<u64>,
     shown: Shown,
+}
+
+impl Block {
+    /// Its head, `picked` when walked to.
+    fn head(&self, picked: bool) -> Head<'_> {
+        let took = blocks::took(self.took_ms);
+        Head {
+            command: &self.line,
+            cwd: self.cwd.as_deref().map(std::path::Path::new),
+            status: match self.shown {
+                Shown::Running => Status::Running(self.since.elapsed()),
+                Shown::Failed(_) => Status::Failed(None, took),
+                _ => Status::Ok(took),
+            },
+            folded: false,
+            picked,
+        }
+    }
 }
 
 impl Block {
@@ -217,6 +240,7 @@ impl Shared {
 
 /// The nushell pane.
 pub(crate) struct NuPane {
+    clock: Clock,
     name: String,
     shared: Arc<Shared>,
     shell: Arc<Shell>,
@@ -276,6 +300,7 @@ impl NuPane {
             waker.wake();
         });
         Self {
+            clock: Clock::default(),
             name: field("name").unwrap_or(NAME).to_owned(),
             shared,
             shell: Arc::clone(shell),
@@ -310,6 +335,7 @@ impl NuPane {
                 id,
                 line: line.to_owned(),
                 cwd: None,
+                since: Instant::now(),
                 took_ms: None,
                 shown: Shown::Running,
             });
@@ -592,10 +618,11 @@ impl Component for NuPane {
         let box_rows = iterm::box_rows(self.edit.line.text(), area.height);
         let out_rows = area.height - box_rows - 1;
         self.out_rows = out_rows;
-        let mut blocks = self.shared.blocks();
-        let border = border_text(&blocks, self.picked.is_some(), self.follow);
+        self.clock.drawn(self.running());
+        let mut shown = self.shared.blocks();
+        let border = border_text(&shown, self.picked.is_some(), self.follow);
         draw_blocks(
-            &mut blocks,
+            &mut shown,
             &mut self.views,
             view,
             self.picked,
@@ -603,10 +630,16 @@ impl Component for NuPane {
             Rect::new(area.x, area.y, area.width, out_rows),
             buf,
         );
-        drop(blocks);
-        draw_border(&border, area.x, area.y + out_rows, area.width, buf);
+        drop(shown);
+        let rule = Rect::new(area.x, area.y + out_rows, area.width, 1);
+        LabelledRule::new(&border.0, &border.1).draw(rule, buf, &self.views.theme);
         let box_area = Rect::new(area.x, area.y + out_rows + 1, area.width, box_rows);
-        self.cursor = Some(draw_box(&self.edit, box_area, buf));
+        let typed = if self.edit.colon {
+            Typed::Colon
+        } else {
+            Typed::Line(&self.edit.line)
+        };
+        self.cursor = blocks::input(&typed, false, box_area, buf, &self.views.theme);
     }
 
     fn raw_keys(&self) -> bool {
@@ -676,7 +709,7 @@ impl Component for NuPane {
     fn stale(&self) -> bool {
         // Each asked: one out of sight has its frame taken there, else it
         // would stay due.
-        let mut stale = self.shared.dirty.load(Ordering::Acquire);
+        let mut stale = self.shared.dirty.load(Ordering::Acquire) || self.clock.stale();
         for view in self.views.tables.values() {
             stale |= Component::<i3tui_tiles::NoApp>::stale(&view.pane);
         }
@@ -688,6 +721,7 @@ impl Component for NuPane {
             .tables
             .values()
             .filter_map(|view| Component::<i3tui_tiles::NoApp>::due(&view.pane))
+            .chain(self.clock.due())
             .min()
     }
 
@@ -948,45 +982,14 @@ fn draw_block(
     };
     let width = usize::from(area.width);
     if let Some(y) = y_of(start) {
-        let mut style = Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD);
-        if picked {
-            style = style.add_modifier(Modifier::REVERSED);
-        }
-        let said = match (&block.shown, block.took_ms) {
-            (Shown::Running, _) => "running · Ctrl+c stops it".to_owned(),
-            (_, Some(ms)) => iterm::took(ms),
-            (_, None) => String::new(),
-        };
-        let right = match &block.cwd {
-            Some(cwd) => format!("{} · {said}", iterm::shown_path(std::path::Path::new(cwd))),
-            None => said,
-        };
-        let right_wide = usize::from(i3tui_text::cells::width(&right).get());
-        buf.set_stringn(
-            area.x,
-            y,
-            format!("❯ {}", block.line.replace('\n', " ↵ ")),
-            width,
-            style,
-        );
-        if right_wide + 4 < width {
-            let x = area.x + u16::try_from(width - right_wide).unwrap_or(0);
-            buf.set_stringn(
-                x,
-                y,
-                &right,
-                right_wide,
-                Style::default().fg(Color::DarkGray),
-            );
-        }
+        let row = Rect::new(area.x, y, area.width, 1);
+        block.head(picked).draw(row, buf, &views.theme);
     }
     let body = start + 1;
     match &mut block.shown {
         Shown::Running => {
             if let Some(y) = y_of(body) {
-                buf.set_stringn(area.x + 2, y, "…", 1, Style::default().fg(Color::Yellow));
+                buf.set_stringn(area.x + 2, y, "…", 1, Theme::coloured(views.theme.info));
             }
         }
         Shown::Nothing => {}
@@ -1000,7 +1003,7 @@ fn draw_block(
         Shown::Failed(why) => {
             for (n, line) in why.lines().enumerate() {
                 if let Some(y) = y_of(body + n) {
-                    buf.set_stringn(area.x, y, line, width, Style::default().fg(Color::Red));
+                    buf.set_stringn(area.x, y, line, width, Theme::coloured(views.theme.danger));
                 }
             }
         }
@@ -1038,59 +1041,16 @@ fn border_text(blocks: &Blocks, walking: bool, follow: bool) -> (String, String)
     );
     let right = if walking {
         "jk rows · ⏎ pick · s sort · Ctrl+↑↓ blocks · Esc box".to_owned()
+    } else if blocks
+        .list
+        .iter()
+        .any(|block| matches!(block.shown, Shown::Running))
+    {
+        "Ctrl+c stops it · Ctrl+↑ blocks".to_owned()
     } else if follow {
         "following the channel · Ctrl+↑ blocks".to_owned()
     } else {
         "Ctrl+↑ blocks · :follow".to_owned()
     };
     (left, right)
-}
-
-fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf: &mut Buffer) {
-    let dim = Style::default().fg(Color::DarkGray);
-    for col in x..x + width {
-        buf[(col, y)].set_symbol("─").set_style(dim);
-    }
-    let mut room = usize::from(width.saturating_sub(2));
-    if !right.is_empty() {
-        let right = format!(" {right} ");
-        let wide = usize::from(i3tui_text::cells::width(&right).get()).min(room);
-        let at = x + width - 1 - u16::try_from(wide).unwrap_or(0);
-        buf.set_stringn(at, y, &right, wide, dim);
-        room = room.saturating_sub(wide + 1);
-    }
-    if room > 4 {
-        buf.set_stringn(
-            x + 1,
-            y,
-            format!(" {left} "),
-            room,
-            Style::default().fg(Color::Green),
-        );
-    }
-}
-
-/// The box: what is typed after its prompt. Where the cursor is.
-fn draw_box(edit: &Iterm, area: Rect, buf: &mut Buffer) -> Position {
-    i3tui_tiles::text::clear(buf, area);
-    let prompt = Style::default()
-        .fg(Color::Green)
-        .add_modifier(Modifier::BOLD);
-    buf.set_stringn(area.x, area.y, "❯ ", 2, prompt);
-    let width = area.width.saturating_sub(2);
-    if edit.colon {
-        buf.set_stringn(
-            area.x + 2,
-            area.y,
-            ":",
-            1,
-            Style::default().fg(Color::Yellow),
-        );
-        return Position::new(area.x + 3, area.y);
-    }
-    let (lines, (row, col)) = iterm::box_lines(&edit.line, area.height, width);
-    for (y, line) in (area.y..).zip(&lines) {
-        buf.set_stringn(area.x + 2, y, line, usize::from(width), Style::default());
-    }
-    Position::new(area.x + 2 + col, area.y + row)
 }

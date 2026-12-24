@@ -1002,6 +1002,8 @@ pub(crate) struct Terminal {
     shell: Arc<Shell>,
     /// Its input box and blocks, while it is shown as an iterm.
     iterm: Option<Box<iterm_pane::ItermPane>>,
+    /// The session's colours, for what is not its program's.
+    theme: i3tui_tiles::Theme,
 }
 
 /// The last search: what it looks for, which way, and whether its
@@ -1130,6 +1132,7 @@ impl Terminal {
         Ok(Self {
             id,
             iterm,
+            theme: i3tui_tiles::Theme::default(),
             spawn: Spawn { cwd, ..spawn },
             shared,
             writer,
@@ -1167,10 +1170,8 @@ impl Terminal {
     fn draw_numbers(&self, gutter: Rect, first: isize, on: isize, buf: &mut Buffer) {
         let top = -self.offset_signed();
         let wide = usize::from(gutter.width.saturating_sub(1));
-        let faint = Style::default().fg(Color::DarkGray);
-        let here = Style::default()
-            .fg(Color::Yellow)
-            .add_modifier(Modifier::BOLD);
+        let faint = self.theme.dim();
+        let here = i3tui_tiles::Theme::coloured(self.theme.focused).add_modifier(Modifier::BOLD);
         for row in 0..gutter.height {
             let line = top + isize::from(row.cast_signed());
             let (text, style) = match number(line, on, first, wide) {
@@ -3698,9 +3699,9 @@ impl Component for Terminal {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let (said, colour) = match code {
-                Some(0) => ("done".to_owned(), Color::Green),
-                Some(code) => (format!("failed: exit {code}"), Color::Red),
-                None => ("ended".to_owned(), Color::Yellow),
+                Some(0) => ("done".to_owned(), self.theme.ok),
+                Some(code) => (format!("failed: exit {code}"), self.theme.danger),
+                None => ("ended".to_owned(), self.theme.info),
             };
             let who = self
                 .spawn
@@ -3708,7 +3709,7 @@ impl Component for Terminal {
                 .clone()
                 .unwrap_or_else(|| self.spawn.program());
             let banner = format!(" {who} {said} · q closes ");
-            let style = Style::default().fg(Color::Black).bg(colour);
+            let style = i3tui_tiles::Theme::chip(colour);
             let y = area.bottom() - 1;
             for x in area.left()..area.right() {
                 buf[(x, y)].set_symbol(" ").set_style(style);
@@ -4286,6 +4287,14 @@ impl Component for Terminal {
             .bell
             .load(Ordering::Acquire)
             .then(|| ("🔔".to_owned(), true))
+    }
+
+    fn due(&self) -> Option<std::time::Duration> {
+        self.iterm_due()
+    }
+
+    fn set_theme(&mut self, theme: &i3tui_tiles::Theme) {
+        self.theme = *theme;
     }
 
     fn stale(&self) -> bool {

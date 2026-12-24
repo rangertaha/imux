@@ -23,9 +23,6 @@ pub(crate) const KIND: &str = "iterm";
 /// inside it.
 pub(crate) const MOST_ROWS: u16 = 10;
 
-/// How many completions the box's menu shows.
-pub(crate) const MENU_ROWS: usize = 8;
-
 /// How many of the pane's own commands the box keeps, for Up.
 const KEPT_SENT: usize = 500;
 
