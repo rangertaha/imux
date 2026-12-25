@@ -100,6 +100,8 @@ struct Spare {
     born: Instant,
     born_ms: u64,
     started: Started,
+    /// The folder it was told to start in.
+    folder: Option<PathBuf>,
 }
 
 /// The shell started early, if one is, and how well they have paid off.
@@ -110,6 +112,9 @@ pub(crate) struct Warm {
     score: f64,
     /// None is started until then.
     hold_until: Option<Instant>,
+    /// The folder the last shell opened from a pane started in, where the
+    /// next most likely does: an early one starts there.
+    folder: Option<PathBuf>,
 }
 
 impl Default for Warm {
@@ -118,6 +123,7 @@ impl Default for Warm {
             spare: None,
             score: 0.5,
             hold_until: None,
+            folder: None,
         }
     }
 }
@@ -137,6 +143,19 @@ impl Warm {
             .any(|(action, _)| OPENS_A_SHELL.contains(&action.as_str()))
     }
 
+    /// A shell opens in `folder`: the next early one starts there.
+    pub(crate) fn opened_in(&mut self, folder: PathBuf) {
+        self.folder = Some(folder);
+    }
+
+    /// What an early shell is started as.
+    fn plain(&self) -> Spawn {
+        Spawn {
+            cwd: self.folder.clone().filter(|folder| folder.is_dir()),
+            ..Spawn::default()
+        }
+    }
+
     /// A shell started now, if the person will likely open a pane and
     /// none waits already.
     pub(crate) fn speculate(&mut self, guesses: &[(String, f64)], shell: &Arc<Shell>) {
@@ -149,12 +168,13 @@ impl Warm {
         self.hold_until = None;
         let _span = i3tui_tiles::trace::span("imux.speculate.shell");
         let started = Started::now(shell);
-        if let Ok(pane) = Terminal::spawn(Spawn::default(), shell) {
+        if let Ok(pane) = Terminal::spawn(self.plain(), shell) {
             self.spare = Some(Spare {
                 pane,
                 born: Instant::now(),
                 born_ms: crate::term::now_ms(),
                 started,
+                folder: self.folder.clone().filter(|folder| folder.is_dir()),
             });
             Self::count(shell, |stats| stats.started += 1);
         }
@@ -163,13 +183,18 @@ impl Warm {
     /// The shell started early, for a pane of `spawn` opening now: when
     /// it would start the same, is alive, and not old.
     pub(crate) fn take(&mut self, spawn: &Spawn, shell: &Arc<Shell>) -> Option<Terminal> {
-        if *spawn != Spawn::default() {
+        let plain = Spawn {
+            cwd: None,
+            ..spawn.clone()
+        };
+        if plain != Spawn::default() {
             return None;
         }
         let spare = self.spare.take()?;
         if spare.born.elapsed() >= Self::KEPT
             || spare.pane.exited()
             || spare.started != Started::now(shell)
+            || spare.folder != spawn.cwd
         {
             self.let_go(shell);
             return None;

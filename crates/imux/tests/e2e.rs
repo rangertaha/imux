@@ -3773,6 +3773,38 @@ fn attach_reading(session: &Session, cols: u16, rows: u16) -> std::os::unix::net
     client
 }
 
+/// A shell opened from a pane starts in that pane's folder, `cd` and
+/// all; one told where starts there.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_new_shell_starts_in_the_folder_of_the_pane_it_is_opened_from() {
+    let session = Session::start("folders");
+    let _client = attach_reading(&session, 160, 50);
+    let deep = session.dir.join("proj").join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let deep = deep.canonicalize().unwrap();
+    let at = |pane: &serde_json::Value| cwd_of(&session, pane.as_u64().unwrap()).map(PathBuf::from);
+    let first = serde_json::json!(1);
+    let cd = format!("cd '{}'", deep.display());
+    session.imux(&["send-keys", "-t", "folders", "-p", "1", &cd, "Enter"]);
+    wait_for("the shell in the folder", || {
+        at(&first).as_ref() == Some(&deep)
+    });
+    // Each opened from the one before, the first of them from pane 1.
+    for params in ["{}", r#"{"kind":"iterm"}"#] {
+        let pane = &session.call("pane.open", params)["pane"];
+        wait_for(params, || at(pane).as_ref() == Some(&deep));
+    }
+    let out = session.imux(&["cmd", "-t", "folders", "split v; open terminal"]);
+    assert!(out.status.success(), "{out:?}");
+    let last = serde_json::json!(4);
+    wait_for("a command's", || at(&last).as_ref() == Some(&deep));
+    let told = &session.call("pane.open", r#"{"cwd":"/"}"#)["pane"];
+    wait_for("the one told where", || {
+        at(told).is_some_and(|folder| folder == Path::new("/"))
+    });
+}
+
 /// The session's tree, as `export-layout` writes it, but for the next
 /// pane number (a pane made and refused takes one, as any open does).
 fn tree_now(session: &Session) -> serde_json::Value {

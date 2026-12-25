@@ -107,6 +107,8 @@ version may break things).
 
 - `:exit` and `:qa` leave the session running, as detach does. `imux kill`,
   `:kill-session` or Space s q ends it.
+- A new shell starts in the folder of the pane it is opened from, not the
+  session's. `pane.open` and a layout that say where still have their way.
 - An address in mesh.toml no node can be reached at (`/ip4/…/udp/4001`
   without `/quic-v1`) is refused, saying why, as the file is read. It was
   taken before, and only calls to that peer failed. `/dnsaddr` names are no

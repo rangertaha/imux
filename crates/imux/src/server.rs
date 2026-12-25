@@ -730,6 +730,36 @@ impl Components for Parts {
         }
     }
 
+    /// A shell opened from a pane starts in that pane's folder, unless
+    /// it was told where, or what to run.
+    fn create_from(
+        &mut self,
+        name: &str,
+        saved: Option<&serde_json::Value>,
+        from: Option<&dyn Component>,
+    ) -> Option<Box<dyn Component>> {
+        let shell = name == term::NAME || name == crate::nu::NAME;
+        let told = saved.is_some_and(|saved| {
+            !saved["cwd"].is_null()
+                || saved["command"]
+                    .as_array()
+                    .is_some_and(|line| !line.is_empty())
+        });
+        if !shell || told {
+            return self.create(name, saved);
+        }
+        let Some(cwd) = from.and_then(Component::cwd) else {
+            return self.create(name, saved);
+        };
+        let mut saved = saved
+            .and_then(serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        saved.insert("cwd".to_owned(), cwd.display().to_string().into());
+        self.warm.opened_in(cwd);
+        self.create(name, Some(&saved.into()))
+    }
+
     fn speculate(&mut self, guesses: &[(String, f64)]) {
         self.warm.speculate(guesses, &self.shell);
         if guesses
