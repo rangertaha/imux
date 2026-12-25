@@ -16,7 +16,7 @@ last line it prints, `ca_root`, is public: put it in
 certified. Once they run, say where they are:
 
 ```sh
-./setup.sh laptop $(cd ../gcp-relay && terraform output -json relays | jq -r '.[]')
+./setup.sh laptop $(cd ../gcp-relay && tofu output -json relays | jq -r '.[]')
 ```
 
 A node listens on port 4001 and takes other certified nodes as viewers;

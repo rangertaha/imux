@@ -4,7 +4,7 @@
 #
 #   ./setup.sh NAME [RELAY...]
 #
-# NAME is this node's name; each RELAY an address of `terraform output
+# NAME is this node's name; each RELAY an address of `tofu output
 # relays` in ../gcp-relay. Run again to renew the certificate or change the
 # relays. From the environment:
 #

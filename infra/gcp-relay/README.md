@@ -7,9 +7,9 @@ and how much, not what is said. The nodes can call nothing on it.
 
 - `image/`: Packer makes the servers' image from Debian 13, with Salt
   putting imux and its service in. There is no key in it.
-- the rest: Terraform makes the servers. Each has a network, a fixed
-  address and a key of its own, UDP and TCP port 4001 open to all, and SSH
-  through Google's tunnel only.
+- the rest: [OpenTofu](https://opentofu.org), 1.6 or later, makes the
+  servers. Each has a network, a fixed address and a key of its own, UDP
+  and TCP port 4001 open to all, and SSH through Google's tunnel only.
 
 Not yet run on Google Cloud itself: the image and the servers are checked
 only as far as a machine without an account can.
@@ -47,21 +47,21 @@ it certified. Without a CA, name each node in `peers` with its ID.
 Then make the secrets, put the keys in, and make the rest:
 
 ```sh
-terraform init
-terraform apply -var-file=relay.tfvars -target=google_secret_manager_secret.node_key
+tofu init
+tofu apply -var-file=relay.tfvars -target=google_secret_manager_secret.node_key
 for relay in us eu asia; do
   gcloud secrets versions add "imux-relay-$relay-node-key" \
     --project=MY-PROJECT --data-file="$relay.key" && rm "$relay.key"
 done
-terraform apply -var-file=relay.tfvars
+tofu apply -var-file=relay.tfvars
 ```
 
-Terraform never sees the keys, so they are not in its state. A server
+OpenTofu never sees the keys, so they are not in its state. A server
 fetches its own at boot, and can read no other's.
 
 ## Using them
 
-`terraform output` gives the lines for each node's `mesh.toml`. A node
+`tofu output` gives the lines for each node's `mesh.toml`. A node
 behind NAT names the relays it is reached through; with two or more, it
 stays reachable when one goes:
 
@@ -96,7 +96,7 @@ sudo journalctl -u google-startup-scripts -u imux-relay
 A new image, or a change to `ca_root` or `peers`, replaces the servers, all at once: to do it
 one by one, apply with `-target='google_compute_instance.relay["eu"]'`
 first. The servers hold nothing of their own, and their addresses stay.
-Adding a region to `relays` touches no other. `terraform destroy` takes
+Adding a region to `relays` touches no other. `tofu destroy` takes
 everything away but the images, the keys' secrets too.
 
 Each server, its disk, its address and the traffic it passes on are
