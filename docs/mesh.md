@@ -150,8 +150,8 @@ handlers it configured (no event runs an arbitrary command by itself).
 **T9. Nobody can tell what happened.** Answer: every request a node
 answers is written to its audit log (who, what method, what pane, the
 answer's status; never the text typed or the output read), always, and
-the store keeps a copy when `imux store` runs. Past 16 MiB, `audit.log`
-is moved to `audit.log.1` (the one before taken away) and begun again; a
+the store keeps a copy when `imux store` runs. The log is in imux's own
+encrypted database, its last 32 MiB, and `imux mesh audit` prints it; a
 stranger (a key no peer entry nor certificate lets in) refused for
 presenting no certificate is a line a minute, its refused calls and
 streams another line a minute, and at most 30 such lines a minute,
@@ -297,8 +297,8 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    session as `mesh.event.TOPIC` with who sent them; `message` shows in
    the bar (`mesh.say`). `share` sends a session's events out.
    `mesh.revoke` revokes a peer here (closed at once, kept across
-   restarts, in the state folder's `revoked` and in imux store's
-   database too, over whatever the configuration says: as a peer, a
+   restarts, in imux's own database and in imux store's
+   too, over whatever the configuration says: as a peer, a
    bootstrap node or a relay; out of the routing table, never handed to
    a lookup) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.

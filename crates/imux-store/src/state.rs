@@ -1,10 +1,11 @@
-//! What imux itself keeps (sessions' layouts, notes), in an encrypted
+//! What imux itself keeps (sessions' layouts, notes, the mesh's trust
+//! records and audit log), in an encrypted
 //! database of its own: `state.sqlite3` in a folder with its `key.id`,
 //! beside the store's and apart from it. It is there with the store off,
 //! and every session has it open at once; the store's is one's at a time.
 //!
-//! Texts by kind and name, nothing else. Each call is done when it
-//! returns, on the disk.
+//! Texts by kind and name, each call done when it returns, on the disk;
+//! and logs, only added to ([`State::log`]).
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -84,6 +85,15 @@ impl State {
                 )
                 .execute(&mut db)
                 .await?;
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                     kind TEXT NOT NULL, text TEXT NOT NULL, at_ms INTEGER NOT NULL)",
+                )
+                .execute(&mut db)
+                .await?;
+                sqlx::query("CREATE INDEX IF NOT EXISTS log_kind ON log (kind, id)")
+                    .execute(&mut db)
+                    .await?;
                 Ok::<_, sqlx::Error>(db)
             })
             .map_err(|err| format!("{}: {err}", file.display()))?;
@@ -178,6 +188,102 @@ impl State {
                 .collect()
         })
     }
+
+    /// Every text kept of `kind`, by when each was, then by name.
+    pub fn all(&self, kind: &str) -> Result<Vec<(String, Kept)>, String> {
+        self.run(async |db| {
+            sqlx::query("SELECT name, text, at_ms FROM kept WHERE kind = ? ORDER BY at_ms, name")
+                .bind(kind)
+                .fetch_all(db)
+                .await?
+                .iter()
+                .map(|row| {
+                    let (text, at_ms) = (row.try_get(1)?, unsigned(row.try_get(2)?));
+                    Ok((row.try_get(0)?, Kept { text, at_ms }))
+                })
+                .collect()
+        })
+    }
+
+    /// How many are kept of `kind`.
+    pub fn count(&self, kind: &str) -> Result<u64, String> {
+        self.run(async |db| {
+            sqlx::query("SELECT COUNT(*) FROM kept WHERE kind = ?")
+                .bind(kind)
+                .fetch_one(db)
+                .await?
+                .try_get(0)
+                .map(unsigned)
+        })
+    }
+
+    /// Writes no longer waited for until they are on the disk, for a
+    /// connection that only writes logs: after a power cut the last lines
+    /// may be missing, never what was there before them.
+    pub fn unhurried(&self) -> Result<(), String> {
+        self.run(async |db| {
+            sqlx::query("PRAGMA synchronous = NORMAL")
+                .execute(db)
+                .await
+                .map(drop)
+        })
+    }
+
+    /// `lines`, each a text and when it was, added to log `kind` in their
+    /// order: all of them or, on an error, none.
+    pub fn log(&self, kind: &str, lines: &[(String, u64)]) -> Result<(), String> {
+        self.run(async |db| {
+            let mut all = db.begin().await?;
+            for (text, at_ms) in lines {
+                sqlx::query("INSERT INTO log (kind, text, at_ms) VALUES (?, ?, ?)")
+                    .bind(kind)
+                    .bind(text)
+                    .bind(signed(*at_ms))
+                    .execute(&mut *all)
+                    .await?;
+            }
+            all.commit().await
+        })
+    }
+
+    /// Log `kind`'s last `most` lines, the oldest first.
+    pub fn logged(&self, kind: &str, most: u32) -> Result<Vec<Kept>, String> {
+        self.run(async |db| {
+            sqlx::query(
+                "SELECT text, at_ms FROM (SELECT id, text, at_ms FROM log WHERE kind = ? \
+                 ORDER BY id DESC LIMIT ?) ORDER BY id",
+            )
+            .bind(kind)
+            .bind(most)
+            .fetch_all(db)
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(Kept {
+                    text: row.try_get(0)?,
+                    at_ms: unsigned(row.try_get(1)?),
+                })
+            })
+            .collect()
+        })
+    }
+
+    /// Log `kind`'s oldest lines taken away until its last ones, `most`
+    /// bytes of text or fewer, are left.
+    pub fn trim_log(&self, kind: &str, most: u64) -> Result<(), String> {
+        self.run(async |db| {
+            sqlx::query(
+                "DELETE FROM log WHERE kind = ?1 AND id <= (SELECT id FROM (SELECT id, \
+                 SUM(LENGTH(CAST(text AS BLOB))) OVER (ORDER BY id DESC) AS size FROM log \
+                 WHERE kind = ?1) WHERE size > ?2 ORDER BY id DESC LIMIT 1)",
+            )
+            .bind(kind)
+            .bind(signed(most))
+            .execute(db)
+            .await
+            .map(drop)
+        })
+    }
 }
 
 fn signed(at_ms: u64) -> i64 {
@@ -255,5 +361,26 @@ mod tests {
         std::fs::remove_file(keys.join("LOCKED")).unwrap();
         let state = State::open(&folder, &chain, WAIT).unwrap();
         assert_eq!(state.get("note", "1").unwrap().unwrap().text, "kept");
+    }
+
+    #[test]
+    fn a_log_is_kept_in_order_and_loses_its_oldest_past_its_most() {
+        let dir = crate::scratch::Scratch::new("state-log");
+        let chain = Keychain::Folder(dir.path().join("keychain"));
+        let state = State::open(&dir.path().join("state"), &chain, WAIT).unwrap();
+        let texts = |most| -> Vec<String> {
+            let kept = state.logged("a", most).unwrap();
+            kept.into_iter().map(|kept| kept.text).collect()
+        };
+        let lines: Vec<(String, u64)> = (0..5).map(|n| (format!("line {n}"), n)).collect();
+        state.log("a", &lines).unwrap();
+        state.log("b", &[("other".to_owned(), 1)]).unwrap();
+        assert_eq!(texts(2), ["line 3", "line 4"]);
+        // Six bytes a line: three are within twenty.
+        state.trim_log("a", 20).unwrap();
+        assert_eq!(texts(9), ["line 2", "line 3", "line 4"]);
+        state.trim_log("a", 20).unwrap();
+        assert_eq!(texts(9).len(), 3);
+        assert_eq!(state.logged("b", 9).unwrap().len(), 1);
     }
 }

@@ -14,15 +14,16 @@ ever added to, joined with what the files hold); the audit trail (the
 where, admitted until when); and each session's door (`mesh_door`,
 which shell commands try first, a path outside the sockets' folder
 never taken). Reading what grants access needs an operator, changing it
-an admin. The files are kept all the same, never older than the store:
+an admin. The machine keeps its own all the same, never older than the store:
 the configuration the store holds is copied into the state folder
 (`config.json`, taken in place of mesh.toml while mesh.toml says what
 it said when copied; a mesh.toml changed since is the person's word), the
-revocations to the state folder's `revoked` and `revocations` (joined
-to what they hold, under a lock, so two sessions writing at once each
-add), and every audit entry to `audit.log`. A node that finds no store
+revocations and every audit entry to imux's own encrypted database
+(`kept/state.sqlite3`, where layouts and notes are too; a revocation is a
+row of its own, only ever added, so two sessions writing at once each
+add). A node that finds no store
 (it stopped, is not up yet, or is another session's, waiting on the
-database) takes the files, and lets no peer back in that the store took
+database) takes these, and lets no peer back in that the store took
 away or revoked. A store that comes up later (`store.ready`, each time
 it comes, a store killed with `-9` too) takes them over: when mesh.toml
 was changed while no store answered (a peer taken away, a role lowered)
@@ -153,3 +154,15 @@ Asked to end (SIGTERM, as its session stops it), the node takes its
 door away, keeps what it was told to (revocations, audit entries),
 closes its peers' connections and exits, within the 2 seconds a
 session gives it.
+
+## Files from an older imux
+
+The files `revoked`, `revocations`, `handovers`, `audit.log` and
+`audit.log.1` in `$XDG_STATE_HOME/imux/mesh` are put in the database the
+first time a node starts, read back, then renamed `.moved`: yours to
+delete. One with a line that does not read is left as it is, and the node
+stays off until it is mended, never taken for fewer revocations.
+
+With the system keychain locked, the database does not open and the node
+stays off, saying why. On a machine with no keychain there is no such
+database: the records stay in those files.

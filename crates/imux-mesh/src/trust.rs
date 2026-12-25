@@ -1,12 +1,13 @@
 //! What a node holds beyond its configuration: the peers revoked here
 //! (`mesh.revoke`), the revocation lists taken (each the list and the
 //! CA's certificate, two lines), and the handovers peers gave it (their
-//! keys changed: [`crate::handover`]). Kept in the state folder's files
-//! (`revoked`, a peer ID a line; `revocations`; `handovers`, one a line)
-//! always, and in imux
-//! store's database too while it runs (`store.mesh.trust`): the files are
-//! never older than the store, so a node that finds no store (stopped,
+//! keys changed: [`crate::handover`]). Kept in imux's own database
+//! ([`crate::records`]), which is there whether or not a store runs, and
+//! in imux store's too while it does (`store.mesh.trust`): the first is
+//! never older than the second, so a node that finds no store (stopped,
 //! not up yet, another session's) never lets a revoked peer back in.
+//! On a machine with no keychain they are the state folder's files
+//! (`revoked`, a peer ID a line; `revocations`; `handovers`, one a line).
 //!
 //! Only ever added to: what is read is joined to what is known, never
 //! put in its place, so no write that did not know of a revocation
@@ -78,12 +79,7 @@ impl Trust {
     /// sessions writing at once each add, neither replaces. What it holds
     /// now, all of it.
     pub fn keep_in(&self, dir: &Path) -> Result<Self, String> {
-        imux_kernel::dirs::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-        let path = dir.join("trust.lock");
-        let lock = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        lock.lock()
-            .map_err(|err| format!("{}: {err}", path.display()))?;
+        let _lock = lock(dir)?;
         let mut kept = Self::read(Some(dir))?;
         let had = kept.clone();
         kept.join(self.clone());
@@ -173,6 +169,18 @@ impl Trust {
             }
         }
     }
+}
+
+/// The state folder `dir`'s lock (`trust.lock`), held until dropped: who
+/// writes or moves its record files has it.
+pub(crate) fn lock(dir: &Path) -> Result<std::fs::File, String> {
+    imux_kernel::dirs::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let path = dir.join("trust.lock");
+    let lock = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    lock.lock()
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(lock)
 }
 
 /// A revocation list's text as it is kept, and compared: its lines, each

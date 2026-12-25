@@ -21,6 +21,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use imux_kernel::keychain::Keychain;
+use imux_mesh::records::Records;
 use serde_json::Value;
 
 const SESSION: &str = "meshstored";
@@ -289,26 +291,34 @@ fn the_mesh_keeps_its_records_in_the_store() {
         trust["revoked"] == serde_json::json!([laptop])
     });
     let state = dir.join("state/imux/mesh");
-    let revoked = std::fs::read_to_string(state.join("revoked")).unwrap_or_default();
-    assert!(revoked.contains(&laptop), "kept in a file too: {revoked}");
+    let records = Records::of(&state, |state| {
+        Some(Keychain::Folder(state.parent()?.join("keychain")))
+    });
+    let revoked = || records.trust().unwrap().to_value()["revoked"].to_string();
+    assert!(revoked().contains(&laptop), "kept here too: {}", revoked());
 
-    // Another session's revocation, written to the state folder: this
-    // node takes it while it runs.
+    // Another session's revocation, an older imux's, written to the file
+    // it was in: this node takes it while it runs, the file set aside.
     let added = session.run(
         "imux-mesh",
         &["-t", SESSION, "peer", "add", "eve", "--id", &eve],
     );
     assert!(added.status.success(), "{added:?}");
     let revoked_file = state.join("revoked");
-    let revoked = std::fs::read_to_string(&revoked_file).unwrap_or_default() + &eve + "\n";
-    std::fs::write(&revoked_file, revoked).unwrap();
+    std::fs::write(&revoked_file, format!("{eve}\n")).unwrap();
     session.until("store.mesh.trust", "{}", |trust| {
         trust["revoked"].to_string().contains(&eve)
     });
+    assert!(!revoked_file.exists() && state.join("revoked.moved").exists());
+    assert!(revoked().contains(&laptop) && revoked().contains(&eve));
+    let audit = || {
+        let said = session.run("imux-mesh", &["-t", SESSION, "audit"]);
+        String::from_utf8(said.stdout).unwrap()
+    };
     let log = (0..100)
         .map(|_| {
             std::thread::sleep(Duration::from_millis(100));
-            std::fs::read_to_string(state.join("audit.log")).unwrap_or_default()
+            audit()
         })
         .find(|log| {
             log.lines()
@@ -317,11 +327,11 @@ fn the_mesh_keeps_its_records_in_the_store() {
         .unwrap_or_default();
     assert!(log.contains(&eve), "taken by the running node: {log}");
 
-    // The audit trail in the store, and in audit.log.
+    // The audit trail in the store, and with this machine's records.
     session.until("store.events", r#"{"topic": "mesh.audit"}"#, |events| {
         events.to_string().contains("revoked here: test")
     });
-    let log = std::fs::read_to_string(state.join("audit.log")).unwrap_or_default();
+    let log = audit();
     assert!(log.contains("revoked here: test"), "{log}");
 
     // The node's door known in the store.
@@ -358,14 +368,14 @@ fn the_mesh_keeps_its_records_in_the_store() {
     assert!(config["config"]["peer"].get("dash").is_some(), "{config}");
     let peers = session.call("mesh.peers", "{}").unwrap();
     assert!(!peers.to_string().contains(&laptop), "{peers}");
-    // Revoked still: a revocation now goes to the files alone.
+    // Revoked still: a revocation now goes to this machine's records alone.
     session
         .call("mesh.revoke", r#"{"peer": "dash", "why": "no store"}"#)
         .unwrap();
     let revoked = (0..100)
         .map(|_| {
             std::thread::sleep(Duration::from_millis(100));
-            std::fs::read_to_string(state.join("revoked")).unwrap_or_default()
+            revoked()
         })
         .find(|revoked| revoked.contains(&dash))
         .unwrap_or_default();
@@ -373,6 +383,7 @@ fn the_mesh_keeps_its_records_in_the_store() {
         revoked.contains(&laptop) && revoked.contains(&dash),
         "{revoked}"
     );
+    assert!(!revoked_file.exists(), "nothing written in the open");
 
     // A peer taken away while no store answers: the store, come back
     // with its older configuration, does not bring it back.

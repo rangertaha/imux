@@ -1097,6 +1097,8 @@ Commands:
   login     A session certificate for this machine's key, signed by a person's: their rights here
             for some hours (docs/pki.md)
   cert      Certificates: shown
+  audit     Print the audit log's last lines: every request this machine's nodes answered, or
+            refused, a JSON line each
   pnet-key  Print a new private network key (swarm.key): every node of the network names the same
             one (`pnet = "PATH"`); keep it secret
   config    The mesh's configuration as the session's node takes it (the store's while it runs, else
@@ -1713,6 +1715,20 @@ Arguments:
   <FILE>  The file (a certificate a line, leaf first)
 
 Options:
+  -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the
+                          command's name alike
+  -h, --help              Print help
+```
+
+#### `imux mesh audit`
+
+Print the audit log's last lines: every request this machine's nodes answered, or refused, a JSON line each
+
+```text
+Usage: imux mesh audit [OPTIONS]
+
+Options:
+  -n, --last <LAST>       How many [default: 100]
   -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the
                           command's name alike
   -h, --help              Print help

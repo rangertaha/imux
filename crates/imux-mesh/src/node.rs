@@ -31,6 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::config::Config;
 use crate::gate::{Gate, Gated};
 use crate::guard::{Guard, Let};
+use crate::records::Records;
 use crate::wire::{self, Codec, Request, Response};
 
 /// An answer: the method's, or why there is none.
@@ -295,12 +296,16 @@ pub enum Local {
 /// method, what pane, how it went; never what was typed or read). Always
 /// written; every entry is told to the session too (`mesh.audit`), which
 /// imux store keeps as a copy: the trail never hangs on whether a store
-/// runs, nor on finding out that it stopped. Past [`AUDIT_MOST`] it is
-/// moved to `audit.log.1` (the one before taken away) and begun again.
+/// runs, nor on finding out that it stopped. In imux's own database
+/// ([`crate::records`]), written by a thread of its own; or, with no
+/// keychain, a file: past [`AUDIT_MOST`] it is moved to `audit.log.1`
+/// (the one before taken away) and begun again.
 #[derive(Debug)]
 pub struct Audit {
-    /// The log, and where it is.
+    /// The log as a file, and where it is.
     file: Option<(File, PathBuf)>,
+    /// The log in the database.
+    kept: Option<AuditThread>,
     /// How large it grows before it is moved aside.
     most: u64,
     /// How large it is, as this node knows.
@@ -329,6 +334,7 @@ impl Audit {
     fn open_most(path: Option<&Path>, most: u64) -> Result<Self, String> {
         let mut audit = Self {
             file: None,
+            kept: None,
             most,
             size: 0,
             refused: HashMap::new(),
@@ -340,6 +346,17 @@ impl Audit {
         Ok(audit)
     }
 
+    /// The log where `records` keeps it.
+    pub fn of(records: &Records) -> Result<Self, String> {
+        let Some(log) = records.audit_writer()? else {
+            return Self::open(Some(&records.audit_file()));
+        };
+        Ok(Self {
+            kept: Some(AuditThread::start(log)?),
+            ..Self::open(None)?
+        })
+    }
+
     /// The log at `path` opened (again), its size taken.
     fn reopen(&mut self, path: &Path) -> Result<(), String> {
         let file = imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Append)
@@ -349,7 +366,12 @@ impl Audit {
         Ok(())
     }
 
-    fn write(&mut self, entry: &Value) {
+    /// `entry` added to the log.
+    pub(crate) fn write(&mut self, entry: &Value) {
+        if let Some(kept) = &self.kept {
+            kept.write(entry);
+            return;
+        }
         // Another node on the machine may have moved the log aside (and
         // the one before it away): then this one's file is no longer the
         // log, and is opened again, or its lines would go to a file no
@@ -437,6 +459,94 @@ impl Audit {
         self.hushed.1 += 1;
         self.refused.insert((peer, what), (Instant::now(), 0));
         Some(std::mem::take(&mut self.hushed.2))
+    }
+}
+
+/// What writes the audit log to the database: many lines at a time when
+/// they come fast, and the node never waits for it. Dropped, it writes
+/// what it was given first.
+#[derive(Debug)]
+struct AuditThread {
+    lines: Option<std::sync::mpsc::Sender<(String, u64)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// How many lines are written at once, and how many wait at most when
+/// the database takes none (a full disk): the oldest are let go then.
+const AUDIT_AT_ONCE: usize = 1000;
+const AUDIT_WAITING: usize = 20_000;
+
+impl AuditThread {
+    fn start(log: crate::records::Log) -> Result<Self, String> {
+        let (lines, given) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("mesh-audit".to_owned())
+            .spawn(move || {
+                if let Err(why) = log.move_in() {
+                    eprintln!("imux mesh: the audit log's files stay: {why}");
+                }
+                keep_audit(&given, |lines| log.add(lines), || log.trim());
+            })
+            .map_err(|err| format!("the audit log: {err}"))?;
+        Ok(Self {
+            lines: Some(lines),
+            thread: Some(thread),
+        })
+    }
+
+    fn write(&self, entry: &Value) {
+        let at = entry["at_ms"].as_u64().unwrap_or_else(now_ms);
+        if let Some(lines) = &self.lines
+            && lines.send((entry.to_string(), at)).is_err()
+        {
+            eprintln!("imux mesh: the audit log: its writer ended");
+        }
+    }
+}
+
+impl Drop for AuditThread {
+    fn drop(&mut self) {
+        drop(self.lines.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The lines `given` until no more can come, each added by `add` with
+/// those that came meanwhile; `trim` once every [`AUDIT_AT_ONCE`]. Those
+/// not taken are given again with the next.
+fn keep_audit(
+    given: &std::sync::mpsc::Receiver<(String, u64)>,
+    add: impl Fn(&[(String, u64)]) -> Result<(), String>,
+    trim: impl Fn() -> Result<(), String>,
+) {
+    let (mut waiting, mut since_trim) = (Vec::new(), 0);
+    while let Ok(line) = given.recv() {
+        waiting.push(line);
+        waiting.extend(given.try_iter().take(AUDIT_AT_ONCE));
+        if let Err(why) = add(&waiting) {
+            let over = waiting.len().saturating_sub(AUDIT_WAITING);
+            waiting.drain(..over);
+            eprintln!("imux mesh: the audit log: {why} ({over} lines let go)");
+            continue;
+        }
+        since_trim += waiting.len();
+        waiting.clear();
+        if since_trim >= AUDIT_AT_ONCE {
+            since_trim = 0;
+            if let Err(why) = trim() {
+                eprintln!("imux mesh: the audit log: {why}");
+            }
+        }
+    }
+    if !waiting.is_empty()
+        && let Err(why) = add(&waiting)
+    {
+        eprintln!(
+            "imux mesh: the audit log: {} lines lost: {why}",
+            waiting.len()
+        );
     }
 }
 
@@ -5304,12 +5414,6 @@ fn without(mut config: Config, barred: impl Fn(&PeerId) -> bool) -> Config {
     config.bootstrap.retain(|(id, _)| !barred(id));
     config.relays.retain(|(id, _)| !barred(id));
     config
-}
-
-/// The audit log's usual place: `audit.log` in the mesh's state folder.
-#[must_use]
-pub fn audit_path() -> Option<PathBuf> {
-    crate::config::state_dir().map(|dir| dir.join("audit.log"))
 }
 
 #[cfg(test)]

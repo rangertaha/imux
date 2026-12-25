@@ -1,7 +1,7 @@
 //! The mesh's records in imux store's database (`store.mesh.*`): its
 //! configuration, its revocations, its peers' state and its doors. The
-//! files (the state folder's copy of the configuration, `revoked` and
-//! `revocations`, `audit.log`) are kept all the same, never older than
+//! machine's own (the state folder's copy of the configuration, and
+//! [`crate::records`]) are kept all the same, never older than
 //! the store, and read when no store answers (mesh.toml too); the sockets' folder's `NAME.mesh` is
 //! looked for then.
 
@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::records::Records;
 use crate::trust::Trust;
 
 /// Whether a call's failure says no store runs (or none could be asked):
@@ -116,15 +117,18 @@ pub fn command_config(
     }
 }
 
-/// The revocations a shell command's own node holds: the state folder's
-/// (never older than the store), joined to the store's when a session
+/// The revocations a shell command's own node holds: this machine's own
+/// ([`Records`], never older than the store), joined to the store's when a session
 /// answers for one; refused when either cannot be read, never taken for
 /// fewer.
 pub fn command_trust(imux: &Path, session: Option<&str>) -> Result<Trust, String> {
-    let mut trust = Trust::read(crate::config::state_dir().as_deref())?;
+    let mut trust = match Records::here() {
+        Some(records) => records.trust()?,
+        None => Trust::default(),
+    };
     match call(imux, session, "store.mesh.trust", &json!({})) {
         Ok(kept) => trust.join(Trust::from_value(&kept)?),
-        // No store to ask (none runs, or no session): the folder's alone.
+        // No store to ask (none runs, or no session): this machine's alone.
         Err(err) if absent(&err) || no_session(&err) => {}
         // One that is there but did not answer (in time, or at all): its
         // revocations unknown, so none taken for fewer.

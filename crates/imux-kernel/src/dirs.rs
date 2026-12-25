@@ -333,6 +333,24 @@ pub fn read_private(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// `path` renamed `PATH.moved`: what it held is in the database now, and
+/// it is the person's to delete. One set aside before is written over
+/// only by the same bytes; else this one takes a number.
+pub fn set_aside(path: &std::path::Path) -> std::io::Result<()> {
+    let named = |end: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(end);
+        PathBuf::from(name)
+    };
+    let mut to = named(".moved");
+    let mut n = 1;
+    while to.exists() && std::fs::read(&to)? != std::fs::read(path)? {
+        n += 1;
+        to = named(&format!(".{n}.moved"));
+    }
+    std::fs::rename(path, to)
+}
+
 /// Kept record `path`'s text: none yet is empty; one unreadable is an
 /// error, never taken for an empty record (what it held lost). The one
 /// way a kept record is read; its lines are its reader's to check, each,

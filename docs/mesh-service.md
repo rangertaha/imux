@@ -54,9 +54,9 @@ with no `cwd`, `env` or other parameter that changes what runs, and then it may 
 nothing else an operator may. What a peer types is held to `typing`
 bytes a second (default 4096), and the session's bar shows who is
 typing where (`⌨ ci → pane 4`). Every request answered is published as
-`mesh.audit` (which `imux store` keeps a copy of), and always written
-to `$XDG_STATE_HOME/imux/mesh/audit.log` (moved to `audit.log.1` past
-16 MiB): who, which method, which pane, how it went, never what was
+`mesh.audit` (which `imux store` keeps a copy of), and always kept in
+imux's own encrypted database, its last 32 MiB (`imux mesh audit -n 50`
+prints its last lines): who, which method, which pane, how it went, never what was
 typed or read. `mesh.peers` lists this node's ID, where
 it listens and its peers.
 

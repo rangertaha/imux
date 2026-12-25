@@ -31,6 +31,7 @@ pub mod node;
 #[cfg(feature = "piv")]
 pub mod piv;
 mod pki;
+pub mod records;
 mod remote;
 pub mod slotcert;
 pub mod stored;

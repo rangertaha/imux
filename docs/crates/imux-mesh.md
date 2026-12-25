@@ -32,6 +32,7 @@ the crate's map: every module, command, setting and method.
 | `config` | `mesh.toml`: parsed, checked; the node's key; the state folder |
 | `cert` | the fleet's certificates: made, signed, checked; revocation lists |
 | `pki` | `imux mesh ca`, `key`, `login`, `cert` |
+| `records` | where the trust records and the audit log are: imux's own database, or files with no keychain |
 | `enroll` | enrollment codes, issuing and renewing node certificates |
 | `invite` | invitations: two nodes made peers by a code |
 | `handover` | a node's key changed, signed over to the new one by both keys, for its peers to follow |
@@ -560,7 +561,8 @@ Limits:
 | channels a peer has here (open, or waiting a minute to come back) | 16 |
 | topics a channel names | 16 |
 | a peer's addresses kept | 16 |
-| the audit log before it moves to `audit.log.1` | 16 MiB |
+| the audit log in the database | its last 32 MiB |
+| the audit log's file, with no keychain, before it moves to `audit.log.1` | 16 MiB |
 | a renewal asked of the issuer | once an hour at most |
 
 ## The modules in more detail
@@ -682,9 +684,8 @@ In the state folder, `$XDG_STATE_HOME/imux/mesh` (else
 | `key.sealed` | the node's key sealed to a YubiKey |
 | `unlock` | which token's key opens it (no secret) |
 | `config.json` | the store's configuration, copied |
-| `revoked` | the peers revoked here, a peer ID a line |
-| `revocations` | the CA's lists taken |
-| `audit.log`, `audit.log.1` | the audit trail, a JSON line a request |
+| `revoked`, `revocations`, `handovers` | with no keychain: the peers revoked here, a peer ID a line; the CA's lists taken; peers' new keys. Else in imux's database |
+| `audit.log`, `audit.log.1` | with no keychain: the audit trail, a JSON line a request. Else in imux's database |
 | `session.chain` | `login`'s chain, by default |
 | `network-N.chain` | this node's chain for a joined network's CA (mode 0600) |
 | `ca/` | the CA's folder by default: `ca.id` and `root.id` (whose keys the keychain holds), `ca.cert`, `revoked`, `revocations`; a CA folder `--dir` names has its keys as files, `ca.key` and `root.key` |

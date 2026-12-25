@@ -9,6 +9,10 @@ version may break things).
 
 ### Added
 
+- The mesh's revocations, key handovers and audit log are kept in imux's
+  encrypted database, no longer in files, and `imux mesh audit` prints the
+  log. The files there are moved in and renamed `.moved`, never deleted.
+  With no keychain they stay files.
 - `$mod` with a digit always goes to that workspace, as in i3, however soon
   after another: `$mod+1 2 3` no longer goes down the tree.
 - The command line and the status share the screen's last row: the prompt

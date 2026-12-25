@@ -15,7 +15,7 @@ what is not listed is refused.
 | Typing into a pane over the mesh | the peer's `typing` rate | `operator` |
 
 Every transfer, forward and refusal goes into the node's audit log, kept
-by the store.
+in imux's encrypted database (`imux mesh audit`).
 
 ## Agents
 

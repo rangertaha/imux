@@ -11,6 +11,7 @@ pub mod cli;
 mod database;
 mod entity;
 mod fleet;
+pub mod kept;
 mod key;
 mod mesh;
 mod pane;

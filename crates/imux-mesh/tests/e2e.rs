@@ -94,6 +94,20 @@ impl Node {
         command.output().unwrap()
     }
 
+    /// The audit log, once `done` holds of it, or after ten seconds: it is
+    /// written a moment after what it says.
+    fn audit(&self, done: impl Fn(&str) -> bool) -> String {
+        let mut log = String::new();
+        for _ in 0..100 {
+            log = String::from_utf8(self.mesh(&["audit"]).stdout).unwrap();
+            if done(&log) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        log
+    }
+
     fn imux(&self, args: &[&str]) -> std::process::Output {
         let mut command = Command::new(imux_bin());
         command.args(args);
@@ -223,7 +237,7 @@ fn two_sessions_call_each_other_within_their_roles() {
         )
         .unwrap_err();
     assert!(refused.contains("needs the operator role"), "{refused}");
-    let log = std::fs::read_to_string(a.dir.join("state/imux/mesh/audit.log")).unwrap();
+    let log = a.audit(|log| log.contains("\"pane.type\""));
     assert!(
         log.lines()
             .any(|line| line.contains("\"pane.type\"") && line.contains("failed")),
@@ -1375,7 +1389,7 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
         "{out:?}"
     );
     assert!(!a.dir.join("stolen").exists());
-    let log = std::fs::read_to_string(b.dir.join("state/imux/mesh/audit.log")).unwrap();
+    let log = b.audit(|log| log.contains("\"file.put\"") && log.contains("\"file.get\""));
     assert!(
         log.contains("\"file.put\"") && log.contains("\"file.get\""),
         "{log}"
@@ -1819,7 +1833,7 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
         String::from_utf8_lossy(&out.stderr).contains("not where this node forwards"),
         "{out:?}"
     );
-    let log = std::fs::read_to_string(b.dir.join("state/imux/mesh/audit.log")).unwrap();
+    let log = b.audit(|log| log.contains("\"forward.connect\""));
     assert!(log.contains("\"forward.connect\""), "{log}");
 }
 
@@ -1911,8 +1925,7 @@ fn a_node_s_key_rotated_is_followed_by_its_peer_with_its_role_until_the_old_key_
     assert!(!again.status.success(), "{again:?}");
     assert!(String::from_utf8_lossy(&again.stderr).contains("under way"));
     // The audit says so.
-    let audit =
-        std::fs::read_to_string(b.dir.join("state/imux/mesh/audit.log")).unwrap_or_default();
+    let audit = b.audit(|log| log.contains("handed over to"));
     assert!(audit.contains("handed over to"), "{audit}");
 
     // a restarted on its new key: b lets it in as a, the old key no more.

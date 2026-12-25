@@ -22,6 +22,7 @@ use clap::{Parser, Subcommand};
 
 #[cfg(unix)]
 use crate::door;
+use crate::records::Records;
 use crate::trust::Trust;
 use crate::{Ask, Audit, Config, Here, Local, Node, config, stored};
 use crate::{edit, pki, remote, tree, vault};
@@ -119,6 +120,13 @@ enum Command {
     Cert {
         #[command(subcommand)]
         what: pki::Certs,
+    },
+    /// Print the audit log's last lines: every request this machine's
+    /// nodes answered, or refused, a JSON line each
+    Audit {
+        /// How many
+        #[arg(short = 'n', long, default_value_t = 100)]
+        last: u32,
     },
     /// Print a new private network key (swarm.key): every node of the
     /// network names the same one (`pnet = "PATH"`); keep it secret
@@ -872,7 +880,7 @@ struct Extension {
     configured: Option<Value>,
     /// The state folder's revocations' files as last looked at (when
     /// changed, size), and when ([`Extension::watch_trust`]).
-    trust_seen: Option<[Stamp; 2]>,
+    trust_seen: Option<crate::records::Seen>,
     trust_looked: Instant,
     /// Where the machine's shell commands reach the node, while it runs.
     #[cfg(unix)]
@@ -881,10 +889,6 @@ struct Extension {
     /// ([`Extension::end`]).
     asked_to_end: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
-
-/// A file as looked at: when it was changed, and its size (none: not
-/// there).
-type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
 
 /// How giving the node the revocations went.
 #[derive(Debug, PartialEq, Eq)]
@@ -1302,11 +1306,15 @@ impl Extension {
         }
     }
 
-    /// The revocations held: the state folder's, and the store's while
-    /// it runs, joined, and kept in both: never fewer, in either.
+    /// The revocations held: this machine's ([`Records`]), and the
+    /// store's while it runs, joined, and kept in both: never fewer, in
+    /// either.
     fn trust(&mut self) -> Result<Trust, String> {
-        let dir = config::state_dir();
-        let mut trust = Trust::read(dir.as_deref())?;
+        let records = Records::here();
+        let mut trust = match &records {
+            Some(records) => records.trust()?,
+            None => Trust::default(),
+        };
         if self.stored {
             let kept = Trust::from_value(&self.session.call("store.mesh.trust", json!({}))?)?;
             let had = kept.clone();
@@ -1315,23 +1323,23 @@ impl Extension {
                 self.session.call("store.mesh.trusted", trust.to_value())?;
             }
         }
-        match dir {
-            Some(dir) => trust.keep_in(&dir),
+        match records {
+            Some(records) => records.join(&trust),
             None => Ok(trust),
         }
     }
 
-    /// The revocations the node holds now, kept: in the state folder
-    /// always (joined to what it has, under its lock), and in the store
-    /// while it runs.
+    /// The revocations the node holds now, kept: with this machine's
+    /// records always (joined to what they have), and in the store while
+    /// it runs.
     fn keep_trust(&mut self, trust: &Trust) {
-        match config::state_dir() {
-            Some(dir) => {
-                if let Err(err) = trust.keep_in(&dir) {
+        match Records::here() {
+            Some(records) => {
+                if let Err(err) = records.join(trust) {
                     eprintln!("imux mesh: keeping the revocations: {err}");
                 }
             }
-            None => eprintln!("imux mesh: no state folder: the revocations are not kept in files"),
+            None => eprintln!("imux mesh: no state folder: the revocations are not kept"),
         }
         if self.stored {
             match self.session.call("store.mesh.trusted", trust.to_value()) {
@@ -1342,7 +1350,7 @@ impl Extension {
         }
     }
 
-    /// The revocations read again (the state folder's, and the store's
+    /// The revocations read again (this machine's, and the store's
     /// while it runs) and given to the node: what another session's node
     /// revoked since, taken (it only ever adds). Nothing when it is off.
     fn retrust(&mut self) -> Result<(), String> {
@@ -1365,23 +1373,24 @@ impl Extension {
         }
     }
 
-    /// Every [`TRUST_LOOK`], while the node runs: when the state folder's
-    /// revocations changed (another session's node revoked a peer, or
+    /// Every [`TRUST_LOOK`], while the node runs: when this machine's
+    /// records changed (another session's node revoked a peer, or
     /// took a list), the node takes them.
     fn watch_trust(&mut self) {
         if self.node.is_none() || self.trust_looked.elapsed() < TRUST_LOOK {
             return;
         }
         self.trust_looked = Instant::now();
-        let Some(dir) = config::state_dir() else {
+        let Some(records) = Records::here() else {
             return;
         };
-        let stamp = |name: &str| {
-            std::fs::metadata(dir.join(name))
-                .ok()
-                .map(|meta| (meta.modified().ok(), meta.len()))
+        let now = match records.seen() {
+            Ok(now) => now,
+            Err(err) => {
+                eprintln!("imux mesh: the revocations read again: {err}");
+                return;
+            }
         };
-        let now = [stamp("revoked"), stamp("revocations")];
         if self.trust_seen.as_ref() == Some(&now) {
             return;
         }
@@ -1481,7 +1490,10 @@ impl Extension {
             })?;
         }
         self.share = share;
-        let audit = Audit::open(crate::node::audit_path().as_deref())?;
+        let audit = match Records::here() {
+            Some(records) => Audit::of(&records)?,
+            None => Audit::open(None)?,
+        };
         let here = Here {
             session: self.session.name.clone(),
             imux: Some(self.imux.clone()),
@@ -2345,6 +2357,13 @@ fn run_key(cli: &Cli) -> Result<Option<crate::identity::Keypair>, String> {
 
 fn run(cli: &Cli) -> Result<(), String> {
     match &cli.command {
+        Some(Command::Audit { last }) => {
+            let records = Records::here().ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+            for line in records.audited(*last)? {
+                println!("{line}");
+            }
+            return Ok(());
+        }
         Some(Command::PnetKey) => {
             print!("{}", config::new_pnet_key());
             return Ok(());
