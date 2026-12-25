@@ -1,0 +1,24 @@
+[Unit]
+Description=imux relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=imux
+Environment=HOME=/var/lib/imux SHELL=/bin/bash TERM=xterm-256color
+WorkingDirectory=/var/lib/imux
+StateDirectory=imux
+StateDirectoryMode=0700
+LoadCredentialEncrypted=imux-mesh-node
+ExecStart=/usr/local/bin/imux server -s relay
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

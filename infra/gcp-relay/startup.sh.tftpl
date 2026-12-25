@@ -1,0 +1,21 @@
+#!/bin/bash
+# Runs as root at every boot. The rest is in the image (image/).
+set -euo pipefail
+umask 077
+
+work=$(mktemp -d /run/imux-setup.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+
+# /run is memory: the key reaches the disk only encrypted to this machine.
+gcloud secrets versions access "${key_version}" --secret="${key_secret}" \
+  --out-file="$work/node.key"
+install -d -m 0700 /etc/credstore.encrypted
+systemd-creds encrypt --name=imux-mesh-node "$work/node.key" \
+  /etc/credstore.encrypted/imux-mesh-node
+
+base64 -d > "$work/mesh.toml" <<< "${mesh_toml}"
+install -d -o imux -g imux -m 0700 /var/lib/imux/.config /var/lib/imux/.config/imux
+install -o imux -g imux -m 0600 "$work/mesh.toml" /var/lib/imux/.config/imux/mesh.toml
+runuser -u imux -- env HOME=/var/lib/imux /usr/local/bin/imux mesh enable
+
+systemctl restart imux-relay

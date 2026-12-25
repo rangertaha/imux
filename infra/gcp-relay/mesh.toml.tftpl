@@ -1,0 +1,14 @@
+listen = ["/ip4/0.0.0.0/udp/${port}/quic-v1", "/ip4/0.0.0.0/tcp/${port}"]
+relay = true
+%{ if ca_root != null ~}
+
+[ca]
+root = "${ca_root}"
+most = "none"
+%{ endif ~}
+%{ for name, id in peers ~}
+
+[peer.${name}]
+id = "${id}"
+role = "none"
+%{ endfor ~}
