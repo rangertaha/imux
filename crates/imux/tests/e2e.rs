@@ -4258,10 +4258,10 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
 }
 
 /// The iterm box's row: right above its pane's bottom line, which is
-/// above the screen's status line and the command line's row at the foot.
+/// above the screen's last row, the command line and the status.
 fn box_row(shown: &str) -> Option<&str> {
     let rows: Vec<&str> = shown.lines().collect();
-    rows.len().checked_sub(4).map(|at| rows[at])
+    rows.len().checked_sub(3).map(|at| rows[at])
 }
 
 /// In an iterm whose last command was a `printf`, after `echo

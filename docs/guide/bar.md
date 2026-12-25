@@ -9,14 +9,15 @@ shows through; `client.bar #rrggbb` paints it): `≡` (the menu), the
 workspaces, the clock (with the notices not seen before it, while there
 are any). Boxes and frames have square corners (`lines`, below).
 
-At the foot of the screen is one status line, as Neovim's global one
-(`laststatus=3`), right above the `:` command line, on the bar's band:
-all of it at the right end, the focused pane's program and position, then
-the mode in its colour, written whole on a wide screen (`Command`,
+The screen's last row is the command line and the status in one. At the
+left is the prompt, `>`, where `:` types (a click there opens it too).
+At the right end are the focused pane's program and position, then the
+mode in its colour, written whole on a wide screen (`Command`,
 `Input`, `Visual`, `Resize`) and by its first letter on a narrow one.
 `pane` in `statusline` adds where the focused pane is in the tiling
 (`1>1>3`: its workspace, then its place at each level down).
-With `statusbars off` the mode goes back to the bar, right of the clock,
+`statusbars screen` puts the status on a row of its own above the command
+line, as Neovim's `laststatus=3`. With `statusbars off` the mode goes back to the bar, right of the clock,
 by its first letter.
 
 A pane can instead have a status line on its last row, as lualine draws
@@ -31,8 +32,8 @@ itself, the keys likely next, the program, its host when it is another,
 and where the cursor is (`42% 120:4`, its line counted from the
 scrollback's first).
 
-With the screen's status line, `:` types on the row below it, and the
-status stays in sight. A pane's status line is the command line too: `:`
+What `:` types and what imux says go at the left of the row, the status
+staying at the right. A pane's status line is the command line too: `:`
 types over it, a message shows on it, keys pending show on it, and Esc
 gives the status back. With no status line (`statusbars off`) the
 command line is the screen's last row, shown only while in use.
@@ -43,8 +44,9 @@ out):
 ```
 statusline | program position mode # the default; all of them:
                           # mode git path pane status | keys program host position percent
-statusbars screen         # screen (one, above the command line), all,
-                          # focused (the others' rows blank) or off
+statusbars line           # line (on the command line's row), screen (one, on
+                          # a row above it), all, focused (the others' rows
+                          # blank) or off
 node_numbers off          # on: a node's place on its title, tab and corner
 lines middle              # panes', finders' and floats' lines: middle (the
                           # default), box drawing with square corners; rounded,

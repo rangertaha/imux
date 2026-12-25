@@ -74,7 +74,9 @@ pub(crate) const DEFAULTS: &str = "\
 # Every pane is a box with square corners, as i3tui's components are.
 lines middle
 focus_border box
-# The status line at the right, the mode last.
+# One row at the foot: the command line at the left, the status at the
+# right, the mode last.
+statusbars line
 statusline | program position mode
 # i3's $mod+Shift+c reads the config again; its $mod+Shift+e detaches:
 # the session runs on, `imux attach` comes back to it.

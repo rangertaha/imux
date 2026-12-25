@@ -21,6 +21,7 @@ WORDS = [
     ("i3tui's own", "imux's own"),
     # imux's default over i3tui's (DEFAULTS, main.rs).
     ("| `rounded`, `middle`, `edge` | `rounded` |", "| `rounded`, `middle`, `edge` | `middle` |"),
+    ("`focused`, `off` | `screen` |", "`focused`, `off` | `line` |"),
     ("| `box`, `lines` | `lines` |", "| `box`, `lines` | `box` |"),
 ]
 

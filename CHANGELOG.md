@@ -9,6 +9,9 @@ version may break things).
 
 ### Added
 
+- The command line and the status share the screen's last row: the prompt
+  `>` at the left, the program, position and mode at the right
+  (`statusbars screen` has them on two rows).
 - What floats has a shade of its own: the explorer, help, the menu, the
   finders and floating panes (`client.panel #rrggbb`; `transparent` for
   none).

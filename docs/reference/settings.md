@@ -10,7 +10,7 @@ with their values now). How the config is read is in
 | setting | does | values | default |
 |---|---|---|---|
 | `theme` | The colours: one of the built-in themes | `i3tui`, `tron`, `amber`, `mono`, `light`, `bootstrap-dark`, `bootstrap-light`, `i3tui-cb`, `harbor`, `ember`, `moss`, `dusk`, `glacier`, `saffron`, `orchid`, `slate`, `ink`, `cinder`, `lagoon`, `aurora`, `copper`, `midnight`, `pine`, `nebula`, `rust`, `cobalt`, `paper`, `linen`, `chalk`, `sand`, `mint`, `frost`, `blossom` | `tron` |
-| `statusbars` | The status line: one for the screen above the command line, every pane's, the focused one's, or none | `screen`, `all`, `focused`, `off` | `screen` |
+| `statusbars` | The status line: one for the screen above the command line or on its row, every pane's, the focused one's, or none | `screen`, `line`, `all`, `focused`, `off` | `line` |
 | `lines` | How borders are drawn: rounded corners, square ones (middle), or at the screen's edge | `rounded`, `middle`, `edge` | `middle` |
 | `timezone` | The zone times are shown in: local (the system's), UTC, an offset (+05:30) or a zone's name (America/New_York) | see what it does | `local` |
 | `os` | The system you type on, for its keys (a client over SSH; IMUX_OS wins) | `nix`, `win`, `mac` | the system the app runs on |

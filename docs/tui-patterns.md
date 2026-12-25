@@ -50,15 +50,16 @@ gives the status back. With no status line the command line is the
 screen's last row, shown only while in use. `chrome/statusline.rs`,
 `render.rs` (the `Screen::line` the focused bar becomes).
 
-**One for the screen, above the command line.** By default
-(`statusbars screen`) one status line spans the screen's foot, as
-Neovim's `laststatus=3`, with the `:` line on the row below: at its right
-end the focused pane's program and position, then the mode, written whole
+**One row for the command line and the status.** By default
+(`statusbars line`, the owner's choice of 2026-12-24) the screen's last
+row has the `:` line at the left, a dim `>` its prompt, and the status at
+the right. `statusbars screen` gives the status a row of its own above
+it, as Neovim's `laststatus=3`. At the right end are the focused pane's program and position, then the mode, written whole
 when the screen is wide (`WHOLE_MODE` columns; the mode moved from the
 left and the pane's path left out on 2026-12-24, the owner's choice). The
 bar then keeps no mode of its own. *Why:* the owner's taste (2026-12-17), from Neovim:
 the mode and where one is read in one place, the command line never
-covering them.
+covering them; on one row since, for the row it gives the panes.
 
 **Pane lines: shown when focused, blank when not, lean.** With
 `statusbars focused`, the focused pane's line
