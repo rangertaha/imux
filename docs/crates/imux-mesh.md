@@ -1,6 +1,6 @@
 # imux-mesh
 
-`imux-mesh` is the mesh: imux sessions on many machines, over libp2p.
+`imux-mesh` is the mesh: imux sessions on many machines, over WireGuard.
 A node is `imux mesh` running as an extension of one session, with the
 `admin` role. Peers are let in by their key's ID, or by a certificate
 from the fleet's CA. Each peer has a role, and the session that owns the
@@ -10,25 +10,25 @@ answers is audited.
 It is part of the `imux` program (`imux mesh …`), built in by the `mesh`
 feature (on by default). The crate also builds a program of its own,
 `imux-mesh`, for its tests. It is published to crates.io with imux, from
-v0.0.4 on; it builds against imux's fork of `libp2p-stream`
-(`imux-libp2p-stream`, in `vendor/`).
+v0.0.4 on.
 
 The design and threat model are in [the mesh](../mesh.md); the
 certificates in [the fleet's PKI](../pki.md); a walk through it in
 [imux's own extensions](../mesh-service.md#mesh-imux-mesh). This page is
 the crate's map: every module, command, setting and method.
 
-![A node is an extension of one session; shell commands reach it at its door; peers reach it over libp2p](../diagrams/crate-imux-mesh-place.svg)
+![A node is an extension of one session; shell commands reach it at its door; peers reach it over WireGuard](../diagrams/crate-imux-mesh-place.svg)
 
 ## Modules
 
 | module | what it is |
 |---|---|
 | `cli` | `imux mesh`: the commands, and the extension serving `mesh.*` |
-| `node` | the libp2p node: its swarm, calls, streams, channels, gossip, admission, the audit log |
+| `node` | the node: calls, streams, channels, events, admission, the audit log |
+| `wg` | the transport: WireGuard tunnels, hubs, events passed on, peers on the LAN ([below](#wg)) |
 | `wire` | what travels between nodes: requests and answers as Protobuf, framed by length; the stream protocols |
 | `guard` | what a peer's request may do: fresh, not replayed, within its rate, its role, narrowing |
-| `gate` | who a node tells anything: one check, wrapped round every protocol that talks by itself |
+| `gate` | who a node tells anything: one check, asked by all that talks by itself |
 | `config` | `mesh.toml`: parsed, checked; the node's key; the state folder |
 | `cert` | the fleet's certificates: made, signed, checked; revocation lists |
 | `pki` | `imux mesh ca`, `key`, `login`, `cert` |
@@ -38,7 +38,7 @@ the crate's map: every module, command, setting and method.
 | `handover` | a node's key changed, signed over to the new one by both keys, for its peers to follow |
 | `vault` | the node's key: sealed to a YubiKey, in the store and the state folder, else in the keychain |
 | `keychain` | the system's keychain, `imux-kernel`'s, as the mesh asks it |
-| `identity` | keys and peer IDs, as libp2p writes them |
+| `identity` | keys and peer IDs, their bytes and text the same as libp2p's |
 | `token` | keys on a token over PKCS#11: signing, ECDH, a chain read from a slot |
 | `tokenkey` | the node's own key on a token: a key made at each start, a day's session certificate signed for it |
 | `piv` | a YubiKey's PIV applet over PC/SC: keys made with policies, chains written (the `piv` feature) |
@@ -406,19 +406,18 @@ Top level:
 
 | setting | default | what it does |
 |---|---|---|
-| `listen` | none | multiaddrs to listen on; none, it listens on nothing |
-| `bootstrap` | none | nodes to find peers through (Kademlia), each ending `/p2p/ID` |
-| `relays` | none | relays to be reached through behind NAT, each ending `/p2p/ID` |
-| `relay` | `false` | serve as a relay, for allowed peers only |
+| `listen` | none | addresses to listen on: one of UDP, any number of TCP; none, it listens on nothing |
+| `bootstrap` | none | hubs to find peers through, each ending `/p2p/ID` |
+| `relays` | none | hubs to be reached through behind NAT, each ending `/p2p/ID`; the two settings do the same |
+| `relay` | `false` | pass on others' packets, for allowed peers only |
 | `mdns` | `false` | find allowed peers on the LAN |
-| `pnet` | none | a private network key: a file, or `keychain:NAME` (`mesh.join`'s); TCP only (a QUIC `listen` is refused) |
+| `pnet` | none | a private network key: a file, or `keychain:NAME` (`mesh.join`'s) |
 | `subscribe` | none | mesh topics taken from peers allowed to publish them, published here as `mesh.event.TOPIC` |
 | `share` | none | this session's events sent to the mesh, by topic |
 
 `subscribe` and `share` name topics, words joined by dots, no patterns.
 
-An address is `/ip4/HOST/udp/PORT/quic-v1`, `/ip4/HOST/tcp/PORT` or
-`/ip4/HOST/tcp/PORT/ws`, with `/ip6`, `/dns`, `/dns4` or `/dns6` in place
+An address is `/ip4/HOST/udp/PORT/quic-v1` or `/ip4/HOST/tcp/PORT`, with `/ip6`, `/dns`, `/dns4` or `/dns6` in place
 of `/ip4` (`listen` takes an IP only). `/p2p/ID` after it names the node,
 and `/p2p-circuit/p2p/ID` after that, a node behind it.
 
@@ -532,9 +531,8 @@ The protocols (`wire`):
 | `/imux/mesh/stream/0` | the older stream protocol, any kind |
 | `/imux/mesh/run/1` | `imux mesh run`: output, exit, input, size and go frames |
 | `/imux/mesh/channel/1` | a channel: JSON lines both ways |
-| `/imux/mesh/kad/1.0.0` | the mesh's own Kademlia |
 
-Gossip topics are `imux/TOPIC`. A request carries 16 random bytes (a
+A request carries 16 random bytes (a
 replay is refused), when it was made, the method, its parameters as JSON
 and the role asked for.
 
@@ -560,7 +558,7 @@ Limits:
 |---|---|
 | a request's age, either way | 30 s |
 | a request / an answer | 1 MiB / 32 MiB |
-| a gossiped event | 64 KiB |
+| an event passed on | 64 KiB |
 | connections a peer holds here | 4 |
 | pane streams a peer has open here | 32 |
 | runs a peer has going here | 16 |
@@ -575,24 +573,66 @@ Limits:
 
 ### node, wire
 
-`Node::start` makes the swarm: QUIC and TCP, or TCP alone with a pnet
-key; the allow list (off with `[ca]`), connection limits,
-request-response for calls, streams, identify, Kademlia, the relay
-client and DCUtR, a relay server (`relay = true`), mDNS (`mdns = true`)
-and gossipsub. It gives back `Started`: a sender of `Ask`s,
+`Node::start` makes the gate and the transport (`wg`), listens, and calls
+the hubs and the peers it knows. It gives back `Started`: a sender of `Ask`s,
 its peer ID and where it listens. The extension asks it things (`Ask`:
 a call, a stream opened, a publish, a revocation, a reload, the peers,
 an invitation, enrollment codes, leave, stop); it asks its session
 things back (`Local`: a peer's call made with its role, an audit entry,
 revocations to keep, a peer's state, a node invited, typing, an event).
 
+### wg
+
+Every node of a mesh speaks it: one from before, over libp2p, reaches none
+of them.
+
+It listens on one UDP address, and any number of TCP ones, each an IP
+address written `/ip4/…/udp/4001/quic-v1` or `/ip4/…/tcp/443`. A browser speaks no
+WireGuard, so a `/ws` address is refused.
+
+Events go from peer to peer, each signed by the node it is from, and every
+node passes on the ones it has not seen. A hub that is let hear an event can
+read it. A node that connects is told the CA's revocation lists it may have
+missed, until it has them. A single `revoke` said while it was away it does
+not get: with a CA, revoke with `imux mesh ca revoke`.
+
+With `mdns = true` a node says every 15 seconds, to the local network (UDP,
+239.192.77.88 port 47788), that it is there. Only nodes that know its ID can
+tell whose packet it is; to others it is random.
+
+A server that joins with a code (`imux mesh join CODE`) needs no `pnet` key:
+it shows the code's key as it calls, and is sent the network's key with its
+certificate. Until then it can do nothing else, and a used code gets no
+answer.
+
+A caller is a stranger until the node lets it in. Strangers have 128 places
+together and eight from one address (an IPv6 /64 counts as one), they may
+only show who they are, and one that stays silent goes after 30 seconds.
+When many call at once, each has to show it is at the address it says, so
+packets from made-up addresses take no one's place.
+
+`bootstrap` and `relays` both name hubs. A node stays connected to its hubs
+and tells them where it is. To reach a peer it has no address for, it asks
+them, calls it through one with `relay = true` at once, and both ends try the
+straight way meanwhile: the connection moves over when it opens, and back to
+the hub after twelve seconds of silence. A hub passes on sealed packets, which
+it cannot open, between the peers it lets in. TCP is tried a second after UDP;
+it is not made to look like HTTPS. `mesh.peers` gives the way to each peer as
+`at`.
+
+The code is in `src/wg`: `vouch` (the node's key vouches for the one its
+tunnels use, for a day), `who` (asking a node for that, answered only to
+those who know its ID), `tunnels` (WireGuard, with no input or output of its
+own), `link` (QUIC inside the tunnels), `tcp` (their packets where UDP is blocked),
+`lan` (peers on the local network), `net` (who each peer is, calls and
+streams), `net::events` and `net::hub` (hubs, from either side). What a peer may do is decided where it was, in `node`.
+
 ### guard, gate
 
 `gate` decides who is let in at all, in one place. A node without `[ca]`
 closes a stranger's connection before it says anything. With `[ca]` a
 stranger may connect, to present its chain within `wait`; meanwhile
-every protocol that talks by itself (Kademlia, gossip, identify,
-relaying, hole punching) holds its connection shut, and the guard
+it is told no event, no hub serves it, and the guard
 refuses every call but `mesh.cert`. A peer barred (revoked, by key or
 by a certificate it held) is let in by nothing.
 
@@ -648,7 +688,7 @@ only so long, since a locked one waits for the person).
 `token` signs and agrees secrets with a key on a token over PKCS#11
 (`cryptoki`). A slot is `9a`, `9c`, `9d`, `9e` (object IDs 1 to 4, as
 `libykcs11` numbers them) or `id:HEX` for any token. The token's ECDSA
-signature (`r‖s`) is made DER, as libp2p checks it.
+signature (`r‖s`) is made DER, as a certificate's check takes it.
 
 `piv` (feature `piv`) makes keys on a YubiKey with PIN and touch
 policies, and writes a slot's certificate. `slotcert` is that
@@ -706,55 +746,3 @@ In the state folder, `$XDG_STATE_HOME/imux/mesh` (else
 In the `imux` crate, `mesh` (default) builds the mesh in, and `piv`
 turns on this crate's `piv`. Without `mesh`, `imux mesh` says it was
 built without it.
-
-## Over WireGuard, on trial
-
-With the `wireguard` feature, which no release has, a node whose mesh.toml
-says `wireguard = true` reaches its peers over WireGuard instead of libp2p:
-all of them, so every node has to. `mesh.peers` says which, as `over`.
-
-```sh
-cargo build --features wireguard
-```
-
-It listens on one UDP address, and any number of TCP ones, each an IP
-address written as before (`/ip4/…/udp/4001/quic-v1`, `/ip4/…/tcp/443`).
-Calls, streams, runs, files, forwards, certificates and `pnet` work as they
-do over libp2p. WebSocket addresses are not called.
-
-Events go from peer to peer, each signed by the node it is from, and every
-node passes on the ones it has not seen. A hub that is let hear an event can
-read it. A node that connects is told the CA's revocation lists it may have
-missed, until it has them. A single `revoke` said while it was away it does
-not get: with a CA, revoke with `imux mesh ca revoke`.
-
-With `mdns = true` a node says every 15 seconds, to the local network (UDP,
-239.192.77.88 port 47788), that it is there. Only nodes that know its ID can
-tell whose packet it is; to others it is random.
-
-A server that joins with a code (`imux mesh join CODE`) needs no `pnet` key:
-it shows the code's key as it calls, and is sent the network's key with its
-certificate. Until then it can do nothing else, and a used code gets no
-answer.
-
-A caller is a stranger until the node lets it in. Strangers have 128 places
-together and eight from one address (an IPv6 /64 counts as one), they may
-only show who they are, and one that stays silent goes after 30 seconds.
-When many call at once, each has to show it is at the address it says, so
-packets from made-up addresses take no one's place.
-
-`bootstrap` and `relays` both name hubs. A node stays connected to its hubs
-and tells them where it is. To reach a peer it has no address for, it asks
-them, calls it through one with `relay = true` at once, and both ends try the
-straight way meanwhile: the connection moves over when it opens, and back to
-the hub after twelve seconds of silence. A hub passes on sealed packets, which
-it cannot open, between the peers it lets in. TCP is tried a second after UDP;
-it is not made to look like HTTPS. `mesh.peers` gives the way to each peer as
-`at`.
-
-The code is in `src/wg`: `vouch` (the node's key vouches for the one its
-tunnels use, for a day), `who` (asking a node for that, answered only to
-those who know its ID), `tunnels` (WireGuard, with no input or output of its
-own), `link` (QUIC inside the tunnels), `tcp` (their packets where UDP is blocked),
-`lan` (peers on the local network), `net` (who each peer is, calls and
-streams), `net::events` and `net::hub` (hubs, from either side). What a peer may do is decided where it was, in `node`.

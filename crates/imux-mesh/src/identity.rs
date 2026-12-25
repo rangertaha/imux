@@ -373,11 +373,6 @@ impl PeerId {
         }
     }
 
-    /// An ID no node can have, so nothing knows it.
-    pub(crate) fn nobody() -> Self {
-        Self::holding(INLINE, &[])
-    }
-
     /// The public key, when the ID holds it: an Ed25519 one's does.
     #[must_use]
     pub fn key(&self) -> Option<PublicKey> {
@@ -414,7 +409,6 @@ impl FromStr for PeerId {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use libp2p::identity as theirs;
 
     fn hex(bytes: &[u8]) -> String {
         use fmt::Write as _;
@@ -424,51 +418,8 @@ mod tests {
         })
     }
 
-    /// A key libp2p wrote is the same key here, and one written here the
-    /// same there: bytes, ID, text and signatures.
-    #[test]
-    fn keys_and_ids_are_libp2ps_to_the_byte() {
-        for n in 0..40 {
-            let (their, ours) = if n % 2 == 0 {
-                let their = theirs::Keypair::generate_ed25519();
-                let ours = Keypair::from_protobuf_encoding(&their.to_protobuf_encoding().unwrap());
-                (their, ours.unwrap())
-            } else if n % 4 == 1 {
-                let their = theirs::Keypair::generate_ecdsa();
-                let ours = Keypair::from_protobuf_encoding(&their.to_protobuf_encoding().unwrap());
-                (their, ours.unwrap())
-            } else {
-                let ours = Keypair::generate_ecdsa();
-                let their =
-                    theirs::Keypair::from_protobuf_encoding(&ours.to_protobuf_encoding().unwrap());
-                (their.unwrap(), ours)
-            };
-            assert_eq!(
-                *ours.to_protobuf_encoding().unwrap(),
-                their.to_protobuf_encoding().unwrap()
-            );
-            let (key, theirs_public) = (ours.public(), their.public());
-            assert_eq!(key.encode_protobuf(), theirs_public.encode_protobuf());
-            assert_eq!(
-                PublicKey::try_decode_protobuf(&theirs_public.encode_protobuf()).unwrap(),
-                key
-            );
-            let (id, their_id) = (key.to_peer_id(), theirs_public.to_peer_id());
-            assert_eq!(id.to_bytes(), their_id.to_bytes());
-            assert_eq!(id.to_string(), their_id.to_string());
-            assert_eq!(their_id.to_string().parse::<PeerId>().unwrap(), id);
-            assert_eq!(PeerId::from_bytes(&their_id.to_bytes()).unwrap(), id);
-            // Both sign the same bytes: neither draws a number to do it.
-            let (signed, theirs_signed) = (ours.sign(b"hello"), their.sign(b"hello").unwrap());
-            assert_eq!(signed, theirs_signed);
-            assert!(key.verify(b"hello", &theirs_signed));
-            assert!(theirs_public.verify(b"hello", &signed));
-            assert!(!key.verify(b"hullo", &signed) && !key.verify(b"hello", &signed[1..]));
-        }
-    }
-
-    /// The same, held to values written down: what is on people's disks
-    /// must still read once libp2p is not here to compare with.
+    /// Held to values written down, as libp2p made them: what is on
+    /// people's disks must still read.
     #[test]
     fn keys_and_ids_stay_what_they_were() {
         let key = Keypair::ed25519_from_seed(&[7; 32]);

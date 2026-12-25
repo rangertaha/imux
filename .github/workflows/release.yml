@@ -240,7 +240,7 @@ jobs:
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ steps.tags.outputs.tags }}
 
-  # The patched crates in vendor/ (imux-vt100, imux-libp2p-stream) go to crates.io first, then the workspace's crates
+  # The patched crate in vendor/ (imux-vt100) goes to crates.io first, then the workspace's crates
   # in dependency order, imux and imux-mesh among them. Tags only, after
   # the builds pass, and only while the repo is public.
   crates:
@@ -261,13 +261,13 @@ jobs:
       # rustup reads rust-toolchain.toml: the pinned channel.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: Publish the patched crates
+      - name: Publish the patched crate
         # Outside the workspace (vendor/README.md), each on its own. A
         # version already on crates.io is skipped only when its code is
         # ours (src/): a patch changed without a new version fails here,
         # never published imux built against the old one.
         run: |
-          for dir in vendor/vt100 vendor/libp2p-stream; do
+          for dir in vendor/vt100; do
             read -r name version < <(cargo metadata --no-deps --format-version 1 \
               --manifest-path "$dir/Cargo.toml" | jq -r '.packages[0] | "\(.name) \(.version)"')
             code=$(curl -s -o /dev/null -w '%{http_code}' -A "$GITHUB_REPOSITORY release" \

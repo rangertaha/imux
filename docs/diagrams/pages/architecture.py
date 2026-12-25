@@ -37,7 +37,7 @@ def overview():
         ("imux fleet", "ssh · kube · docker"),
         ("imux store", "SQLite"),
         ("imux search", "by meaning"),
-        ("imux mesh", "libp2p"),
+        ("imux mesh", "WireGuard"),
     )
     for i, (a, b) in enumerate(extensions):
         y = 76 + i * 51
@@ -47,7 +47,7 @@ def overview():
         s.arrow([(542, 396), (604, y + 21)], color=DIM, both=True, width=1.2)
     s.box(606, 412, 238, 42, "other machines' sessions", edge=AMBER, size=13, dash=True)
     s.arrow([(725, 374), (725, 410)], color=DIM, dash=True, both=True)
-    label(s, 768, 397, "QUIC, Noise", size=10)
+    label(s, 768, 397, "WireGuard", size=10)
     s.write("architecture-overview")
 
 

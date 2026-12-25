@@ -12,7 +12,7 @@ own, checked out beside this one: `Cargo.toml` takes it from `../i3tui`.
 | `imux dag`     | a DAG of tasks, a pane each                                      |
 | `imux agents`  | AI agents in panes, in worktrees                                 |
 | `imux fleet`   | servers over SSH, commands across tagged nodes                   |
-| `imux mesh`    | sessions on many machines, over libp2p                           |
+| `imux mesh`    | sessions on many machines, over WireGuard                        |
 | `imux store`   | history, metrics, spans and the audit log, in SQLite             |
 | `imux search`  | panes' output searched by meaning                                |
 

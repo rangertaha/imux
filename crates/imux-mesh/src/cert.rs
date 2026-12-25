@@ -17,11 +17,11 @@ use prost::Message as _;
 pub enum Kind {
     /// The fleet's CA, signed by the root.
     Ca = 0,
-    /// A node: its libp2p key.
+    /// A node: its key.
     Node = 1,
     /// A person: their PIV key.
     User = 2,
-    /// A person's key for a while (a node's or a command's libp2p key), or
+    /// A person's key for a while (a node's or a command's key), or
     /// a node's: the key it runs with, its own on a token.
     Session = 3,
 }
@@ -79,7 +79,7 @@ pub struct Body {
     /// Who or what it is (`web1`, `alice`).
     #[prost(string, tag = "3")]
     pub name: String,
-    /// The subject's public key, libp2p's Protobuf encoding.
+    /// The subject's public key, as Protobuf.
     #[prost(bytes = "vec", tag = "4")]
     pub key: Vec<u8>,
     /// The role it gives (`none`, `viewer`, `operator`, `admin`).

@@ -1,5 +1,5 @@
-//! A node: the swarm (QUIC, and TCP with Noise and Yamux), the allow
-//! list that closes a stranger's connection before it says anything,
+//! A node: its peers reached over WireGuard (`wg`), the allow list that
+//! closes a stranger's connection before it says anything,
 //! the guard each request passes, and the session's methods called for
 //! the peers it lets through.
 
@@ -16,26 +16,15 @@ use crate::stream::Stream;
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use imux_kernel::Role;
-use libp2p::Transport as _;
-use libp2p::multiaddr::Protocol;
-use libp2p::pnet::{PnetConfig, PreSharedKey};
-use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
-use libp2p::swarm::behaviour::toggle::Toggle;
-use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
-use libp2p::{
-    Multiaddr, StreamProtocol, Swarm, allow_block_list, connection_limits, dcutr, gossipsub,
-    identify, kad, mdns, noise, relay, tcp, yamux,
-};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::addr::{Addr, Host, Over};
 use crate::config::Config;
-use crate::gate::{Gate, Gated};
+use crate::gate::Gate;
 use crate::guard::{Guard, Let};
 use crate::records::Records;
-use crate::swarm::Codec;
-#[cfg(feature = "wireguard")]
-use crate::wg::net::Net;
+use crate::wg::net::{Answering as AnswerTo, Event, Net, Place, Signed, Way};
 use crate::wire::{self, Request, Response};
 
 /// An answer: the method's, or why there is none.
@@ -580,49 +569,10 @@ fn same_file(file: &File, path: &Path) -> bool {
     }
 }
 
-/// The node's protocols. Each that talks to a peer by itself is
-/// [`Gated`]: held shut to a peer the [`Gate`] does not let in (a
-/// stranger, with `[ca]`, while it has its time to present a chain), so
-/// it is told and given nothing. Calls and streams are not gated so: the
-/// guard checks every one (a stranger is "not allowed"; its chain comes
-/// by a call). A protocol added here that talks to peers is a `Gated`
-/// one, and asked as a stranger by
-/// `a_stranger_to_a_ca_node_gets_nothing_from_any_protocol`
-/// (tests/discovery.rs).
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    /// Peers not on the allow list: their connections closed at once.
-    /// Off when certificates admit peers (`[ca]`): a stranger may then
-    /// connect, and is closed unless it presents a chain in time.
-    allowed: Toggle<allow_block_list::Behaviour<allow_block_list::AllowedPeers>>,
-    limits: connection_limits::Behaviour,
-    calls: request_response::Behaviour<Codec>,
-    streams: libp2p_stream::Behaviour,
-    /// Its listen addresses, told to peers (and theirs heard), for
-    /// Kademlia.
-    identify: Gated<identify::Behaviour>,
-    /// Peers found by ID through the bootstrap nodes.
-    kad: Gated<kad::Behaviour<kad::store::MemoryStore>>,
-    /// Reached through relays, when behind NAT.
-    relay_client: Gated<relay::client::Behaviour>,
-    /// A connection through a relay made direct, when it can be.
-    dcutr: Gated<dcutr::Behaviour>,
-    /// Serving as a relay (`relay = true`), for allowed peers only.
-    relay: Toggle<Gated<relay::Behaviour>>,
-    /// Allowed peers found on the LAN (`mdns = true`).
-    mdns: Toggle<mdns::tokio::Behaviour>,
-    /// Events across the mesh, each signed by its author.
-    events: Gated<gossipsub::Behaviour>,
-}
-
 /// How long a stranger has to present its chain when `[ca]` was taken
 /// away by a reload (the node takes strangers' connections until it
 /// restarts): `[ca] wait`'s default.
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
-
-/// The most listen addresses of a peer's kept: what it tells last
-/// replaces what it told before.
-const MOST_HEARD: usize = 16;
 
 /// The peers `config` lets in: its peers (by mesh.toml or a
 /// certificate), bootstrap nodes and relays.
@@ -633,47 +583,6 @@ fn admitted(config: &Config) -> impl Iterator<Item = PeerId> + '_ {
         .map(|peer| peer.id)
         .chain(config.bootstrap.iter().map(|(id, _)| *id))
         .chain(config.relays.iter().map(|(id, _)| *id))
-}
-
-/// Of the addresses a peer `told`, those kept (at most [`MOST_HEARD`]):
-/// first those it is connected from (`from`: reachable, as it shows),
-/// then those held already (`held`) that it still tells, then the rest
-/// as likely reachable from elsewhere: public before private, private
-/// before loopback, link-local and unspecified; told order kept among
-/// equals. Never the order of the set it told them from (a peer of many
-/// interfaces would lose its one reachable address to chance).
-fn heard_kept(told: Vec<Multiaddr>, from: &[Multiaddr], held: &[Multiaddr]) -> Vec<Multiaddr> {
-    let mut told: Vec<Multiaddr> = told.into_iter().fold(Vec::new(), |mut kept, addr| {
-        if !kept.contains(&addr) {
-            kept.push(addr);
-        }
-        kept
-    });
-    told.sort_by_key(|addr| {
-        if from.contains(addr) {
-            0
-        } else if held.contains(addr) {
-            1
-        } else {
-            2 + reach_rank(addr)
-        }
-    });
-    told.truncate(MOST_HEARD);
-    told
-}
-
-/// How likely `addr` is reached from elsewhere: 0 public (or a name), 1
-/// private, 2 loopback, 3 link-local or unspecified.
-fn reach_rank(addr: &Multiaddr) -> u8 {
-    match addr.iter().next() {
-        Some(Protocol::Ip4(ip)) if ip.is_unspecified() || ip.is_link_local() => 3,
-        Some(Protocol::Ip4(ip)) if ip.is_loopback() => 2,
-        Some(Protocol::Ip4(ip)) if ip.is_private() => 1,
-        Some(Protocol::Ip6(ip)) if ip.is_unspecified() || ip.is_unicast_link_local() => 3,
-        Some(Protocol::Ip6(ip)) if ip.is_loopback() => 2,
-        Some(Protocol::Ip6(ip)) if ip.is_unique_local() => 1,
-        _ => 0,
-    }
 }
 
 /// `text` (a topic heard, or why it was refused) cut short for the
@@ -692,33 +601,10 @@ fn said_topic(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// An event heard.
 struct Heard {
-    /// Who signed it: none, when no one did.
-    author: Option<PeerId>,
-    /// What it says: its topic, data and time, as JSON.
-    data: Vec<u8>,
-    way: HeardBy,
-}
-
-/// How an event came, for passing it on.
-enum HeardBy {
-    Libp2p(gossipsub::MessageId, gossipsub::TopicHash),
-    #[cfg(feature = "wireguard")]
-    Wireguard(crate::wg::net::Signed),
-}
-
-impl HeardBy {
-    /// Whether it came as an event on `topic` does.
-    fn is_for(&self, topic: &str) -> bool {
-        match self {
-            Self::Libp2p(_, sent_on) => gossip_topic(topic).hash() == *sent_on,
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard(_) => true,
-        }
-    }
-
-    const fn is_libp2p(&self) -> bool {
-        matches!(self, Self::Libp2p(..))
-    }
+    /// Who signed it.
+    author: PeerId,
+    /// Itself: what it says is its topic, data and time, as JSON.
+    event: Signed,
 }
 
 /// `nodes`' addresses, each ending with its node.
@@ -736,52 +622,8 @@ fn named(nodes: &[(PeerId, crate::addr::Addr)]) -> Vec<String> {
         .collect()
 }
 
-/// The gossipsub topic of mesh topic `topic`.
-fn gossip_topic(topic: &str) -> gossipsub::IdentTopic {
-    gossipsub::IdentTopic::new(format!("imux/{topic}"))
-}
-
 /// The largest event: a message, not a file.
 pub(crate) const MOST_EVENT: usize = 64 * 1024;
-
-/// A relay's limits for a circuit: long and large enough for a pane's
-/// stream (libp2p's defaults, two minutes and 128 KiB, are for hole
-/// punching only).
-fn relay_config() -> relay::Config {
-    relay::Config {
-        max_circuit_duration: Duration::from_hours(1),
-        max_circuit_bytes: 1 << 30,
-        ..relay::Config::default()
-    }
-}
-
-/// The longest a node waits before it asks a relay that went for its place
-/// again.
-const RESERVE_WAIT: Duration = Duration::from_secs(30);
-
-/// A place on a relay, which this node is reached through: asked for
-/// again whenever it is lost.
-struct Reservation {
-    relay: PeerId,
-    /// What is listened on for it (`…/p2p/RELAY/p2p-circuit`).
-    circuit: Multiaddr,
-    /// Its listener, while it is held or being asked for.
-    listener: Option<libp2p::core::transport::ListenerId>,
-    /// The times it was asked for since it was last held.
-    tries: u32,
-    /// When to ask again, once lost.
-    again: Instant,
-}
-
-impl Reservation {
-    /// Lost, or not given: to be asked for again a second from now, then
-    /// two, four, up to [`RESERVE_WAIT`].
-    fn lost(&mut self) {
-        self.listener = None;
-        self.again = Instant::now() + RESERVE_WAIT.min(Duration::from_secs(1 << self.tries.min(5)));
-        self.tries += 1;
-    }
-}
 
 /// What waits for a peer to be found.
 type Pending = Box<dyn FnOnce(&mut Node) + Send>;
@@ -942,9 +784,6 @@ impl Transfer {
     }
 }
 
-/// The mesh's own Kademlia: not the public one.
-const KAD: StreamProtocol = StreamProtocol::new("/imux/mesh/kad/1.0.0");
-
 /// The session a node is part of.
 #[derive(Debug, Clone, Default)]
 pub struct Here {
@@ -985,48 +824,8 @@ impl Own {
     }
 }
 
-/// Each protocol's streams taken by a task that does nothing else, each
-/// one's header read aside and the stream sent on to `asked`, so the
-/// swarm's backlog of them (`libp2p_stream::INBOUND_BACKLOG`, imux's
-/// patch: vendor/README.md) is emptied as they come. One dropped all the
-/// same (a flood past it) is opened again by its peer ([`Node::open`]).
-fn accept_streams(
-    control: &mut libp2p_stream::Control,
-    asked: &mpsc::Sender<StreamAsked>,
-) -> Result<(), String> {
-    for protocol in ACCEPTED {
-        let mut accepted = control
-            .accept(StreamProtocol::new(protocol))
-            .map_err(|err| format!("streams: {err}"))?;
-        let asked = asked.clone();
-        tokio::spawn(async move {
-            while let Some((peer, mut stream)) = accepted.next().await {
-                // Its header, read aside: a peer slow to say it holds up
-                // nothing else, and is dropped.
-                let asked = asked.clone();
-                tokio::spawn(async move {
-                    let header = within(
-                        HEADER_WAIT,
-                        "a peer's header",
-                        wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
-                    );
-                    if let Ok(Ok(request)) = header.await {
-                        let _ = asked
-                            .send((protocol, peer.into(), request, Stream::new(stream)))
-                            .await;
-                    }
-                });
-            }
-        });
-    }
-    Ok(())
-}
-
 /// A pane a peer's run opened, and the peer.
 type Opened = (PeerId, u64);
-
-/// A stream a peer asked for, its header read.
-type StreamAsked = (&'static str, PeerId, Request, Stream);
 
 /// The stream protocols a node takes: runs, files, each kind of pane stream,
 /// the older one shared by all, and channels.
@@ -1041,266 +840,6 @@ const ACCEPTED: [&str; 9] = [
     wire::STREAM_GATE,
     wire::CHANNEL,
 ];
-
-/// The node's swarm: QUIC, TCP and WebSocket (a browser's), or TCP
-/// alone behind a private network's key; relays reached either way.
-async fn swarm(
-    config: &Config,
-    key: Keypair,
-    gate: &Arc<Gate>,
-) -> Result<Swarm<Behaviour>, String> {
-    let (serve, mdns) = (config.relay, config.mdns);
-    let gate = Arc::clone(gate);
-    let behaviour = move |key: &libp2p::identity::Keypair, relay_client| {
-        behaviour(key, relay_client, serve, mdns, &gate)
-    };
-    let key = libp2p::identity::Keypair::try_from(&key)?;
-    let idle =
-        |swarm: libp2p::swarm::Config| swarm.with_idle_connection_timeout(Duration::from_secs(60));
-    let swarm = match config.pnet.as_ref().map(PreSharedKey::from) {
-        None => libp2p::SwarmBuilder::with_existing_identity(key)
-            .with_tokio()
-            .with_tcp(
-                tcp::Config::default(),
-                noise::Config::new,
-                yamux::Config::default,
-            )
-            .map_err(|err| format!("tcp: {err}"))?
-            .with_quic()
-            // Names in addresses (`/dns4/…`) resolved as the system does.
-            .with_dns()
-            .map_err(|err| format!("dns: {err}"))?
-            // A browser's way in (`/ws`): the same Noise and Yamux.
-            .with_websocket(noise::Config::new, yamux::Config::default)
-            .await
-            .map_err(|err| format!("websocket: {err}"))?
-            .with_relay_client(noise::Config::new, yamux::Config::default)
-            .map_err(|err| format!("relays: {err}"))?
-            .with_behaviour(behaviour)
-            .map_err(|err| format!("the swarm: {err}"))?
-            .with_swarm_config(idle)
-            .build(),
-        // A private network: TCP, each connection first proving the
-        // shared key (QUIC cannot carry it).
-        Some(psk) => libp2p::SwarmBuilder::with_existing_identity(key)
-            .with_tokio()
-            .with_other_transport(move |key| {
-                let noise = noise::Config::new(key)?;
-                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
-                    tcp::tokio::Transport::new(tcp::Config::default())
-                        .and_then(move |socket, _| PnetConfig::new(psk).handshake(socket))
-                        .upgrade(libp2p::core::upgrade::Version::V1)
-                        .authenticate(noise)
-                        .multiplex(yamux::Config::default())
-                        .timeout(Duration::from_secs(20)),
-                )
-            })
-            .map_err(|err| format!("pnet: {err}"))?
-            .with_relay_client(noise::Config::new, yamux::Config::default)
-            .map_err(|err| format!("relays: {err}"))?
-            .with_behaviour(behaviour)
-            .map_err(|err| format!("the swarm: {err}"))?
-            .with_swarm_config(idle)
-            .build(),
-    };
-    Ok(swarm)
-}
-
-/// `swarm` set up for `config`: its peers allowed and where they are,
-/// its bootstrap nodes and relays, where it listens, what it subscribes
-/// to.
-fn prepare(
-    swarm: &mut Swarm<Behaviour>,
-    config: &Config,
-    gate: &Gate,
-) -> Result<
-    (
-        HashSet<libp2p::core::transport::ListenerId>,
-        Vec<Reservation>,
-    ),
-    String,
-> {
-    gate.set(admitted(config));
-    for peer in config.peers.values() {
-        allow(swarm, peer.id);
-        for addr in &peer.addrs {
-            swarm.add_peer_address(peer.id.into(), addr.into());
-        }
-    }
-    for (id, addr) in &config.bootstrap {
-        // It may connect (to find peers through); it calls nothing
-        // unless it is a peer with a role.
-        allow(swarm, *id);
-        swarm
-            .behaviour_mut()
-            .kad
-            .add_address(&(*id).into(), addr.into());
-        swarm.add_peer_address((*id).into(), addr.into());
-    }
-    let mut listeners = HashSet::new();
-    for addr in &config.listen {
-        listeners.insert(
-            swarm
-                .listen_on(addr.into())
-                .map_err(|err| format!("listen {addr}: {}", whole(&err)))?,
-        );
-    }
-    let mut reservations = Vec::new();
-    for (id, addr) in &config.relays {
-        // Reachable through it: a reservation, kept up
-        // ([`Node::reserve_again`]).
-        allow(swarm, *id);
-        swarm.add_peer_address((*id).into(), addr.into());
-        let circuit = Multiaddr::from(addr).with(Protocol::P2pCircuit);
-        let listener = swarm
-            .listen_on(circuit.clone())
-            .map_err(|err| format!("relay {addr}: {}", whole(&err)))?;
-        reservations.push(Reservation {
-            relay: *id,
-            circuit,
-            listener: Some(listener),
-            tries: 0,
-            again: Instant::now(),
-        });
-    }
-    if !config.listen.is_empty() {
-        // It answers others' lookups, as it is reachable.
-        swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
-    }
-    let certified = config.ca.is_some().then_some("revocations");
-    for topic in config
-        .subscribe
-        .iter()
-        .map(String::as_str)
-        .chain(["revoke"])
-        .chain(certified)
-    {
-        swarm
-            .behaviour_mut()
-            .events
-            .subscribe(&gossip_topic(topic))
-            .map_err(|err| format!("subscribe {topic}: {err}"))?;
-    }
-    if !config.bootstrap.is_empty() {
-        // Known to the bootstrap nodes, so others find it.
-        let _ = swarm.behaviour_mut().kad.bootstrap();
-    }
-    Ok((listeners, reservations))
-}
-
-/// `err` with what caused it: libp2p's own words for a failed listener are
-/// often empty, and say nothing of an address in use.
-fn whole(err: &dyn std::error::Error) -> String {
-    let mut said: Vec<String> = Vec::new();
-    let mut next = Some(err);
-    while let Some(err) = next {
-        let text = err.to_string();
-        let text = text.trim();
-        // One that says its cause too is not said twice.
-        if !text.is_empty() && !said.iter().any(|before| before.contains(text)) {
-            said.push(text.to_owned());
-        }
-        next = err.source();
-    }
-    said.join(": ")
-}
-
-/// `listener` closed: when it was a relay's, its place is to be asked for
-/// again.
-fn lost(reservations: &mut [Reservation], listener: libp2p::core::transport::ListenerId) {
-    let held = |held: &&mut Reservation| held.listener == Some(listener);
-    if let Some(held) = reservations.iter_mut().find(held) {
-        held.lost();
-    }
-}
-
-/// Allows `peer` through the allow list, when there is one.
-fn allow(swarm: &mut Swarm<Behaviour>, peer: PeerId) {
-    if let Some(list) = swarm.behaviour_mut().allowed.as_mut() {
-        list.allow_peer(peer.into());
-    }
-}
-
-/// No longer allows `peer` through the allow list, when there is one.
-fn disallow(swarm: &mut Swarm<Behaviour>, peer: PeerId) {
-    if let Some(list) = swarm.behaviour_mut().allowed.as_mut() {
-        list.disallow_peer(peer.into());
-    }
-}
-
-/// The node's behaviours: `serve`, a relay too; `mdns`, peers found on
-/// the LAN; each that talks to peers behind `gate` (and, without `[ca]`,
-/// the allow list before it).
-fn behaviour(
-    key: &libp2p::identity::Keypair,
-    relay_client: relay::client::Behaviour,
-    serve: bool,
-    mdns: bool,
-    gate: &Arc<Gate>,
-) -> Result<Behaviour, Box<dyn std::error::Error + Send + Sync>> {
-    let listed = !gate.certified();
-    let id = key.public().to_peer_id();
-    let mdns = if mdns {
-        Some(mdns::tokio::Behaviour::new(mdns::Config::default(), id)?)
-    } else {
-        None
-    };
-    Ok(Behaviour {
-        relay_client: Gated::new(relay_client, gate),
-        dcutr: Gated::new(dcutr::Behaviour::new(id), gate),
-        relay: Toggle::from(
-            serve.then(|| Gated::new(relay::Behaviour::new(id, relay_config()), gate)),
-        ),
-        mdns: Toggle::from(mdns),
-        identify: Gated::new(
-            identify::Behaviour::new(identify::Config::new(
-                "/imux/mesh/0".to_owned(),
-                key.public(),
-            )),
-            gate,
-        ),
-        kad: Gated::new(
-            kad::Behaviour::with_config(
-                key.public().to_peer_id(),
-                kad::store::MemoryStore::new(key.public().to_peer_id()),
-                kad::Config::new(KAD),
-            ),
-            gate,
-        ),
-        allowed: Toggle::from(listed.then(allow_block_list::Behaviour::default)),
-        limits: connection_limits::Behaviour::new(
-            connection_limits::ConnectionLimits::default()
-                .with_max_pending_incoming(Some(32))
-                .with_max_established(Some(512))
-                .with_max_established_per_peer(Some(MOST_PER_PEER)),
-        ),
-        calls: request_response::Behaviour::with_codec(
-            Codec,
-            [(StreamProtocol::new(wire::PROTOCOL), ProtocolSupport::Full)],
-            request_response::Config::default()
-                .with_request_timeout(PEER_WAIT)
-                .with_max_concurrent_streams(64),
-        ),
-        streams: libp2p_stream::Behaviour::new(),
-        events: Gated::new(
-            gossipsub::Behaviour::new(
-                // Signed by its author, checked strictly; each one judged
-                // here before it is passed on.
-                gossipsub::MessageAuthenticity::Signed(key.clone()),
-                gossipsub::ConfigBuilder::default()
-                    .validation_mode(gossipsub::ValidationMode::Strict)
-                    .validate_messages()
-                    .max_transmit_size(MOST_EVENT)
-                    // An event older than MOST_AGE is refused as stale
-                    // (`heard`): one sent again sooner is still known here
-                    // as seen, so none is taken twice.
-                    .duplicate_cache_time(Duration::from_millis(2 * crate::guard::MOST_AGE))
-                    .build()?,
-            )?,
-            gate,
-        ),
-    })
-}
 
 /// Milliseconds since the Unix epoch.
 #[must_use]
@@ -1338,362 +877,87 @@ type Answering = std::pin::Pin<Box<dyn Future<Output = (Answer, AnswerTo, Asked)
 
 /// What carries a node's calls: the one place that says how its peers are
 /// connected, let in, closed on, called and answered.
-enum Transport {
-    Libp2p {
-        swarm: Box<Swarm<Behaviour>>,
-        control: libp2p_stream::Control,
-    },
-    #[cfg(feature = "wireguard")]
-    Wireguard { net: Net, key: Keypair },
-}
-
-/// A call of this node's under way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum CallId {
-    Libp2p(OutboundRequestId),
-    #[cfg(feature = "wireguard")]
-    Wireguard(u64),
-}
-
-/// A connection to a peer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum LinkId {
-    Libp2p(libp2p::swarm::ConnectionId),
-    #[cfg(feature = "wireguard")]
-    Wireguard(u64),
-}
-
-/// Where the answer to a peer's call goes.
-#[derive(Debug)]
-enum AnswerTo {
-    Libp2p(ResponseChannel<Response>),
-    #[cfg(feature = "wireguard")]
-    Wireguard(crate::wg::net::Answering),
-}
-
-/// What happened among the peers.
-enum Happened {
-    Libp2p(SwarmEvent<BehaviourEvent>),
-    #[cfg(feature = "wireguard")]
-    Wireguard(crate::wg::net::Event),
-}
-
-/// Opens streams to peers, for a task of its own.
-#[derive(Clone)]
-enum Opener {
-    Libp2p(libp2p_stream::Control),
-    #[cfg(feature = "wireguard")]
-    Wireguard(crate::wg::net::Opener),
-}
-
-impl Opener {
-    async fn open(&mut self, peer: PeerId, protocol: &'static str) -> Result<Stream, String> {
-        match self {
-            Self::Libp2p(control) => control
-                .open_stream(peer.into(), StreamProtocol::new(protocol))
-                .await
-                .map(Stream::new)
-                .map_err(|err| match err {
-                    libp2p_stream::OpenStreamError::UnsupportedProtocol(_) => {
-                        format!("{OLDER} {protocol}")
-                    }
-                    err => err.to_string(),
-                }),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard(opener) => opener.open(peer, protocol).await,
-        }
-    }
+struct Transport {
+    wg: Net,
+    key: Keypair,
 }
 
 impl Transport {
-    fn id(&self) -> PeerId {
-        match self {
-            Self::Libp2p { swarm, .. } => (*swarm.local_peer_id()).into(),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => net.me(),
-        }
-    }
-
-    /// What its peers are reached over.
-    const fn name(&self) -> &'static str {
-        match self {
-            Self::Libp2p { .. } => "libp2p",
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { .. } => "wireguard",
-        }
-    }
-
-    /// What happens next. Dropped before it is ready, nothing is lost.
-    async fn next(&mut self) -> Happened {
-        match self {
-            Self::Libp2p { swarm, .. } => Happened::Libp2p(swarm.select_next_some().await),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => match net.event().await {
-                Some(event) => Happened::Wireguard(event),
-                None => std::future::pending().await,
-            },
-        }
-    }
-
-    /// libp2p's swarm, for what only it does.
-    #[cfg_attr(
-        not(feature = "wireguard"),
-        expect(clippy::unnecessary_wraps, reason = "none over WireGuard")
-    )]
-    fn swarm(&mut self) -> Option<&mut Swarm<Behaviour>> {
-        match self {
-            Self::Libp2p { swarm, .. } => Some(swarm),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { .. } => None,
-        }
-    }
-
-    /// Lets `peer` connect, where not everyone may.
-    fn allow(&mut self, peer: PeerId) {
-        match self {
-            Self::Libp2p { swarm, .. } => allow(swarm, peer),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => net.allow(peer),
-        }
-    }
-
     /// No longer lets `peer` connect; closes on it.
-    fn disallow(&mut self, peer: PeerId) {
-        match self {
-            Self::Libp2p { swarm, .. } => disallow(swarm, peer),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => {
-                net.expect(peer, false);
-                net.disallow(&peer);
-                net.disconnect(&peer);
-            }
-        }
+    fn disallow(&self, peer: PeerId) {
+        self.wg.expect(peer, false);
+        self.wg.disallow(&peer);
+        self.wg.disconnect(&peer);
     }
 
     /// Lets the holder of `code`, a code's key, connect: into a private
-    /// network over WireGuard without that network's key.
-    fn expect(&mut self, code: PeerId) {
-        self.allow(code);
-        #[cfg(feature = "wireguard")]
-        if let Self::Wireguard { net, .. } = self {
-            net.expect(code, true);
-        }
-    }
-
-    /// The holder of `code` has to have the private network's key again.
-    #[cfg_attr(
-        not(feature = "wireguard"),
-        expect(
-            clippy::unused_self,
-            clippy::missing_const_for_fn,
-            reason = "WireGuard's alone"
-        )
-    )]
-    fn unexpect(&self, code: PeerId) {
-        #[cfg(feature = "wireguard")]
-        if let Self::Wireguard { net, .. } = self {
-            net.expect(code, false);
-        }
-        #[cfg(not(feature = "wireguard"))]
-        let _ = code;
-    }
-
-    /// Closes `peer`'s connections.
-    fn disconnect(&mut self, peer: PeerId) {
-        match self {
-            Self::Libp2p { swarm, .. } => {
-                let _ = swarm.disconnect_peer_id(peer.into());
-            }
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => net.disconnect(&peer),
-        }
-    }
-
-    fn is_connected(&self, peer: &PeerId) -> bool {
-        match self {
-            Self::Libp2p { swarm, .. } => swarm.is_connected(&(*peer).into()),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => net.is_connected(peer),
-        }
-    }
-
-    /// The peers connected.
-    fn connected(&self) -> Vec<PeerId> {
-        match self {
-            Self::Libp2p { swarm, .. } => {
-                swarm.connected_peers().map(|peer| (*peer).into()).collect()
-            }
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => net.connected(),
-        }
+    /// network without that network's key.
+    fn expect(&self, code: PeerId) {
+        self.wg.allow(code);
+        self.wg.expect(code, true);
     }
 
     /// Calls `peer` at `addr` from now on, too.
-    fn add_address(&mut self, peer: PeerId, addr: &crate::addr::Addr) {
-        match self {
-            Self::Libp2p { swarm, .. } => swarm.add_peer_address(peer.into(), addr.into()),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => {
-                let Some(at) = place(addr) else {
-                    return;
-                };
-                match (addr.relayed, addr.node) {
-                    // Its relay's address: found through that one.
-                    (Some(_), Some(relay)) => {
-                        net.add_address(relay, at);
-                        net.add_hub(relay);
-                    }
-                    (Some(_), None) => {}
-                    (None, _) => net.add_address(peer, at),
-                }
+    fn add_address(&self, peer: PeerId, addr: &Addr) {
+        let Some(at) = place(addr) else {
+            return;
+        };
+        match (addr.relayed, addr.node) {
+            // Its relay's address: found through that one.
+            (Some(_), Some(relay)) => {
+                self.wg.add_address(relay, at);
+                self.wg.add_hub(relay);
             }
-        }
-    }
-
-    /// `hub` is a node the others are found and reached through.
-    #[cfg(feature = "wireguard")]
-    fn add_hub(&self, hub: PeerId) {
-        if let Self::Wireguard { net, .. } = self {
-            net.add_hub(hub);
+            (Some(_), None) => {}
+            (None, _) => self.wg.add_address(peer, at),
         }
     }
 
     /// Where it listens, as told to people and in invitations.
     fn listening(&self) -> Vec<String> {
-        match self {
-            Self::Libp2p { swarm, .. } => swarm.listeners().map(ToString::to_string).collect(),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => net
-                .at()
-                .map(own_address)
-                .map(multiaddr)
-                .into_iter()
-                .chain(net.at_tcp().into_iter().map(own_address).map(tcp_multiaddr))
-                .map(|at| at.to_string())
-                .collect(),
-        }
-    }
-
-    /// Asks `peer` `request`; its answer comes as an event, by this ID.
-    fn call(&mut self, peer: PeerId, request: Request) -> CallId {
-        match self {
-            Self::Libp2p { swarm, .. } => CallId::Libp2p(
-                swarm
-                    .behaviour_mut()
-                    .calls
-                    .send_request(&peer.into(), request),
-            ),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => CallId::Wireguard(net.call(peer, request)),
-        }
-    }
-
-    /// Answers a peer's call. Nothing, when the peer is gone.
-    fn answer(&mut self, to: AnswerTo, response: Response) {
-        match to {
-            AnswerTo::Libp2p(channel) => {
-                if let Some(swarm) = self.swarm() {
-                    let _ = swarm.behaviour_mut().calls.send_response(channel, response);
-                }
-            }
-            #[cfg(feature = "wireguard")]
-            AnswerTo::Wireguard(to) => to.send(response),
-        }
-    }
-
-    fn opener(&self) -> Opener {
-        match self {
-            Self::Libp2p { control, .. } => Opener::Libp2p(control.clone()),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, .. } => Opener::Wireguard(net.opener()),
-        }
+        let udp = self.wg.at().map(|at| address(own_address(at), Over::Quic));
+        let tcp = self.wg.at_tcp().into_iter();
+        let tcp = tcp.map(|at| address(own_address(at), Over::Tcp));
+        udp.into_iter()
+            .chain(tcp)
+            .map(|at| at.to_string())
+            .collect()
     }
 
     /// What the transport needs done now and then.
-    #[cfg(feature = "wireguard")]
     fn tick(&self) {
         // Not signed, it is tried again the next time: the vouch held is
         // good for hours yet.
-        if let Self::Wireguard { net, key } = self {
-            let _ = net.renew(key, now_ms() / 1000);
-        }
+        let _ = self.wg.renew(&self.key, now_ms() / 1000);
     }
 
-    /// The event heard by `way` from `from` is taken, and passed on, or
-    /// not.
-    fn judged(&mut self, way: HeardBy, from: PeerId, taken: bool) {
-        match (self, way) {
-            (Self::Libp2p { swarm, .. }, HeardBy::Libp2p(id, _)) => {
-                let acceptance = if taken {
-                    gossipsub::MessageAcceptance::Accept
-                } else {
-                    gossipsub::MessageAcceptance::Reject
-                };
-                swarm
-                    .behaviour_mut()
-                    .events
-                    .report_message_validation_result(&id, &from.into(), acceptance);
-            }
-            #[cfg(feature = "wireguard")]
-            (Self::Wireguard { net, .. }, HeardBy::Wireguard(event)) if taken => {
-                net.pass_on(&event, &from);
-            }
-            #[cfg(feature = "wireguard")]
-            _ => {}
+    /// Publishes `payload`, signed by this node.
+    fn publish(&self, payload: &str) -> Result<(), String> {
+        if payload.len() > MOST_EVENT {
+            return Err("too long".to_owned());
         }
-    }
-
-    /// Publishes `payload` on `topic`, signed by this node.
-    fn publish(&mut self, topic: &str, payload: String) -> Result<(), String> {
-        match self {
-            Self::Libp2p { swarm, .. } => swarm
-                .behaviour_mut()
-                .events
-                .publish(gossip_topic(topic), payload)
-                .map(|_| ())
-                .map_err(|err| err.to_string()),
-            #[cfg(feature = "wireguard")]
-            Self::Wireguard { net, key } => {
-                if payload.len() > MOST_EVENT {
-                    return Err("too long".to_owned());
-                }
-                net.publish(payload.as_bytes(), key)
-            }
-        }
+        self.wg.publish(payload.as_bytes(), &self.key)
     }
 
     /// Tells `peer` alone the event `said`.
-    #[cfg(feature = "wireguard")]
     fn tell(&self, peer: PeerId, said: &Value) {
-        if let Self::Wireguard { net, key } = self {
-            // Not signed, it is told when they next connect.
-            let _ = net.tell(peer, said.to_string().as_bytes(), key);
-        }
-    }
-
-    /// `peer` out of the routing table.
-    fn forget_route(&mut self, peer: PeerId) {
-        if let Some(swarm) = self.swarm() {
-            swarm.behaviour_mut().kad.remove_peer(&peer.into());
-        }
+        // Not signed, it is told when they next connect.
+        let _ = self.wg.tell(peer, said.to_string().as_bytes(), &self.key);
     }
 }
 
-/// The address `addr` is listened on over WireGuard, and whether over TCP.
-#[cfg(feature = "wireguard")]
-fn listen_at(addr: &crate::addr::Addr) -> Option<(std::net::SocketAddr, bool)> {
-    use crate::addr::{Host, Over};
+/// The address `addr` is listened on, and whether over TCP.
+const fn listen_at(addr: &Addr) -> Option<(std::net::SocketAddr, bool)> {
+    use std::net::SocketAddr;
     match (&addr.host, addr.over, addr.relayed) {
-        (Host::Ip(ip), Over::Quic, None) => Some(((*ip, addr.port).into(), false)),
-        (Host::Ip(ip), Over::Tcp, None) => Some(((*ip, addr.port).into(), true)),
+        (Host::Ip(ip), Over::Quic, None) => Some((SocketAddr::new(*ip, addr.port), false)),
+        (Host::Ip(ip), Over::Tcp, None) => Some((SocketAddr::new(*ip, addr.port), true)),
         _ => None,
     }
 }
 
-/// Where `addr` is called over WireGuard: nowhere for a `WebSocket`.
-#[cfg(feature = "wireguard")]
-fn place(addr: &crate::addr::Addr) -> Option<crate::wg::net::Place> {
-    use crate::addr::{Host, Over};
+/// Where `addr` is called: nowhere for a `WebSocket`.
+fn place(addr: &Addr) -> Option<Place> {
     let host = match &addr.host {
         Host::Ip(ip) => ip.to_string(),
         Host::Dns(name) | Host::Dns4(name) | Host::Dns6(name) => name.clone(),
@@ -1703,24 +967,26 @@ fn place(addr: &crate::addr::Addr) -> Option<crate::wg::net::Place> {
         Over::Tcp => true,
         Over::Ws | Over::Wss => return None,
     };
-    Some(crate::wg::net::Place {
+    Some(Place {
         host,
         port: addr.port,
         tcp,
     })
 }
 
-/// `at` as addresses are told until libp2p goes.
-#[cfg(feature = "wireguard")]
-fn multiaddr(at: std::net::SocketAddr) -> Multiaddr {
-    Multiaddr::from(at.ip())
-        .with(Protocol::Udp(at.port()))
-        .with(Protocol::QuicV1)
+/// `at`, as mesh.toml writes it.
+const fn address(at: std::net::SocketAddr, over: Over) -> Addr {
+    Addr {
+        host: Host::Ip(at.ip()),
+        port: at.port(),
+        over,
+        node: None,
+        relayed: None,
+    }
 }
 
 /// `at`, or for every address of the machine's the one it has on the way
 /// out: what another is told to call. Nothing is sent to find it.
-#[cfg(feature = "wireguard")]
 fn own_address(at: std::net::SocketAddr) -> std::net::SocketAddr {
     use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
     if !at.ip().is_unspecified() {
@@ -1734,41 +1000,28 @@ fn own_address(at: std::net::SocketAddr) -> std::net::SocketAddr {
     found.map_or(at, |own| SocketAddr::new(own.ip(), at.port()))
 }
 
-#[cfg(feature = "wireguard")]
-fn tcp_multiaddr(at: std::net::SocketAddr) -> Multiaddr {
-    Multiaddr::from(at.ip()).with(Protocol::Tcp(at.port()))
-}
-
-/// The way to a peer, as addresses are told until libp2p goes.
-#[cfg(feature = "wireguard")]
-fn way(way: crate::wg::net::Way) -> Multiaddr {
-    use crate::wg::net::Way;
+/// The way to a peer, as it is told: its address, or the relay it is
+/// reached through.
+fn way(way: Way) -> String {
     match way {
-        Way::At(at) => multiaddr(at),
-        Way::Hub(hub) => Multiaddr::empty()
-            .with(Protocol::P2p(hub.into()))
-            .with(Protocol::P2pCircuit),
+        Way::At(at) => address(at, Over::Quic).to_string(),
+        Way::Hub(hub) => format!("/p2p/{hub}/p2p-circuit"),
     }
 }
 
-/// What a node starts with: its transport, its peers told to it, and where
-/// it listens.
-struct Up {
-    net: Transport,
-    listening: Vec<Multiaddr>,
-    listeners: HashSet<libp2p::core::transport::ListenerId>,
-    reservations: Vec<Reservation>,
-}
-
-/// Over WireGuard, as `config` says.
-#[cfg(feature = "wireguard")]
-async fn up_over_wireguard(config: &Config, key: Keypair, gate: &Arc<Gate>) -> Result<Up, String> {
+/// What a node of `config` starts with: its transport, its peers told to
+/// it, and where it listens.
+async fn up(
+    config: &Config,
+    key: Keypair,
+    gate: &Arc<Gate>,
+) -> Result<(Transport, Vec<Addr>), String> {
     let (mut at, mut tcp) = (None, Vec::new());
     for addr in &config.listen {
         match listen_at(addr) {
             Some((on, true)) => tcp.push(on),
             Some((on, false)) if at.is_none() => at = Some(on),
-            Some(_) => return Err("listen: one UDP address, over WireGuard".to_owned()),
+            Some(_) => return Err("listen: one UDP address, not two".to_owned()),
             None => return Err(format!("listen {addr}: an IP address, over UDP or TCP")),
         }
     }
@@ -1784,89 +1037,31 @@ async fn up_over_wireguard(config: &Config, key: Keypair, gate: &Arc<Gate>) -> R
         now: now_ms() / 1000,
     };
     let any = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
-    let net = Net::listen(at.unwrap_or(any), setup).await?;
-    let mut listening = match at {
-        None => Vec::new(),
-        Some(_) => vec![multiaddr(net.at().map_err(|err| err.to_string())?)],
-    };
-    for on in tcp {
-        let on = net.listen_tcp(on).await?;
-        listening.push(tcp_multiaddr(on));
+    let wg = Net::listen(at.unwrap_or(any), setup).await?;
+    let mut listening = Vec::new();
+    if at.is_some() {
+        let on = wg.at().map_err(|err| err.to_string())?;
+        listening.push(address(on, Over::Quic));
     }
-    let mut net = Transport::Wireguard { net, key };
+    for on in tcp {
+        listening.push(address(wg.listen_tcp(on).await?, Over::Tcp));
+    }
+    let up = Transport { wg, key };
     for peer in config.peers.values() {
-        net.allow(peer.id);
+        up.wg.allow(peer.id);
         for addr in &peer.addrs {
-            net.add_address(peer.id, addr);
+            up.add_address(peer.id, addr);
         }
     }
     for (id, addr) in config.bootstrap.iter().chain(&config.relays) {
-        net.add_address(*id, addr);
-        net.add_hub(*id);
+        up.add_address(*id, addr);
+        up.wg.add_hub(*id);
     }
-    if config.mdns
-        && let Transport::Wireguard { net, .. } = &net
-    {
-        net.find_on_lan(crate::wg::lan::GROUP, std::net::Ipv4Addr::UNSPECIFIED)?;
+    if config.mdns {
+        up.wg
+            .find_on_lan(crate::wg::lan::GROUP, std::net::Ipv4Addr::UNSPECIFIED)?;
     }
-    Ok(Up {
-        net,
-        listening,
-        listeners: HashSet::new(),
-        reservations: Vec::new(),
-    })
-}
-
-/// Over libp2p, as `config` says; what peers open sent to `asked`.
-async fn up_over_libp2p(
-    config: &Config,
-    key: Keypair,
-    gate: &Arc<Gate>,
-    asked: &mpsc::Sender<StreamAsked>,
-) -> Result<Up, String> {
-    let mut swarm = swarm(config, key, gate).await?;
-    let (listeners, mut reservations) = prepare(&mut swarm, config, gate)?;
-    // Where it listens (a port of 0 is chosen now): known before
-    // anyone is told, each listener up (by its id: a wildcard gives
-    // an address an interface, a relay's circuit is not its own).
-    // Its addresses after these are taken as they come (the swarm's `NewListenAddr`).
-    let mut listening = Vec::new();
-    let mut up = HashSet::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while up.len() < listeners.len() {
-        match tokio::time::timeout_at(deadline, swarm.select_next_some()).await {
-            Ok(SwarmEvent::NewListenAddr {
-                listener_id,
-                address,
-            }) if listeners.contains(&listener_id) => {
-                up.insert(listener_id);
-                listening.push(address);
-            }
-            Ok(SwarmEvent::ListenerError { error, .. }) => return Err(error.to_string()),
-            Ok(SwarmEvent::ListenerClosed { listener_id, .. }) => {
-                lost(&mut reservations, listener_id);
-            }
-            Ok(_) => {}
-            Err(_) => return Err("no address to listen on came up".to_owned()),
-        }
-    }
-    if config.relay {
-        // A relay tells its clients where it is: where it listens.
-        for addr in &listening {
-            swarm.add_external_address(addr.clone());
-        }
-    }
-    let mut control = swarm.behaviour().streams.new_control();
-    accept_streams(&mut control, asked)?;
-    Ok(Up {
-        net: Transport::Libp2p {
-            swarm: Box::new(swarm),
-            control,
-        },
-        listening,
-        listeners,
-        reservations,
-    })
+    Ok((up, listening))
 }
 
 /// A node, running.
@@ -1885,7 +1080,7 @@ pub struct Node {
     guard: Guard,
     local: mpsc::Sender<Local>,
     audit: Audit,
-    waiting: HashMap<CallId, oneshot::Sender<Answer>>,
+    waiting: HashMap<u64, oneshot::Sender<Answer>>,
     answering: FuturesUnordered<Answering>,
     /// The handovers peers gave, checked, as taken: [`handed_over`].
     handed: Vec<crate::handover::Handover>,
@@ -1904,15 +1099,9 @@ pub struct Node {
     /// closed, and since when.
     leaving: Option<(oneshot::Sender<()>, Instant)>,
     here: Here,
-    /// The streams peers opened, each with its header read.
-    headers: mpsc::Receiver<StreamAsked>,
     /// The panes peers' runs opened ([`Node::run_asked`]), told here to be
     /// theirs as a `pane.open` of theirs is.
     ran: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
-    /// Lookups under way, by the peer looked for.
-    lookups: HashMap<kad::QueryId, PeerId>,
-    /// What waits for a peer to be found.
-    queued: HashMap<PeerId, Vec<Pending>>,
     /// Peers this node's chain was presented to, or is being: what waits
     /// for that.
     presented: HashMap<PeerId, Option<Vec<Pending>>>,
@@ -1920,7 +1109,7 @@ pub struct Node {
     /// one let go before its connection closed is told gone by it.
     told_connected: HashMap<PeerId, String>,
     /// Chains presented, by their request.
-    presenting: HashMap<CallId, PeerId>,
+    presenting: HashMap<u64, PeerId>,
     /// Peers an old chain is being presented to (the chain renewed
     /// meanwhile): the new one presented once that is answered.
     stale: HashSet<PeerId>,
@@ -1935,17 +1124,15 @@ pub struct Node {
     renewing: (Option<oneshot::Receiver<Answer>>, Option<Instant>),
     /// Its own key on a token: the session certificate it runs with.
     own: Option<Own>,
-    /// Who is let in ([`admitted`]): every protocol that talks to a peer
-    /// by itself holds a stranger's connection shut ([`Gated`]). It holds
+    /// Who is let in ([`admitted`]): asked by the transport before it tells
+    /// or gives a peer anything by itself. It holds
     /// the peers barred too ([`Gate::bars`]: revoked here, or by the CA's
     /// list), the one record every way in reads ([`Node::bar`]).
     gate: Arc<Gate>,
-    /// Where each peer's connections come from: what it tells of its
-    /// addresses, these kept first ([`Node::listens_at`]).
-    remotes: HashMap<PeerId, HashMap<LinkId, Multiaddr>>,
+    /// Each peer's connections, and the way each goes.
+    remotes: HashMap<PeerId, HashMap<u64, String>>,
     /// The connections whose peers were told the revocations held.
-    #[cfg(feature = "wireguard")]
-    told_revocations: HashSet<(PeerId, LinkId)>,
+    told_revocations: HashSet<(PeerId, u64)>,
     /// The session sides of channels peers opened here.
     channels: Channels,
     /// The pane streams each peer has open here.
@@ -1965,10 +1152,6 @@ pub struct Node {
     dropped: u64,
     /// When the drops were last said.
     dropped_said: Option<Instant>,
-    /// Its own listeners (mesh.toml's `listen`, not a relay's circuit).
-    listeners: HashSet<libp2p::core::transport::ListenerId>,
-    /// Its places on the relays it is reached through.
-    reservations: Vec<Reservation>,
     /// The CA's revocation list held: the newest that checked out.
     crl: crate::cert::Revocations,
     /// Each admitted peer's chain, its serials and keys: revoking any
@@ -1987,7 +1170,7 @@ pub struct Started {
     /// Its peer ID.
     pub id: PeerId,
     /// Where it listens.
-    pub listening: Vec<Multiaddr>,
+    pub listening: Vec<Addr>,
 }
 
 impl Node {
@@ -2006,33 +1189,16 @@ impl Node {
             gate.bar(*peer);
         }
         let config = without(config, |id| gate.bars(id));
-        let (asked_streams, headers) = mpsc::channel(64);
-        #[cfg(feature = "wireguard")]
-        let up = if config.wireguard {
-            up_over_wireguard(&config, key, &gate).await?
-        } else {
-            up_over_libp2p(&config, key, &gate, &asked_streams).await?
-        };
-        #[cfg(not(feature = "wireguard"))]
-        let up = up_over_libp2p(&config, key, &gate, &asked_streams).await?;
-        let Up {
-            net,
-            listening,
-            listeners,
-            reservations,
-        } = up;
-        let id = net.id();
+        let (net, listening) = up(&config, key, &gate).await?;
+        let id = net.wg.me();
         let (asks, asked) = mpsc::channel(256);
         let node = Self {
             net,
             guard: Guard::new(&config, &here.session),
             own: here.token.clone().map(Own::new),
             here,
-            headers,
             ran: mpsc::channel(64),
-            lookups: HashMap::new(),
             remotes: HashMap::new(),
-            #[cfg(feature = "wireguard")]
             told_revocations: HashSet::new(),
             presented: HashMap::new(),
             told_connected: HashMap::new(),
@@ -2042,8 +1208,6 @@ impl Node {
             invites: HashMap::new(),
             renewing: (None, None),
             gate,
-            listeners,
-            reservations,
             channels: Channels::default(),
             streams: Counts::new("streams"),
             runs: Counts::new("runs"),
@@ -2056,7 +1220,6 @@ impl Node {
             crl: crate::cert::Revocations::default(),
             chains: HashMap::new(),
             proofs: HashMap::new(),
-            queued: HashMap::new(),
             file: config.clone(),
             admitted: BTreeMap::new(),
             config,
@@ -2104,10 +1267,7 @@ impl Node {
                 _ = tick.tick() => {
                     self.told_kept();
                     self.drop_unproven();
-                    self.reserve_again();
-                    #[cfg(feature = "wireguard")]
                     self.net.tick();
-                    #[cfg(feature = "wireguard")]
                     self.tell_revocations();
                     self.forget_old_invites();
                     self.renew_own();
@@ -2115,11 +1275,8 @@ impl Node {
                     self.expire();
                     self.left();
                 }
-                Some((protocol, peer, request, stream)) = self.headers.recv() => {
-                    self.opened(protocol, peer, &request, stream);
-                }
                 Some((peer, pane)) = self.ran.1.recv() => self.guard.opened(&peer, pane),
-                event = self.net.next() => self.happened(event),
+                Some(event) = self.net.wg.event() => self.happened(event),
                 ask = asked.recv() => match ask {
                     Some(Ask::Stop { reply }) => {
                         // The records still waiting: room given them a
@@ -2130,26 +1287,26 @@ impl Node {
                             self.told_kept();
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }
-                        let peers: Vec<PeerId> = self.net.connected();
+                        let peers: Vec<PeerId> = self.net.wg.connected();
                         for peer in peers {
-                            self.net.disconnect(peer);
+                            self.net.wg.disconnect(&peer);
                         }
-                        // The swarm driven a moment more, so each close is
+                        // The transport driven a moment more, so each close is
                         // sent: its peers see it go at once, not when the
                         // connection times out (a node stopped shows gone
                         // in their trees). What comes meanwhile is dropped.
                         let deadline = Instant::now() + CLOSE_WAIT;
-                        while !self.net.connected().is_empty() {
+                        while !self.net.wg.connected().is_empty() {
                             let left = deadline.saturating_duration_since(Instant::now());
                             if left.is_zero()
-                                || tokio::time::timeout(left, self.net.next())
+                                || tokio::time::timeout(left, self.net.wg.event())
                                     .await
                                     .is_err()
                             {
                                 break;
                             }
                         }
-                        // Told once its swarm (its listeners) is gone, so
+                        // Told once its transport (its listeners) is gone, so
                         // a node started after it may take its addresses.
                         drop(self);
                         let _ = reply.send(());
@@ -2186,44 +1343,34 @@ impl Node {
         }
     }
 
-    fn happened(&mut self, event: Happened) {
-        match event {
-            Happened::Libp2p(event) => self.event(event),
-            #[cfg(feature = "wireguard")]
-            Happened::Wireguard(event) => self.wireguard_event(event),
-        }
-    }
-
-    #[cfg(feature = "wireguard")]
-    fn wireguard_event(&mut self, event: crate::wg::net::Event) {
-        use crate::wg::net::Event;
+    fn happened(&mut self, event: Event) {
         match event {
             Event::Connected {
                 peer,
                 connection,
                 at,
-            } => self.arrived(peer, LinkId::Wireguard(connection), &way(at)),
+            } => self.arrived(peer, connection, &way(at)),
             Event::Moved {
                 peer,
                 connection,
                 at,
             } => {
                 if let Some(links) = self.remotes.get_mut(&peer) {
-                    links.insert(LinkId::Wireguard(connection), way(at));
+                    links.insert(connection, way(at));
                 }
             }
             Event::Closed {
                 peer,
                 connection,
                 left,
-            } => self.departed(peer, LinkId::Wireguard(connection), left == 0),
+            } => self.departed(peer, connection, left == 0),
             Event::Asked {
                 peer,
                 request,
                 answer,
-            } => self.request(peer, &request, AnswerTo::Wireguard(answer)),
+            } => self.request(peer, &request, answer),
             Event::Answered { call, answer } => {
-                self.call_answered(CallId::Wireguard(call), answer);
+                self.call_answered(call, answer);
             }
             Event::Opened {
                 peer,
@@ -2236,30 +1383,22 @@ impl Node {
                 author,
                 event,
             } => {
-                let heard = Heard {
-                    author: Some(author),
-                    data: event.said().to_vec(),
-                    way: HeardBy::Wireguard(event),
-                };
-                self.heard(from, heard);
+                let heard = Heard { author, event };
+                self.heard(from, &heard);
             }
         }
     }
 
     /// Tells the peers newly connected, once let in, the revocations held:
     /// one that was away when they were published has them all the same.
-    #[cfg(feature = "wireguard")]
     fn tell_revocations(&mut self) {
-        if !matches!(self.net, Transport::Wireguard { .. }) {
-            return;
-        }
         let remotes = &self.remotes;
         self.told_revocations
             .retain(|(peer, link)| remotes.get(peer).is_some_and(|all| all.contains_key(link)));
         if self.config.ca.is_none() || self.here.trust.revocations.is_empty() {
             return;
         }
-        let untold: Vec<(PeerId, LinkId)> = self
+        let untold: Vec<(PeerId, u64)> = self
             .remotes
             .iter()
             .filter(|(peer, _)| self.gate.lets_in(peer))
@@ -2277,14 +1416,14 @@ impl Node {
 
     /// This node's peer ID.
     fn id(&self) -> PeerId {
-        self.net.id()
+        self.net.wg.me()
     }
 
     /// Leaving: told once no connection is left, or [`LEAVE_WAIT`] is
     /// over.
     fn left(&mut self) {
         let over = self.leaving.as_ref().is_some_and(|(_, since)| {
-            self.net.connected().is_empty() || since.elapsed() >= LEAVE_WAIT
+            self.net.wg.connected().is_empty() || since.elapsed() >= LEAVE_WAIT
         });
         if over && let Some((reply, _)) = self.leaving.take() {
             let _ = reply.send(());
@@ -2323,7 +1462,7 @@ impl Node {
         };
         self.audited(asked.entry);
         // The peer gone: its answer has nowhere to go.
-        self.net.answer(channel, response);
+        channel.send(response);
     }
 
     /// The revocations `trust` holds that this node does not yet, taken:
@@ -2662,7 +1801,7 @@ impl Node {
         }
     }
 
-    /// Tells the session `message`, never waiting (the swarm's loop runs
+    /// Tells the session `message`, never waiting (the node's loop runs
     /// on): whether it was taken. What may be lost (a peer's state, who
     /// typed, an event): what a full queue drops is counted and said, at
     /// most every ten seconds, never dropped unsaid. A record to keep
@@ -2707,9 +1846,9 @@ impl Node {
                 let _ = reply.send(());
             }
             Ask::Leave { reply } => {
-                let peers: Vec<PeerId> = self.net.connected();
+                let peers: Vec<PeerId> = self.net.wg.connected();
                 for peer in peers {
-                    self.net.disconnect(peer);
+                    self.net.wg.disconnect(&peer);
                 }
                 self.leaving = Some((reply, Instant::now()));
                 self.left();
@@ -2794,7 +1933,7 @@ impl Node {
             let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
             return;
         };
-        let (peer, mut streams) = (peer.id, self.net.opener());
+        let (peer, streams) = (peer.id, self.net.wg.opener());
         self.reach(
             peer,
             Box::new(move |_: &mut Self| {
@@ -2852,49 +1991,21 @@ impl Node {
         self.reach(
             peer,
             Box::new(move |node: &mut Self| {
-                let id = node.net.call(peer, request);
+                let id = node.net.wg.call(peer, request);
                 node.waiting.insert(id, reply);
             }),
         );
     }
 
-    /// Does `then` once `peer` can be dialled: at once when it is
-    /// connected, has an address in mesh.toml, or there is no one to ask;
-    /// else after looking it up through the bootstrap nodes.
+    /// Does `then` once `peer` can be called: where mesh.toml says it is,
+    /// or through the hubs.
     fn reach(&mut self, peer: PeerId, then: Pending) {
-        // Its mesh.toml addresses, again: the swarm forgets an address
-        // a dial to failed, and a peer down once would be dialled at
-        // none ever again.
-        let addrs: Vec<crate::addr::Addr> = self
-            .config
-            .peers
-            .values()
-            .filter(|known| known.id == peer)
-            .flat_map(|known| known.addrs.iter().cloned())
-            .collect();
-        for addr in &addrs {
-            self.net.add_address(peer, addr);
+        for known in self.config.peers.values().filter(|known| known.id == peer) {
+            for addr in &known.addrs {
+                self.net.add_address(peer, addr);
+            }
         }
-        let known =
-            self.net.is_connected(&peer) || self.config.bootstrap.is_empty() || !addrs.is_empty();
-        if known {
-            self.present(peer, then);
-            return;
-        }
-        let Some(swarm) = self.net.swarm() else {
-            // No one to ask, over WireGuard, yet.
-            self.present(peer, then);
-            return;
-        };
-        let queue = self.queued.entry(peer).or_default();
-        queue.push(Box::new(move |node: &mut Self| node.present(peer, then)));
-        if queue.len() == 1 {
-            let query = swarm
-                .behaviour_mut()
-                .kad
-                .get_closest_peers(libp2p::PeerId::from(peer));
-            self.lookups.insert(query, peer);
-        }
+        self.present(peer, then);
     }
 
     /// Does `then` once this node's chain was presented to `peer` (at
@@ -2911,6 +2022,7 @@ impl Node {
                 let text: String = chain.iter().map(|cert| cert.to_text() + "\n").collect();
                 let id = self
                     .net
+                    .wg
                     .call(peer, request("mesh.cert", &Value::String(text), None));
                 self.presenting.insert(id, peer);
                 self.presented.insert(peer, Some(vec![then]));
@@ -2966,7 +2078,7 @@ impl Node {
         }
         for peer in taken {
             self.presented.remove(&peer);
-            if self.net.is_connected(&peer) {
+            if self.net.wg.is_connected(&peer) {
                 self.present(peer, Box::new(|_| ()));
             }
         }
@@ -3092,7 +2204,7 @@ impl Node {
         // call it is presenting for.
         let _ = self.rebuild_admitting(Some(peer));
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
-        self.net.allow(peer);
+        self.net.wg.allow(peer);
         self.audited(json!({
             "at_ms": now_ms(),
             "peer": name,
@@ -3120,70 +2232,6 @@ impl Node {
         Ok(name)
     }
 
-    /// Where `peer` listens, as it told last: its addresses in the
-    /// routing table replaced by these (at most [`MOST_HEARD`], chosen by
-    /// [`heard_kept`]), so a peer telling new ones again and again never
-    /// grows its entry (each lookup's answer carries it). None told: those
-    /// held kept.
-    fn listens_at(&mut self, peer: PeerId, addrs: Vec<Multiaddr>) {
-        // As the routing table holds them: ending in the peer's ID.
-        let p2p = |addrs: Vec<Multiaddr>| -> Vec<Multiaddr> {
-            addrs
-                .into_iter()
-                .filter_map(|addr| addr.with_p2p(peer.into()).ok())
-                .collect()
-        };
-        let addrs = p2p(addrs);
-        if addrs.is_empty() {
-            return;
-        }
-        let from = p2p(self
-            .remotes
-            .get(&peer)
-            .map(|remotes| remotes.values().cloned().collect())
-            .unwrap_or_default());
-        let Some(swarm) = self.net.swarm() else {
-            return;
-        };
-        let kad = &mut swarm.behaviour_mut().kad;
-        let held: Vec<Multiaddr> = kad
-            .kbucket(libp2p::PeerId::from(peer))
-            .and_then(|bucket| {
-                bucket
-                    .iter()
-                    .find(|entry| *entry.node.key.preimage() == peer.into())
-                    .map(|entry| entry.node.value.iter().cloned().collect())
-            })
-            .unwrap_or_default();
-        let addrs = heard_kept(addrs, &from, &held);
-        // The new added first: the entry never empties (and goes) on the
-        // way.
-        for addr in &addrs {
-            kad.add_address(&peer.into(), addr.clone());
-        }
-        for addr in held.iter().filter(|addr| !addrs.contains(addr)) {
-            kad.remove_address(&peer.into(), addr);
-        }
-    }
-
-    /// Asks the relays that went (restarted, out of reach for a while, not
-    /// there yet as this node started) for their places again.
-    fn reserve_again(&mut self) {
-        let Some(swarm) = self.net.swarm() else {
-            return;
-        };
-        let now = Instant::now();
-        for held in &mut self.reservations {
-            if held.listener.is_some() || held.again > now || self.gate.bars(&held.relay) {
-                continue;
-            }
-            match swarm.listen_on(held.circuit.clone()) {
-                Ok(listener) => held.listener = Some(listener),
-                Err(_) => held.lost(),
-            }
-        }
-    }
-
     /// Peers that did not present a chain in time: closed.
     fn drop_unproven(&mut self) {
         if !self.gate.certified() {
@@ -3200,7 +2248,7 @@ impl Node {
             .collect();
         for peer in late {
             self.unproven.remove(&peer);
-            self.net.disconnect(peer);
+            self.net.wg.disconnect(&peer);
             // A stranger coming back and back is a line a while, not one
             // each time.
             let Some(unwritten) = self.audit.refusal(peer, "admit") else {
@@ -3223,136 +2271,8 @@ impl Node {
         }
     }
 
-    /// A lookup ended (or found its peer): its addresses kept, what
-    /// waited for it done (failing to dial, when it was not found).
-    fn found(&mut self, query: kad::QueryId, result: kad::GetClosestPeersResult, last: bool) {
-        let Some(&peer) = self.lookups.get(&query) else {
-            return;
-        };
-        let peers = match result {
-            Ok(ok) => ok.peers,
-            Err(kad::GetClosestPeersError::Timeout { peers, .. }) => peers,
-        };
-        let addrs: Vec<Multiaddr> = peers
-            .into_iter()
-            .filter(|info| info.peer_id == peer.into())
-            .flat_map(|info| info.addrs)
-            .collect();
-        if addrs.is_empty() && !last {
-            return;
-        }
-        self.lookups.remove(&query);
-        if let Some(swarm) = self.net.swarm() {
-            for addr in addrs {
-                swarm.add_peer_address(peer.into(), addr);
-            }
-        }
-        for then in self.queued.remove(&peer).unwrap_or_default() {
-            then(self);
-        }
-    }
-
-    fn event(&mut self, event: SwarmEvent<BehaviourEvent>) {
-        let event = match event {
-            SwarmEvent::Behaviour(BehaviourEvent::Calls(event)) => event,
-            SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received {
-                peer_id,
-                info,
-                ..
-            })) => {
-                // Only a peer it lets in is put in the routing table (and
-                // so given to others' lookups): a stranger's identify is
-                // held shut until it is ([`Gated`]); checked here too.
-                if self.gate.lets_in(&peer_id.into()) {
-                    self.listens_at(peer_id.into(), info.listen_addrs);
-                }
-                return;
-            }
-            SwarmEvent::Behaviour(BehaviourEvent::Events(gossipsub::Event::Message {
-                propagation_source,
-                message_id,
-                message,
-            })) => {
-                let heard = Heard {
-                    author: message.source.map(PeerId::from),
-                    data: message.data,
-                    way: HeardBy::Libp2p(message_id, message.topic),
-                };
-                self.heard(propagation_source.into(), heard);
-                return;
-            }
-            SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(found))) => {
-                // Only peers it allows: the LAN's others are no one.
-                let peers = &self.config.peers;
-                let known = |id: PeerId| peers.values().any(|peer| peer.id == id);
-                if let Some(swarm) = self.net.swarm() {
-                    for (peer, addr) in found.into_iter().filter(|(peer, _)| known((*peer).into()))
-                    {
-                        swarm.add_peer_address(peer, addr.clone());
-                        swarm.behaviour_mut().kad.add_address(&peer, addr);
-                    }
-                }
-                return;
-            }
-            SwarmEvent::Behaviour(BehaviourEvent::Kad(kad::Event::OutboundQueryProgressed {
-                id,
-                result: kad::QueryResult::GetClosestPeers(result),
-                step,
-                ..
-            })) => {
-                self.found(id, result, step.last);
-                return;
-            }
-            SwarmEvent::ConnectionEstablished {
-                peer_id,
-                connection_id,
-                endpoint,
-                ..
-            } => {
-                let at = endpoint.get_remote_address();
-                self.arrived(peer_id.into(), LinkId::Libp2p(connection_id), at);
-                return;
-            }
-            SwarmEvent::NewListenAddr {
-                listener_id,
-                address,
-            } => {
-                // An address of its own come up since it started (another
-                // interface of a wildcard): a relay tells its clients.
-                if self.config.relay
-                    && self.listeners.contains(&listener_id)
-                    && let Some(swarm) = self.net.swarm()
-                {
-                    swarm.add_external_address(address);
-                }
-                // Or a relay gave it its place.
-                let held = |held: &&mut Reservation| held.listener == Some(listener_id);
-                if let Some(held) = self.reservations.iter_mut().find(held) {
-                    held.tries = 0;
-                }
-                return;
-            }
-            SwarmEvent::ListenerClosed { listener_id, .. } => {
-                lost(&mut self.reservations, listener_id);
-                return;
-            }
-            SwarmEvent::ConnectionClosed {
-                peer_id,
-                connection_id,
-                num_established,
-                ..
-            } => {
-                let last = num_established == 0;
-                self.departed(peer_id.into(), LinkId::Libp2p(connection_id), last);
-                return;
-            }
-            _ => return,
-        };
-        self.call_event(event);
-    }
-
     /// A connection to `peer` is gone: its `last`, or not.
-    fn departed(&mut self, peer: PeerId, id: LinkId, last: bool) {
+    fn departed(&mut self, peer: PeerId, id: u64, last: bool) {
         if let Some(remotes) = self.remotes.get_mut(&peer) {
             remotes.remove(&id);
         }
@@ -3366,8 +2286,11 @@ impl Node {
     }
 
     /// A connection to `peer`, `at` there, is up.
-    fn arrived(&mut self, peer: PeerId, id: LinkId, at: &Multiaddr) {
-        self.remotes.entry(peer).or_default().insert(id, at.clone());
+    fn arrived(&mut self, peer: PeerId, id: u64, at: &str) {
+        self.remotes
+            .entry(peer)
+            .or_default()
+            .insert(id, at.to_owned());
         self.connected(peer, true);
         self.told_peer(peer, Some(at));
         // Known by its chain alone, it shows it as they connect, not only
@@ -3385,40 +2308,7 @@ impl Node {
 
     /// An event of the calls between nodes: a request, an answer, a
     /// failure.
-    fn call_event(&mut self, event: request_response::Event<Request, Response>) {
-        match event {
-            request_response::Event::Message {
-                peer,
-                message:
-                    request_response::Message::Request {
-                        request, channel, ..
-                    },
-                ..
-            } => self.request(peer.into(), &request, AnswerTo::Libp2p(channel)),
-            request_response::Event::Message {
-                message:
-                    request_response::Message::Response {
-                        request_id,
-                        response,
-                    },
-                ..
-            } => self.call_answered(CallId::Libp2p(request_id), Ok(response)),
-            request_response::Event::OutboundFailure {
-                peer,
-                request_id,
-                error,
-                ..
-            } => {
-                let name = self.config.name_of(&peer.into()).unwrap_or("the peer");
-                let why = format!("{name}: {error}");
-                self.call_answered(CallId::Libp2p(request_id), Err(why));
-            }
-            _ => {}
-        }
-    }
-
-    /// A call of this node's was answered, or why it was not.
-    fn call_answered(&mut self, call: CallId, answer: Result<Response, String>) {
+    fn call_answered(&mut self, call: u64, answer: Result<Response, String>) {
         if let Some(peer) = self.presenting.remove(&call) {
             // Refused (a node of no `[ca]`, another CA's): heard, and done
             // with until this chain changes; presented again on every call,
@@ -3449,30 +2339,27 @@ impl Node {
         // Its time signed with it: a copy sent again later is stale.
         let payload = json!({ "topic": topic, "data": data, "at_ms": now_ms() }).to_string();
         self.net
-            .publish(topic, payload)
+            .publish(&payload)
             .map_err(|err| format!("{topic}: {err}"))
     }
 
     /// An event heard: taken (and passed on) when its author, proved by
     /// its signature, may publish its topic here; else dropped, counting
     /// against the peer that sent it.
-    fn heard(&mut self, from: PeerId, heard: Heard) {
+    fn heard(&mut self, from: PeerId, heard: &Heard) {
         let author = heard.author;
-        let name = author
-            .and_then(|author| self.config.name_of(&author).map(str::to_owned))
-            .unwrap_or_else(|| author.map_or_else(|| "?".to_owned(), |author| author.to_string()));
-        let payload: Value = serde_json::from_slice(&heard.data).unwrap_or(Value::Null);
+        let name = self
+            .config
+            .name_of(&author)
+            .map_or_else(|| author.to_string(), str::to_owned);
+        let payload: Value = serde_json::from_slice(heard.event.said()).unwrap_or(Value::Null);
         let topic = payload["topic"].as_str().unwrap_or_default().to_owned();
-        // Over WireGuard each node that connects tells the lists it holds:
+        // Each node that connects tells the lists it holds:
         // one that adds nothing here goes no further, and is not news.
         let mut new = true;
         let judged = (|| {
-            let author = author.ok_or("unsigned")?;
             if self.barred(&author) {
                 return Err("its author is revoked".to_owned());
-            }
-            if !heard.way.is_for(&topic) {
-                return Err("its topic is not the one it was sent on".to_owned());
             }
             if topic == "revocations" {
                 // The CA's signature makes it, whoever published it: a
@@ -3489,7 +2376,7 @@ impl Node {
                 if self.signer_revoked(&list) {
                     return Err("its CA is revoked".to_owned());
                 }
-                new = self.adds(&list) || heard.way.is_libp2p();
+                new = self.adds(&list);
                 return Ok((author, Some(list)));
             }
             let peer = self
@@ -3499,7 +2386,7 @@ impl Node {
                 .find(|peer| peer.id == author)
                 .ok_or("its author is not allowed here")?;
             // Made within MOST_AGE, as a call is: one kept and sent again
-            // later (by any peer passing gossip on) is refused, as gossip
+            // later (by any peer passing events on) is refused, as a node
             // forgets what it has seen after twice that.
             let at_ms = payload["at_ms"].as_u64().ok_or("it says no time")?;
             crate::guard::fresh(at_ms, now_ms())?;
@@ -3515,16 +2402,16 @@ impl Node {
         let mut entry = json!({
             "at_ms": now_ms(),
             "peer": name,
-            "id": author.map(|author| author.to_string()),
+            "id": author.to_string(),
             "method": format!("event {}", said_topic(&topic)),
             "pane": null,
             "status": judged.as_ref().map_or_else(|why| format!("refused: {}", said_topic(why)), |_| "ok".to_owned()),
         });
-        let mine = heard.way.is_libp2p()
-            || topic == "revocations"
-            || topic == "revoke"
-            || self.config.subscribe.contains(&topic);
-        self.net.judged(heard.way, from, judged.is_ok() && new);
+        let mine =
+            topic == "revocations" || topic == "revoke" || self.config.subscribe.contains(&topic);
+        if judged.is_ok() && new {
+            self.net.wg.pass_on(&heard.event, &from);
+        }
         // Passed on for the others alone, or known already.
         if !mine || !new {
             return;
@@ -3532,9 +2419,7 @@ impl Node {
         let Ok((author, revocations)) = judged else {
             // A line a while for each author's refused events: a flood of
             // them never pushes the audit that counts off the disk.
-            // (Unsigned, none: Strict validation drops those before.)
-            let Some(unwritten) = author.and_then(|author| self.audit.refusal(author, "event"))
-            else {
+            let Some(unwritten) = self.audit.refusal(author, "event") else {
                 return;
             };
             if unwritten > 0
@@ -3764,14 +2649,13 @@ impl Node {
     fn bar(&mut self, peer: PeerId) {
         self.gate.bar(peer);
         self.net.disallow(peer);
-        self.net.forget_route(peer);
-        self.net.disconnect(peer);
+        self.net.wg.disconnect(&peer);
     }
 
     /// `peer` connected (`up`), or its last connection closed.
     /// A peer's state told (`mesh.peer`, kept by the store): connected
     /// at `addr`, or not; admitted until when. Only a peer it knows.
-    fn told_peer(&mut self, peer: PeerId, addr: Option<&libp2p::Multiaddr>) {
+    fn told_peer(&mut self, peer: PeerId, addr: Option<&str>) {
         // One told connected and let go since (revoked, gone from the
         // file) before its connection closed: told gone under the name
         // it was told by, never left connected in the store.
@@ -3793,7 +2677,7 @@ impl Node {
             "name": name,
             "id": peer.to_string(),
             "connected": addr.is_some(),
-            "addr": addr.map(ToString::to_string),
+            "addr": addr,
             "until": until,
             "at_ms": now_ms(),
         })));
@@ -3804,7 +2688,7 @@ impl Node {
             // A revoked peer, or one not allowed, with no allow list to
             // stop it: closed, or given its time to prove itself.
             if self.barred(&peer) {
-                self.net.disconnect(peer);
+                self.net.wg.disconnect(&peer);
             } else if !self.gate.lets_in(&peer) {
                 self.unproven.entry(peer).or_insert_with(Instant::now);
             }
@@ -3846,7 +2730,6 @@ impl Node {
     /// new one).
     fn rebuild_admitting(&mut self, admitting: Option<PeerId>) -> Vec<(String, PeerId)> {
         let config = self.effective(&self.file);
-        let before: HashSet<PeerId> = admitted(&self.config).collect();
         let gone: Vec<(String, PeerId)> = self
             .config
             .peers
@@ -3872,11 +2755,11 @@ impl Node {
             .collect();
         self.config = config;
         self.guard.reload(&self.config);
-        // The swarm's allow list in step with the peers, as the gate is:
+        // The transport's allow list in step with the peers, as the gate is:
         // a peer they gain (a key handed over to) let through both.
         let ids: Vec<PeerId> = self.config.peers.values().map(|peer| peer.id).collect();
         for id in ids {
-            self.net.allow(id);
+            self.net.wg.allow(id);
         }
         // Who is let in, from the peers as they are now: a peer added
         // (by a reload, a certificate) while connected is let in on its
@@ -3886,17 +2769,10 @@ impl Node {
         self.unproven.retain(|peer, _| !gate.lets_in(peer));
         for (_, peer) in &gone {
             self.net.disallow(*peer);
-            self.net.disconnect(*peer);
-        }
-        // Every peer no longer let in (a peer, bootstrap node or relay,
-        // barred or gone): never handed to others' lookups again, nor
-        // asked by this node's own.
-        let now: HashSet<PeerId> = admitted(&self.config).collect();
-        for peer in before.difference(&now) {
-            self.net.forget_route(*peer);
+            self.net.wg.disconnect(peer);
         }
         for peer in changed {
-            self.net.disconnect(peer);
+            self.net.wg.disconnect(&peer);
         }
         gone
     }
@@ -3918,7 +2794,7 @@ impl Node {
     }
 
     /// A certificate's time up: the peers made again, those it admitted
-    /// let go (a call was refused at its end, but its gossip and its
+    /// let go (a call was refused at its end, but its events and its
     /// streams went on).
     fn expire(&mut self) {
         let now_s = now_ms() / 1000;
@@ -3977,30 +2853,19 @@ impl Node {
             if !kept.contains(&peer.id) {
                 gone.push(peer.id.to_string());
                 self.net.disallow(peer.id);
-                self.net.disconnect(peer.id);
+                self.net.wg.disconnect(&peer.id);
             }
         }
         for peer in config.peers.values() {
-            self.net.allow(peer.id);
+            self.net.wg.allow(peer.id);
             for addr in &peer.addrs {
                 self.net.add_address(peer.id, addr);
             }
         }
-        if let Some(swarm) = self.net.swarm() {
-            let events = &mut swarm.behaviour_mut().events;
-            for topic in &self.config.subscribe {
-                if !config.subscribe.contains(topic) {
-                    events.unsubscribe(&gossip_topic(topic));
-                }
-            }
-            for topic in &config.subscribe {
-                let _ = events.subscribe(&gossip_topic(topic));
-            }
-        }
-        // What the swarm is made with, at the start only: each named, so
+        // What the transport is made with, at the start only: each named, so
         // a change to one is said to wait for a restart, never dropped
-        // unsaid (a `[ca]` added: the allow list and the revocations
-        // topic are the swarm's from its start).
+        // unsaid (a `[ca]` added: whether there is an allow list is
+        // settled at the start).
         let (was, now) = (&self.config, &config);
         let restart: Vec<&str> = [
             ("listen", was.listen != now.listen),
@@ -4062,17 +2927,15 @@ impl Node {
                     "role": peer.role.map_or("none", Role::name),
                     "tags": peer.tags,
                     "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                    "connected": self.net.is_connected(&peer.id),
-                    "at": self.remotes.get(&peer.id).map(|links| {
-                        links.values().map(ToString::to_string).collect::<Vec<_>>()
-                    }),
+                    "connected": self.net.wg.is_connected(&peer.id),
+                    "at": self.remotes.get(&peer.id).map(|links| links.values().collect::<Vec<_>>()),
                 })
             })
             .collect();
         json!({
             "id": self.id().to_string(),
             "listening": self.net.listening(),
-            "over": self.net.name(),
+            "over": "wireguard",
             "peers": peers,
         })
     }
@@ -4091,7 +2954,7 @@ impl Node {
                 let throwaway = key.public().to_peer_id();
                 let minutes = minutes.clamp(1, crate::invite::MOST_MINUTES);
                 let until_ms = now_ms() + minutes * 60_000;
-                self.net.allow(throwaway);
+                self.net.wg.allow(throwaway);
                 self.invites.insert(
                     throwaway,
                     Invite {
@@ -4162,7 +3025,7 @@ impl Node {
         for key in old {
             self.invites.remove(&key);
             // Its code is over, whatever else the key is of.
-            self.net.unexpect(key);
+            self.net.wg.expect(key, false);
             if !self.config.peers.values().any(|known| known.id == key) {
                 self.net.disallow(key);
             }
@@ -4209,17 +3072,6 @@ impl Node {
             "codes": codes,
             "hours": hours,
         })
-    }
-
-    /// Whether one that joins by a code is given the private network's key
-    /// with its certificate. Not over libp2p, where it could not have
-    /// connected without it.
-    const fn gives_network_key(&self) -> bool {
-        match self.net {
-            Transport::Libp2p { .. } => false,
-            #[cfg(feature = "wireguard")]
-            Transport::Wireguard { .. } => true,
-        }
     }
 
     /// A server enrolled, as an enrollment code's throwaway key `peer`:
@@ -4277,9 +3129,7 @@ impl Node {
                     result: json!({
                         "chain": chain,
                         "issuer": me.to_string(),
-                        "pnet_key": self.gives_network_key().then(|| {
-                            self.config.pnet.as_ref().map(crate::netkey::NetworkKey::to_text)
-                        }).flatten(),
+                        "pnet_key": self.config.pnet.as_ref().map(crate::netkey::NetworkKey::to_text),
                     })
                     .to_string(),
                 }
@@ -4394,6 +3244,7 @@ impl Node {
             Box::new(move |node: &mut Self| {
                 let id = node
                     .net
+                    .wg
                     .call(issuer, request("mesh.renew", &Value::String(text), None));
                 node.waiting.insert(id, reply);
             }),
@@ -4608,7 +3459,7 @@ impl Node {
                 // chain is refused, never its calls, as a node of no `[ca]`
                 // takes no certificates yet answers the peers it lists.
                 if self.config.name_of(&peer).is_none() {
-                    self.net.disconnect(peer);
+                    self.net.wg.disconnect(&peer);
                 }
                 Response {
                     ok: false,
@@ -5186,7 +4037,7 @@ impl Node {
                 "mesh.enroll" => self.enrolled(peer, request),
                 _ => self.renewed(peer, request),
             };
-            self.net.answer(channel, response);
+            channel.send(response);
             return;
         }
         let params: Value = if request.params.is_empty() {
@@ -5207,13 +4058,10 @@ impl Node {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
                 self.audited_refusal(peer, entry);
-                self.net.answer(
-                    channel,
-                    Response {
-                        ok: false,
-                        result: why,
-                    },
-                );
+                channel.send(Response {
+                    ok: false,
+                    result: why,
+                });
                 return;
             }
         };
@@ -5495,9 +4343,6 @@ struct Topic<'a> {
 /// How long a stream opened on a peer waits for it: to open, to take
 /// the header, to answer. A call's own request has as long.
 const PEER_WAIT: Duration = Duration::from_secs(30);
-
-/// How long a peer has to say what a stream it opened is for.
-const HEADER_WAIT: Duration = Duration::from_secs(10);
 
 /// `work` (a wait on a peer, `what`), given up at `deadline`: every wait
 /// on a peer has a deadline of its own, never none (a peer that never
@@ -6352,42 +5197,6 @@ mod tests {
         assert_eq!(run_size(None), None);
         assert_eq!(run_size(Some(&json!([24, 80]))), Some(json!([24, 80])));
         assert_eq!(run_size(Some(&json!([3000, 1]))), Some(json!([1000, 2])));
-    }
-
-    #[test]
-    fn of_many_addresses_told_those_reached_are_kept_first() {
-        let addr = |text: &str| -> Multiaddr { text.parse().unwrap_or_else(|err| panic!("{err}")) };
-        // Forty made up (a host of many interfaces), and two that reach it,
-        // told last (a set's order: anywhere).
-        let mut told: Vec<Multiaddr> = (0..40)
-            .map(|n| addr(&format!("/ip4/10.9.0.{n}/udp/4001/quic-v1")))
-            .collect();
-        let from = addr("/ip4/127.0.0.1/udp/5000/quic-v1");
-        let public = addr("/ip4/8.8.4.4/udp/4001/quic-v1");
-        let link = addr("/ip4/169.254.1.1/udp/4001/quic-v1");
-        let held = addr("/ip6/fd00::1/udp/4001/quic-v1");
-        told.extend([
-            link.clone(),
-            held.clone(),
-            public.clone(),
-            from.clone(),
-            from.clone(),
-        ]);
-        let kept = heard_kept(
-            told,
-            std::slice::from_ref(&from),
-            std::slice::from_ref(&held),
-        );
-        assert_eq!(kept.len(), MOST_HEARD);
-        assert_eq!(
-            kept[..3],
-            [from, held, public],
-            "connected from, held, public"
-        );
-        assert!(!kept.contains(&link), "link-local last, cut");
-        assert_eq!(reach_rank(&addr("/dns4/example.com/tcp/1")), 0);
-        assert_eq!(reach_rank(&addr("/ip6/::1/tcp/1")), 2);
-        assert_eq!(reach_rank(&addr("/ip6/fe80::1/tcp/1")), 3);
     }
 
     fn granted(peer: PeerId, role: Option<Role>, open: Option<Vec<String>>) -> crate::config::Peer {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # A cluster of imux sessions in containers, each a mesh node, joined over
-# QUIC to a session on this machine (outside the containers):
+# the mesh to a session on this machine (outside the containers):
 #
 #   examples/cluster/cluster.sh up [NODES]   # make keys and configs, start it
 #   examples/cluster/cluster.sh test         # channels and commands across it
@@ -192,7 +192,7 @@ test_cluster() {
 
 # What the cluster costs, as markdown: each node's memory and CPU, the
 # traffic between them over a minute of doing nothing (the mesh's own:
-# gossipsub, pings, the channels), the host's session, and how long
+# events, keepalives, the channels), the host's session, and how long
 # mesh.peers and a command on every node take.
 measure() {
     count=$(nodes | wc -l)

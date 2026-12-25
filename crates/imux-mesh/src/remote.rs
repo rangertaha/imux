@@ -207,12 +207,7 @@ async fn own(
     trust: crate::trust::Trust,
     joins: bool,
 ) -> Result<mpsc::Sender<Ask>, String> {
-    #[cfg(feature = "wireguard")]
-    {
-        config.joins = joins;
-    }
-    #[cfg(not(feature = "wireguard"))]
-    let _ = joins;
+    config.joins = joins;
     config.listen.clear();
     config.relay = false;
     let (local, told) = mpsc::channel(1);

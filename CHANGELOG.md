@@ -7,6 +7,17 @@ version may break things).
 
 ## [Unreleased]
 
+### Breaking
+
+- The mesh goes over WireGuard, and libp2p is gone. A node of this release
+  and one of 0.0.5 or before cannot reach each other: upgrade every node
+  together, relays and bootstrap nodes first, and not over the mesh itself.
+  Keys, peer IDs, certificates and private network keys stay as they are.
+  In mesh.toml, a node listens on one UDP address at most (and any number
+  of TCP ones).
+- A browser can no longer join the mesh: a `/ws` address in `listen` is
+  refused as the mesh starts, and has to be taken out.
+
 ### Added
 
 - `imux mesh admit NAME` prints a code that lets one new machine into the

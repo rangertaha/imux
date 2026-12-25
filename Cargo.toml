@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-state", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
-# The patched crates (vt100, libp2p-stream; vendor/README.md): not
-# members, published as imux-vt100 and imux-libp2p-stream.
+# The patched crate (vt100; vendor/README.md): not a member, published
+# as imux-vt100.
 exclude = ["vendor"]
 
 [workspace.package]

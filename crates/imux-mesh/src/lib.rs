@@ -1,4 +1,4 @@
-//! `imux mesh`: imux sessions on many machines, over libp2p. Each node
+//! `imux mesh`: imux sessions on many machines, over WireGuard. Each node
 //! is an extension of one session; peers are allowed by their key's ID,
 //! each with a role checked by the node that owns the panes (the
 //! session's own check, as for its services); every request a node
@@ -38,13 +38,11 @@ mod remote;
 pub mod slotcert;
 pub mod stored;
 pub mod stream;
-mod swarm;
 pub mod token;
 pub mod tokenkey;
 mod tree;
 pub mod trust;
 pub mod vault;
-#[cfg(feature = "wireguard")]
 pub mod wg;
 pub mod wire;
 

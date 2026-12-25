@@ -4,7 +4,7 @@
 
 Machines come into panes the way you already reach them: SSH with your
 keys and `~/.ssh/config`, `kubectl exec`, `docker exec`, or the imux mesh
-(libp2p, for machines behind NAT and fleets too large for SSH).
+(WireGuard, for machines behind NAT and fleets too large for SSH).
 
 ```toml
 # ~/.config/imux/fleet.toml

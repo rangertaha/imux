@@ -2,7 +2,7 @@
 
 Status: the build order below is built (`crates/imux-mesh`), steps 1
 to 5; what is left is in Later. The mesh (`imux mesh`, use cases U3, U6,
-U9) connects imux sessions on many machines over libp2p, so a client on
+U9) connects imux sessions on many machines over WireGuard, so a client on
 one machine can list, read, type into, open and close panes on hundreds
 of others, and an orchestrator (`imux dag`, an agent) can run work across
 them. The fleet (`imux fleet`) reaches machines over SSH, Kubernetes, Docker
@@ -17,24 +17,27 @@ default is the safe one.
 
 - **A node** is `imux mesh` running as an extension of one session on
   one machine (`role = "admin"`: it calls every host method for its
-  peers). It has a libp2p identity: an Ed25519 key in the system's
+  peers). It has an identity: an Ed25519 key in the system's
   keychain, or sealed to a YubiKey
   ([where it is kept](mesh-records.md#the-node-s-key)), its peer ID
   derived from it.
-- **Transports**: QUIC (UDP), and TCP with Noise and Yamux where UDP is
-  blocked. Both encrypt and authenticate the peer's key.
+- **Transport**: WireGuard inside imux: no root, no network interface, no
+  `wg` tool. Each pair of nodes has a tunnel of its own over UDP, or over
+  TCP where UDP is blocked, and speaks QUIC inside it. The tunnel's keys
+  are made at each start, and the node's key vouches for them a day at a
+  time.
 - **Finding peers**: static addresses in the config first; then a
-  bootstrap list and Kademlia; mDNS on a LAN only when switched on; relay
-  and DCUtR (hole punching) for nodes behind NAT, through relays the
-  owner names.
+  hubs (`bootstrap` and `relays`), nodes the owner names, which know where
+  the others are and pass on what cannot go straight; the LAN only when
+  switched on.
 - **Messages**: requests (a peer calling one of the node's methods) and
-  their answers as libp2p request-response streams, Protobuf-encoded
-  (decided: protobuf on the mesh, JSON lines locally); events over
-  gossipsub topics; pane streams (`output`, `events`, `input`, `gate`) as
-  libp2p streams of their own, each kind its own protocol
+  their answers, a stream each, Protobuf-encoded
+  (decided: protobuf on the mesh, JSON lines locally); events by topic,
+  passed from peer to peer; pane streams (`output`, `events`, `input`, `gate`) as
+  streams of their own, each kind its own protocol
   (`/imux/mesh/stream/output/1`, …), carrying bytes as they are; and
-  channels, each a stream of its own (`/imux/mesh/channel/1`). Over QUIC
-  each is a QUIC stream in the one connection between two nodes, flow
+  channels, each a stream of its own (`/imux/mesh/channel/1`). Each is
+  a QUIC stream in the one connection between two nodes, flow
   controlled apart: a stalled reader of one holds up no other.
 - **Addressing**: `node/session/pane`, so the local contracts carry over
   (the service protocol already leaves room for it).
@@ -52,13 +55,13 @@ default is the safe one.
 
 | Who | Can | Wants |
 |---|---|---|
-| A stranger on the internet | reach a node's port, speak libp2p | to run commands; to map the fleet |
+| A stranger on the internet | reach a node's port, speak WireGuard | to run commands; to map the fleet |
 | A network attacker (on path) | read, drop, replay, alter traffic | to read output, inject keystrokes |
 | A peer that is allowed, compromised | everything its role allows | to spread: from one node to all |
 | A viewer (a person allowed to watch) | read-only calls | to type, to escalate |
 | A stolen node key | be that node | its access, quietly |
 | A noisy or broken peer | flood requests and events | to take the mesh down |
-| A malicious relay or bootstrap node | see who talks to whom, drop traffic | to map, to partition |
+| A malicious hub | see who talks to whom, read the events it is let hear, drop traffic | to map, to partition |
 
 Out of scope: a root user on a node's own machine (it owns the
 terminals anyway); a compromised imux binary or build chain (covered
@@ -68,16 +71,18 @@ by release signing, separately).
 
 **T1. A stranger runs commands.** Answer: *deny by default*. A node
 accepts no peer that is not on its allow list (`[peer.NAME] id =
-"12D3Koo…"`), checked at connection after Noise or QUIC has proved the
+"12D3Koo…"`), checked at connection once the tunnel has proved the
 peer holds the key; everyone else's connection is closed before any
 request is read. The mesh is off unless configured, and listens on
-nothing until it is. An optional private-network key (libp2p `pnet`, a
+nothing until it is. An optional private-network key (`pnet`, a
 shared secret) keeps strangers from even finishing a handshake, for
-fleets that want it.
+fleets that want it. Strangers have 128 places together and eight from one
+address, may only show who they are, and go after 30 seconds of silence;
+a node asked who it is answers only those who know its ID.
 
-**T2. Traffic read or altered on the way.** Answer: QUIC (TLS 1.3) and
-Noise XX encrypt and authenticate every connection, bound to the peer
-IDs; there is no plaintext mode. Replays within a connection are stopped
+**T2. Traffic read or altered on the way.** Answer: WireGuard
+encrypts and authenticates every connection, bound to the peer IDs; there
+is no plaintext mode, over TCP or through a hub either. Replays within a connection are stopped
 by the transport; requests carry a fresh ID and a timestamp, and a node
 refuses one older than 30 s or seen before.
 
@@ -124,25 +129,26 @@ copied off its machine lasts
 ([PKI](pki.md#a-node-s-own-key-on-a-yubikey)).
 
 **T6. Flooding.** Answer: limits everywhere. Connection limits per peer
-and in total; request rate and size limits per peer; gossipsub peer
-scoring and message validation (a message from a peer not allowed, or not
-signed by its author, is dropped and scores against the peer that sent
-it); stream back-pressure (a slow reader slows the pane's stream, never
+and in total; request rate and size limits per peer; so many events from
+one peer and no more, each checked (one from a peer not allowed, or not
+signed by its author, is dropped); stream back-pressure (a slow reader slows the pane's stream, never
 the pane: today's behaviour, which drops a reader too far behind).
 
 **T7. Relays and bootstrap nodes map or partition the mesh.** Answer:
-relays and bootstrap nodes are named by the owner, never discovered;
-they carry encrypted traffic only. A node reachable directly does not
-use a relay. Kademlia records hold peer IDs and addresses only, never
-what a node runs.
+hubs are named by the owner, never discovered. What they pass on between
+two nodes they cannot open, and two nodes that can reach each other
+directly stop using them. A hub knows the IDs and addresses of the peers
+it lets in, which it tells only to one another, and nothing of what they
+run. Fleet-wide events are the exception: a hub allowed to hear a topic
+can read it.
 
 **T8. Events forged or misused.** Fleet-wide events (a user's message to
-every node, U6) are gossipsub messages signed by their author's key;
+every node, U6) are signed by their author's key;
 each node checks the author is allowed to publish that topic before it
 reacts. Each carries the time it was made, signed with it: one older
-than 30 s is refused, and gossip remembers what it has seen for twice
-that, so a message kept and sent again later (by any peer passing
-gossip on) is never taken twice. The CA's revocation lists are the
+than 30 s is refused, and a node remembers what it has seen for longer
+than that, so a message kept and sent again later (by any peer passing
+it on) is never taken twice. The CA's revocation lists are the
 exception: they carry their own time, and an older one is never taken
 over a newer. A node reacts only to topics its config subscribes to, with
 handlers it configured (no event runs an arbitrary command by itself).
@@ -172,7 +178,7 @@ see ciphertext), and archive or search on a node stay that node's own.
 | Bootstrap nodes' and relays' rights | none (`role = "none"`) |
 | Peers | none allowed; each named by its peer ID |
 | A peer's role | viewer |
-| mDNS | off |
+| Finding peers on the LAN (`mdns`) | off |
 | Relays, bootstrap | none; named by the owner |
 | pnet key | off (on when set) |
 | Request age | 30 s at most |
@@ -183,7 +189,6 @@ see ciphertext), and archive or search on a node stay that node's own.
 ```toml
 # ~/.config/imux/mesh.toml
 listen = ["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4001"]
-# listen += "/ip4/127.0.0.1/tcp/4002/ws"     # a browser's way in (below)
 bootstrap = ["/dns4/hub.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]
 relays = ["/dns4/relay.example.com/tcp/4001/p2p/12D3KooW…"]
 mdns = false
@@ -266,42 +271,32 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    session's node of the machine's key answers (or `--key` or `--config`
    names another) is the command a node of its own for the while,
    listening on nothing, which closes its connections as it ends.
-3. Kademlia, bootstrap, relays and DCUtR; then mDNS; pnet. **Built**:
-   a private Kademlia (`/imux/mesh/kad/1.0.0`, addresses learnt by
-   identify) finds a peer named by ID alone through the `bootstrap`
-   nodes; `relays` are reserved and listened through (`p2p-circuit`),
-   DCUtR making connections direct; `relay = true` serves allowed peers,
-   with circuits of an hour and 1 GiB (libp2p's defaults are for hole
-   punching only); `mdns = true` takes only allowed peers' addresses;
-   `pnet` puts TCP behind the shared key and refuses a QUIC listener,
-   which cannot carry it, and a WebSocket one, whose browsers hold no
-   key. A `/ws` listen address (`/ip4/127.0.0.1/tcp/4002/ws`) takes
-   WebSocket connections with the same Noise and Yamux: a browser,
-   which can dial neither QUIC nor TCP, joins there as a peer named by
-   its key alone (`[peer.firefox]`, no `addr`), and is called back over
-   the connection it opened while it stays connected (tested with
-   Firefox and Chrome: calls and gossip both ways, and its connection
-   made again after the browser puts the extension to sleep). It takes a
-   port of its own: TCP's and a WebSocket's on one port are refused, as
-   they would split the connections between them. TLS's (`/tls/ws`,
-   `/wss`) is refused: it needs a certificate browsers trust, so a
-   browser elsewhere reaches a `/ws` on 127.0.0.1 through a proxy that
-   holds one (Caddy, nginx). Bootstrap nodes and relays connect through the
-   allow list like anyone, and `role = "none"` gives them no calls.
-4. Gossipsub events and signed fleet-wide messages (U6), revocations.
-   **Built**: gossipsub with strict signing and validation by the node:
-   a message is taken (and passed on) only when its author, proved by
-   its signature, is a peer allowed to `publish` its topic here, and the
-   node `subscribe`s to it; else it is rejected, scoring against the
-   peer that sent it, and audited. Taken events are published in the
+3. Hubs: finding peers, relaying, NAT; the LAN; `pnet`. **Built**: a node
+   stays connected to its hubs (`bootstrap` and `relays`) and tells them
+   where it is. A peer named by its ID alone is asked of them, called
+   through one with `relay = true` at once, and both ends try the straight
+   way meanwhile: the connection moves over when it opens, and back to the
+   hub when it falls silent. TCP is tried a second after UDP. `mdns = true`
+   says every 15 seconds that the node is there, in a packet only those who
+   know its ID can tell is its own. `pnet` goes into every handshake. Hubs
+   connect through the allow list like anyone, and `role = "none"` gives
+   them no calls. A browser cannot join: it speaks no WireGuard, and a
+   `/ws` listen address is refused.
+4. Signed fleet-wide events (U6), revocations.
+   **Built**: each event is signed by the node it is from, and
+   is taken (and passed on) only when that author
+   is a peer allowed to `publish` its topic here, and the
+   node `subscribe`s to it; else it is dropped, and audited.
+   Taken events are published in the
    session as `mesh.event.TOPIC` with who sent them; `message` shows in
    the bar (`mesh.say`). `share` sends a session's events out.
    `mesh.revoke` revokes a peer here (closed at once, kept across
    restarts, in imux's own database and in imux store's
-   too, over whatever the configuration says: as a peer, a
-   bootstrap node or a relay; out of the routing table, never handed to
-   a lookup) and gossips `revoke`,
-   which every node that lets the revoker publish it applies too.
+   too, over whatever the configuration says: as a peer or a hub; no
+   longer told of to anyone) and tells the others `revoke`,
+   which every node that lets the revoker publish it applies too. A node
+   away at that moment does not hear it; a CA's revocation list it is
+   given when it next connects.
    `mesh.publish` never tells `revoke` nor `revocations`: the node's
    own, told by `mesh.revoke` and `mesh.revocations` (an admin's).
    `mesh.reload` takes the configuration again: peers gone are

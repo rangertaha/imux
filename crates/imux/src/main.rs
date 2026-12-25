@@ -627,7 +627,7 @@ enum Command {
 /// command line is read (`main`).
 #[derive(Debug, Subcommand)]
 enum OwnExtension {
-    /// The mesh: this session on many machines, over libp2p
+    /// The mesh: this session on many machines, over WireGuard
     ///
     /// imux's own: `imux mesh enable|disable` (every session), `start|stop`
     /// (this one), `status`, `logs`; anything else is its own (`imux mesh --help`)

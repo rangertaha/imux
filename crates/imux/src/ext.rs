@@ -83,7 +83,7 @@ pub(crate) const OWN: [BuiltIn; 6] = [
         name: "mesh",
         args: &[],
         role: Role::Admin,
-        description: "the mesh: this session on many machines, over libp2p",
+        description: "the mesh: this session on many machines, over WireGuard",
         built: cfg!(feature = "mesh"),
     },
     BuiltIn {

@@ -62,7 +62,7 @@ def authentication_ways():
     group(s, 20, 196, 250, 110, "beside the session")
     s.box(40, 226, 210, 64, "a service", "its manifest's role", size=14)
     group(s, 550, 60, 250, 246, "another machine")
-    s.box(570, 92, 210, 56, "a mesh peer", "QUIC / Noise: proves its key", size=14)
+    s.box(570, 92, 210, 56, "a mesh peer", "WireGuard: proves its key", size=14)
     s.box(570, 170, 100, 56, "allow list", "mesh.toml", size=12)
     s.box(680, 170, 100, 56, "certificate", "signed by a CA", size=12)
     s.box(570, 240, 210, 50, "YubiKey", "people's keys, a node's key", size=12, dash=True)

@@ -112,7 +112,7 @@ pub(crate) enum Ca {
 /// Whose certificate.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum Subject {
-    /// A node: its libp2p key
+    /// A node: its key
     Node,
     /// A person: their key
     User,

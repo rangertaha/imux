@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::addr::{Addr, Host, Over};
+use crate::addr::{Addr, Host};
 use crate::identity::{Keypair, PeerId};
 use crate::netkey::NetworkKey;
 use imux_kernel::Role;
@@ -24,16 +24,12 @@ pub const TYPING: f64 = 4096.0;
 
 /// The mesh's configuration: where it listens, who it lets in.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(
-    feature = "wireguard",
-    expect(clippy::struct_excessive_bools, reason = "each a setting of its own")
-)]
 pub struct Config {
     /// The addresses it listens on: none, it listens on nothing.
     pub listen: Vec<Addr>,
     /// The peers it allows, by name.
     pub peers: BTreeMap<String, Peer>,
-    /// Nodes to find peers through (Kademlia), each `…/p2p/ID`: named by
+    /// Nodes to find peers through, each `…/p2p/ID`: named by
     /// the owner, never found.
     pub bootstrap: Vec<(PeerId, Addr)>,
     /// Relays to be reached through when behind NAT, each `…/p2p/ID`:
@@ -42,18 +38,13 @@ pub struct Config {
     pub relays: Vec<(PeerId, Addr)>,
     /// Whether it serves as a relay, for its allowed peers only.
     pub relay: bool,
-    /// Whether it finds peers on the LAN by mDNS (its allowed peers only).
+    /// Whether it finds peers on the LAN (its allowed peers only).
     pub mdns: bool,
-    /// Whether its peers are reached over WireGuard, all of them: a trial,
-    /// in a build with it only.
-    #[cfg(feature = "wireguard")]
-    pub wireguard: bool,
     /// Whether this node joins with a code, and is of the code's key for
     /// that alone: never the file's to say.
-    #[cfg(feature = "wireguard")]
     pub joins: bool,
     /// A private network's key: a stranger cannot even finish a
-    /// handshake. TCP only, over libp2p.
+    /// handshake.
     pub pnet: Option<NetworkKey>,
     /// The mesh's topics it takes (from peers allowed to publish them),
     /// published here as `mesh.event.TOPIC`.
@@ -247,9 +238,9 @@ struct File {
     relay: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     mdns: bool,
-    #[cfg(feature = "wireguard")]
-    #[serde(default)]
-    wireguard: bool,
+    /// Said by the trial of WireGuard; all of the mesh goes over it now.
+    #[serde(default, rename = "wireguard", skip_serializing)]
+    _wireguard: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pnet: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -643,72 +634,35 @@ fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
     read(a).is_some_and(|a| Some(a) == read(b))
 }
 
-/// Whether a node whose configuration says `wireguard` (or not) reaches
-/// its peers over it: in a build with it, and in its tests all do.
-pub(crate) fn over_wireguard(said: bool) -> bool {
-    cfg!(feature = "wireguard") && (said || std::env::var_os("IMUX_MESH_WIREGUARD").is_some())
-}
-
-/// The private network key at `path` (a file, or `keychain:NAME`), for a node listening on `listen`
-/// (QUIC refused: it cannot carry the key).
-fn pnet_key(path: &str, listen: &[Addr], wireguard: bool) -> Result<NetworkKey, String> {
+/// The private network key at `path` (a file, or `keychain:NAME`).
+fn pnet_key(path: &str) -> Result<NetworkKey, String> {
     let text = if let Some(name) = path.strip_prefix(crate::keychain::NAMED) {
         crate::join::kept_key(name)?
     } else {
         let file = expand(path)?;
         std::fs::read_to_string(&file).map_err(|err| format!("pnet {}: {err}", file.display()))?
     };
-    let key: NetworkKey = text.parse().map_err(|err| format!("pnet {path}: {err}"))?;
-    if !wireguard && let Some(quic) = listen.iter().find(|addr| addr.over == Over::Quic) {
-        return Err(format!(
-            "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
-        ));
-    }
-    if let Some(ws) = listen.iter().find(|addr| addr.is_websocket()) {
-        return Err(format!(
-            "listen {ws}: a private network takes no WebSocket (a browser's) peers; listen on TCP"
-        ));
-    }
-    Ok(key)
+    text.parse().map_err(|err| format!("pnet {path}: {err}"))
 }
 
-/// A listen address the node can take: an IP's TCP port (a WebSocket's,
-/// `/ws`, on it), or its UDP port's QUIC. Anything else would pass here
-/// and stop the node as it starts. No WebSocket over TLS, which would
-/// need a certificate the browser trusts: put a proxy that holds one
-/// (Caddy, nginx) in front of a `/ws` on 127.0.0.1.
+/// A listen address the node can take: an IP's UDP port, or its TCP port
+/// for peers whose network lets no UDP through. Anything else would pass
+/// here and stop the node as it starts.
 fn listenable(addr: &Addr) -> Result<(), String> {
-    if addr.over == Over::Wss {
+    if addr.is_websocket() {
         return Err(format!(
-            "listen {addr}: a TLS WebSocket needs a certificate browsers trust, which a node \
-             does not hold; listen on /ws (127.0.0.1) behind a proxy that does"
+            "listen {addr}: the mesh goes over WireGuard, which a browser cannot speak: \
+             no WebSocket is listened on any more; take the line out"
         ));
     }
     if matches!(addr.host, Host::Ip(_)) && addr.node.is_none() {
         Ok(())
     } else {
         Err(format!(
-            "listen {addr}: not an address this node listens on: /ip4/…/tcp/PORT, \
-             /ip4/…/tcp/PORT/ws or /ip4/…/udp/PORT/quic-v1 (or /ip6/…)"
+            "listen {addr}: not an address this node listens on: \
+             /ip4/…/udp/PORT/quic-v1 or /ip4/…/tcp/PORT (or /ip6/…)"
         ))
     }
-}
-
-/// TCP's ports and WebSocket's apart: both on one port would split the
-/// connections that come between them (the port is shared), each failing
-/// the other's half. Port 0 is each its own, chosen as it listens.
-fn tcp_apart(listen: &[Addr]) -> Result<(), String> {
-    for ws in listen.iter().filter(|addr| addr.is_websocket()) {
-        if let Some(tcp) = listen
-            .iter()
-            .find(|addr| addr.over == Over::Tcp && addr.port != 0 && addr.port == ws.port)
-        {
-            return Err(format!(
-                "listen {ws}: on {tcp}'s port too; give the WebSocket a port of its own"
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// `path`, `~/` expanded: an error when there is no home folder.
@@ -838,7 +792,6 @@ impl Config {
         for addr in &listen {
             listenable(addr)?;
         }
-        tcp_apart(&listen)?;
         let mut peers = BTreeMap::new();
         for (name, peer) in file.peer {
             let peer = PeerFile::checked(&name, peer)?;
@@ -850,15 +803,7 @@ impl Config {
             }
             peers.insert(name, peer);
         }
-        #[cfg(feature = "wireguard")]
-        let wireguard = over_wireguard(file.wireguard);
-        #[cfg(not(feature = "wireguard"))]
-        let wireguard = false;
-        let pnet = file
-            .pnet
-            .as_deref()
-            .map(|path| pnet_key(path, &listen, wireguard))
-            .transpose()?;
+        let pnet = file.pnet.as_deref().map(pnet_key).transpose()?;
         // Gossip's topics are named whole: what a node subscribes to (or
         // shares) is a topic, never a pattern, which only `publish` (a
         // peer's, what it may send) takes.
@@ -891,9 +836,6 @@ impl Config {
             relays: named("relays", &file.relays)?,
             relay: file.relay,
             mdns: file.mdns,
-            #[cfg(feature = "wireguard")]
-            wireguard,
-            #[cfg(feature = "wireguard")]
             joins: false,
         })
     }
@@ -1173,12 +1115,12 @@ id = \"12D3KooWLaptop\"
             assert!(refused.is_err(), "{addr}");
         }
         assert!(
-            Config::parse("listen = [\"/ip4/0.0.0.0/tcp/4001\", \"/ip4/0.0.0.0/tcp/4001/ws\"]\n")
-                .is_err()
+            Config::parse("listen = [\"/ip4/127.0.0.1/tcp/4002/ws\"]\n")
+                .is_err_and(|why| why.contains("browser"))
         );
         assert!(
             Config::parse(
-                "listen = [\"/ip4/0.0.0.0/tcp/4001\", \"/ip4/127.0.0.1/tcp/4002/ws\", \
+                "listen = [\"/ip4/0.0.0.0/tcp/4001\", \"/ip4/0.0.0.0/tcp/443\", \
                  \"/ip6/::/udp/4001/quic-v1\"]\n"
             )
             .is_ok()

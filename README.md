@@ -43,7 +43,7 @@ pane search, the tree exploded.
   panes you can watch; `imux agents` runs several side by side.
 - **Pipelines, fleets, a mesh.** `imux dag` runs a DAG of tasks a pane
   each, `imux fleet` runs commands across machines, and `imux mesh`
-  links sessions over libp2p with certificates.
+  links sessions over WireGuard with certificates.
 
 ### Layouts
 

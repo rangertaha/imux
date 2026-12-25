@@ -1,6 +1,6 @@
 [package]
 name = "imux-mesh"
-description = "imux sessions on many machines, over libp2p: peers allowed by key, roles checked by the node that owns the panes, every request audited"
+description = "imux sessions on many machines, over WireGuard: peers allowed by key, roles checked by the node that owns the panes, every request audited"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -31,15 +31,9 @@ bytes = "1"
 # Asked to end (SIGTERM, its session stopping it): it leaves its peers,
 # keeps what it holds and takes its door away first.
 signal-hook.workspace = true
-# The mesh: QUIC, and TCP with Noise and Yamux where UDP is blocked;
-# requests and answers over request-response.
-libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "ecdsa", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping", "gossipsub", "websocket", "dns"] }
 futures = "0.3"
 # The terminal made raw for imux-mesh run --tty.
 crossterm.workspace = true
-# Pane streams between nodes: bytes as they are, on streams of their own.
-# With imux's patch (vendor/README.md), on crates.io as imux-libp2p-stream.
-libp2p-stream = { package = "imux-libp2p-stream", version = "0.5.0-alpha", path = "../../vendor/libp2p-stream" }
 # The wire: messages as Protobuf (docs/mesh.md), declared in Rust.
 prost = "0.14"
 rand = "0.10"
@@ -57,7 +51,7 @@ yubikey = { version = "=0.9.0-rc.0", optional = true }
 sha2 = "0.11"
 # Keys sealed before they go to the store's database (vault.rs).
 chacha20poly1305 = "0.11"
-# A token's P-256 signature (r, s) as the DER libp2p checks.
+# A token's P-256 signature (r, s) as DER.
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std", "pem"] }
 # A node's key and peer ID (identity.rs).
 ed25519-dalek = "3"
@@ -68,17 +62,16 @@ blake3 = "1.8"
 rustix = { version = "1", features = ["fs"] }
 fastcdc = "5"
 
-# The mesh over WireGuard (src/wg), libp2p's successor: the protocol
-# alone, in this process. Pinned: young, split from an audited GotaTun.
-gotatun-crypto = { version = "=0.1.0", optional = true, features = ["aws-lc-rs"] }
-gotatun-noise = { version = "=0.1.0", optional = true, features = ["aws-lc-rs"] }
-gotatun-packet = { version = "=0.1.0", optional = true }
-# Streams inside the tunnels: QUIC, as libp2p carries it now.
-quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
-quinn-udp = { version = "0.5", optional = true, default-features = false }
-socket2 = { version = "0.6", optional = true }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
-rcgen = { version = "0.13", optional = true, default-features = false, features = ["crypto", "ring"] }
+# The mesh over WireGuard (src/wg): the protocol alone, in this process. Pinned: young, split from an audited GotaTun.
+gotatun-crypto = { version = "=0.1.0", features = ["aws-lc-rs"] }
+gotatun-noise = { version = "=0.1.0", features = ["aws-lc-rs"] }
+gotatun-packet = "=0.1.0"
+# Streams inside the tunnels: QUIC.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+quinn-udp = { version = "0.5", default-features = false }
+socket2 = { version = "0.6" }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
 
 [dev-dependencies]
 # Time paused in a test: a minute's idle waited for at once.
@@ -95,5 +88,3 @@ workspace = true
 # `imux mesh key new` and chains on a YubiKey, over PC/SC: needs the PC/SC
 # library (libpcsclite-dev on Linux to build; built into macOS and Windows).
 piv = ["dep:yubikey"]
-# The mesh over WireGuard, not yet used by a node.
-wireguard = ["dep:gotatun-crypto", "dep:gotatun-noise", "dep:gotatun-packet", "dep:quinn", "dep:quinn-udp", "dep:socket2", "dep:rustls", "dep:rcgen"]

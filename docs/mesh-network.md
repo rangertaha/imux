@@ -12,8 +12,7 @@ configuration, in the store or in mesh.toml, names them
 (`pnet = "keychain:network-N"`, `chain = "kept:network-N"`). A machine with no
 keychain takes the private key in a file of yours: `pnet = "PATH"` in
 mesh.toml. No answer repeats a secret. With no `--listen` and none before, the node
-listens on port 4001: TCP with a private key (QUIC cannot carry one),
-QUIC without.
+listens on port 4001: UDP, unless `--listen` says otherwise.
 
 `imux mesh leave` takes the network out again: its addresses, key and
 CA, and with `--forget-peers` its peers. It deletes the secrets
@@ -25,7 +24,7 @@ Both need an admin, as `mesh.configure` does.
 
 ```sh
 imux mesh pnet-key > ~/net.key          # once, for the whole network
-imux mesh join --bootstrap /ip4/10.0.0.1/tcp/4001/p2p/12D3KooW... --pnet-key ~/net.key
+imux mesh join --bootstrap /ip4/10.0.0.1/udp/4001/quic-v1/p2p/12D3KooW... --pnet-key ~/net.key
 imux mesh leave
 ```
 
@@ -72,7 +71,7 @@ peer, for a script.
 
 `make cluster` (`examples/cluster/cluster.sh`, `NODES=3`) starts
 containers, each an imux session with a mesh node (this build's
-binaries, mounted), joined over QUIC to session `cluster` on this
+binaries, mounted), joined over the mesh to session `cluster` on this
 machine, each keeping a channel of `crew.*` open to it. Its keys and
 configuration are its own (`target/cluster`). `make cluster-test` checks
 it: each node's `crew.hello` heard here, the host's `crew.back` heard in

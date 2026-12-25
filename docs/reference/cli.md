@@ -1107,7 +1107,7 @@ Other machines: the mesh, files, ports and the fleet.
 
 ### `imux mesh`
 
-imux sessions on many machines, over libp2p: peers allowed by key, roles checked by the node that owns the panes, every request audited
+imux sessions on many machines, over WireGuard: peers allowed by key, roles checked by the node that owns the panes, every request audited
 
 ```text
 Usage: imux mesh [OPTIONS] [COMMAND]
@@ -1320,7 +1320,7 @@ Arguments:
           Whose
 
           Possible values:
-          - node: A node: its libp2p key
+          - node: A node: its key
           - user: A person: their key
 
   <NAME>

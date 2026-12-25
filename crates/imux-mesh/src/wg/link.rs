@@ -676,7 +676,7 @@ fn transport(streams: u32) -> quinn::TransportConfig {
         .max_concurrent_bidi_streams(VarInt::from_u32(streams))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(None)
-        // What libp2p gives QUIC: enough for a fast, distant link.
+        // Enough for a fast, distant link.
         .stream_receive_window(VarInt::from_u32(10_000_000))
         .receive_window(VarInt::from_u32(15_000_000))
         .initial_mtu(mtu)

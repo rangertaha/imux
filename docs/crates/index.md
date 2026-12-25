@@ -15,7 +15,7 @@ application can build on.
 | [imux-store](imux-store.md) | the database: what was typed and run, notes, timings, the mesh's records |
 | `imux-state` | what imux keeps of its own (layouts, notes, records), encrypted, or in files with no keychain |
 | [imux-search](imux-search.md) | search over what the panes showed |
-| [imux-mesh](imux-mesh.md) | sessions on many machines, over libp2p |
+| [imux-mesh](imux-mesh.md) | sessions on many machines, over WireGuard |
 | [imux-fleet](imux-fleet.md) | the machines imux reaches, named and tagged |
 | [imux-agents](imux-agents.md) | AI agents in panes |
 | [imux-dag](imux-dag.md) | tasks run in order, across machines |

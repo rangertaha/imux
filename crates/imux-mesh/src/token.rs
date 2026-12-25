@@ -268,7 +268,7 @@ impl Signer for Token {
         self.public
     }
 
-    /// Signed on the token: ECDSA over SHA-256, as libp2p checks it (DER).
+    /// Signed on the token: ECDSA over SHA-256, as peers check it (DER).
     /// A key that asks for a touch waits about 15 seconds for one; one
     /// that never came (the session logged out, as a `YubiKey` answers
     /// it) is asked for again, [`TOUCH_TRIES`] in all.

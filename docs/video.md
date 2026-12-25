@@ -44,7 +44,7 @@ voice and posts it, linking the repository.
    kubectl, docker, or any inventory. One command across your web servers
    is a deck of panes, their exit codes summed up on the bar."
 8. **The mesh.** "For fleets too big for SSH, or behind NAT, imux nodes
-   talk over libp2p. A node lets in only the peers it names, checks every
+   talk over WireGuard. A node lets in only the peers it names, checks every
    request against the peer's role, and audits it. Here, the nodes as a
    tree, and a pane on another machine streamed here."
 9. **Trust.** "For many people and machines, a fleet CA, its key on a

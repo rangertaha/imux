@@ -19,7 +19,7 @@ a change is a change to this document first.
 |---|---|---|
 | PIV or FIDO2 for people | **PIV** (slot 9a, signing with touch) | PIV signs any data, through PKCS#11 (`libykcs11`), the same way for people and the CA; FIDO2 signs only WebAuthn or SSH-shaped challenges and needs its own protocol. |
 | An offline root and an intermediate | **Yes**: a root on a YubiKey kept offline signs the fleet CA (another YubiKey, slot 9c) | The fleet CA can be replaced, its certificates revoked, without re-enrolling every node by hand. |
-| Key type | **P-256 (ECDSA)**, on YubiKeys (which every firmware has) and in software keys (development, CI) alike; nodes' own libp2p keys are Ed25519 | Ed25519 on a YubiKey needs firmware 5.7. Verification takes both. |
+| Key type | **P-256 (ECDSA)**, on YubiKeys (which every firmware has) and in software keys (development, CI) alike; nodes' own keys are Ed25519 | Ed25519 on a YubiKey needs firmware 5.7. Verification takes both. |
 | How roles map to permissions | A certificate carries the role and its limits (tags of nodes, `sessions`, `open`, `publish`); a node takes them, capped by its own `ca.most` | One place says what a person may do; each node can still say less. |
 
 ## What a certificate is
@@ -32,7 +32,7 @@ Cert {
   kind         root | ca | node | user | session
   serial       16 random bytes
   name         "web1", "alice"
-  key          the subject's public key (node, session: its libp2p key)
+  key          the subject's public key (node, session: its own key)
   role         none | viewer | operator | admin
   tags         nodes it applies to (["web"]: nodes tagged web); empty: all
   sessions, open, publish            as in mesh.toml
@@ -46,10 +46,10 @@ signature by the issuer's key
   certificates.
 - A **user** certificate binds a person's PIV key to their name and role.
 - A **session** certificate is signed by the user's key (touch on their
-  YubiKey). It binds the libp2p key of the node or command they use, for
+  YubiKey). It binds the key of the node or command they use, for
   eight hours by default. That way a person's rights travel with them,
   not with their laptop's node key.
-- A **node** certificate binds a node's libp2p key: its name, its tags
+- A **node** certificate binds a node's key: its name, its tags
   and the role it has on other nodes (usually `none` or `viewer`).
 - A node whose own key is on a YubiKey signs a **session** certificate
   too, a day at a time, for the key it runs with
@@ -63,8 +63,8 @@ A node holds the root's public key and checks each chain up to it:
 - every signature;
 - the time window;
 - each certificate's kind against its issuer's;
-- the leaf's key matching the peer's libp2p key (proved by the Noise
-  or TLS handshake);
+- the leaf's key matching the peer's own key (proved as the tunnel
+  opens);
 - no serial or key revoked;
 - the node's tags among the certificate's.
 
@@ -92,12 +92,10 @@ on the allow list may connect. Then:
 
 This loosens T1 (deny by default) for the handshake only: strangers can
 finish one, then are dropped. Meanwhile the node tells them nothing and
-gives them nothing: every protocol but calls (Kademlia, gossip events
-and the topics it subscribes to, identify, relaying, hole punching) is
-held shut on a stranger's connection, nothing read from it and nothing
-sent, until its chain checks out (or mesh.toml, reloaded, names it);
-then all of it goes on, on the connection it has. A stranger is never
-put in the routing table, so no other peer's lookup is given it. Its
+gives them nothing: no event is sent to a stranger or taken from it, and
+no hub serves it or tells it of others, until its chain checks out (or mesh.toml, reloaded, names it);
+then all of it goes on, on the connection it has. No other
+peer that looks a stranger up is told of it. Its
 calls are refused by the guard, `mesh.cert` alone taken. Taking `[ca]`
 away by `mesh.reload` waits for a restart, as the answer says: until
 then strangers may still connect, and are still told nothing.
@@ -293,9 +291,9 @@ and chain in 9a, `login`, revocation, and a node's own key in 9e.
 
 A node's key can be copied off its machine by a program running as you
 (T5): the keychain gives it to any that asks. With `imux mesh key
-token`, the key stays on a YubiKey instead. libp2p signs
-with the key it runs with on every connection and every gossiped
-message, which a YubiKey could not keep up with. So the key on the
+token`, the key stays on a YubiKey instead. A node signs
+with the key it runs with again and again (every event, every tunnel's
+keys), which a YubiKey could not keep up with. So the key on the
 YubiKey is the node's identity, and the node runs with another:
 
 - At each start, the node makes a key in memory. Its key on the YubiKey
@@ -359,7 +357,7 @@ session's node as before.
    **Built**: `--pkcs11 MODULE --slot SLOT` (the PIN in
    `IMUX_PKCS11_PIN`) on `ca init` (`--root-slot` for the root too),
    `ca sign`, `ca revoke`, `key show` and `login`: the token signs
-   (ECDSA over SHA-256, its `r‖s` made DER, as libp2p checks), the key
+   (ECDSA over SHA-256, its `r‖s` made DER), the key
    never leaves it. A slot is a PIV slot as `libykcs11` numbers them
    (`9a` 1, `9c` 2, `9d` 3, `9e` 4) or `id:HEX` for any token. CI makes a
    SoftHSM token and signs a CA's certificates and revocation list on

@@ -355,47 +355,22 @@ fn keep_key(text: &str) -> Result<String, String> {
     Ok(format!("{NAMED}{name}"))
 }
 
-/// Where a node joining listens: as `join` says, else as before (QUIC
-/// moved to TCP when a private key comes with it), else port 4001.
+/// Where a node joining listens: as `join` says, else as before, else
+/// port 4001.
 fn listen(object: &mut Map<String, Value>, join: &Join) {
-    let wireguard = object.get("wireguard").and_then(Value::as_bool);
-    // WireGuard takes a private key over UDP as well.
-    let tcp =
-        join.pnet_key.is_some() && !crate::config::over_wireguard(wireguard.unwrap_or_default());
     if !join.listen.is_empty() {
         object.insert("listen".to_owned(), json!(join.listen));
-    } else if tcp && let Some(listen) = object.get_mut("listen").and_then(Value::as_array_mut) {
-        // Kept from before, but QUIC cannot carry a private key: the same
-        // host and port, on TCP.
-        for addr in listen.iter_mut() {
-            if let Some(tcp) = addr.as_str().and_then(quic_to_tcp) {
-                *addr = json!(tcp);
-            }
-        }
     }
-    // Somewhere to listen: QUIC, unless a private key needs TCP.
     let listens = object
         .get("listen")
         .and_then(Value::as_array)
         .is_some_and(|listen| !listen.is_empty());
     if !listens {
-        let default = if tcp {
-            "/ip4/0.0.0.0/tcp/4001"
-        } else {
-            "/ip4/0.0.0.0/udp/4001/quic-v1"
-        };
-        object.insert("listen".to_owned(), json!([default]));
+        object.insert(
+            "listen".to_owned(),
+            json!(["/ip4/0.0.0.0/udp/4001/quic-v1"]),
+        );
     }
-}
-
-/// QUIC address `addr` (`/ip4/H/udp/P/quic-v1`) as TCP's on the same
-/// host and port; none for any other.
-fn quic_to_tcp(addr: &str) -> Option<String> {
-    let at = addr
-        .strip_suffix("/quic-v1")
-        .or_else(|| addr.strip_suffix("/quic"))?;
-    at.contains("/udp/")
-        .then(|| at.replacen("/udp/", "/tcp/", 1))
 }
 
 #[cfg(test)]
@@ -433,11 +408,7 @@ mod tests {
             panic!("{joined:?}")
         };
         let config = &joined.config;
-        assert_eq!(
-            config["listen"],
-            json!(["/ip4/0.0.0.0/tcp/4001"]),
-            "TCP: a pnet key"
-        );
+        assert_eq!(config["listen"], json!(["/ip4/0.0.0.0/udp/4001/quic-v1"]));
         assert_eq!(config["ca"]["root"], "ed25519:ROOT");
         assert!(config["peer"]["old"].is_object() && config["peer"]["hub"].is_object());
         let pnet = config["pnet"].as_str().unwrap_or_default().to_owned();
@@ -535,11 +506,11 @@ mod tests {
     }
 
     #[test]
-    fn a_private_key_joined_later_moves_a_quic_listen_to_tcp_and_a_new_root_starts_afresh() {
+    fn a_private_key_joined_later_leaves_the_listen_and_a_new_root_starts_afresh() {
         let dir = dir("later");
         let records = files(&dir);
         let was = json!({
-            "listen": ["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip6/::/udp/4002/quic-v1"],
+            "listen": ["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4001"],
             "ca": { "root": "ed25519:OLD", "most": "admin", "chain": "/old/chain", "issuer": "x" },
         });
         let join = Join {
@@ -552,7 +523,7 @@ mod tests {
         };
         assert_eq!(
             joined.config["listen"],
-            json!(["/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4002"])
+            json!(["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4001"])
         );
         assert_eq!(joined.config["ca"], json!({ "root": "ed25519:NEW" }));
         // The same root again: what it had kept.

@@ -1,7 +1,8 @@
 # Mesh: imux mesh
 
-Sessions on other machines, reached over libp2p instead of SSH: QUIC (or
-TCP with Noise and Yamux), encrypted and authenticated by each node's key.
+Sessions on other machines, reached over WireGuard instead of SSH (inside
+imux: nothing to install, no root), encrypted and authenticated by each
+node's key.
 The design and threat model come first: [docs/mesh.md](mesh.md).
 This is its first step: static peers, calls both ways.
 
@@ -60,7 +61,7 @@ prints its last lines): who, which method, which pane, how it went, never what w
 typed or read. `mesh.peers` lists this node's ID, where
 it listens and its peers.
 
-A pane's streams reach across too, as bytes, on libp2p streams of their
+A pane's streams reach across too, as bytes, on streams of their
 own:
 
 ```sh
@@ -109,17 +110,17 @@ Finding peers, beyond fixed addresses: all named by the owner, never
 found by strangers.
 
 ```toml
-bootstrap = ["/dns4/hub.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]  # Kademlia
+bootstrap = ["/dns4/hub.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]  # hubs
 relays = ["/dns4/relay.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]   # behind NAT
 mdns = true                     # allowed peers on the LAN (default off)
 relay = true                    # serve as a relay for allowed peers
-pnet = "~/.config/imux/mesh/swarm.key"   # imux mesh pnet-key > it; TCP only
+pnet = "~/.config/imux/mesh/swarm.key"   # imux mesh pnet-key > it
 ```
 
 A peer with an `id` and no `addr` is looked up through the bootstrap
-nodes (they hold peer IDs and addresses, nothing else); a node behind NAT
-is reached through a relay it reserves (`addr = ["…/p2p/RELAY/p2p-circuit/p2p/ID"]`,
-or found by lookup), and the connection is made direct when it can be.
+nodes (they hold peer IDs and addresses, nothing else). A node behind NAT
+names a relay and is reached through it by those that name the same one,
+by its `id` alone, and the connection is made direct when it can be.
 A bootstrap node or relay must be allowed by the nodes using it, but
 needs no rights there: `role = "none"` lets a peer connect and call
 nothing. With `pnet`, a stranger cannot finish even a handshake.

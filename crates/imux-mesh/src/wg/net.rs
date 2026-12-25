@@ -11,7 +11,7 @@
 //! up there: the node there sees it is not who was meant, and refuses.
 //!
 //! What a peer may do is not decided here but by the node, on each
-//! request, as it is over libp2p.
+//! request.
 
 mod events;
 mod hub;

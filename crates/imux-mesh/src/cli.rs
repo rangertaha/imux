@@ -31,7 +31,7 @@ use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-/// A node of the imux mesh: sessions on many machines, over libp2p
+/// A node of the imux mesh: sessions on many machines, over WireGuard
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {

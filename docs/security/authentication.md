@@ -23,8 +23,8 @@ as its caller when a command line or a call runs it
 
 ## Across machines: mesh peers
 
-A mesh node is its key: an Ed25519 libp2p key, its peer ID the hash of
-its public half. QUIC (TLS 1.3) or Noise proves the other end holds the
+A mesh node is its key: an Ed25519 key, its peer ID the hash of
+its public half. Opening a WireGuard tunnel proves the other end holds the
 key before anything is read, and a node accepts a peer only if it
 knows it, one of two ways:
 

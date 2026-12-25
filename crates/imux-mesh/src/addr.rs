@@ -1,7 +1,7 @@
 //! Where a node listens or is reached, as mesh.toml and invitations
 //! write it: `/ip4/10.0.0.2/udp/4001/quic-v1`, with `/p2p/ID` for whose
 //! it is and `/p2p-circuit` for a node behind a relay. The form is
-//! libp2p's multiaddr, of which only what a node can use is read.
+//! a multiaddr, of which only what a node can use is read.
 
 use std::fmt;
 use std::net::IpAddr;

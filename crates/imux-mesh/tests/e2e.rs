@@ -25,14 +25,9 @@ fn imux_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_imux-mesh")).with_file_name("imux")
 }
 
-/// Where a node of a test over TCP listens; over WireGuard, which has no
-/// TCP yet, UDP.
+/// Where a node of a test over TCP listens.
 fn tcp_at(port: u16) -> String {
-    if std::env::var_os("IMUX_MESH_WIREGUARD").is_some() {
-        format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
-    } else {
-        format!("/ip4/127.0.0.1/tcp/{port}")
-    }
+    format!("/ip4/127.0.0.1/tcp/{port}")
 }
 
 /// A free UDP port on the loopback.
@@ -131,13 +126,6 @@ impl Node {
         let out = self.imux(&["call", "-t", self.name, method, params]);
         if out.status.success() {
             let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
-            // Asked to run over WireGuard, it does: else these would pass
-            // and say nothing of it.
-            if let Some(over) = answer["over"].as_str()
-                && std::env::var_os("IMUX_MESH_WIREGUARD").is_some()
-            {
-                assert_eq!(over, "wireguard");
-            }
             Ok(answer)
         } else {
             Err(String::from_utf8_lossy(&out.stderr).into_owned())
@@ -1158,17 +1146,12 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     assert!(signed.status.success(), "{signed:?}");
     let chain = a.dir.join("hub.chain");
     std::fs::write(&chain, &signed.stdout).unwrap();
-    // Over WireGuard the network is a private one: b, which has only the
-    // code, is given its key as it joins.
-    let wireguard = std::env::var_os("IMUX_MESH_WIREGUARD").is_some();
-    let private = if wireguard {
-        let made = a.mesh(&["pnet-key"]);
-        let path = a.dir.join("swarm.key");
-        std::fs::write(&path, &made.stdout).unwrap();
-        format!("pnet = {}\n", Value::from(path.to_str().unwrap()))
-    } else {
-        String::new()
-    };
+    // The network is a private one: b, which has only the code, is given
+    // its key as it joins.
+    let made = a.mesh(&["pnet-key"]);
+    let path = a.dir.join("swarm.key");
+    std::fs::write(&path, &made.stdout).unwrap();
+    let private = format!("pnet = {}\n", Value::from(path.to_str().unwrap()));
     std::fs::write(
         a.dir.join("config/imux/mesh.toml"),
         format!(
@@ -1226,7 +1209,7 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     let ca_said = &config["config"]["ca"];
     assert_eq!(ca_said["root"], root.as_str(), "{config}");
     assert_eq!(ca_said["issuer"], a_id.as_str(), "{config}");
-    assert_eq!(config["config"]["pnet"].is_string(), wireguard, "{config}");
+    assert!(config["config"]["pnet"].is_string(), "{config}");
     let kept = ca_said["chain"].as_str().unwrap().strip_prefix("kept:");
     let kept = kept.unwrap().to_owned();
     let records = Records::of(&b.dir.join("state/imux/mesh"), |state| {
@@ -1262,11 +1245,7 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     // The code worked once.
     let again = b.mesh(&["enroll", code]);
     assert!(!again.status.success(), "{again:?}");
-    assert!(
-        // A private network's node does not even answer a used one.
-        wireguard || String::from_utf8_lossy(&again.stderr).contains("no enrollment code waits"),
-        "{again:?}"
-    );
+    // (Not even answered: its network is a private one.)
 
     // b's chain due (two of its three days gone): b asks its issuer, which
     // signs it again, the same name and tags, three days from now.

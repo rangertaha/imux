@@ -5,7 +5,7 @@ from make import Svg, screen, EDGE, TEAL, DIM, BLUE, AMBER, GREEN, BOX, TEXT, GR
 
 
 def place():
-    s = Svg(820, 380, "A node is an extension of one session; shell commands reach it at its door; peers reach it over libp2p")
+    s = Svg(820, 380, "A node is an extension of one session; shell commands reach it at its door; peers reach it over WireGuard")
     s.text(410, 34, "Where a mesh node sits", size=17, weight=650)
     # This machine.
     s.box(20, 60, 500, 300, edge=EDGE, fill=GROUP, rx=12)
@@ -15,7 +15,7 @@ def place():
     s.text(390, 126, "imux mesh", size=15, weight=650, fill=TEAL)
     s.text(390, 146, "extension (admin)", size=11, fill=DIM)
     s.text(390, 168, "cli.rs: mesh.* methods", size=11, fill=DIM, mono=True)
-    s.text(390, 186, "node.rs: the libp2p node", size=11, fill=DIM, mono=True)
+    s.text(390, 186, "node.rs · wg/", size=11, fill=DIM, mono=True)
     s.arrow([(212, 125), (278, 125)], color=TEAL, both=True)
     s.text(245, 117, "calls", size=10, fill=DIM)
     s.box(40, 200, 170, 60, "imux store", "store.mesh.*", size=14)
@@ -31,8 +31,8 @@ def place():
         y = 90 + i * 90
         s.box(620, y, 170, 64, f"peer {name}", "another session's node", size=14)
         s.arrow([(502, 150), (618, y + 32)], color=BLUE, both=True)
-    s.text(705, 352, "QUIC, or TCP + Noise + Yamux", size=11, fill=DIM)
-    s.text(705, 368, "calls · streams · channels · gossip", size=11, fill=DIM)
+    s.text(705, 352, "WireGuard over UDP, or TCP", size=11, fill=DIM)
+    s.text(705, 368, "calls · streams · channels · events", size=11, fill=DIM)
     s.write("crate-imux-mesh-place")
 
 

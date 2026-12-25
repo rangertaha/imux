@@ -1,17 +1,11 @@
 # Vendored crates
 
-vt100 and libp2p-stream are path dependencies of `imux` and
-`imux-mesh`, renamed `imux-vt100` and `imux-libp2p-stream`
-(each `Cargo.toml`'s `name`, `description` and `repository`, and a note
-at the top of its `README.md`) and published to crates.io under those
-names before the crates that use them, so `cargo install imux` builds
-against the patches. Their code keeps the original names (`use vt100::…`).
-The `.patch` files hold the code changes only, not the rename; after an
-update, rename again. libp2p-swarm is used as released: it pins
-`wasm-bindgen-futures` (wasm targets only) exactly, and so `js-sys` and
-`web-sys` at 0.3.85 for the whole workspace. A patch relaxing it made a
-lock no published `imux-mesh` could have, and `cargo publish` refused
-it; imux builds no wasm target, so the older versions cost nothing.
+vt100 is a path dependency of `imux`, renamed `imux-vt100` (its
+`Cargo.toml`'s `name`, `description` and `repository`, and a note at the
+top of its `README.md`) and published to crates.io under that name before
+imux, so `cargo install imux` builds against the patch. Its code keeps the
+original name (`use vt100::…`). The `.patch` file holds the code changes
+only, not the rename; after an update, rename again.
 
 Rune, patched too, is i3tui's: `i3tui-rune`, in its `vendor/rune`.
 
@@ -129,21 +123,3 @@ default (`set $scrollback N` in its config).
 
 To update: copy the new release over `vt100/`, then apply `vt100.patch`
 (regenerate it with `diff -ru` against the registry copy).
-
-## libp2p-stream 0.5.0-alpha
-
-[libp2p-stream](https://crates.io/crates/libp2p-stream) (MIT, `libp2p-stream/LICENSE`, rust-libp2p's own), a path
-dependency (published as `imux-libp2p-stream`) of `imux-mesh`'s pane streams, channels and runs. The one
-change (`libp2p-stream.patch`, marked "imux's patch"): **inbound streams
-wait in a backlog** (`INBOUND_BACKLOG`, 64 a protocol) for the node to
-take them. 0.5.0-alpha handed them over through `mpsc::channel(0)`, one
-slot, and dropped a stream that came while the one before it was not yet
-taken ("Channel is full"), unread: two streams in one poll of the swarm
-(two runs at once from one machine) lost one, which its opener saw as
-"sending stopped by peer". Only a flood past the backlog is dropped now,
-and imux-mesh opens a stream dropped unread again. `tests/lib.rs`'s
-`a_burst_of_streams_waits_to_be_taken` opens 32 at once before any is
-taken (it fails on 0.5.0-alpha); `make test` runs the crate's tests.
-
-To update: copy the new release over `libp2p-stream/` (keeping `LICENSE`), then apply
-`libp2p-stream.patch`. Drop the patch when a release buffers them.
