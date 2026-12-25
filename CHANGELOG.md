@@ -22,8 +22,9 @@ version may break things).
 
 - `imux cloud` puts relays for your mesh on Google Cloud, with OpenTofu:
   `init`, `add relay eu us`, `list`, `remove`, `destroy`. It shows what it
-  would do and what it may cost, and does nothing before you say yes. Not yet
-  run on Google Cloud itself.
+  would do and what it may cost, and does nothing before you say yes. Without
+  an OpenTofu, it offers to download one for its own use. Not yet run on
+  Google Cloud itself.
 - `imux mesh admit NAME` prints a code that lets one new machine into the
   mesh, and `imux mesh join CODE` there does the rest: its certificate, the
   CA's root, the bootstrap nodes and the relays. `ca enroll` and `enroll`

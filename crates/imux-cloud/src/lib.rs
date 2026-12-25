@@ -14,6 +14,7 @@
 
 pub mod backend;
 pub mod cli;
+pub mod getting;
 pub mod kept;
 pub mod plan;
 pub mod tools;

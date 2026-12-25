@@ -13,9 +13,10 @@ use imux_kernel::dirs;
 use imux_mesh::identity::Keypair;
 use serde_json::{Map, Value, json};
 
+use crate::getting;
 use crate::kept::{Records, Relay, Setup, Source};
 use crate::plan::Changes;
-use crate::tools::{Gcloud, Tofu};
+use crate::tools::{self, Gcloud, Tofu};
 
 /// What a relay is likely to cost. Google's list prices, which it changes.
 const PRICE: &str = "each relay costs about $10 to $14 a month by region (server, address, disk), \
@@ -64,6 +65,11 @@ enum Cloud {
         #[command(flatten)]
         from: From,
     },
+    /// Download the OpenTofu it works with, for a machine that has none
+    ///
+    /// One version, checked against its published SHA-256, for imux alone:
+    /// nothing is installed. In a terminal the other commands offer it
+    GetTofu,
     /// Add relays
     Add {
         #[command(subcommand)]
@@ -266,10 +272,32 @@ impl Work {
             .ok_or_else(|| "not set up yet: imux cloud init --project PROJECT …".to_owned())
     }
 
+    /// The `tofu` on `PATH`, else the one downloaded, now if the person
+    /// wants it.
+    fn program(&self) -> Result<PathBuf, String> {
+        if let Some(program) = tools::found("tofu").or_else(|| getting::here(&self.dir)) {
+            return Ok(program);
+        }
+        let (address, _) = getting::archive()?;
+        println!(
+            "OpenTofu, which does the work, is not on this machine. imux can download version {} \
+             and keep it for itself:\n  {address}",
+            getting::VERSION
+        );
+        if !said_yes("Download it?")? {
+            return Err(format!(
+                "nothing done: imux cloud get-tofu downloads it, or install it: {}",
+                getting::INSTALL
+            ));
+        }
+        getting::get(&self.dir)
+    }
+
     fn tofu(&self, gcloud: &Gcloud) -> Result<Tofu, String> {
+        let program = self.program()?;
         let token = gcloud.token()?;
         eprintln!("getting OpenTofu ready (the first time it fetches its Google part) …");
-        Tofu::start(&self.dir, &self.records, token)
+        Tofu::start(program, &self.dir, &self.records, token)
     }
 }
 
@@ -293,6 +321,19 @@ fn variables(setup: &Setup, relays: &[(String, Relay)]) -> Value {
     all
 }
 
+/// Whether the person answers `question` with "yes"; not without a
+/// terminal to ask at.
+fn said_yes(question: &str) -> Result<bool, String> {
+    let input = std::io::stdin();
+    if !input.is_terminal() {
+        return Ok(false);
+    }
+    print!("\n{question} Only \"yes\" does it: ");
+    std::io::stdout().flush().map_err(|err| err.to_string())?;
+    let said = input.lock().lines().next();
+    Ok(matches!(said, Some(Ok(said)) if said.trim() == "yes"))
+}
+
 /// Whether the person says yes to `changes`, once they have seen them.
 fn agreed(changes: &Changes, project: &str, price: bool, yes: bool) -> Result<(), String> {
     println!("In Google Cloud project {project}:");
@@ -303,22 +344,26 @@ fn agreed(changes: &Changes, project: &str, price: bool, yes: bool) -> Result<()
     if yes {
         return Ok(());
     }
-    let input = std::io::stdin();
-    if !input.is_terminal() {
-        return Err("nothing done: run it in a terminal to say yes, or with --yes".to_owned());
-    }
-    print!("\nDo this? Only \"yes\" does it: ");
-    std::io::stdout().flush().map_err(|err| err.to_string())?;
-    let said = input.lock().lines().next();
-    match said {
-        Some(Ok(said)) if said.trim() == "yes" => Ok(()),
-        _ => Err("nothing done".to_owned()),
+    if said_yes("Do this?")? {
+        Ok(())
+    } else {
+        Err("nothing done: it takes a \"yes\" in a terminal, or --yes".to_owned())
     }
 }
 
 /// The place of relay `name`'s key in the cloud's secret store.
 fn secret(name: &str) -> String {
     format!("imux-relay-{name}-node-key")
+}
+
+fn get_tofu() -> Result<(), String> {
+    let work = Work::start()?;
+    let at = match getting::here(&work.dir) {
+        Some(at) => at,
+        None => getting::get(&work.dir)?,
+    };
+    println!("OpenTofu {}: {}", getting::VERSION, at.display());
+    Ok(())
 }
 
 fn init(cli: &Cli, project: &str, from: &From) -> Result<(), String> {
@@ -499,6 +544,7 @@ fn remove(cli: &Cli, names: Option<&[String]>, yes: bool) -> Result<(), String> 
 fn run(cli: &Cli) -> Result<(), String> {
     match &cli.command {
         Cloud::Init { project, from } => init(cli, project, from),
+        Cloud::GetTofu => get_tofu(),
         Cloud::Add {
             what: Add::Relay { places, yes },
         } => add(cli, places, *yes),

@@ -27,6 +27,10 @@ imux-mesh.workspace = true
 # The password OpenTofu reaches its state with.
 rand = "0.10"
 zeroize = "1.8"
+# An OpenTofu downloaded: checked, and unpacked.
+sha2 = "0.11"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 [lints]
 workspace = true

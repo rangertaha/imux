@@ -38,7 +38,7 @@ const PLAN: &str = "plan";
 const LEFT: &str = "errored.tfstate";
 
 /// `program` found on `PATH`.
-fn found(program: &str) -> Option<PathBuf> {
+pub(crate) fn found(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(program))
         .find(|path| path.is_file())
@@ -143,11 +143,13 @@ pub struct Tofu {
 }
 
 impl Tofu {
-    /// The `tofu` on `PATH`, ready to work in `dir`.
-    pub fn start(dir: &Path, records: &Records, token: Zeroizing<String>) -> Result<Self, String> {
-        let program = found("tofu").ok_or(
-            "tofu is not on PATH: install OpenTofu 1.6 or later (https://opentofu.org/docs/intro/install)",
-        )?;
+    /// OpenTofu `program`, ready to work in `dir`.
+    pub fn start(
+        program: PathBuf,
+        dir: &Path,
+        records: &Records,
+        token: Zeroizing<String>,
+    ) -> Result<Self, String> {
         let tofu = Self {
             program,
             dir: dir.to_owned(),

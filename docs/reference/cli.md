@@ -2049,12 +2049,13 @@ Nothing is made, changed or removed before you have seen it and said yes.
 Usage: imux cloud [OPTIONS] <COMMAND>
 
 Commands:
-  init     Say which project the relays go in, and where their imux comes from
-  add      Add relays
-  list     The relays there are [alias: ls]
-  remove   Take relays away
-  destroy  Take away everything it made
-  help     Print this message or the help of the given subcommand(s)
+  init      Say which project the relays go in, and where their imux comes from
+  get-tofu  Download the OpenTofu it works with, for a machine that has none
+  add       Add relays
+  list      The relays there are [alias: ls]
+  remove    Take relays away
+  destroy   Take away everything it made
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -t, --target <SESSION>
@@ -2099,6 +2100,29 @@ Options:
 
       --archive <URL#SHA256>
           A release's archive for Linux on x86-64: its https:// address, `#` and its SHA-256
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `imux cloud get-tofu`
+
+Download the OpenTofu it works with, for a machine that has none
+
+```text
+One version, checked against its published SHA-256, for imux alone: nothing is installed. In a
+terminal the other commands offer it
+
+Usage: imux cloud get-tofu [OPTIONS]
+
+Options:
+  -t, --target <SESSION>
+          The session whose mesh it is [default: the one this runs in, else 0]
+
+      --imux <IMUX>
+          The imux program [default: beside this one, else imux on PATH]
+          
+          [env: IMUX_BIN=]
 
   -h, --help
           Print help (see a summary with '-h')

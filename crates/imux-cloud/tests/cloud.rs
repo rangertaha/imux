@@ -219,6 +219,32 @@ fn one_interrupted_is_finished_by_the_next() {
     assert_eq!(fake.relays().len(), 3);
 }
 
+/// With no OpenTofu: said how to get one, never got unasked, and what a
+/// download gives is not run unless it is the one released.
+#[test]
+fn an_opentofu_is_got_only_when_said_and_only_the_one_released() {
+    let fake = Fake::new("get");
+    std::fs::remove_file(fake.0.join("bin/tofu")).unwrap();
+    let curl = "#!/bin/sh\necho \"$*\" >> \"$FAKE/curl.log\"\necho not a tofu\n";
+    std::fs::write(fake.0.join("bin/curl"), curl).unwrap();
+    let runs = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(fake.0.join("bin/curl"), runs).unwrap();
+    fake.cloud(&["init", "--project", "mine", "--image"])
+        .unwrap();
+    let none = fake.cloud(&["add", "relay", "eu", "--yes"]);
+    // (A machine with a tofu of its own in PATH would go on.)
+    let none = none.unwrap_err();
+    assert!(none.contains("imux cloud get-tofu"), "{none}");
+    assert_eq!(fake.read("curl.log"), "", "--yes is not for this");
+    let wrong = fake.cloud(&["get-tofu"]).unwrap_err();
+    assert!(wrong.contains("thrown away"), "{wrong}");
+    assert!(
+        fake.read("curl.log")
+            .contains("https://github.com/opentofu/")
+    );
+    assert!(!fake.on_disk("not a tofu"));
+}
+
 #[test]
 fn what_cannot_be_is_refused_before_anything_is_asked_of_the_cloud() {
     let fake = Fake::new("refused");

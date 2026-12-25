@@ -12,7 +12,9 @@ real one.
 
 - a session whose mesh has a CA ([PKI](pki.md)): the relays serve the
   nodes that CA certified, and no one else;
-- [OpenTofu](https://opentofu.org/docs/intro/install) 1.6 or later;
+- [OpenTofu](https://opentofu.org/docs/intro/install) 1.6 or later. Without
+  one, imux offers to download 1.13.13 for its own use, and checks it against
+  its published SHA-256. In a script, `imux cloud get-tofu` does that;
 - Google's `gcloud`, logged in (`gcloud auth login`), and a project with
   billing on;
 - imux for the servers: an [image made with Packer](https://github.com/Rangertaha/imux/tree/main/infra/gcp-relay),
@@ -56,5 +58,5 @@ limit: a budget alert in Google's console tells you of more.
   kept. A relay taken away and added again has a new ID.
 - Your login stays with `gcloud`. imux asks it for a token, good for an hour
   at most, and gives that to OpenTofu.
-- `~/.local/state/imux/cloud` has OpenTofu's working files: no key and no
-  state.
+- `~/.local/state/imux/cloud` has OpenTofu's working files, and the
+  OpenTofu imux downloaded: no key and no state.
