@@ -4,11 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::identity::Keypair;
-use crate::identity::PeerId;
+use crate::addr::{Addr, Host, Over};
+use crate::identity::{Keypair, PeerId};
+use crate::netkey::NetworkKey;
 use imux_kernel::Role;
-use libp2p::Multiaddr;
-use libp2p::pnet::PreSharedKey;
 use serde::{Deserialize, Serialize};
 
 /// A peer's requests a second, at most, by default.
@@ -27,23 +26,23 @@ pub const TYPING: f64 = 4096.0;
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     /// The addresses it listens on: none, it listens on nothing.
-    pub listen: Vec<Multiaddr>,
+    pub listen: Vec<Addr>,
     /// The peers it allows, by name.
     pub peers: BTreeMap<String, Peer>,
     /// Nodes to find peers through (Kademlia), each `…/p2p/ID`: named by
     /// the owner, never found.
-    pub bootstrap: Vec<(PeerId, Multiaddr)>,
+    pub bootstrap: Vec<(PeerId, Addr)>,
     /// Relays to be reached through when behind NAT, each `…/p2p/ID`:
     /// named by the owner; a connection through one is made direct when
     /// it can be (hole punching).
-    pub relays: Vec<(PeerId, Multiaddr)>,
+    pub relays: Vec<(PeerId, Addr)>,
     /// Whether it serves as a relay, for its allowed peers only.
     pub relay: bool,
     /// Whether it finds peers on the LAN by mDNS (its allowed peers only).
     pub mdns: bool,
     /// A private network's key: a stranger cannot even finish a
     /// handshake. TCP only.
-    pub pnet: Option<PreSharedKey>,
+    pub pnet: Option<NetworkKey>,
     /// The mesh's topics it takes (from peers allowed to publish them),
     /// published here as `mesh.event.TOPIC`.
     pub subscribe: Vec<String>,
@@ -170,7 +169,7 @@ pub struct Peer {
     /// relay) but call nothing.
     pub role: Option<Role>,
     /// Where to reach it, for calls from here.
-    pub addrs: Vec<Multiaddr>,
+    pub addrs: Vec<Addr>,
     /// Its requests a second, at most.
     pub rate: f64,
     /// How many it may send at once.
@@ -631,27 +630,20 @@ fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
 
 /// The private network key at `path` (a file, or `keychain:NAME`), for a node listening on `listen`
 /// (QUIC refused: it cannot carry the key).
-fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
+fn pnet_key(path: &str, listen: &[Addr]) -> Result<NetworkKey, String> {
     let text = if let Some(name) = path.strip_prefix(crate::keychain::NAMED) {
         crate::join::kept_key(name)?
     } else {
         let file = expand(path)?;
         std::fs::read_to_string(&file).map_err(|err| format!("pnet {}: {err}", file.display()))?
     };
-    let key: PreSharedKey = text.parse().map_err(|err| format!("pnet {path}: {err}"))?;
-    if let Some(quic) = listen.iter().find(|addr| {
-        addr.iter().any(|part| {
-            matches!(
-                part,
-                libp2p::multiaddr::Protocol::QuicV1 | libp2p::multiaddr::Protocol::Quic
-            )
-        })
-    }) {
+    let key: NetworkKey = text.parse().map_err(|err| format!("pnet {path}: {err}"))?;
+    if let Some(quic) = listen.iter().find(|addr| addr.over == Over::Quic) {
         return Err(format!(
             "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
         ));
     }
-    if let Some(ws) = listen.iter().find(|addr| is_websocket(addr)) {
+    if let Some(ws) = listen.iter().find(|addr| addr.is_websocket()) {
         return Err(format!(
             "listen {ws}: a private network takes no WebSocket (a browser's) peers; listen on TCP"
         ));
@@ -659,49 +651,19 @@ fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
     Ok(key)
 }
 
-/// Whether `addr` is a WebSocket's (`…/tcp/P/ws`): where a browser,
-/// which can dial neither QUIC nor TCP, reaches the node.
-#[must_use]
-pub fn is_websocket(addr: &Multiaddr) -> bool {
-    use libp2p::multiaddr::Protocol;
-    addr.iter()
-        .any(|part| matches!(part, Protocol::Ws(_) | Protocol::Wss(_)))
-}
-
-/// A WebSocket listen address checked: a plain one (`/ws`), never TLS's
-/// (`/tls/ws`, `/wss`), which would need a certificate the browser
-/// trusts: put a proxy that holds one (Caddy, nginx) in front of a
-/// `/ws` on 127.0.0.1 for a browser elsewhere.
-fn websocket_listen(addr: &Multiaddr) -> Result<(), String> {
-    use libp2p::multiaddr::Protocol;
-    let tls = addr
-        .iter()
-        .any(|part| matches!(part, Protocol::Tls | Protocol::Wss(_)));
-    if is_websocket(addr) && tls {
+/// A listen address the node can take: an IP's TCP port (a WebSocket's,
+/// `/ws`, on it), or its UDP port's QUIC. Anything else would pass here
+/// and stop the node as it starts. No WebSocket over TLS, which would
+/// need a certificate the browser trusts: put a proxy that holds one
+/// (Caddy, nginx) in front of a `/ws` on 127.0.0.1.
+fn listenable(addr: &Addr) -> Result<(), String> {
+    if addr.over == Over::Wss {
         return Err(format!(
             "listen {addr}: a TLS WebSocket needs a certificate browsers trust, which a node \
              does not hold; listen on /ws (127.0.0.1) behind a proxy that does"
         ));
     }
-    Ok(())
-}
-
-/// A listen address the node's transports take: an IP's TCP port (a
-/// WebSocket's, `/ws`, on it), or its UDP port's QUIC (`/quic-v1`).
-/// Anything else would pass here and stop the node as it starts.
-fn listenable(addr: &Multiaddr) -> Result<(), String> {
-    use libp2p::multiaddr::Protocol;
-    let parts: Vec<Protocol<'_>> = addr.iter().collect();
-    let ok = match parts.as_slice() {
-        [Protocol::Ip4(_) | Protocol::Ip6(_), rest @ ..] => matches!(
-            rest,
-            [Protocol::Tcp(_)]
-                | [Protocol::Tcp(_), Protocol::Ws(_)]
-                | [Protocol::Udp(_), Protocol::QuicV1]
-        ),
-        _ => false,
-    };
-    if ok {
+    if matches!(addr.host, Host::Ip(_)) && addr.node.is_none() {
         Ok(())
     } else {
         Err(format!(
@@ -713,20 +675,12 @@ fn listenable(addr: &Multiaddr) -> Result<(), String> {
 
 /// TCP's ports and WebSocket's apart: both on one port would split the
 /// connections that come between them (the port is shared), each failing
-/// the other's half.
-fn tcp_apart(listen: &[Multiaddr]) -> Result<(), String> {
-    use libp2p::multiaddr::Protocol;
-    let port = |addr: &Multiaddr| {
-        addr.iter().find_map(|part| match part {
-            // Port 0: each its own, chosen as it listens.
-            Protocol::Tcp(port) if port != 0 => Some(port),
-            _ => None,
-        })
-    };
-    for ws in listen.iter().filter(|addr| is_websocket(addr)) {
+/// the other's half. Port 0 is each its own, chosen as it listens.
+fn tcp_apart(listen: &[Addr]) -> Result<(), String> {
+    for ws in listen.iter().filter(|addr| addr.is_websocket()) {
         if let Some(tcp) = listen
             .iter()
-            .find(|addr| !is_websocket(addr) && port(addr).is_some() && port(addr) == port(ws))
+            .find(|addr| addr.over == Over::Tcp && addr.port != 0 && addr.port == ws.port)
         {
             return Err(format!(
                 "listen {ws}: on {tcp}'s port too; give the WebSocket a port of its own"
@@ -741,40 +695,20 @@ fn expand(path: &str) -> Result<PathBuf, String> {
     imux_kernel::dirs::expand_home(path).ok_or_else(|| format!("{path}: no home folder"))
 }
 
-/// A new private network key, in the swarm.key form other libp2p nodes
-/// read.
-#[must_use]
-pub fn new_pnet_key() -> String {
-    let bytes: [u8; 32] = rand::random();
-    let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    });
-    format!("/key/swarm/psk/1.0.0/\n/base16/\n{hex}\n")
-}
-
 /// Addresses each ending with its node's peer ID, as `key` lists them.
-fn named(key: &str, addrs: &[String]) -> Result<Vec<(PeerId, Multiaddr)>, String> {
+fn named(key: &str, addrs: &[String]) -> Result<Vec<(PeerId, Addr)>, String> {
     addrs
         .iter()
         .map(|addr| {
-            let parsed: Multiaddr = addr
+            let parsed: Addr = addr
                 .parse()
                 .map_err(|err| format!("{key} {addr:?}: {err}"))?;
-            let id = peer_of(&parsed)
+            let id = parsed
+                .ends_at()
                 .ok_or_else(|| format!("{key} {addr:?}: ends with /p2p/ and its peer ID"))?;
             Ok((id, parsed))
         })
         .collect()
-}
-
-/// The peer ID an address ends with (`…/p2p/ID`).
-fn peer_of(addr: &Multiaddr) -> Option<PeerId> {
-    match addr.iter().last() {
-        Some(libp2p::multiaddr::Protocol::P2p(id)) => Some(id.into()),
-        _ => None,
-    }
 }
 
 impl Config {
@@ -879,9 +813,8 @@ impl Config {
                 addr.parse()
                     .map_err(|err| format!("listen {addr:?}: {err}"))
             })
-            .collect::<Result<Vec<Multiaddr>, String>>()?;
+            .collect::<Result<Vec<Addr>, String>>()?;
         for addr in &listen {
-            websocket_listen(addr)?;
             listenable(addr)?;
         }
         tcp_apart(&listen)?;

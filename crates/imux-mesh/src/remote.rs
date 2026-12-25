@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::identity::Keypair;
 use crate::node::OLDER;
+use crate::stream::Stream;
 use crate::wire;
 use crate::{Ask, Audit, Config, Here, LEAVE_WAIT, Node};
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -246,7 +247,7 @@ pub(crate) async fn ask_open(
     node: &str,
     kind: &str,
     params: Value,
-) -> Result<libp2p::Stream, String> {
+) -> Result<Stream, String> {
     let (reply, opened) = oneshot::channel();
     let ask = Ask::Open {
         node: node.to_owned(),

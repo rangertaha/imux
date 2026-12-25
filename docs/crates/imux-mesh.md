@@ -417,6 +417,11 @@ Top level:
 
 `subscribe` and `share` name topics, words joined by dots, no patterns.
 
+An address is `/ip4/HOST/udp/PORT/quic-v1`, `/ip4/HOST/tcp/PORT` or
+`/ip4/HOST/tcp/PORT/ws`, with `/ip6`, `/dns`, `/dns4` or `/dns6` in place
+of `/ip4` (`listen` takes an IP only). `/p2p/ID` after it names the node,
+and `/p2p-circuit/p2p/ID` after that, a node behind it.
+
 `[peer.NAME]`:
 
 | setting | default | what it does |

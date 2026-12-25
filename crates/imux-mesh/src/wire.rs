@@ -8,25 +8,24 @@ use futures::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite,
     AsyncWriteExt as _,
 };
-use libp2p::StreamProtocol;
 
 /// The protocol a call is made over.
-pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/imux/mesh/call/0");
+pub const PROTOCOL: &str = "/imux/mesh/call/0";
 
 /// The protocol a pane's stream is opened over: a [`Request`] naming the
 /// stream (`output`, `events`, `input`) and `{"pane"}`, a [`Response`],
 /// then the stream's bytes as they are.
-pub const STREAM: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/0");
+pub const STREAM: &str = "/imux/mesh/stream/0";
 
 /// Each kind of pane stream's own protocol, so each can be limited and
 /// versioned on its own: the header names the same kind.
-pub const STREAM_OUTPUT: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/output/1");
+pub const STREAM_OUTPUT: &str = "/imux/mesh/stream/output/1";
 /// A pane's events (its program's exit), as JSON lines.
-pub const STREAM_EVENTS: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/events/1");
+pub const STREAM_EVENTS: &str = "/imux/mesh/stream/events/1";
 /// Typing into a pane: an operator's.
-pub const STREAM_INPUT: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/input/1");
+pub const STREAM_INPUT: &str = "/imux/mesh/stream/input/1";
 /// Opening a gated pane's program.
-pub const STREAM_GATE: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/gate/1");
+pub const STREAM_GATE: &str = "/imux/mesh/stream/gate/1";
 
 /// The protocol a command is run over (`imux mesh run`), in a pane of
 /// its own there: a [`Request`] (`run`, `{"command", "cwd"?, "size"?,
@@ -41,20 +40,20 @@ pub const STREAM_GATE: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/g
 /// the peer. The node does every step itself, its own session's calls,
 /// so a run is one stream, not a call a step. A peer that goes (its side
 /// closed or reset, a frame to it failing) closes the pane.
-pub const RUN: StreamProtocol = StreamProtocol::new("/imux/mesh/run/1");
+pub const RUN: &str = "/imux/mesh/run/1";
 
 /// The protocol files are sent over (`imux cp`): a [`Request`] (`file`,
 /// `{"op": "get"|"put", "path", "force"?}`), checked as `file.get` or
 /// `file.put` and against the node's `[files]`; a [`Response`]; then the
 /// frames of [`crate::files`], the side that receives driving.
-pub const FILE: StreamProtocol = StreamProtocol::new("/imux/mesh/file/1");
+pub const FILE: &str = "/imux/mesh/file/1";
 
 /// The protocol a connection is forwarded over (`imux forward`): a
 /// [`Request`] (`forward`, `{"host", "port"}`), checked as
 /// `forward.connect` and against the node's `[forward]`; a [`Response`]
 /// once the service took the connection (or why not); then its bytes
 /// both ways, as they are.
-pub const FORWARD: StreamProtocol = StreamProtocol::new("/imux/mesh/forward/1");
+pub const FORWARD: &str = "/imux/mesh/forward/1";
 
 /// A run's frame of its program's output.
 pub const OUTPUT: u8 = 1;
@@ -114,7 +113,7 @@ pub async fn frame<R: AsyncRead + Unpin>(io: &mut R) -> io::Result<Option<(u8, V
 /// The protocol a channel is opened over: a [`Request`] (`channel`,
 /// `{"topics": […]}`), a [`Response`], then JSON lines both ways
 /// (`{"topic", "data"}`): a QUIC stream of its own for each channel.
-pub const CHANNEL: StreamProtocol = StreamProtocol::new("/imux/mesh/channel/1");
+pub const CHANNEL: &str = "/imux/mesh/channel/1";
 
 /// The longest line a channel takes from a peer.
 pub const MOST_LINE: usize = 1 << 20;
@@ -139,7 +138,7 @@ pub async fn line<R: AsyncBufRead + Unpin>(
 
 /// The protocol stream `kind` is opened over: none for no such kind.
 #[must_use]
-pub fn stream_protocol(kind: &str) -> Option<StreamProtocol> {
+pub fn stream_protocol(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "output" => STREAM_OUTPUT,
         "events" => STREAM_EVENTS,
@@ -152,10 +151,10 @@ pub fn stream_protocol(kind: &str) -> Option<StreamProtocol> {
 /// The kind of pane stream protocol `protocol` is for: none for the
 /// older protocol shared by all ([`STREAM`]) or any other.
 #[must_use]
-pub fn stream_kind(protocol: &StreamProtocol) -> Option<&'static str> {
+pub fn stream_kind(protocol: &str) -> Option<&'static str> {
     ["output", "events", "input", "gate"]
         .into_iter()
-        .find(|kind| stream_protocol(kind).as_ref() == Some(protocol))
+        .find(|kind| stream_protocol(kind) == Some(protocol))
 }
 
 /// The largest request read: a method's parameters are small.
@@ -197,10 +196,6 @@ pub struct Response {
     pub result: String,
 }
 
-/// Reads and writes [`Request`]s and [`Response`]s.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Codec;
-
 /// Reads one message of at most `most` bytes.
 pub async fn receive<T, M>(io: &mut T, most: usize) -> io::Result<M>
 where
@@ -241,57 +236,13 @@ where
 }
 
 /// Writes one message and closes the stream's writing half.
-async fn write<T, M>(io: &mut T, message: &M) -> io::Result<()>
+pub(crate) async fn write<T, M>(io: &mut T, message: &M) -> io::Result<()>
 where
     T: AsyncWrite + Unpin + Send,
     M: prost::Message,
 {
     send(io, message).await?;
     io.close().await
-}
-
-impl libp2p::request_response::Codec for Codec {
-    type Protocol = StreamProtocol;
-    type Request = Request;
-    type Response = Response;
-
-    async fn read_request<T>(&mut self, _: &Self::Protocol, io: &mut T) -> io::Result<Request>
-    where
-        T: AsyncRead + Unpin + Send,
-    {
-        receive(io, MOST_REQUEST).await
-    }
-
-    async fn read_response<T>(&mut self, _: &Self::Protocol, io: &mut T) -> io::Result<Response>
-    where
-        T: AsyncRead + Unpin + Send,
-    {
-        receive(io, MOST_RESPONSE).await
-    }
-
-    async fn write_request<T>(
-        &mut self,
-        _: &Self::Protocol,
-        io: &mut T,
-        request: Request,
-    ) -> io::Result<()>
-    where
-        T: AsyncWrite + Unpin + Send,
-    {
-        write(io, &request).await
-    }
-
-    async fn write_response<T>(
-        &mut self,
-        _: &Self::Protocol,
-        io: &mut T,
-        response: Response,
-    ) -> io::Result<()>
-    where
-        T: AsyncWrite + Unpin + Send,
-    {
-        write(io, &response).await
-    }
 }
 
 #[cfg(test)]

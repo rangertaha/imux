@@ -12,12 +12,13 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::identity::{Keypair, PeerId};
+use crate::stream::Stream;
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use imux_kernel::Role;
 use libp2p::Transport as _;
 use libp2p::multiaddr::Protocol;
-use libp2p::pnet::PnetConfig;
+use libp2p::pnet::{PnetConfig, PreSharedKey};
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
 use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
@@ -32,7 +33,8 @@ use crate::config::Config;
 use crate::gate::{Gate, Gated};
 use crate::guard::{Guard, Let};
 use crate::records::Records;
-use crate::wire::{self, Codec, Request, Response};
+use crate::swarm::Codec;
+use crate::wire::{self, Request, Response};
 
 /// An answer: the method's, or why there is none.
 pub type Answer = Result<Value, String>;
@@ -76,7 +78,7 @@ pub enum Ask {
         /// Its header's parameters.
         params: Value,
         /// Where the stream goes, open, or why not.
-        reply: oneshot::Sender<Result<libp2p::Stream, String>>,
+        reply: oneshot::Sender<Result<Stream, String>>,
     },
     /// Pane `pane` closed: no peer's any longer.
     Closed {
@@ -783,11 +785,7 @@ impl Drop for Row {
 /// A connection forwarded for a peer: the peer told it is made (or why
 /// not), then bytes both ways until either side ends, the row told how
 /// many.
-async fn forwarded(
-    mut stream: libp2p::Stream,
-    conn: Result<crate::forward::Conn, String>,
-    row: &Row,
-) {
+async fn forwarded(mut stream: Stream, conn: Result<crate::forward::Conn, String>, row: &Row) {
     let conn = match conn {
         Ok(tcp) => tcp,
         Err(why) => {
@@ -833,7 +831,7 @@ struct Transfer {
 
 impl Transfer {
     /// Answers the peer, then sends, takes or serves chunks.
-    async fn run(self, mut stream: libp2p::Stream, method: &str) {
+    async fn run(self, mut stream: Stream, method: &str) {
         let answer = Response {
             ok: true,
             result: "{}".to_owned(),
@@ -922,14 +920,14 @@ fn accept_streams(
 ) -> Result<(), String> {
     for protocol in ACCEPTED {
         let mut accepted = control
-            .accept(protocol.clone())
+            .accept(StreamProtocol::new(protocol))
             .map_err(|err| format!("streams: {err}"))?;
         let asked = asked.clone();
         tokio::spawn(async move {
             while let Some((peer, mut stream)) = accepted.next().await {
                 // Its header, read aside: a peer slow to say it holds up
                 // nothing else, and is dropped.
-                let (asked, protocol) = (asked.clone(), protocol.clone());
+                let asked = asked.clone();
                 tokio::spawn(async move {
                     let header = within(
                         HEADER_WAIT,
@@ -937,7 +935,9 @@ fn accept_streams(
                         wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
                     );
                     if let Ok(Ok(request)) = header.await {
-                        let _ = asked.send((protocol, peer.into(), request, stream)).await;
+                        let _ = asked
+                            .send((protocol, peer.into(), request, Stream::new(stream)))
+                            .await;
                     }
                 });
             }
@@ -950,11 +950,11 @@ fn accept_streams(
 type Opened = (PeerId, u64);
 
 /// A stream a peer asked for, its header read.
-type StreamAsked = (StreamProtocol, PeerId, Request, libp2p::Stream);
+type StreamAsked = (&'static str, PeerId, Request, Stream);
 
 /// The stream protocols a node takes: runs, files, each kind of pane stream,
 /// the older one shared by all, and channels.
-const ACCEPTED: [StreamProtocol; 9] = [
+const ACCEPTED: [&str; 9] = [
     wire::RUN,
     wire::FILE,
     wire::FORWARD,
@@ -981,7 +981,7 @@ async fn swarm(
     let key = libp2p::identity::Keypair::try_from(&key)?;
     let idle =
         |swarm: libp2p::swarm::Config| swarm.with_idle_connection_timeout(Duration::from_secs(60));
-    let swarm = match config.pnet {
+    let swarm = match config.pnet.as_ref().map(PreSharedKey::from) {
         None => libp2p::SwarmBuilder::with_existing_identity(key)
             .with_tokio()
             .with_tcp(
@@ -1042,7 +1042,7 @@ fn prepare(
     for peer in config.peers.values() {
         allow(swarm, peer.id);
         for addr in &peer.addrs {
-            swarm.add_peer_address(peer.id.into(), addr.clone());
+            swarm.add_peer_address(peer.id.into(), addr.into());
         }
     }
     for (id, addr) in &config.bootstrap {
@@ -1052,23 +1052,23 @@ fn prepare(
         swarm
             .behaviour_mut()
             .kad
-            .add_address(&(*id).into(), addr.clone());
-        swarm.add_peer_address((*id).into(), addr.clone());
+            .add_address(&(*id).into(), addr.into());
+        swarm.add_peer_address((*id).into(), addr.into());
     }
     let mut listeners = HashSet::new();
     for addr in &config.listen {
         listeners.insert(
             swarm
-                .listen_on(addr.clone())
+                .listen_on(addr.into())
                 .map_err(|err| format!("listen {addr}: {err}"))?,
         );
     }
     for (id, addr) in &config.relays {
         // Reachable through it: a reservation, kept up.
         allow(swarm, *id);
-        swarm.add_peer_address((*id).into(), addr.clone());
+        swarm.add_peer_address((*id).into(), addr.into());
         swarm
-            .listen_on(addr.clone().with(Protocol::P2pCircuit))
+            .listen_on(Multiaddr::from(addr).with(Protocol::P2pCircuit))
             .map_err(|err| format!("relay {addr}: {err}"))?;
     }
     if !config.listen.is_empty() {
@@ -1158,7 +1158,7 @@ fn behaviour(
         ),
         calls: request_response::Behaviour::with_codec(
             Codec,
-            [(wire::PROTOCOL, ProtocolSupport::Full)],
+            [(StreamProtocol::new(wire::PROTOCOL), ProtocolSupport::Full)],
             request_response::Config::default()
                 .with_request_timeout(PEER_WAIT)
                 .with_max_concurrent_streams(64),
@@ -1483,7 +1483,7 @@ impl Node {
                         self.file_asked(peer, &request, stream);
                     } else if protocol == wire::FORWARD {
                         self.forward_asked(peer, &request, stream);
-                    } else if wire::stream_kind(&protocol)
+                    } else if wire::stream_kind(protocol)
                         .is_some_and(|kind| kind != request.method)
                     {
                         refuse(stream, format!("{} on {protocol}", request.method));
@@ -2061,9 +2061,9 @@ impl Node {
     fn open(
         &mut self,
         node: String,
-        protocol: StreamProtocol,
+        protocol: &'static str,
         header: Request,
-        reply: oneshot::Sender<Result<libp2p::Stream, String>>,
+        reply: oneshot::Sender<Result<Stream, String>>,
     ) {
         let Some((_, peer)) = self.config.peer(&node) else {
             let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
@@ -2086,7 +2086,7 @@ impl Node {
                         let (stream, answer) = loop {
                             tries += 1;
                             let mut stream = control
-                                .open_stream(peer.into(), protocol.clone())
+                                .open_stream(peer.into(), StreamProtocol::new(protocol))
                                 .await
                                 .map_err(|err| match err {
                                     libp2p_stream::OpenStreamError::UnsupportedProtocol(_) => {
@@ -2107,7 +2107,7 @@ impl Node {
                             }
                         };
                         if answer.ok {
-                            Ok(stream)
+                            Ok(Stream::new(stream))
                         } else {
                             Err(answer.result)
                         }
@@ -2154,7 +2154,7 @@ impl Node {
             .peers
             .values()
             .filter(|known| known.id == peer)
-            .flat_map(|known| known.addrs.iter().cloned())
+            .flat_map(|known| known.addrs.iter().map(Multiaddr::from))
             .collect();
         for addr in &addrs {
             self.swarm.add_peer_address(peer.into(), addr.clone());
@@ -3204,7 +3204,7 @@ impl Node {
         for peer in config.peers.values() {
             allow(&mut self.swarm, peer.id);
             for addr in &peer.addrs {
-                self.swarm.add_peer_address(peer.id.into(), addr.clone());
+                self.swarm.add_peer_address(peer.id.into(), addr.into());
             }
         }
         let events = &mut self.swarm.behaviour_mut().events;
@@ -3815,7 +3815,7 @@ impl Node {
     /// A peer asked for a pane's stream: checked as reading the pane
     /// (`output`, `events`) or typing into it (`input`, an operator's,
     /// at its typing rate), then piped to the session's.
-    fn stream_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+    fn stream_asked(&mut self, peer: PeerId, request: &Request, stream: Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         // The pane read once: what is checked is what is piped. The
         // audit keeps what was asked, as a request's audit does.
@@ -3901,7 +3901,7 @@ impl Node {
     /// `pane.open` it makes (an operator's; a narrowed one's only with a
     /// command line allowed), then run here, every step this node's own
     /// call to its session ([`Ran`]).
-    fn run_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+    fn run_asked(&mut self, peer: PeerId, request: &Request, stream: Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         let tty = params.get("tty").and_then(Value::as_bool).unwrap_or(false);
         let go = params.get("start").and_then(Value::as_str) == Some("go");
@@ -3997,7 +3997,7 @@ impl Node {
     /// listened on here for it (`forward.listen`, `-R`), or a connection
     /// that came to that port, taken (`forward.take`). Each is checked as
     /// a call is, then against `[forward]` and its role, and audited.
-    fn forward_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+    fn forward_asked(&mut self, peer: PeerId, request: &Request, stream: Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         let listener = params["listener"].as_u64().unwrap_or(0);
         let method = match request.method.as_str() {
@@ -4162,7 +4162,7 @@ impl Node {
         )))
     }
 
-    fn file_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+    fn file_asked(&mut self, peer: PeerId, request: &Request, stream: Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         let op = params
             .get("op")
@@ -4265,7 +4265,7 @@ impl Node {
     /// bridged to the session (`imux channel`): what is published under
     /// them here goes to it; what it sends is published here where its
     /// `publish` lets it.
-    fn channel_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+    fn channel_asked(&mut self, peer: PeerId, request: &Request, stream: Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         // A topic that is not text is refused below with the rest: none
         // dropped from the list unseen.
@@ -4720,7 +4720,7 @@ async fn within<T>(
 /// When either side fails.
 pub async fn bridge(
     held: &mut Held,
-    stream: libp2p::Stream,
+    stream: Stream,
     publish: &[String],
     half_closed_ends: bool,
 ) -> Result<(), String> {
@@ -4798,7 +4798,7 @@ pub async fn bridge(
 }
 
 /// Answers a stream refused, saying why, and closes it.
-fn refuse(mut stream: libp2p::Stream, why: String) {
+fn refuse(mut stream: Stream, why: String) {
     tokio::spawn(async move {
         let _ = wire::send(
             &mut stream,
@@ -4900,7 +4900,7 @@ impl Ran {
 
     /// Opens the pane with `open`, runs it to its end over `stream`, and
     /// closes it.
-    async fn run(self, open: Value, stream: libp2p::Stream) -> Result<(), String> {
+    async fn run(self, open: Value, stream: Stream) -> Result<(), String> {
         let opened = self.call("pane.open", open).await.and_then(|opened| {
             opened["pane"]
                 .as_u64()
@@ -4923,7 +4923,7 @@ impl Ran {
     /// (once it says [`wire::GO`], when it is to) its program started
     /// and run over `stream`. The answer goes before the program starts:
     /// a peer that never has it never runs it.
-    async fn ran(&self, pane: u64, mut stream: libp2p::Stream) -> Result<(), String> {
+    async fn ran(&self, pane: u64, mut stream: Stream) -> Result<(), String> {
         let mut started = match self.attach(pane).await {
             Ok(started) => started,
             Err(why) => {
@@ -5033,7 +5033,7 @@ impl Ran {
     fn hear(
         &self,
         pane: u64,
-        mut back: futures::io::ReadHalf<libp2p::Stream>,
+        mut back: futures::io::ReadHalf<Stream>,
         mut input: Option<tokio::process::ChildStdin>,
     ) -> (oneshot::Receiver<()>, Aborting) {
         use tokio::io::AsyncWriteExt as _;
@@ -5097,12 +5097,7 @@ impl Ran {
     /// then its exit; the pane closed at once if the peer goes (its side
     /// ended, or a frame to it failing: an empty one every
     /// [`RUN_KEEPALIVE`] finds it gone however quiet the program is).
-    async fn pipe(
-        &self,
-        pane: u64,
-        stream: libp2p::Stream,
-        mut started: RunStarted,
-    ) -> Result<(), String> {
+    async fn pipe(&self, pane: u64, stream: Stream, mut started: RunStarted) -> Result<(), String> {
         use futures::AsyncWriteExt as _;
         use tokio::io::AsyncReadExt as _;
         let (back, mut to) = futures::AsyncReadExt::split(stream);
@@ -5165,7 +5160,7 @@ async fn pipe(
     pane: Option<u64>,
     kind: &str,
     typing: crate::guard::Typing,
-    mut stream: libp2p::Stream,
+    mut stream: Stream,
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

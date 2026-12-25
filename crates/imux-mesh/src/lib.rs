@@ -10,6 +10,7 @@
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+pub mod addr;
 pub mod backup;
 pub mod cert;
 pub mod cli;
@@ -27,6 +28,7 @@ pub mod identity;
 pub mod invite;
 pub mod join;
 pub mod keychain;
+pub mod netkey;
 pub mod node;
 #[cfg(feature = "piv")]
 pub mod piv;
@@ -35,6 +37,8 @@ pub mod records;
 mod remote;
 pub mod slotcert;
 pub mod stored;
+pub mod stream;
+mod swarm;
 pub mod token;
 pub mod tokenkey;
 mod tree;

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::Ask;
+use crate::stream::Stream;
 use futures::AsyncWriteExt as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -237,7 +238,7 @@ async fn answer(mut conn: UnixStream, asks: mpsc::Sender<Ask>, id: String) {
 
 /// The door's connection and a peer's stream joined, each way, until both
 /// ends have ended: each side's end closes the other's writing.
-async fn bridge(conn: UnixStream, stream: libp2p::Stream) {
+async fn bridge(conn: UnixStream, stream: Stream) {
     let (local_in, mut local_out) = futures::AsyncReadExt::split(conn.compat());
     let (peer_in, mut peer_out) = futures::AsyncReadExt::split(stream);
     let out = async {

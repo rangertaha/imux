@@ -481,7 +481,7 @@ impl Listeners {
     /// on) ends: told the listener's id (8 bytes) once listening, then a
     /// byte for each connection that came, which waits to be taken (at
     /// most [`WAITING`]; one past them closed).
-    pub async fn serve(&self, peer: &str, service: &Service, mut stream: libp2p::Stream) {
+    pub async fn serve(&self, peer: &str, service: &Service, mut stream: crate::stream::Stream) {
         use futures::{AsyncReadExt as _, AsyncWriteExt as _};
         let listener = match service.listen().await {
             Ok(listener) => listener,

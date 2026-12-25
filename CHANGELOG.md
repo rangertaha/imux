@@ -85,6 +85,10 @@ version may break things).
 
 ### Changed
 
+- An address in mesh.toml no node can be reached at (`/ip4/…/udp/4001`
+  without `/quic-v1`) is refused, saying why, as the file is read. It was
+  taken before, and only calls to that peer failed. `/dnsaddr` names are no
+  longer read: write the address, or its `/dns4` name.
 - The mode on the bar and the status line follows the focused pane: a
   table choosing rows says VISUAL, a field being typed in INPUT. COMMAND
   stays COMMAND, its keys being the tiling's.

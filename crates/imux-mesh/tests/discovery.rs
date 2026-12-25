@@ -229,8 +229,8 @@ async fn a_private_network_lets_in_only_those_with_its_key() {
     let dir = std::env::temp_dir().join(format!("imux-mesh-pnet-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (ours, theirs) = (dir.join("ours.key"), dir.join("theirs.key"));
-    std::fs::write(&ours, imux_mesh::config::new_pnet_key()).unwrap();
-    std::fs::write(&theirs, imux_mesh::config::new_pnet_key()).unwrap();
+    std::fs::write(&ours, imux_mesh::netkey::NetworkKey::generate().to_text()).unwrap();
+    std::fs::write(&theirs, imux_mesh::netkey::NetworkKey::generate().to_text()).unwrap();
     let (home_key, a_key, b_key, c_key) = (
         Keypair::generate_ed25519(),
         Keypair::generate_ed25519(),

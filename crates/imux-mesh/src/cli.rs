@@ -2367,7 +2367,7 @@ fn run(cli: &Cli) -> Result<(), String> {
             return Ok(());
         }
         Some(Command::PnetKey) => {
-            print!("{}", config::new_pnet_key());
+            print!("{}", crate::netkey::NetworkKey::generate().to_text());
             return Ok(());
         }
         Some(Command::Config { what }) => {

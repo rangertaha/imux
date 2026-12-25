@@ -373,37 +373,17 @@ impl PeerId {
         }
     }
 
+    /// An ID no node can have, so nothing knows it.
+    pub(crate) fn nobody() -> Self {
+        Self::holding(INLINE, &[])
+    }
+
     /// The public key, when the ID holds it: an Ed25519 one's does.
     #[must_use]
     pub fn key(&self) -> Option<PublicKey> {
         (self.how == INLINE)
             .then(|| PublicKey::try_decode_protobuf(self.held()).ok())
             .flatten()
-    }
-}
-
-/// To libp2p's types and back, where the swarm still wants them.
-impl From<PeerId> for libp2p::PeerId {
-    #[allow(clippy::expect_used, reason = "every ID of ours is one of libp2p's")]
-    fn from(id: PeerId) -> Self {
-        Self::from_bytes(&id.to_bytes()).expect("a peer ID is libp2p's to the byte")
-    }
-}
-
-impl From<libp2p::PeerId> for PeerId {
-    fn from(id: libp2p::PeerId) -> Self {
-        // One that is neither a key nor a SHA-256 is no node's: an ID
-        // nobody can have, so nothing knows it.
-        Self::from_bytes(&id.to_bytes()).unwrap_or_else(|_| Self::holding(INLINE, &[]))
-    }
-}
-
-impl TryFrom<&Keypair> for libp2p::identity::Keypair {
-    type Error = String;
-
-    fn try_from(key: &Keypair) -> Result<Self, String> {
-        let bytes = key.to_protobuf_encoding().map_err(|err| err.to_string())?;
-        Self::from_protobuf_encoding(&bytes).map_err(|err| err.to_string())
     }
 }
 
