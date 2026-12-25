@@ -566,10 +566,40 @@ fn table_of(list: &[Value], actions: &[Action]) -> Held {
     }
 }
 
-/// A cell as the table shows it: a scalar as it is, anything nested as
-/// its JSON, cut.
+/// `2026-12-19T13:32:54.710892711-05:00`, a date as nushell writes one in
+/// JSON, as a person reads it: `2026-12-19 13:32:54 -05:00`. None for any
+/// other text.
+fn date(text: &str) -> Option<String> {
+    let shaped = |text: &str, shape: &str| {
+        text.len() == shape.len()
+            && text
+                .bytes()
+                .zip(shape.bytes())
+                .all(|(is, wants)| match wants {
+                    b'0' => is.is_ascii_digit(),
+                    mark => is == mark,
+                })
+    };
+    let (day, time) = (text.get(..11)?, text.get(11..19)?);
+    if !shaped(day, "0000-00-00T") || !shaped(time, "00:00:00") {
+        return None;
+    }
+    let rest = &text[19..];
+    let zone = match rest.strip_prefix('.') {
+        Some(fraction) => fraction.trim_start_matches(|digit: char| digit.is_ascii_digit()),
+        None => rest,
+    };
+    if zone != "Z" && !shaped(zone, "+00:00") && !shaped(zone, "-00:00") {
+        return None;
+    }
+    Some(format!("{} {time} {zone}", &day[..10]))
+}
+
+/// A cell as the table shows it: a scalar as it is, a date to the second,
+/// anything nested as its JSON, cut.
 fn cell(value: &Value) -> Value {
     match value {
+        Value::String(text) => json!(date(text).as_ref().unwrap_or(text)),
         Value::Array(_) | Value::Object(_) => {
             let text = value.to_string();
             match text.char_indices().nth(WIDEST_NESTED) {

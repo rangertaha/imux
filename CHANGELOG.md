@@ -105,6 +105,8 @@ version may break things).
 
 ### Changed
 
+- A date in a nu pane's table is shown to the second:
+  `2026-12-19 13:32:54 -05:00`.
 - `:exit` and `:qa` leave the session running, as detach does. `imux kill`,
   `:kill-session` or Space s q ends it.
 - A new shell starts in the folder of the pane it is opened from, not the

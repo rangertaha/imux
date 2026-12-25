@@ -81,3 +81,27 @@ fn a_rows_context_is_its_own_an_instrument_or_the_row() {
         json!({"type": "nushell.row", "row": {"pid": 4}})
     );
 }
+
+#[test]
+fn a_date_is_shown_to_the_second_and_other_text_as_it_is() {
+    for (said, shown) in [
+        (
+            "2026-12-19T13:32:54.710892711-05:00",
+            "2026-12-19 13:32:54 -05:00",
+        ),
+        ("2026-12-19T13:32:54+00:00", "2026-12-19 13:32:54 +00:00"),
+        ("2026-12-19T13:32:54Z", "2026-12-19 13:32:54 Z"),
+    ] {
+        assert_eq!(super::cell(&json!(said)), json!(shown));
+    }
+    for text in [
+        "",
+        "2026-12-19",
+        "2026-12-19T13:32:54",
+        "2026-12-19T13:32:54Z and more",
+        "2026-12-19T13:32:5é.7Z",
+        "eleven bytéT13:32:54Z",
+    ] {
+        assert_eq!(super::cell(&json!(text)), json!(text));
+    }
+}
