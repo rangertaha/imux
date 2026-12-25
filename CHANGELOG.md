@@ -9,6 +9,9 @@ version may break things).
 
 ### Added
 
+- What floats has a shade of its own: the explorer, help, the menu, the
+  finders and floating panes (`client.panel #rrggbb`; `transparent` for
+  none).
 - `imux tutor` (`:tutor` in a session) teaches the panes, the menu, the
   modes and the workspaces a lesson at a time, with your own keys.
 - Two databases opened at the same moment as a session starts are never

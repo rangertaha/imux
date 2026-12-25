@@ -9,6 +9,7 @@ client.indicator #ff8fa3
 client.scope     #9ad1ff
 client.mode      #ff8fa3
 client.ground    #06111f
+client.panel     #0a2237
 client.tabs      #0d2236
 client.heading   #0b1b2c
 client.column    #0a1828

@@ -4,11 +4,12 @@
 theme amber
 client.focused   #ff7a3d
 client.selected  #ff7a3d
-client.unfocused #8a4f3a
+client.unfocused #97573f
 client.indicator #ffd23f
 client.scope     #ffb38a
 client.mode      #ffd23f
 client.ground    #140b08
+client.panel     #2c160d
 client.tabs      #2a160f
 client.heading   #22120c
 client.column    #1d100b

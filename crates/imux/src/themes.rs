@@ -106,6 +106,15 @@ mod tests {
             ] {
                 assert_eq!(theme.contrast_issue(role), None, "{name} {role:?}");
             }
+            // What is read on a panel (help, a finder) reads there too.
+            for (colour, least) in [
+                (theme.text.colour(), 4.5),
+                (theme.muted.colour(), 4.5),
+                (theme.unfocused.colour(), 3.0),
+            ] {
+                let on = i3tui_tiles::contrast(colour, theme.panel.colour());
+                assert!(on >= least, "{name}: {on:.1} on a panel");
+            }
             // A chip's text on the focus, as every palette's.
             let chip = i3tui_tiles::Theme::chip(theme.focused);
             let (Some(fg), Some(bg)) = (chip.fg, chip.bg) else {
