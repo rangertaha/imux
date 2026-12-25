@@ -123,8 +123,7 @@ imux's; any other `$mod` key is the program's (a shell's `Alt+f`).
 | `$mod+Return` | a new pane | i3 |
 | `$mod+h j k l`, `$mod+arrows` | focus left, down, up, right | vim, i3 |
 | `$mod+Shift+h j k l`, `$mod+Shift+arrows` | move | vim, i3 |
-| `$mod+1`…`0`, `$mod+Shift+1`…`0` | workspace; send the node there | i3 |
-| `$mod+1 2 3 4` | down the tree to the node whose id is `1234`: workspace 1, its child 2, that one's 3, that one's 4 (each digit within a second of the last). A node's label, on a pane's title or at the right end of a container's top line, is its last step (`4`) | |
+| `$mod+1`…`0`, `$mod+Shift+1`…`0` | workspace, however soon after another; send the node there | i3 |
 | `$mod+b`, `$mod+v` | the next pane opens beside, below (`split h`, `split v`; no pane opened) | i3's `$mod+h` |
 | `$mod+f` | fullscreen | i3 |
 | `$mod+s`, `$mod+w`, `$mod+e` | stacked, tabbed, toggle split | i3 |

@@ -9,6 +9,8 @@ version may break things).
 
 ### Added
 
+- `$mod` with a digit always goes to that workspace, as in i3, however soon
+  after another: `$mod+1 2 3` no longer goes down the tree.
 - The command line and the status share the screen's last row: the prompt
   `>` at the left, the program, position and mode at the right
   (`statusbars screen` has them on two rows).
