@@ -26,7 +26,7 @@ GROUPS = (
     ("Automation and agents", "Plans of tasks, agent CLIs, and the MCP server.",
      ("dag", "agents", "mcp")),
     ("Networking", "Other machines: the mesh, files, ports and the fleet.",
-     ("mesh", "cp", "forward", "fleet")),
+     ("mesh", "cloud", "cp", "forward", "fleet")),
 )
 
 

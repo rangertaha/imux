@@ -57,6 +57,20 @@ variable "image_project" {
   default     = null
 }
 
+variable "imux" {
+  description = "A release's archive of imux, and its SHA-256, put on a plain Debian 13 in place of the image."
+  type = object({
+    url    = string
+    sha256 = string
+  })
+  default = null
+
+  validation {
+    condition     = var.imux == null ? true : can(regex("^https://[^\\s'\"]+\\.tar\\.gz$", var.imux.url)) && can(regex("^[0-9a-f]{64}$", var.imux.sha256))
+    error_message = "An https:// address of a .tar.gz, and 64 hexadecimal digits."
+  }
+}
+
 variable "port" {
   description = "Port it listens on, UDP and TCP. TCP 443 is always open too, for networks that let nothing else out."
   type        = number

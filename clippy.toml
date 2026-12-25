@@ -1,6 +1,6 @@
 # Product names doc comments say as names, not as code: clippy's
 # doc_markdown would want them in backticks. ".." keeps clippy's own list.
-doc-valid-idents = ["..", "Model2Vec", "WireGuard"]
+doc-valid-idents = ["..", "Model2Vec", "WireGuard", "OpenTofu"]
 
 # One way to each of these, by type, not by spelling (a test cannot be
 # fooled by a renamed import): reach for what the reason says, or say,

@@ -223,6 +223,7 @@ config or extensions say.
 
 Fleet <fleet>
 Networks <mesh-network>
+Cloud <cloud>
 Files <mesh-files>
 Ports <mesh-ports>
 Records <mesh-records>

@@ -5,6 +5,9 @@ region you name, for nodes that cannot reach each other directly. They
 pass on the nodes' encrypted traffic: a relay can see who talks to whom
 and how much, not what is said. The nodes can call nothing on it.
 
+`imux cloud` does the below for you, but for the image: see
+[Relays on a cloud](../../docs/cloud.md).
+
 - `image/`: Packer makes the servers' image from Debian 13, with Salt
   putting imux and its service in. There is no key in it.
 - the rest: [OpenTofu](https://opentofu.org), 1.6 or later, makes the

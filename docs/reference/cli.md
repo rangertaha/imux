@@ -14,7 +14,7 @@ typed after `:` inside imux are in [commands](commands.md).
 | [Signals](#signals) | `notify`, `progress`, `fdc3` |
 | [History](#history) | `history`, `search`, `store`, `notes-export` |
 | [Automation and agents](#automation-and-agents) | `dag`, `agents`, `mcp` |
-| [Networking](#networking) | `mesh`, `cp`, `forward`, `fleet` |
+| [Networking](#networking) | `mesh`, `cloud`, `cp`, `forward`, `fleet` |
 
 ## Sessions
 
@@ -2036,6 +2036,165 @@ Options:
                           folders it shares)
   -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the
                           command's name alike
+  -h, --help              Print help
+```
+
+### `imux cloud`
+
+Relays for your mesh on Google Cloud, made with OpenTofu.
+
+```text
+Nothing is made, changed or removed before you have seen it and said yes.
+
+Usage: imux cloud [OPTIONS] <COMMAND>
+
+Commands:
+  init     Say which project the relays go in, and where their imux comes from
+  add      Add relays
+  list     The relays there are [alias: ls]
+  remove   Take relays away
+  destroy  Take away everything it made
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -t, --target <SESSION>
+          The session whose mesh it is [default: the one this runs in, else 0]
+
+      --imux <IMUX>
+          The imux program [default: beside this one, else imux on PATH]
+          
+          [env: IMUX_BIN=]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+```
+
+#### `imux cloud init`
+
+Say which project the relays go in, and where their imux comes from
+
+```text
+They serve the nodes the session's CA certified. You log in with Google's own tool first (`gcloud
+auth login`): imux keeps no login
+
+Usage: imux cloud init [OPTIONS] --project <PROJECT> <--image|--archive <URL#SHA256>>
+
+Options:
+      --project <PROJECT>
+          The Google Cloud project
+
+  -t, --target <SESSION>
+          The session whose mesh it is [default: the one this runs in, else 0]
+
+      --image
+          The image made in the project with Packer (infra/gcp-relay/image)
+
+      --imux <IMUX>
+          The imux program [default: beside this one, else imux on PATH]
+          
+          [env: IMUX_BIN=]
+
+      --archive <URL#SHA256>
+          A release's archive for Linux on x86-64: its https:// address, `#` and its SHA-256
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `imux cloud add`
+
+Add relays
+
+```text
+Usage: imux cloud add [OPTIONS] <COMMAND>
+
+Commands:
+  relay  A relay in each place named: us, eu, asia, au, br, in, jp, uk, za, or NAME=REGION
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -t, --target <SESSION>  The session whose mesh it is [default: the one this runs in, else 0]
+      --imux <IMUX>       The imux program [default: beside this one, else imux on PATH] [env:
+                          IMUX_BIN=]
+  -h, --help              Print help
+```
+
+##### `imux cloud add relay`
+
+A relay in each place named: us, eu, asia, au, br, in, jp, uk, za, or NAME=REGION
+
+```text
+Run again to finish one that was interrupted.
+
+Usage: imux cloud add relay [OPTIONS] <PLACES>...
+
+Arguments:
+  <PLACES>...
+          Where
+
+Options:
+  -t, --target <SESSION>
+          The session whose mesh it is [default: the one this runs in, else 0]
+
+      --yes
+          Without asking
+
+      --imux <IMUX>
+          The imux program [default: beside this one, else imux on PATH]
+          
+          [env: IMUX_BIN=]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `imux cloud list`
+
+The relays there are
+
+```text
+Usage: imux cloud list [OPTIONS]
+
+Options:
+  -t, --target <SESSION>  The session whose mesh it is [default: the one this runs in, else 0]
+      --imux <IMUX>       The imux program [default: beside this one, else imux on PATH] [env:
+                          IMUX_BIN=]
+  -h, --help              Print help
+```
+
+#### `imux cloud remove`
+
+Take relays away
+
+```text
+Usage: imux cloud remove [OPTIONS] <NAMES>...
+
+Arguments:
+  <NAMES>...  Their names
+
+Options:
+  -t, --target <SESSION>  The session whose mesh it is [default: the one this runs in, else 0]
+      --yes               Without asking
+      --imux <IMUX>       The imux program [default: beside this one, else imux on PATH] [env:
+                          IMUX_BIN=]
+  -h, --help              Print help
+```
+
+#### `imux cloud destroy`
+
+Take away everything it made
+
+```text
+Usage: imux cloud destroy [OPTIONS]
+
+Options:
+  -t, --target <SESSION>  The session whose mesh it is [default: the one this runs in, else 0]
+      --yes               Without asking
+      --imux <IMUX>       The imux program [default: beside this one, else imux on PATH] [env:
+                          IMUX_BIN=]
   -h, --help              Print help
 ```
 

@@ -51,13 +51,15 @@ assets = [
 glibc = "*"
 
 [features]
-default = ["store", "mesh", "models"]
+default = ["store", "mesh", "models", "cloud"]
 # `imux store`: imux-store, the session's history in SQLite (bundled);
 # `--no-default-features` builds imux without it.
 store = ["dep:imux-store", "imux-state/database"]
 # `imux mesh`: WireGuard, its crypto aws-lc (C), which the BSDs'
 # cross builds lack; they build with `--no-default-features`.
 mesh = ["dep:imux-mesh"]
+# `imux cloud`: relays of the mesh on Google Cloud.
+cloud = ["mesh", "dep:imux-cloud"]
 # A YubiKey over PC/SC for `imux mesh` (keys made on it, chains in its
 # slots): needs the PC/SC library; release builds turn it on.
 piv = ["mesh", "imux-mesh/piv"]
@@ -70,6 +72,7 @@ models = ["imux-search/download"]
 # imux's own extensions, part of the one program (`imux mesh`, …).
 imux-mesh = { workspace = true, optional = true }
 imux-store = { workspace = true, optional = true }
+imux-cloud = { workspace = true, optional = true }
 imux-state.workspace = true
 imux-fleet.workspace = true
 imux-dag.workspace = true

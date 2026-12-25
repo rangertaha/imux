@@ -1,0 +1,32 @@
+[package]
+name = "imux-cloud"
+description = "Relays of an imux mesh, made on a cloud with OpenTofu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["imux", "mesh", "relay", "cloud", "opentofu"]
+categories = ["command-line-utilities", "network-programming"]
+
+[[bin]]
+name = "imux-cloud"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+base64.workspace = true
+imux-kernel = { workspace = true, features = ["keychain"] }
+imux-state = { workspace = true, features = ["database"] }
+# A relay's key, made here.
+imux-mesh.workspace = true
+# The password OpenTofu reaches its state with.
+rand = "0.10"
+zeroize = "1.8"
+
+[lints]
+workspace = true

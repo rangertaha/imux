@@ -107,6 +107,8 @@ resource "google_secret_manager_secret_iam_member" "relay_reads_key" {
 
 # The newest image Packer made (image/): one built since replaces the servers.
 data "google_compute_image" "relay" {
+  count = var.imux == null ? 1 : 0
+
   project = coalesce(var.image_project, var.project_id)
   family  = "imux-relay"
 }
@@ -121,7 +123,7 @@ resource "google_compute_instance" "relay" {
 
   boot_disk {
     initialize_params {
-      image = data.google_compute_image.relay.self_link
+      image = var.imux == null ? data.google_compute_image.relay[0].self_link : "debian-cloud/debian-13"
       size  = 10
       type  = "pd-standard"
     }
@@ -152,6 +154,8 @@ resource "google_compute_instance" "relay" {
   metadata_startup_script = templatefile("${path.module}/startup.sh.tftpl", {
     key_secret  = google_secret_manager_secret.node_key[each.key].secret_id
     key_version = each.value.key_version
+    imux        = var.imux
+    unit        = var.imux == null ? "" : filebase64("${path.module}/image/salt/imux/imux-relay.service")
     mesh_toml = base64encode(templatefile("${path.module}/mesh.toml.tftpl", {
       port    = var.port
       peers   = var.peers

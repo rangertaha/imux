@@ -574,6 +574,16 @@ enum Command {
         #[arg(short = 't', long = "target")]
         name: Option<String>,
     },
+    /// Relays for the mesh on Google Cloud, made with `OpenTofu`
+    ///
+    /// `imux cloud init`, `add relay`, `list`, `remove`, `destroy`: each
+    /// change is shown and asked about first (`imux cloud --help`)
+    #[command(disable_help_flag = true)]
+    Cloud {
+        /// Its words
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Forwards a port here to a service on another node, as `ssh -L`
     /// does: `imux forward db1:5432` (`imux mesh forward`)
     #[command(disable_help_flag = true)]
@@ -2407,6 +2417,7 @@ fn run(cli: Cli) -> Result<(), String> {
             Command::TaskWrap { .. }
             | Command::Own(_)
             | Command::Cp { .. }
+            | Command::Cloud { .. }
             | Command::Forward { .. },
         ) => Ok(()),
         Some(Command::Progress { state, percent }) => {
@@ -2738,7 +2749,7 @@ fn own_extension(name: &'static str, args: Vec<std::ffi::OsString>) -> ExitCode 
 }
 
 /// `imux NAME` for an extension this imux was built without.
-#[cfg(any(not(feature = "mesh"), not(feature = "store")))]
+#[cfg(any(not(feature = "mesh"), not(feature = "store"), not(feature = "cloud")))]
 fn not_built(name: &str) -> ExitCode {
     eprintln!("imux {name}: this imux was built without it (the `{name}` feature)");
     ExitCode::FAILURE
@@ -2882,6 +2893,19 @@ fn mesh_command(word: &str, args: Vec<std::ffi::OsString>) -> ExitCode {
     }
 }
 
+/// `imux cloud ARGS…`.
+fn cloud_command(args: Vec<std::ffi::OsString>) -> ExitCode {
+    #[cfg(feature = "cloud")]
+    {
+        imux_cloud::cli::main(std::iter::once("imux cloud".into()).chain(args))
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        drop(args);
+        not_built("cloud")
+    }
+}
+
 fn main() -> ExitCode {
     // Found now, before a rebuild can replace the binary under a server.
     let _ = imux_kernel::process::program_path();
@@ -2897,6 +2921,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(Command::Cp { args }) = cli.command {
         return mesh_command("cp", args);
+    }
+    if let Some(Command::Cloud { args }) = cli.command {
+        return cloud_command(args);
     }
     if let Some(Command::Forward { args }) = cli.command {
         return mesh_command("forward", args);
