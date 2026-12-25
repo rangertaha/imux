@@ -22,6 +22,8 @@ const TELLS: [u8; 4] = *b"iWh!";
 const FRESH: usize = 32;
 const CODE: usize = 32;
 const NONCE: usize = 24;
+/// Where one that joins shows its vouch, in what is padding otherwise.
+const SHOWN: usize = 4 + FRESH + CODE;
 
 /// A question asked: what its answer is opened with.
 #[derive(Debug, Clone)]
@@ -40,6 +42,50 @@ pub fn ask(node: &PeerId) -> (Asked, Vec<u8>) {
     packet.extend_from_slice(code(node, &fresh).as_bytes());
     packet.resize(ASK, 0);
     (Asked { of: *node, fresh }, packet)
+}
+
+/// [`ask`], by one that joins with a code: it shows the code's key's
+/// `vouch`, so a node of a private network lets it in without that
+/// network's key. Read only by those who know `node`'s ID.
+#[must_use]
+pub fn ask_to_join(node: &PeerId, vouch: &Vouch) -> (Asked, Vec<u8>) {
+    let (asked, mut packet) = ask(node);
+    let nonce: [u8; NONCE] = rand::random();
+    let sealed = joining(node, &asked.fresh).encrypt(
+        &XNonce::from(nonce),
+        Payload {
+            msg: &vouch.encode_to_vec(),
+            aad: &ASKS,
+        },
+    );
+    if let Ok(sealed) = sealed
+        && let Ok(length) = u16::try_from(sealed.len())
+    {
+        let shown = [&length.to_be_bytes()[..], &nonce, &sealed].concat();
+        if let Some(room) = packet.get_mut(SHOWN..SHOWN + shown.len()) {
+            room.copy_from_slice(&shown);
+        }
+    }
+    (asked, packet)
+}
+
+/// What the asker of `packet`, a question answered, showed to join.
+#[must_use]
+pub fn joiner(packet: &[u8], me: &PeerId) -> Option<Vouch> {
+    let fresh = packet.strip_prefix(&ASKS)?.first_chunk::<FRESH>()?;
+    let (length, rest) = packet.get(SHOWN..)?.split_first_chunk::<2>()?;
+    let (nonce, rest) = rest.split_first_chunk::<NONCE>()?;
+    let sealed = rest.get(..usize::from(u16::from_be_bytes(*length)))?;
+    let plain = joining(me, fresh)
+        .decrypt(
+            &XNonce::from(*nonce),
+            Payload {
+                msg: sealed,
+                aad: &ASKS,
+            },
+        )
+        .ok()?;
+    Vouch::decode(plain.as_slice()).ok()
 }
 
 /// Whether `packet` is a question or an answer of this module's, and not
@@ -113,6 +159,13 @@ impl Asked {
 fn code(node: &PeerId, fresh: &[u8; FRESH]) -> blake3::Hash {
     let key = blake3::derive_key("imux mesh 2026-12-25 who asks", &node.to_bytes());
     blake3::keyed_hash(&key, fresh)
+}
+
+/// What one that joins seals its vouch with.
+fn joining(node: &PeerId, fresh: &[u8; FRESH]) -> XChaCha20Poly1305 {
+    let made = [fresh.as_slice(), &node.to_bytes()].concat();
+    let key = blake3::derive_key("imux mesh 2026-12-25 who joins", &made);
+    XChaCha20Poly1305::new(&key.into())
 }
 
 /// What an answer is sealed with: its key from the ID and the question.

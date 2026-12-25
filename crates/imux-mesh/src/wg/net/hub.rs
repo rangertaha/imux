@@ -426,6 +426,7 @@ mod tests {
             allowed: None,
             gate,
             hub,
+            joins: false,
             served: &[],
             now: crate::node::now_ms() / 1000,
         };

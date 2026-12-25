@@ -84,7 +84,7 @@ enum Command {
         #[arg(long, default_value = "viewer")]
         role: String,
     },
-    /// Enroll this node with a fleet CA's issuing node (imux mesh ca
+    /// The same as `imux mesh join CODE`: enroll this node with a fleet CA's issuing node (imux mesh ca
     /// enroll's code): it signs a certificate for this node's key, which
     /// joins the network with it and renews it from there
     Enroll {
@@ -144,7 +144,11 @@ enum Command {
         #[command(subcommand)]
         what: edit::PeerWhat,
     },
-    /// Join a mesh network: its addresses, its private key, its CA and
+    /// Let a new machine in: prints a code for `imux mesh join CODE` there,
+    /// good once. This session's node signs its certificate as it joins
+    /// (its `[ca] issue`; the same as `imux mesh ca enroll`)
+    Admit(pki::EnrollArgs),
+    /// Join a mesh network, by a code (imux mesh admit's) or by hand: its addresses, its private key, its CA and
     /// this node's chain, its peers; secrets read from files, kept in
     /// files of their own (mode 0600), never in the configuration
     Join(edit::JoinArgs),
@@ -310,17 +314,20 @@ fn invitations(cli: &Cli) -> Result<(), String> {
             println!("{}", accept(cli, code, name.as_deref(), role)?);
             Ok(())
         }
-        Some(Command::Ca {
-            what:
-                pki::Ca::Enroll {
-                    name,
-                    role,
-                    tags,
-                    count,
-                    hours,
-                },
-            ..
-        }) => {
+        Some(
+            Command::Admit(whom)
+            | Command::Ca {
+                what: pki::Ca::Enroll(whom),
+                ..
+            },
+        ) => {
+            let pki::EnrollArgs {
+                name,
+                role,
+                tags,
+                count,
+                hours,
+            } = whom;
             let imux = imux_program(cli.imux.clone());
             let params =
                 json!({ "name": name, "role": role, "tags": tags, "count": count, "hours": hours });
@@ -332,7 +339,7 @@ fn invitations(cli: &Cli) -> Result<(), String> {
                 edit::CHANGE_WAIT,
             )?;
             eprintln!(
-                "imux mesh: on each server, within {} hours: imux mesh enroll CODE",
+                "imux mesh: on each server, within {} hours: imux mesh join CODE",
                 made["hours"]
             );
             for code in made["codes"].as_array().into_iter().flatten() {
@@ -344,7 +351,12 @@ fn invitations(cli: &Cli) -> Result<(), String> {
             }
             Ok(())
         }
-        Some(Command::Enroll { code }) => {
+        Some(
+            Command::Enroll { code }
+            | Command::Join(edit::JoinArgs {
+                code: Some(code), ..
+            }),
+        ) => {
             println!("{}", enroll(cli, code)?);
             Ok(())
         }
@@ -517,12 +529,15 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
         .addrs
         .iter()
         .map(|addr| format!("{addr}/p2p/{issuer}"))
+        .chain(code.bootstrap)
         .collect();
     let joined = json!({
         "ca_root": code.root,
         "chain": chain,
         "issuer": issuer,
         "bootstrap": bootstrap,
+        "relays": code.relays,
+        "pnet_key": answer["pnet_key"],
     });
     let said = stored::call_waiting(
         &imux,
@@ -1816,6 +1831,8 @@ impl Extension {
             .collect();
         let root = made["root"].as_str().ok_or("the root's key")?.to_owned();
         let mut codes = Vec::new();
+        let network = |key: &str| crate::enroll::words(&made[key]).unwrap_or_default();
+        let (bootstrap, relays) = (network("bootstrap"), network("relays"));
         for made in made["codes"].as_array().into_iter().flatten() {
             let seed: Vec<u8> = made["seed"]
                 .as_array()
@@ -1827,6 +1844,8 @@ impl Extension {
             let code = crate::enroll::Code {
                 from,
                 addrs: addrs.clone(),
+                bootstrap: bootstrap.clone(),
+                relays: relays.clone(),
                 root: root.clone(),
                 seed: <[u8; 32]>::try_from(seed.as_slice()).map_err(|_| "a code's seed")?,
             };
@@ -2349,7 +2368,12 @@ fn run_key(cli: &Cli) -> Result<Option<crate::identity::Keypair>, String> {
             if err.contains(crate::tokenkey::ON_TOKEN)
                 && !matches!(
                     cli.command,
-                    Some(Command::Id | Command::Accept { .. } | Command::Enroll { .. })
+                    Some(
+                        Command::Id
+                            | Command::Accept { .. }
+                            | Command::Enroll { .. }
+                            | Command::Join(edit::JoinArgs { code: Some(_), .. })
+                    )
                 ) =>
         {
             Some(crate::identity::Keypair::generate_ed25519())
@@ -2385,22 +2409,24 @@ fn run(cli: &Cli) -> Result<(), String> {
             println!("{}", edit::peer(&imux, cli.session.as_deref(), what)?);
             return Ok(());
         }
-        Some(Command::Join(args)) => {
-            let imux = imux_program(cli.imux.clone());
-            println!("{}", edit::join(&imux, cli.session.as_deref(), args)?);
-            return Ok(());
-        }
         Some(
             Command::Unlock
             | Command::Invite { .. }
             | Command::Accept { .. }
             | Command::Enroll { .. }
+            | Command::Admit(_)
+            | Command::Join(edit::JoinArgs { code: Some(_), .. })
             | Command::Ca {
-                what: pki::Ca::Enroll { .. },
+                what: pki::Ca::Enroll(_),
                 ..
             },
         ) => {
             return invitations(cli);
+        }
+        Some(Command::Join(args)) => {
+            let imux = imux_program(cli.imux.clone());
+            println!("{}", edit::join(&imux, cli.session.as_deref(), args)?);
+            return Ok(());
         }
         Some(Command::Leave { forget_peers }) => return leave(cli, *forget_peers),
         Some(Command::Ca { what, dir, token }) => {

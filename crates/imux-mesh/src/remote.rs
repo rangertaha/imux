@@ -119,6 +119,18 @@ fn linked<T, Work>(reach: Reach, work: impl FnOnce(Link) -> Work) -> Result<T, S
 where
     Work: Future<Output = Result<T, String>>,
 {
+    linked_as(reach, false, work)
+}
+
+/// [`linked`]; `joins` with an enrollment code, whose key `reach` holds.
+fn linked_as<T, Work>(
+    reach: Reach,
+    joins: bool,
+    work: impl FnOnce(Link) -> Work,
+) -> Result<T, String>
+where
+    Work: Future<Output = Result<T, String>>,
+{
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -156,7 +168,7 @@ where
             )
         })?;
         let trust = trust.map_err(|err| format!("the revocations: {err}"))?;
-        let asks = own(reach.key, config, trust).await?;
+        let asks = own(reach.key, config, trust, joins).await?;
         let done = work(Link::Own(asks.clone())).await;
         let (reply, left) = oneshot::channel();
         if asks.send(Ask::Leave { reply }).await.is_ok() {
@@ -181,7 +193,7 @@ pub(crate) fn invited(reach: Reach, node: &str, params: Value) -> Result<Value, 
 /// Calls `mesh.enroll` on `node` (the issuer), as `reach`'s key (an
 /// enrollment code's throwaway one).
 pub(crate) fn enrolled(reach: Reach, node: &str, params: Value) -> Result<Value, String> {
-    linked(reach, |link| async move {
+    linked_as(reach, true, |link| async move {
         link.call(node, "mesh.enroll", params).await
     })
 }
@@ -193,7 +205,14 @@ async fn own(
     key: Keypair,
     mut config: Config,
     trust: crate::trust::Trust,
+    joins: bool,
 ) -> Result<mpsc::Sender<Ask>, String> {
+    #[cfg(feature = "wireguard")]
+    {
+        config.joins = joins;
+    }
+    #[cfg(not(feature = "wireguard"))]
+    let _ = joins;
     config.listen.clear();
     config.relay = false;
     let (local, told) = mpsc::channel(1);
@@ -1139,7 +1158,7 @@ mod tests {
             .build()
             .map_err(|err| err.to_string())?;
         let called = runtime.block_on(async {
-            let asks = own(Keypair::generate_ed25519(), config, trust).await?;
+            let asks = own(Keypair::generate_ed25519(), config, trust, false).await?;
             let called = tokio::time::timeout(
                 Duration::from_secs(5),
                 ask_call(&asks, "bob", "pane.list", json!({}), None),

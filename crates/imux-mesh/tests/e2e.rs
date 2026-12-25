@@ -1158,10 +1158,21 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     assert!(signed.status.success(), "{signed:?}");
     let chain = a.dir.join("hub.chain");
     std::fs::write(&chain, &signed.stdout).unwrap();
+    // Over WireGuard the network is a private one: b, which has only the
+    // code, is given its key as it joins.
+    let wireguard = std::env::var_os("IMUX_MESH_WIREGUARD").is_some();
+    let private = if wireguard {
+        let made = a.mesh(&["pnet-key"]);
+        let path = a.dir.join("swarm.key");
+        std::fs::write(&path, &made.stdout).unwrap();
+        format!("pnet = {}\n", Value::from(path.to_str().unwrap()))
+    } else {
+        String::new()
+    };
     std::fs::write(
         a.dir.join("config/imux/mesh.toml"),
         format!(
-            "listen = [\"{}\"]\n[ca]\nroot = \"{root}\"\nmost = \"operator\"\ntags = [\"web\"]\nchain = {}\nissue = {}\n",
+            "{private}listen = [\"{}\"]\n[ca]\nroot = \"{root}\"\nmost = \"operator\"\ntags = [\"web\"]\nchain = {}\nissue = {}\n",
             addr(port()),
             Value::from(chain.to_str().unwrap()),
             Value::from(ca),
@@ -1187,9 +1198,9 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
         });
     }
 
-    // a makes two codes; b enrolls with the first.
+    // a makes two codes; b joins with the first.
     let codes = a.mesh(&[
-        "ca", "enroll", "web", "--count", "2", "--tags", "web", "--role", "operator",
+        "admit", "web", "--count", "2", "--tags", "web", "--role", "operator",
     ]);
     assert!(codes.status.success(), "{codes:?}");
     let codes = String::from_utf8(codes.stdout).unwrap();
@@ -1203,7 +1214,7 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     );
     let code = codes[0].1;
     assert!(code.starts_with("imux-enroll-1:"), "{code}");
-    let enrolled = b.mesh(&["enroll", code]);
+    let enrolled = b.mesh(&["join", code]);
     assert!(enrolled.status.success(), "{enrolled:?}");
     let enrolled: Value = serde_json::from_slice(&enrolled.stdout).unwrap();
     assert_eq!(enrolled["name"], "web-1", "{enrolled}");
@@ -1215,6 +1226,7 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     let ca_said = &config["config"]["ca"];
     assert_eq!(ca_said["root"], root.as_str(), "{config}");
     assert_eq!(ca_said["issuer"], a_id.as_str(), "{config}");
+    assert_eq!(config["config"]["pnet"].is_string(), wireguard, "{config}");
     let kept = ca_said["chain"].as_str().unwrap().strip_prefix("kept:");
     let kept = kept.unwrap().to_owned();
     let records = Records::of(&b.dir.join("state/imux/mesh"), |state| {
@@ -1251,7 +1263,8 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     let again = b.mesh(&["enroll", code]);
     assert!(!again.status.success(), "{again:?}");
     assert!(
-        String::from_utf8_lossy(&again.stderr).contains("no enrollment code waits"),
+        // A private network's node does not even answer a used one.
+        wireguard || String::from_utf8_lossy(&again.stderr).contains("no enrollment code waits"),
         "{again:?}"
     );
 

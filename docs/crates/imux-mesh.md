@@ -362,7 +362,7 @@ It signs a session certificate for this machine's mesh key, named
 ```sh
 imux mesh cert show web1.chain          # each certificate as JSON, leaf first
 imux mesh cert show kept:session        # the one login kept
-imux mesh enroll imux-enroll-1:…        # on a server
+imux mesh join imux-enroll-1:…          # on a server
 ```
 
 `enroll CODE` connects to the issuing node as the code's throwaway key,
@@ -720,8 +720,20 @@ cargo build --features wireguard
 It listens on one UDP address, and any number of TCP ones, each an IP
 address written as before (`/ip4/…/udp/4001/quic-v1`, `/ip4/…/tcp/443`).
 Calls, streams, runs, files, forwards, certificates and `pnet` work as they
-do over libp2p. There are no events or LAN discovery over it yet, and
-WebSocket addresses are not called.
+do over libp2p. WebSocket addresses are not called.
+
+Events go from peer to peer, each signed by the node it is from, and every
+node passes on the ones it has not seen. A hub that is let hear an event can
+read it. A node that connects is told the revocations it may have missed.
+
+With `mdns = true` a node says every 15 seconds, to the local network (UDP,
+239.192.77.88 port 47788), that it is there. Only nodes that know its ID can
+tell whose packet it is; to others it is random.
+
+A server that joins with a code (`imux mesh join CODE`) needs no `pnet` key:
+it shows the code's key as it calls, and is sent the network's key with its
+certificate. Until then it can do nothing else, and a used code gets no
+answer.
 
 `bootstrap` and `relays` both name hubs. A node stays connected to its hubs
 and tells them where it is. To reach a peer it has no address for, it asks
@@ -736,5 +748,5 @@ The code is in `src/wg`: `vouch` (the node's key vouches for the one its
 tunnels use, for a day), `who` (asking a node for that, answered only to
 those who know its ID), `tunnels` (WireGuard, with no input or output of its
 own), `link` (QUIC inside the tunnels), `tcp` (their packets where UDP is blocked),
-`net` (who each peer is, calls and streams) and `net::hub` (hubs, from either
-side). What a peer may do is decided where it was, in `node`.
+`lan` (peers on the local network), `net` (who each peer is, calls and
+streams), `net::events` and `net::hub` (hubs, from either side). What a peer may do is decided where it was, in `node`.

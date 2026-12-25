@@ -358,11 +358,13 @@ fn keep_key(text: &str) -> Result<String, String> {
 /// Where a node joining listens: as `join` says, else as before (QUIC
 /// moved to TCP when a private key comes with it), else port 4001.
 fn listen(object: &mut Map<String, Value>, join: &Join) {
+    let wireguard = object.get("wireguard").and_then(Value::as_bool);
+    // WireGuard takes a private key over UDP as well.
+    let tcp =
+        join.pnet_key.is_some() && !crate::config::over_wireguard(wireguard.unwrap_or_default());
     if !join.listen.is_empty() {
         object.insert("listen".to_owned(), json!(join.listen));
-    } else if join.pnet_key.is_some()
-        && let Some(listen) = object.get_mut("listen").and_then(Value::as_array_mut)
-    {
+    } else if tcp && let Some(listen) = object.get_mut("listen").and_then(Value::as_array_mut) {
         // Kept from before, but QUIC cannot carry a private key: the same
         // host and port, on TCP.
         for addr in listen.iter_mut() {
@@ -377,7 +379,7 @@ fn listen(object: &mut Map<String, Value>, join: &Join) {
         .and_then(Value::as_array)
         .is_some_and(|listen| !listen.is_empty());
     if !listens {
-        let default = if join.pnet_key.is_some() {
+        let default = if tcp {
             "/ip4/0.0.0.0/tcp/4001"
         } else {
             "/ip4/0.0.0.0/udp/4001/quic-v1"

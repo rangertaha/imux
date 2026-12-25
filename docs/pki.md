@@ -168,17 +168,19 @@ issue = "/srv/issuing"        # ca.key and ca.cert, from ca init
 ```sh
 # on the issuing machine: a code for web-1 … web-20, each working once,
 # within the hour (--hours, up to 24)
-imux mesh ca enroll web --count 20 --tags web --role operator
+imux mesh admit web --count 20 --tags web --role operator
 
 # on each server (cloud-init, Ansible): no USB, no CA key
-imux mesh enroll imux-enroll-1:…
+imux mesh join imux-enroll-1:…
 ```
 
-- A code holds the issuer's peer ID and addresses, the root's public
-  key and a throwaway key's seed. The issuer keeps what the
+- `imux mesh ca enroll` and `imux mesh enroll CODE` are the same two
+  commands by their older names.
+- A code holds the issuer's peer ID and addresses, the network's
+  bootstrap nodes and relays, the root's public key and a throwaway key's seed. The issuer keeps what the
   certificate holds (name, tags, role): a code says none of it, and
   works for one enrollment within its hours.
-- `imux mesh enroll` connects as the throwaway key and sends the
+- `imux mesh join CODE` connects as the throwaway key and sends the
   server's own peer ID and public key, signed with its key over both
   IDs and the throwaway key's. The issuer signs a node certificate for
   it (90 days) and sends its chain back.
@@ -227,8 +229,8 @@ imux mesh login --user-key alice.key --user-chain alice.chain   # 8 h
                                           # (on a YubiKey: --pkcs11 … --slot 9a)
 imux mesh cert show web1.cert
 imux mesh ca revoke SERIAL                # into the signed list, gossiped
-imux mesh ca enroll web --count 20 --tags web   # one-time codes, from the issuing node
-imux mesh enroll imux-enroll-1:…          # on the server
+imux mesh admit web --count 20 --tags web       # one-time codes, from the issuing node
+imux mesh join imux-enroll-1:…            # on the server
 ```
 
 Without `--pkcs11`, keys are software keys in files (mode 0600), for
@@ -321,7 +323,7 @@ Touch policy `CACHED` asks a touch at start and at each renewal. A node
 nobody is near therefore stops a day after its last touch; that's the
 point of keeping its key on a YubiKey. The node's peer ID changes at
 each start, so it joins by certificate (`[ca]`). Peers that list it by
-ID in `mesh.toml`, invitations, and `imux mesh enroll` don't apply.
+ID in `mesh.toml`, invitations, and `imux mesh join CODE` don't apply.
 Shell commands such as `imux forward` and `imux cp` go through the
 session's node as before.
 

@@ -10,6 +10,7 @@
 //! What a peer may do is not decided here but by the node, on each
 //! request, as it is over libp2p.
 
+mod events;
 mod hub;
 
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,7 @@ use futures::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Semaphore, mpsc};
 
 use super::held;
+use super::lan;
 use super::link::{Link, Links};
 use super::tunnels::Tunnels;
 use super::vouch::{RunKey, Vouch};
@@ -35,8 +37,12 @@ use crate::wire::{self, Request, Response};
 /// The first stream of a connection: the caller's [`Vouch`], then whether
 /// it is let in.
 const HELLO: &str = "/imux/mesh/hello/1";
+/// An event, signed by its author.
+const EVENT: &str = "/imux/mesh/event/1";
 /// What nodes say to their hubs, and hubs to them.
 const HUB: &str = "/imux/mesh/hub/1";
+/// The addresses kept that a peer said it has on the local network.
+const MOST_LAN: usize = 4;
 /// How long after UDP a peer is called over TCP.
 const TCP_WAIT: Duration = Duration::from_secs(1);
 /// How long a caller has to say who it is, and a peer to say what a stream
@@ -127,6 +133,16 @@ pub enum Event {
         /// The answer, or why there is none.
         answer: Result<Response, String>,
     },
+    /// An event came, new here and its author's: whether it is taken, and
+    /// passed on ([`Net::pass_on`]), is the node's to say.
+    Heard {
+        /// The peer it came from.
+        from: PeerId,
+        /// Who said it.
+        author: PeerId,
+        /// The event.
+        event: Signed,
+    },
     /// A peer opened a stream.
     Opened {
         /// The peer.
@@ -139,6 +155,8 @@ pub enum Event {
         stream: Stream,
     },
 }
+
+pub use events::Signed;
 
 /// Where a call's answer goes.
 #[derive(Debug)]
@@ -167,6 +185,8 @@ pub struct Setup<'a> {
     pub(crate) gate: Arc<Gate>,
     /// Whether it passes packets on between its peers.
     pub hub: bool,
+    /// Whether it joins with a code, whose key `identity` is.
+    pub joins: bool,
     /// The stream protocols served.
     pub served: &'static [&'static str],
     /// Seconds since the Unix epoch.
@@ -198,6 +218,7 @@ struct Inner {
     gate: Arc<Gate>,
     hub: bool,
     hubs: Mutex<hub::Hubs>,
+    said: Mutex<events::Events>,
     /// Where it listens over TCP.
     tcp: Mutex<Vec<SocketAddr>>,
     /// Ended with the node.
@@ -210,6 +231,8 @@ struct Inner {
 struct Peer {
     /// Where to call it.
     addresses: Vec<Place>,
+    /// Where it last said it is on this network.
+    lan: Vec<SocketAddr>,
     /// Its connections, oldest first.
     links: Vec<(u64, Link)>,
     /// Held while it is called, so two calls to it make one connection.
@@ -226,7 +249,10 @@ impl Net {
         let me = setup.identity.public().to_peer_id();
         let run = RunKey::generate();
         let vouch = Vouch::sign(&run, setup.identity, setup.now)?;
-        let tunnels = Tunnels::new(me, run, vouch.clone(), setup.network);
+        let mut tunnels = Tunnels::new(me, run, vouch.clone(), setup.network);
+        if setup.joins {
+            tunnels.joins();
+        }
         let links = Links::listen(at, tunnels).await?;
         let (told, events) = mpsc::channel(256);
         let inner = Arc::new(Inner {
@@ -239,6 +265,7 @@ impl Net {
             gate: setup.gate,
             hub: setup.hub,
             hubs: Mutex::default(),
+            said: Mutex::default(),
             tcp: Mutex::default(),
             tasks: Mutex::default(),
             events: told,
@@ -282,9 +309,17 @@ impl Net {
 
     /// Lets `peer` connect.
     pub fn allow(&self, peer: PeerId) {
+        // Known from now on, by what it says on the local network too.
+        held(&self.inner.peers).entry(peer).or_default();
         if let Some(allowed) = held(&self.inner.allowed).as_mut() {
             allowed.insert(peer);
         }
+    }
+
+    /// `peer` is the key of a code given out: whoever holds it may come
+    /// without the private network's key; or, not `expected`, no longer.
+    pub fn expect(&self, peer: PeerId, expected: bool) {
+        self.inner.links.tunnels(|all| all.expect(peer, expected));
     }
 
     /// No longer lets `peer` connect. Its connections stay:
@@ -323,6 +358,26 @@ impl Net {
     /// this node's from now on.
     pub fn add_hub(&self, hub: PeerId) {
         self.inner.add_hub(hub);
+    }
+
+    /// Says on the local network that this node is there, and takes the
+    /// addresses of the peers it knows that say so, in `group` on the
+    /// network of address `on`.
+    ///
+    /// # Errors
+    ///
+    /// When the network cannot be listened to.
+    pub fn find_on_lan(
+        &self,
+        group: std::net::SocketAddrV4,
+        on: std::net::Ipv4Addr,
+    ) -> Result<(), String> {
+        let said = |err: std::io::Error| format!("mdns: {err}");
+        let socket = lan::listen(group, on).map_err(said)?;
+        let port = self.at().map_err(said)?.port();
+        let finding = tokio::spawn(Arc::clone(&self.inner).on_lan(socket, group, port));
+        held(&self.inner.tasks).push(finding.abort_handle());
+        Ok(())
     }
 
     /// Whether `peer` is connected.
@@ -475,6 +530,43 @@ impl Inner {
             .is_none_or(|allowed| allowed.contains(peer))
     }
 
+    async fn on_lan(
+        self: Arc<Self>,
+        socket: tokio::net::UdpSocket,
+        group: std::net::SocketAddrV4,
+        port: u16,
+    ) {
+        let mut every = tokio::time::interval(lan::EVERY);
+        let mut buffer = [0; 128];
+        loop {
+            tokio::select! {
+                _ = every.tick() => {
+                    // No network now: said again the next time.
+                    let _ = socket.send_to(&lan::here(&self.me, port), group).await;
+                }
+                came = socket.recv_from(&mut buffer) => {
+                    let Ok((length, from)) = came else {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    let packet = buffer.get(..length).unwrap_or_default();
+                    let known: Vec<PeerId> = held(&self.peers).keys().copied().collect();
+                    if let Some((peer, port)) = lan::heard(packet, known) {
+                        self.is_on_lan(peer, SocketAddr::new(from.ip(), port));
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_on_lan(&self, peer: PeerId, at: SocketAddr) {
+        let mut peers = held(&self.peers);
+        let lan = &mut peers.entry(peer).or_default().lan;
+        lan.retain(|had| *had != at);
+        lan.insert(0, at);
+        lan.truncate(MOST_LAN);
+    }
+
     /// The newest connection to `peer`.
     fn linked(&self, peer: &PeerId) -> Option<Link> {
         held(&self.peers)
@@ -518,7 +610,10 @@ impl Inner {
     fn addresses(&self, peer: &PeerId) -> Vec<Place> {
         held(&self.peers)
             .get(peer)
-            .map(|peer| peer.addresses.clone())
+            .map(|peer| {
+                let lan = peer.lan.iter().copied().map(Place::from);
+                lan.chain(peer.addresses.iter().cloned()).collect()
+            })
             .unwrap_or_default()
     }
 
@@ -621,6 +716,10 @@ impl Inner {
         if vouched.run != link.run {
             return Err("a vouch for another's key".to_owned());
         }
+        let may = |all: &mut Tunnels| all.may_be(link.tunnel, &vouched.peer);
+        if !self.links.tunnels(may) {
+            return Err("without the network's key".to_owned());
+        }
         if vouched.peer == self.me || !self.allows(&vouched.peer) {
             return Err("not allowed".to_owned());
         }
@@ -694,6 +793,9 @@ impl Inner {
                 })
             };
             inner.hub_left(&peer, &link);
+            if left == 0 {
+                held(&inner.said).left(&peer);
+            }
             let down = Event::Closed {
                 peer,
                 connection,
@@ -709,10 +811,14 @@ impl Inner {
     async fn serve(self: Arc<Self>, peer: PeerId, mut stream: Stream) {
         let read = async {
             let name = named(&mut stream).await?;
+            if name == EVENT {
+                self.event_heard(peer, stream).await;
+                return None;
+            }
             let request: Request = wire::receive(&mut stream, wire::MOST_REQUEST).await.ok()?;
-            Some((name, request))
+            Some((name, request, stream))
         };
-        let Ok(Some((name, request))) = tokio::time::timeout(SAY_WAIT, read).await else {
+        let Ok(Some((name, request, stream))) = tokio::time::timeout(SAY_WAIT, read).await else {
             return;
         };
         if name == HUB {
@@ -765,6 +871,7 @@ mod tests {
             allowed: allowed.map(|allowed| allowed.iter().copied().collect()),
             gate: Gate::new(false),
             hub: false,
+            joins: false,
             served: &[wire::FILE],
             now: now(),
         };
@@ -929,6 +1036,37 @@ mod tests {
         let (was, is) = (first.check(now()).unwrap(), vouch().check(later).unwrap());
         assert_eq!((was.peer, was.run), (is.peer, is.run));
         assert!(is.until > was.until);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_on_the_same_network_is_found() {
+        let keys: [Keypair; 2] = std::array::from_fn(|_| Keypair::generate_ed25519());
+        let [one, two] = &keys;
+        let mut a = node(one, None).await;
+        let mut b = node(two, None).await;
+        // A port of the test's own: no node of this machine hears it.
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        let group = std::net::SocketAddrV4::new(*lan::GROUP.ip(), port);
+        let on = std::net::Ipv4Addr::LOCALHOST;
+        a.allow(id(two));
+        a.find_on_lan(group, on).unwrap();
+        b.find_on_lan(group, on).unwrap();
+        for _ in 0..100 {
+            if !a.inner.addresses(&id(two)).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let port = b.at().unwrap().port();
+        let found = a.inner.addresses(&id(two));
+        assert!(
+            matches!(found.as_slice(), [at] if at.port == port),
+            "{found:?}"
+        );
+        // b, which does not know a, is told nothing by it.
+        assert_eq!(b.inner.addresses(&id(one)), []);
+        let _ = (&mut a, &mut b);
     }
 
     #[tokio::test(flavor = "multi_thread")]

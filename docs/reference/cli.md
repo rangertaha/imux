@@ -1121,9 +1121,9 @@ Commands:
             mesh accept` there (once, for --minutes)
   accept    Accept an invitation (imux mesh invite's code): the inviting node added as a peer here,
             and this one there
-  enroll    Enroll this node with a fleet CA's issuing node (imux mesh ca enroll's code): it signs a
-            certificate for this node's key, which joins the network with it and renews it from
-            there
+  enroll    The same as `imux mesh join CODE`: enroll this node with a fleet CA's issuing node (imux
+            mesh ca enroll's code): it signs a certificate for this node's key, which joins the
+            network with it and renews it from there
   ca        The fleet's CA: made, and signing certificates (docs/pki.md)
   key       A person's keys: made, shown
   login     A session certificate for this machine's key, signed by a person's: their rights here
@@ -1137,9 +1137,12 @@ Commands:
             mesh.toml's): shown, or a file's kept in the store
   peer      A peer of the configuration the store keeps: added or changed, or taken away; the node
             takes it at once
-  join      Join a mesh network: its addresses, its private key, its CA and this node's chain, its
-            peers; secrets read from files, kept in files of their own (mode 0600), never in the
-            configuration
+  admit     Let a new machine in: prints a code for `imux mesh join CODE` there, good once. This
+            session's node signs its certificate as it joins (its `[ca] issue`; the same as `imux
+            mesh ca enroll`)
+  join      Join a mesh network, by a code (imux mesh admit's) or by hand: its addresses, its
+            private key, its CA and this node's chain, its peers; secrets read from files, kept in
+            files of their own (mode 0600), never in the configuration
   leave     Leave the mesh network joined: its addresses, key and CA taken out, its secrets' files
             deleted
   stream    Connect stdin and stdout to a pane's stream on another node: `output` (what its program
@@ -1233,7 +1236,7 @@ Options:
 
 #### `imux mesh enroll`
 
-Enroll this node with a fleet CA's issuing node (imux mesh ca enroll's code): it signs a certificate for this node's key, which joins the network with it and renews it from there
+The same as `imux mesh join CODE`: enroll this node with a fleet CA's issuing node (imux mesh ca enroll's code): it signs a certificate for this node's key, which joins the network with it and renews it from there
 
 ```text
 Usage: imux mesh enroll [OPTIONS] <CODE>
@@ -1881,12 +1884,36 @@ Options:
   -h, --help              Print help
 ```
 
-#### `imux mesh join`
+#### `imux mesh admit`
 
-Join a mesh network: its addresses, its private key, its CA and this node's chain, its peers; secrets read from files, kept in files of their own (mode 0600), never in the configuration
+Let a new machine in: prints a code for `imux mesh join CODE` there, good once. This session's node signs its certificate as it joins (its `[ca] issue`; the same as `imux mesh ca enroll`)
 
 ```text
-Usage: imux mesh join [OPTIONS]
+Usage: imux mesh admit [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The node's name
+
+Options:
+      --role <ROLE>       The role its certificate gives: none, viewer, operator, admin [default:
+                          viewer]
+      --tags <TAGS>       Its tags
+      --count <COUNT>     How many codes: NAME-1 to NAME-N
+      --hours <HOURS>     How long the codes work, 1 to 24 [default: 1]
+  -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the
+                          command's name alike
+  -h, --help              Print help
+```
+
+#### `imux mesh join`
+
+Join a mesh network, by a code (imux mesh admit's) or by hand: its addresses, its private key, its CA and this node's chain, its peers; secrets read from files, kept in files of their own (mode 0600), never in the configuration
+
+```text
+Usage: imux mesh join [OPTIONS] [CODE]
+
+Arguments:
+  [CODE]  A code from `imux mesh admit`, which says all the rest
 
 Options:
       --bootstrap <BOOTSTRAP>  A node of it to find the rest by (a multiaddr); repeat for more

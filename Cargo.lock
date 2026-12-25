@@ -3594,6 +3594,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "signal-hook 0.4.6",
+ "socket2",
  "tokio",
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",

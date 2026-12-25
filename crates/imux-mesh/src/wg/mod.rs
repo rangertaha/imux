@@ -6,6 +6,7 @@
 //! ([`vouch::Vouch`]). A caller that knows a node's ID asks it for that
 //! ([`who`]); anyone else gets no answer.
 
+pub mod lan;
 pub mod link;
 pub mod net;
 pub mod tcp;

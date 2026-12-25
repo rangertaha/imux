@@ -53,6 +53,11 @@ pub struct Code {
     pub from: PeerId,
     /// Where it listens.
     pub addrs: Vec<String>,
+    /// The network's bootstrap nodes and relays, by the issuer's own
+    /// configuration, beside itself.
+    pub bootstrap: Vec<String>,
+    /// Its relays.
+    pub relays: Vec<String>,
     /// The root's key, as text: what the server's `[ca] root` becomes.
     pub root: String,
     /// The throwaway key's seed.
@@ -66,6 +71,8 @@ impl Code {
         let body = json!({
             "from": self.from.to_string(),
             "addrs": self.addrs,
+            "bootstrap": self.bootstrap,
+            "relays": self.relays,
             "root": self.root,
             "seed": base64::engine::general_purpose::STANDARD.encode(self.seed),
         });
@@ -91,17 +98,20 @@ impl Code {
                 .as_str()
                 .and_then(|id| id.parse().ok())
                 .ok_or_else(not)?,
-            addrs: body["addrs"]
-                .as_array()
-                .ok_or_else(not)?
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect(),
+            addrs: words(&body["addrs"]).ok_or_else(not)?,
+            // An older issuer's says neither.
+            bootstrap: words(&body["bootstrap"]).unwrap_or_default(),
+            relays: words(&body["relays"]).unwrap_or_default(),
             root: body["root"].as_str().ok_or_else(not)?.to_owned(),
             seed: <[u8; 32]>::try_from(seed.as_slice()).map_err(|_| not())?,
         })
     }
+}
+
+/// The words of the list `said`.
+pub(crate) fn words(said: &Value) -> Option<Vec<String>> {
+    let words = said.as_array()?.iter().filter_map(Value::as_str);
+    Some(words.map(str::to_owned).collect())
 }
 
 /// What an enrollment's certificate holds, as the issuer was told.
@@ -268,6 +278,8 @@ mod tests {
         let code = Code {
             from: Keypair::generate_ed25519().public().to_peer_id(),
             addrs: vec!["/ip4/10.0.0.1/udp/4001/quic-v1".to_owned()],
+            bootstrap: Vec::new(),
+            relays: vec!["/ip4/10.0.0.2/udp/4001/quic-v1".to_owned()],
             root: "ecdsa:AAAA".to_owned(),
             seed: [3; 32],
         };

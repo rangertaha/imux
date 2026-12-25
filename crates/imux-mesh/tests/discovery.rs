@@ -14,6 +14,11 @@ use imux_mesh::{Ask, Audit, Config, Here, Local, Node, Started};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+/// Whether these tests are run over WireGuard.
+fn over_wireguard() -> bool {
+    std::env::var_os("IMUX_MESH_WIREGUARD").is_some()
+}
+
 /// A node of `config`, its session answering every call with its name.
 async fn node(config: &str, key: Keypair, session: &'static str) -> Started {
     node_told(config, key, session).await.0
@@ -264,8 +269,19 @@ async fn a_relay_that_went_is_asked_again() {
         let (reply, stopped) = oneshot::channel();
         relay.asks.send(Ask::Stop { reply }).await.unwrap();
         stopped.await.unwrap();
-        // Gone, so it is not a connection of before that answers next.
-        assert!(call(&a_node, "b").await.is_err());
+        // Gone, so it is not a connection of before that answers next. Over
+        // WireGuard the two have found the straight way, and keep it.
+        if !over_wireguard() {
+            assert!(call(&a_node, "b").await.is_err());
+        }
+        // Its socket is let go a moment after it stopped: the session tries
+        // again, and so does this.
+        for _ in 0..50 {
+            if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 }
 
@@ -356,7 +372,12 @@ async fn a_private_network_lets_in_only_those_with_its_key() {
         "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\npnet = '{}'\n",
         ours.display()
     );
-    assert!(Config::parse(&quic).unwrap_err().contains("QUIC"));
+    // WireGuard holds it itself.
+    if over_wireguard() {
+        assert!(Config::parse(&quic).unwrap().pnet.is_some());
+    } else {
+        assert!(Config::parse(&quic).unwrap_err().contains("QUIC"));
+    }
     // Nor a browser, which holds no key: no WebSocket beside one.
     let ws = format!(
         "listen = [\"/ip4/127.0.0.1/tcp/0/ws\"]\npnet = '{}'\n",

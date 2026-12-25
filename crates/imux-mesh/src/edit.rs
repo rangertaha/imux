@@ -28,6 +28,9 @@ pub(crate) enum ConfigWhat {
 /// from files (never typed on a command line, where `ps` shows them).
 #[derive(Debug, clap::Args)]
 pub(crate) struct JoinArgs {
+    /// A code from `imux mesh admit`, which says all the rest
+    #[arg(conflicts_with_all = ["bootstrap", "relay", "listen", "pnet_key", "ca_root", "ca_most", "chain", "mdns"])]
+    pub(crate) code: Option<String>,
     /// A node of it to find the rest by (a multiaddr); repeat for more
     #[arg(long)]
     bootstrap: Vec<String>,

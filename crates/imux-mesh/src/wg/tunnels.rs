@@ -44,6 +44,8 @@ pub const WAIT: Duration = Duration::from_secs(10);
 /// Handshakes a second from one address before it must prove, with
 /// WireGuard's cookie, that it is there.
 const HANDSHAKES: u64 = 20;
+/// How long one that showed a code has to come.
+const JOINING: Duration = Duration::from_secs(30);
 /// Questions answered a second, and to one address.
 const ANSWERS: usize = 200;
 const ANSWERS_TO_ONE: usize = 10;
@@ -216,6 +218,8 @@ pub struct Out {
 struct Tunnel {
     tunn: Tunn,
     run: [u8; 32],
+    /// Whether both ends hold the private network's key, if there is one.
+    keyed: bool,
     /// Where its packets go: where the last one that proved itself came
     /// from, so a peer whose address changes is followed. A better way is
     /// kept while it answers, whatever comes by a worse one.
@@ -256,6 +260,13 @@ pub struct Tunnels {
     by_run: HashMap<[u8; 32], TunnelId>,
     by_index: HashMap<u32, TunnelId>,
     calling: Vec<Calling>,
+    /// Whether this node joins with a code, and shows it as it calls.
+    joins: bool,
+    /// The keys of the codes given out: whoever holds one may come without
+    /// the private network's key, to be given it.
+    expected: HashSet<PeerId>,
+    /// The run keys that showed one, and when.
+    joining: HashMap<[u8; 32], Instant>,
     /// The tunnels to this node's hubs: packets passed on are taken from
     /// them alone.
     hubs: HashSet<TunnelId>,
@@ -293,6 +304,9 @@ impl Tunnels {
             by_run: HashMap::new(),
             by_index: HashMap::new(),
             calling: Vec::new(),
+            joins: false,
+            expected: HashSet::new(),
+            joining: HashMap::new(),
             hubs: HashSet::new(),
             served: HashMap::new(),
             answered: HashMap::new(),
@@ -327,6 +341,31 @@ impl Tunnels {
     #[must_use]
     pub fn at(&self, tunnel: TunnelId) -> Option<Path> {
         self.open.get(&tunnel).map(|open| open.at)
+    }
+
+    /// This node joins with a code: it shows the code's key as it calls.
+    pub fn joins(&mut self) {
+        self.joins = true;
+    }
+
+    /// Whoever holds the key of `peer`, a code's, may come without the
+    /// private network's key; or, not `expected`, no longer.
+    pub fn expect(&mut self, peer: PeerId, expected: bool) {
+        if expected {
+            self.expected.insert(peer);
+        } else {
+            self.expected.remove(&peer);
+        }
+    }
+
+    /// Whether `peer` may be who is at the far end of `tunnel`, as far as
+    /// the private network's key goes: one that came without it is a
+    /// code's holder and no one else.
+    #[must_use]
+    pub fn may_be(&self, tunnel: TunnelId, peer: &PeerId) -> bool {
+        self.open
+            .get(&tunnel)
+            .is_some_and(|open| open.keyed || self.expected.contains(peer))
     }
 
     /// The far end of `tunnel` is one of this node's hubs: what it passes
@@ -401,7 +440,11 @@ impl Tunnels {
         {
             return;
         }
-        let (asked, packet) = who::ask(&peer);
+        let (asked, packet) = if self.joins {
+            who::ask_to_join(&peer, &self.vouch)
+        } else {
+            who::ask(&peer)
+        };
         self.dispatch(at, packet_of(&packet), out);
         self.calling.push(Calling {
             asked,
@@ -466,7 +509,7 @@ impl Tunnels {
     fn came(&mut self, from: Path, packet: &[u8], when: When, out: &mut Out) {
         if who::is_ours(packet) {
             if packet.len() == who::ASK {
-                self.asked(from, packet, when.now, out);
+                self.asked(from, packet, when, out);
             }
             // An answer may be as long as a question too.
             self.told(from, packet, when, out);
@@ -521,6 +564,8 @@ impl Tunnels {
     /// What is due at `now`: wanted a few times a second.
     pub fn tick(&mut self, now: Instant, out: &mut Out) {
         self.limiter.try_reset_count();
+        self.joining
+            .retain(|_, at| now.saturating_duration_since(*at) < JOINING);
         let mut gone = Vec::new();
         let mut due = Vec::new();
         for (id, open) in &mut self.open {
@@ -584,7 +629,8 @@ impl Tunnels {
 
     /// A question from `from`: answered when it knows this node's ID, and
     /// not too often.
-    fn asked(&mut self, from: Path, packet: &[u8], now: Instant, out: &mut Out) {
+    fn asked(&mut self, from: Path, packet: &[u8], when: When, out: &mut Out) {
+        let now = when.now;
         if now.saturating_duration_since(self.second) >= Duration::from_secs(1) {
             self.second = now;
             self.answered.clear();
@@ -598,6 +644,13 @@ impl Tunnels {
         if let Some(answer) = who::answer(packet, &self.me, &self.vouch) {
             self.answered_all += 1;
             self.answered.insert(ip, to_one + 1);
+            if !self.expected.is_empty()
+                && let Some(shown) = who::joiner(packet, &self.me)
+                && let Ok(vouched) = shown.check(when.s)
+                && self.expected.contains(&vouched.peer)
+            {
+                self.joining.insert(vouched.run, now);
+            }
             self.dispatch(from, packet_of(&answer), out);
         }
     }
@@ -673,10 +726,15 @@ impl Tunnels {
     fn add(&mut self, run: [u8; 32], at: Path, peer: Option<PeerId>, now: Instant) -> TunnelId {
         self.next += 1;
         let id = TunnelId(self.next);
+        // Without the network's key only for one that showed a code's, and
+        // only when it calls.
+        let keyless = peer.is_none() && self.joining.contains_key(&run);
+        let network = self.network.clone().filter(|_| !keyless);
+        let keyed = self.network.is_none() || network.is_some();
         let tunn = Tunn::new(
             self.run.secret().clone(),
             x25519::PublicKey::from(run),
-            self.network.clone(),
+            network,
             None,
             self.table.clone(),
             Arc::clone(&self.limiter),
@@ -687,6 +745,7 @@ impl Tunnels {
             Tunnel {
                 tunn,
                 run,
+                keyed,
                 at,
                 fallback: matches!(at, Path::Through(..)).then_some(at),
                 heard: now,
@@ -981,6 +1040,39 @@ mod tests {
             assert!(a.tunnels.by_index.is_empty() && b.tunnels.by_index.is_empty());
             assert!(matches!(out.events.as_slice(), [Event::Unreached { .. }]));
         }
+    }
+
+    #[test]
+    fn a_code_s_holder_comes_without_the_network_s_key_and_no_one_else() {
+        let network = NetworkKey::generate();
+        let tries = |shows: bool, expected: bool| {
+            let (mut new, mut issuer) = (end(1, None), end(2, Some(&network)));
+            if shows {
+                new.tunnels.joins();
+            }
+            if expected {
+                issuer.tunnels.expect(new.id, true);
+            }
+            let mut out = Out::default();
+            new.tunnels
+                .call(issuer.id, issuer.at, Instant::now(), &mut out);
+            let (_, there, _) = carry(&mut new, &mut issuer, out);
+            let up = there.iter().find_map(|event| match event {
+                Event::Up { tunnel, .. } => Some(*tunnel),
+                _ => None,
+            });
+            (new, issuer, up)
+        };
+        for (shows, expected) in [(false, false), (true, false), (false, true)] {
+            assert!(tries(shows, expected).2.is_none(), "{shows} {expected}");
+        }
+        let (new, mut issuer, up) = tries(true, true);
+        let tunnel = up.unwrap();
+        assert!(issuer.tunnels.may_be(tunnel, &new.id));
+        // As no one else, whatever it says next, nor once the code is used.
+        assert!(!issuer.tunnels.may_be(tunnel, &issuer.id));
+        issuer.tunnels.expect(new.id, false);
+        assert!(!issuer.tunnels.may_be(tunnel, &new.id));
     }
 
     #[test]

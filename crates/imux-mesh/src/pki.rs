@@ -16,6 +16,25 @@ const MOST_DAYS: u64 = 36_500;
 /// The longest a person's session certificate may last, in hours.
 const MOST_HOURS: u64 = 8_760;
 
+/// Whom codes are for, and what their certificates give them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct EnrollArgs {
+    /// The node's name
+    pub(crate) name: String,
+    /// The role its certificate gives: none, viewer, operator, admin
+    #[arg(long, default_value = "viewer")]
+    pub(crate) role: String,
+    /// Its tags
+    #[arg(long, value_delimiter = ',')]
+    pub(crate) tags: Vec<String>,
+    /// How many codes: NAME-1 to NAME-N
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=1000))]
+    pub(crate) count: Option<u64>,
+    /// How long the codes work, 1 to 24
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=24))]
+    pub(crate) hours: u64,
+}
+
 /// `imux mesh ca …`
 #[derive(Debug, Subcommand)]
 pub(crate) enum Ca {
@@ -79,22 +98,7 @@ pub(crate) enum Ca {
     /// the issuing CA: each enrolls one server (`imux mesh enroll CODE`
     /// there) as node NAME, or NAME-1…NAME-N with --count, once, within
     /// --hours (docs/pki.md, enrollment)
-    Enroll {
-        /// The node's name
-        name: String,
-        /// The role its certificate gives: none, viewer, operator, admin
-        #[arg(long, default_value = "viewer")]
-        role: String,
-        /// Its tags
-        #[arg(long, value_delimiter = ',')]
-        tags: Vec<String>,
-        /// How many codes: NAME-1 to NAME-N
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=1000))]
-        count: Option<u64>,
-        /// How long the codes work, 1 to 24
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=24))]
-        hours: u64,
-    },
+    Enroll(EnrollArgs),
     /// Revoke certificates (by serial) or keys (by peer ID): the CA's
     /// signed list written again (`revocations` in the CA's folder), to
     /// give every node (`imux call mesh.revocations`)
@@ -428,7 +432,7 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             ))
         }
         Ca::Revoke { items } => revoke(dir, items, token),
-        Ca::Enroll { .. } => Err("imux mesh ca enroll asks the session's node".to_owned()),
+        Ca::Enroll(_) => Err("imux mesh ca enroll asks the session's node".to_owned()),
     }
 }
 

@@ -24,6 +24,10 @@ pub const TYPING: f64 = 4096.0;
 
 /// The mesh's configuration: where it listens, who it lets in.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(
+    feature = "wireguard",
+    expect(clippy::struct_excessive_bools, reason = "each a setting of its own")
+)]
 pub struct Config {
     /// The addresses it listens on: none, it listens on nothing.
     pub listen: Vec<Addr>,
@@ -44,8 +48,12 @@ pub struct Config {
     /// in a build with it only.
     #[cfg(feature = "wireguard")]
     pub wireguard: bool,
+    /// Whether this node joins with a code, and is of the code's key for
+    /// that alone: never the file's to say.
+    #[cfg(feature = "wireguard")]
+    pub joins: bool,
     /// A private network's key: a stranger cannot even finish a
-    /// handshake. TCP only.
+    /// handshake. TCP only, over libp2p.
     pub pnet: Option<NetworkKey>,
     /// The mesh's topics it takes (from peers allowed to publish them),
     /// published here as `mesh.event.TOPIC`.
@@ -635,9 +643,15 @@ fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
     read(a).is_some_and(|a| Some(a) == read(b))
 }
 
+/// Whether a node whose configuration says `wireguard` (or not) reaches
+/// its peers over it: in a build with it, and in its tests all do.
+pub(crate) fn over_wireguard(said: bool) -> bool {
+    cfg!(feature = "wireguard") && (said || std::env::var_os("IMUX_MESH_WIREGUARD").is_some())
+}
+
 /// The private network key at `path` (a file, or `keychain:NAME`), for a node listening on `listen`
 /// (QUIC refused: it cannot carry the key).
-fn pnet_key(path: &str, listen: &[Addr]) -> Result<NetworkKey, String> {
+fn pnet_key(path: &str, listen: &[Addr], wireguard: bool) -> Result<NetworkKey, String> {
     let text = if let Some(name) = path.strip_prefix(crate::keychain::NAMED) {
         crate::join::kept_key(name)?
     } else {
@@ -645,7 +659,7 @@ fn pnet_key(path: &str, listen: &[Addr]) -> Result<NetworkKey, String> {
         std::fs::read_to_string(&file).map_err(|err| format!("pnet {}: {err}", file.display()))?
     };
     let key: NetworkKey = text.parse().map_err(|err| format!("pnet {path}: {err}"))?;
-    if let Some(quic) = listen.iter().find(|addr| addr.over == Over::Quic) {
+    if !wireguard && let Some(quic) = listen.iter().find(|addr| addr.over == Over::Quic) {
         return Err(format!(
             "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
         ));
@@ -836,10 +850,14 @@ impl Config {
             }
             peers.insert(name, peer);
         }
+        #[cfg(feature = "wireguard")]
+        let wireguard = over_wireguard(file.wireguard);
+        #[cfg(not(feature = "wireguard"))]
+        let wireguard = false;
         let pnet = file
             .pnet
             .as_deref()
-            .map(|path| pnet_key(path, &listen))
+            .map(|path| pnet_key(path, &listen, wireguard))
             .transpose()?;
         // Gossip's topics are named whole: what a node subscribes to (or
         // shares) is a topic, never a pattern, which only `publish` (a
@@ -874,7 +892,9 @@ impl Config {
             relay: file.relay,
             mdns: file.mdns,
             #[cfg(feature = "wireguard")]
-            wireguard: file.wireguard || std::env::var_os("IMUX_MESH_WIREGUARD").is_some(),
+            wireguard,
+            #[cfg(feature = "wireguard")]
+            joins: false,
         })
     }
 

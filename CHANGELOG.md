@@ -9,6 +9,10 @@ version may break things).
 
 ### Added
 
+- `imux mesh admit NAME` prints a code that lets one new machine into the
+  mesh, and `imux mesh join CODE` there does the rest: its certificate, the
+  CA's root, the bootstrap nodes and the relays. `ca enroll` and `enroll`
+  still work.
 - `imux state clean` lists the `.moved` files an older imux's layouts, notes,
   records and keys were left in, and deletes them once you say so.
 - Your name, status and key in the chat, the agents' records and the copy
