@@ -11,7 +11,7 @@ a pane that runs [nushell](https://www.nushell.sh). You type lines in a
 box at the bottom, as in an iterm. Each line's result is a block above
 the box, newest last. A value that is a table (a list of records, a
 record, a list) is shown as a [table](table.md): it scrolls and sorts.
-For now its menu and row actions are turned off: no `M`, no `A`. It
+For now its menu and row actions are turned off: no `≡`, no row actions. It
 never has a status bar. Any other value is shown as text.
 
 ![Three lines run in the nushell pane, each result a table above the box](img/nushell.svg)

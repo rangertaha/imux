@@ -105,6 +105,8 @@ const ME: &str = "me";
 const MSG: &str = "msg";
 /// i3's `exec` in a binding: the line run in a pane of its own.
 const EXEC: &str = "exec";
+/// The menu's button on the bar: the icon i3tui's menus have.
+pub(crate) const MENU: &str = "≡";
 /// `export-layout FILE`: the layout written to a file, each pane's
 /// program, directory, name, description and startup script with it.
 const EXPORT_LAYOUT: &str = "export-layout";
@@ -560,11 +562,6 @@ impl Components for Parts {
         }
     }
 
-    /// The icon i3tui's menus have.
-    fn menu_name(&self) -> String {
-        "≡".to_owned()
-    }
-
     fn segment(&self, name: &str, pane: &i3tui_tiles::SegmentPane<'_>) -> Option<String> {
         script::segment_text(name, pane)
     }
@@ -677,6 +674,9 @@ impl Components for Parts {
         }
         if name == crate::chat::NAME {
             return Some(Box::new(crate::chat::ChatPane::new(&self.shell)));
+        }
+        if name == crate::tutor::NAME {
+            return Some(Box::new(crate::tutor::TutorPane::new(saved, &self.shell)));
         }
         if name == crate::table::NAME {
             return Some(Box::new(crate::table::TablePane::new(saved, &self.shell)));
@@ -870,6 +870,7 @@ fn host_command_about(name: &str) -> Option<&'static str> {
         NOTE => "write a note",
         NOTES => "find your notes",
         CHAT => "the operators' chat",
+        crate::tutor::NAME => "learn imux by doing",
         UNAME => "your name in the chat",
         STATUS => "your status in the chat",
         WHO => "who is in the chat",
@@ -986,6 +987,7 @@ impl Parts {
             NOTE,
             NOTES,
             CHAT,
+            crate::tutor::NAME,
             UNAME,
             STATUS,
             WHO,
@@ -1580,6 +1582,8 @@ struct Session {
     kernel: imux_kernel::Kernel,
     /// How the session was at the kernel's last look.
     seen: crate::host::Seen,
+    /// The tutor's lessons, while one of its panes is open.
+    tutor: Option<(i3tui_tiles::PaneId, crate::tutor::Tutor)>,
     /// Control requests waiting on a service's answer, by call number.
     calls: std::collections::HashMap<u64, Pending>,
     /// Bar segments extensions set: by name, whose and what.
@@ -2208,6 +2212,12 @@ impl Session {
         }
     }
 
+    /// `sessions`: the sessions listed, the one picked gone to.
+    fn choose_session(&mut self) {
+        let list = Sessions::new(self.dir(), self.name.clone(), self.shell.waker.clone());
+        self.manager.choose(Box::new(list));
+    }
+
     /// Runs host command `line`, from client `by`.
     fn host_line(&mut self, by: Option<u64>, line: &str) {
         // What only an admin's call does (`session.rename`, `.reload`),
@@ -2253,12 +2263,7 @@ impl Session {
                 let finder = crate::find::Finder::new(self.findings());
                 self.manager.choose(Box::new(finder));
             }
-            SESSIONS => {
-                let (dir, current) = (self.dir(), self.name.clone());
-                let waker = self.shell.waker.clone();
-                self.manager
-                    .choose(Box::new(Sessions::new(dir, current, waker)));
-            }
+            SESSIONS => self.choose_session(),
             line => {
                 let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let rest = rest.trim();
@@ -2284,6 +2289,7 @@ impl Session {
                     TYPED => self.typed_command(rest),
                     NOTE => self.note_command(rest),
                     NOTES => self.notes_finder(),
+                    crate::tutor::NAME => self.tutor_command(rest),
                     CHAT | UNAME | STATUS | WHO | ME | MSG => self.chat_command(word, rest),
                     VIEW => self.view_command(by, rest),
                     SERVICES => self.services_command(rest),
@@ -2762,6 +2768,101 @@ impl Session {
         match self.manager.open(Some(crate::chat::NAME)) {
             Some(_) => Ok(String::new()),
             None => Err(self.not_opened()),
+        }
+    }
+
+    /// The tutor's pane, when there is one.
+    fn tutor_pane(&self) -> Option<i3tui_tiles::PaneId> {
+        self.manager
+            .all_panes()
+            .into_iter()
+            .find(|&pane| self.manager.pane_component(pane) == Some(crate::tutor::NAME))
+    }
+
+    /// `tutor`: the lessons opened beside a terminal, or gone to; `tutor
+    /// next`, `tutor back`, `tutor stop`.
+    fn tutor_command(&mut self, rest: &str) -> Result<String, String> {
+        let pane = self.tutor_pane();
+        match (rest, pane) {
+            ("", Some(pane)) => {
+                self.manager.focus_pane(pane);
+            }
+            ("", None) => {
+                // A session just started is all for it; else a workspace
+                // of its own, what is open left as it is.
+                if self.manager.all_panes().len() != 1 {
+                    self.manager
+                        .command("workspace new")
+                        .map_err(|err| err.to_string())?;
+                }
+                if self.manager.open(Some(crate::tutor::NAME)).is_none() {
+                    return Err(self.not_opened());
+                }
+            }
+            ("next" | "back" | "stop", None) => return Err("no tutor is open: tutor".to_owned()),
+            ("stop", Some(pane)) => self.manager.close_pane(pane),
+            (step @ ("next" | "back"), Some(pane)) => {
+                self.tutor_turn();
+                let now = crate::tutor::Now::of(&self.manager);
+                let on = step == "next";
+                let moved = self
+                    .tutor
+                    .as_mut()
+                    .is_some_and(|(_, tutor)| tutor.step(on, now));
+                if moved {
+                    self.tutor_shows(pane);
+                } else if on {
+                    self.manager.close_pane(pane);
+                }
+            }
+            _ => return Err("tutor, tutor next, tutor back or tutor stop".to_owned()),
+        }
+        Ok(String::new())
+    }
+
+    /// The lesson looked at: the next shown once it is done. Nothing
+    /// while no tutor is open.
+    fn tutor_turn(&mut self) {
+        if self.shell.tutors.load(Ordering::Relaxed) == 0 {
+            self.tutor = None;
+            return;
+        }
+        let pane = match &self.tutor {
+            Some((pane, _)) if self.manager.pane_component(*pane).is_some() => *pane,
+            _ => {
+                let Some(pane) = self.tutor_pane() else {
+                    return;
+                };
+                let lesson = self
+                    .manager
+                    .pane_report(pane)
+                    .and_then(|report| report["lesson"].as_u64())
+                    .and_then(|lesson| usize::try_from(lesson).ok())
+                    .unwrap_or(0);
+                let simple = self.manager.config().home == INPUT;
+                let now = crate::tutor::Now::of(&self.manager);
+                self.tutor = Some((
+                    pane,
+                    crate::tutor::Tutor::new(pane.get(), lesson, simple, now),
+                ));
+                self.tutor_shows(pane);
+                return;
+            }
+        };
+        let now = crate::tutor::Now::of(&self.manager);
+        if let Some((_, tutor)) = &mut self.tutor
+            && tutor.done(&now)
+        {
+            tutor.step(true, now);
+            self.tutor_shows(pane);
+        }
+    }
+
+    /// The tutor's page put in its pane.
+    fn tutor_shows(&mut self, pane: i3tui_tiles::PaneId) {
+        if let Some((_, tutor)) = &self.tutor {
+            let line = tutor.line(&self.manager, &self.name);
+            let _ = self.manager.pane_run(pane, &line);
         }
     }
 
@@ -3327,6 +3428,8 @@ impl Session {
             .set_starting_channels(config.starting_channels());
         self.fdc3_deliver(effects, None, Instant::now());
         self.manager.set_config(config);
+        // Its keys said again, as they are now.
+        self.tutor = None;
         self.fdc3_looks();
         for view in self.views.values_mut() {
             self.manager.reconfigure_view(view);
@@ -6359,6 +6462,7 @@ impl Session {
         self.scripts(shell);
         self.metrics.phases.add(phase);
         let phase = self.metrics.phases.start("imux.tick");
+        self.tutor_turn();
         let mut dirty = self.tick();
         self.fdc3_channel_changes();
         self.metrics.phases.add(phase);
@@ -8089,6 +8193,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         off: own.off,
         kernel,
         seen: crate::host::Seen::default(),
+        tutor: None,
         calls: std::collections::HashMap::new(),
         segments: BTreeMap::new(),
         profile: None,
@@ -8103,17 +8208,23 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     if let Start::Restore(state) = restoring {
         restore(&mut session, *state);
     }
-    // A command named on the command line opens first; else the shell,
-    // unless the layout or the scripts opened panes.
-    if named {
-        open_first(&mut session, &options.first)?;
-    }
-    session.scripts(&shell);
-    if !named && session.manager.tree().panes().is_empty() {
-        open_first(&mut session, &options.first)?;
-        session.scripts(&shell);
-    }
+    first_panes(&mut session, &shell, named, &options.first)?;
     Ok((session, shell))
+}
+
+/// The panes a session starts with: a command named on the command line
+/// opens first; else the shell, unless the layout or the scripts opened
+/// panes.
+fn first_panes(session: &mut Session, shell: &Shell, named: bool, first: &Spawn) -> io::Result<()> {
+    if named {
+        open_first(session, first)?;
+    }
+    session.scripts(shell);
+    if !named && session.manager.tree().panes().is_empty() {
+        open_first(session, first)?;
+        session.scripts(shell);
+    }
+    Ok(())
 }
 
 /// Opens the session's first terminal, running `first`.

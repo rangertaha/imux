@@ -54,6 +54,7 @@ mod table;
 mod term;
 mod themes;
 mod transport;
+mod tutor;
 mod typed;
 mod typed_finder;
 mod warmup;
@@ -181,6 +182,9 @@ enum Command {
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
     },
+    /// Teaches imux, a lesson at a time: in a session of its own, or in
+    /// this one on a free workspace
+    Tutor,
     /// Attaches to a running session
     #[command(visible_alias = "a")]
     Attach {
@@ -2282,7 +2286,7 @@ fn told(socket: &Path, control: proto::Control) -> Result<(), String> {
 fn config_read_here(cli: &Cli) -> Result<(), String> {
     let starts = matches!(
         cli.command,
-        None | Some(Command::New { .. } | Command::Mcp | Command::Server { .. })
+        None | Some(Command::New { .. } | Command::Tutor | Command::Mcp | Command::Server { .. })
     );
     if cli.config.is_some() && !starts {
         return Err(
@@ -2321,11 +2325,29 @@ fn new_session(dir: &Path, config: Option<&PathBuf>, new: Command) -> Result<(),
     attach(&paths::socket(dir, &name), &name, false, None)
 }
 
+/// `imux tutor`: the lessons, in the session this runs in, else in one
+/// named for them, started or gone back to.
+fn tutor(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
+    let open = || proto::Control::Command(tutor::NAME.to_owned());
+    if let Some((socket, _)) = client::here() {
+        return told(&socket, open());
+    }
+    let socket = paths::socket(dir, tutor::NAME);
+    if !running(&socket)
+        && let Some(note) = start(dir, tutor::NAME, &[], config, false, None, die_with_env())?
+    {
+        eprintln!("imux: {note}");
+    }
+    told(&socket, open())?;
+    attach(&socket, tutor::NAME, false, None)
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     config_read_here(&cli)?;
     let dir = paths::socket_dir().map_err(|err| format!("the sockets' folder: {err}"))?;
     match cli.command {
         None => attach_first(&dir, cli.config.as_ref()),
+        Some(Command::Tutor) => tutor(&dir, cli.config.as_ref()),
         Some(new @ Command::New { .. }) => new_session(&dir, cli.config.as_ref(), new),
         Some(Command::Attach {
             name,

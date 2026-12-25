@@ -9,9 +9,14 @@ version may break things).
 
 ### Added
 
+- `imux tutor` (`:tutor` in a session) teaches the panes, the menu, the
+  modes and the workspaces a lesson at a time, with your own keys.
 - Two databases opened at the same moment as a session starts are never
   refused their key.
-- Every pane is a box with square corners, as i3tui's components are.
+- Escape pressed three times stops a timer, which says so under its
+  digits.
+- A table's menu has a button too, `≡` at the end of its headings.
+- Every pane is a box with square, bright corners, as i3tui's components are.
   `focus_border lines` leaves only the lines between panes, and
   `lines rounded` brings the round corners back.
 - The menu's button on the bar is `≡`, not `M`.

@@ -170,6 +170,8 @@ pub(crate) struct Shell {
     /// compares the panes' titles only when this has moved (a title is
     /// the only thing about a pane that changes on its own).
     pub(crate) retitled: AtomicU64,
+    /// How many tutor panes there are: none, and nothing is looked at.
+    pub(crate) tutors: AtomicU64,
     /// What copy mode copied, the newest first: the paste buffers.
     buffers: Mutex<Vec<String>>,
     /// The copy mode searches typed, the oldest first: one history for

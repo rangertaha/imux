@@ -76,7 +76,7 @@ source writes it on one, as the examples further down are.)
   starts with the row's cell in it, so an edit form shows what is there.
 * An action's `intent` is the FDC3 intent it raises with the row's
   context ([FDC3](fdc3.md)).
-* `"menu": false` leaves the table's menu out: no `M`, and `m` does
+* `"menu": false` leaves the table's menu out: no `≡`, and `m` does
   nothing. `"actions": false` leaves its actions out: no `A`, and `a`
   does nothing. `"status": false` leaves its status bar out, focused or
   not, and its rows take that line. A program embedding i3tui's

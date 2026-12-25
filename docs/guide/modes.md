@@ -34,9 +34,10 @@ three seconds, its chip amber meanwhile.
 It takes the whole screen in big digits, with how far along it is (and
 the config's `text` under them, none by default), and
 holds every key and click, `$mod`'s too, until it is done; then the line
-runs where the focused pane runs (`:!`'s way). `$mod+Ctrl+u` stops it
-early, its line not run (`unlock none` in the config takes that away);
-so does `imux cmd timer cancel` from outside. Its defaults are the
+runs where the focused pane runs (`:!`'s way). Escape pressed three times, or
+`$mod+Ctrl+u`, stops it early, its line not run (`unlock none` in the
+config takes both away); so does `imux cmd timer cancel` from another
+terminal. Its defaults are the
 config's `timer` block; the default config's runs nothing at the end
 (`exec none`) and has no colour of its own. A block of your own, for
 example:
@@ -45,7 +46,7 @@ example:
 timer {
     duration -25m           # what :timer alone runs (the default)
     exec "notify-send 'time is up'"   # none (the default): nothing run
-    unlock $mod+Ctrl+u       # the one key that stops it early (the default); none: no key
+    unlock $mod+Ctrl+u       # stops it early, as Escape three times does; none: no key
     colour #e0a030          # its digits; the theme's when left out
     text "deep work"        # under them; "" (the default) for none
 }

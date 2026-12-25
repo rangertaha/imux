@@ -13,6 +13,7 @@ topic.
 - [Workspaces](workspaces.md): ten screens, and sessions.
 - [Finding your way](finding-your-way.md): the menu, help, the command line, `/`.
 - [Scrolling](scrolling.md): back through output, copying.
+- `imux tutor`: the same by doing, in five minutes.
 - [Your config](config.md): keys and settings of your own.
 - [Where next](next.md).
 

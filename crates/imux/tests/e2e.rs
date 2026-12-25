@@ -406,7 +406,7 @@ fn contract_a_feed_pane_shows_what_is_written_to_it() {
 #[test]
 fn contract_an_extension_registers_a_command_its_runs_call() {
     let session = Session::start("commands");
-    // A moment after the probe registers, its command is run.
+    // Once the probe has registered it, its command is run.
     let runner = {
         let command = {
             let mut command = session.command(&["cmd", "-t", "commands", "greet", "world"]);
@@ -414,9 +414,16 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
             command
         };
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
             let mut command = command;
-            command.status().map(|status| status.success())
+            command.stderr(Stdio::null());
+            let since = Instant::now();
+            loop {
+                let took = command.status().map(|status| status.success());
+                if !matches!(took, Ok(false)) || since.elapsed() > Duration::from_secs(10) {
+                    return took;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         })
     };
     let said = service_says(
@@ -3978,6 +3985,53 @@ impl Drop for Attached {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn the_tutor_goes_on_as_each_lesson_is_done_and_leaves_what_was_open() {
+    let session = Session::start("tutor-lessons");
+    let first = focused_pane(&session);
+    let run = |line: &str| {
+        let done = session.imux(&["cmd", "-t", &session.name, line]);
+        assert!(done.status.success(), "{line}: {done:?}");
+    };
+    // Something open already: the lessons are on a workspace of their own.
+    run("open");
+    run("tutor");
+    let tutor = focused_pane(&session);
+    let shows = |what: &str| {
+        wait_for(what, || read_pane(&session, tutor).contains(what));
+    };
+    shows("Move to the terminal");
+    run("focus left");
+    let terminal = focused_pane(&session);
+    assert!(terminal != tutor && terminal != first);
+    // Typing is the panes' from the start: no lesson on INPUT.
+    shows("Open a terminal");
+    run("split v");
+    run("open");
+    shows("Go from pane to pane");
+    run("focus up");
+    shows("One pane, the whole screen");
+    // There, and only then back.
+    run("fullscreen toggle");
+    std::thread::sleep(Duration::from_millis(200));
+    shows("One pane, the whole screen");
+    run("fullscreen toggle");
+    shows("The menu");
+    run("tutor next");
+    shows("Another workspace");
+    run("tutor back");
+    shows("The menu");
+    run("tutor stop");
+    wait_for("the tutor closed", || {
+        !session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pane| pane["kind"] == "tutor")
+    });
 }
 
 #[test]

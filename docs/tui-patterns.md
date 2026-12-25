@@ -67,8 +67,8 @@ colour of its own; every other pane's row is blank. *Why:* the owner's
 taste: where the focus is reads at a glance without chrome competing
 with what the panes hold.
 
-**Every pane a box.** `focus_border box` and `lines middle` are imux's
-defaults. *Why:* the owner's choice (2026-12-24):
+**Every pane a box, its corners bright.** `focus_border box` and `lines
+middle` are imux's defaults. *Why:* the owner's choice (2026-12-24):
 panes look as i3tui's components do, and one alone on the screen has
 corners too; the lean lines are a setting away.
 
@@ -156,7 +156,7 @@ counted, the least counted forgotten.
 
 **A first run greets.** With `hints on` (off by default), the command
 line names the keys to begin with (`i types into the pane · ? help ·
-click ≡ for the menu`) until a first `$mod` key; `:tour` walks five steps, each the key as it is bound.
+click ≡ for the menu`) until a first `$mod` key; `:tour` walks five steps, each the key as it is bound. `imux tutor` goes through more of them in a pane beside a terminal, a lesson done seen from the session itself, so the menu or the mouse does it too.
 
 ## The tiling
 

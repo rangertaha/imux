@@ -420,6 +420,8 @@ mod tests {
         let mut command = std::process::Command::new(program);
         command
             .args(args)
+            // What a script makes goes with the rest.
+            .current_dir(&home)
             .env_clear()
             .env("HOME", &home)
             .env("PATH", std::env::var("PATH").unwrap_or_default())

@@ -61,4 +61,12 @@ you were:
 Coming from i3, or used to modes? `keys i3` in your config gives you
 i3's keys and modes instead: [keys](../keys.md) has both.
 
+## Learn by doing
+
+`imux tutor` opens a session with a tutor beside a terminal. Each lesson
+says what to press, with the keys as your config has them, and the next
+one comes once you have done it. In a session already, `:tutor` opens
+it on a free workspace. `n` skips a lesson, `b` goes back, and
+`:tutor stop` closes it.
+
 Next: [more terminals, side by side](panes.md).

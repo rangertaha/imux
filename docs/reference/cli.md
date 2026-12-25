@@ -8,7 +8,7 @@ typed after `:` inside imux are in [commands](commands.md).
 
 | group | commands |
 |---|---|
-| [Sessions](#sessions) | `new`, `attach`, `list`, `kill`, `forget`, `rename`, `views`, `backup`, `restore`, `server` |
+| [Sessions](#sessions) | `new`, `tutor`, `attach`, `list`, `kill`, `forget`, `rename`, `views`, `backup`, `restore`, `server` |
 | [Panes](#panes) | `open`, `popup`, `panes`, `pane`, `send-keys`, `capture`, `run`, `keys`, `reload`, `trigger` |
 | [Programs and services](#programs-and-services) | `stream`, `streams`, `service`, `services`, `call`, `api`, `ext`, `publish`, `subscribe`, `channel` |
 | [Signals](#signals) | `notify`, `progress`, `fdc3` |
@@ -39,6 +39,19 @@ Options:
       --die-with <PID>  End the session, its layout forgotten, when process PID ends (a test's, a
                         script's: its sessions go with it) [env: IMUX_DIE_WITH=]
   -h, --help            Print help
+```
+
+### `imux tutor`
+
+Teaches imux, a lesson at a time: in a session of its own, or in this one on a free workspace
+
+```text
+Usage: imux tutor [OPTIONS]
+
+Options:
+      --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
+                       [default: `$XDG_CONFIG_HOME/imux/config`]
+  -h, --help           Print help
 ```
 
 ### `imux attach`
