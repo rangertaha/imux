@@ -430,6 +430,27 @@ version may break things).
   of one escape (16 parts, 1024 bytes) is no longer taken cut short, as
   another folder; a notice (OSC 9, 777) cut short ends with `…`.
 
+## [0.0.5] - 2026-12-25
+
+A notice ahead of the next release; nothing else is changed since 0.0.4.
+
+**If you run a mesh, read this before you upgrade past 0.0.5.** The next
+release moves the mesh from libp2p to WireGuard. Nodes on it and nodes on
+0.0.5 or older cannot reach each other, so:
+
+- upgrade all your nodes together, relays first;
+- not over the mesh itself: a node upgraded that way is out of reach until
+  this side is upgraded too. SSH, say.
+
+Keys, peer IDs, certificates, revocations and `mesh.toml` stay as they are.
+
+### Added
+
+- `imux mesh status`, `enable` and `start` say so.
+
+Built for Linux only. On macOS, Windows and FreeBSD stay on 0.0.4, or
+`cargo install --locked imux`.
+
 ## [0.0.4] - 2026-12-16
 
 The first release whose crates are on crates.io: 0.0.3's publish failed
@@ -627,7 +648,8 @@ a server, Rune scripting, the MCP server, per-client views, copy mode,
 the fuzzy finder, extensions (dag, agents, fleet, store, search) and the
 mesh between sessions.
 
-[Unreleased]: https://github.com/rangertaha/imux/compare/v0.0.4...develop
+[Unreleased]: https://github.com/rangertaha/imux/compare/v0.0.5...develop
+[0.0.5]: https://github.com/rangertaha/imux/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/rangertaha/imux/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/rangertaha/imux/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/rangertaha/imux/compare/v0.0.1...v0.0.2
