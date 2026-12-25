@@ -380,6 +380,7 @@ or a folder made or a mode picked at a call site; clippy's
 | `edit_theirs(path, change)` | changes the person's own file (a config, a layout) through `change`, written whole; a link is followed, a file over `THEIRS_LARGEST` refused |
 | `read_private(path)` | a private file's bytes; `NotFound` told apart from unreadable |
 | `read_kept(path)` | a kept record's text; none yet is empty, unreadable is an error |
+| `set_unreadable_aside(path)` | a record that does not read, renamed `PATH.unreadable` (`-2`, `-3` when taken) |
 
 ## stream: a pane's streams
 

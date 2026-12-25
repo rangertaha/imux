@@ -289,8 +289,9 @@ and chain in 9a, `login`, revocation, and a node's own key in 9e.
 
 ## A node's own key on a YubiKey
 
-A node's key in a file can be copied off its machine (T5). With
-`imux mesh key token`, the key stays on a YubiKey instead. libp2p signs
+A node's key can be copied off its machine by a program running as you
+(T5): the keychain gives it to any that asks. With `imux mesh key
+token`, the key stays on a YubiKey instead. libp2p signs
 with the key it runs with on every connection and every gossiped
 message, which a YubiKey could not keep up with. So the key on the
 YubiKey is the node's identity, and the node runs with another:

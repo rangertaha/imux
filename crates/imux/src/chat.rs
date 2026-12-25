@@ -171,23 +171,6 @@ fn read_me(slot: &Slot) -> Result<Option<Me>, String> {
     Ok(text.as_deref().and_then(me_of))
 }
 
-/// File `file` moved aside, beside it, `.unreadable` added to its name
-/// (and a number when that is taken): where it went.
-fn set_aside(file: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(".unreadable");
-    let to = std::iter::once(file.with_file_name(&name))
-        .chain((1..=999).map(|n| {
-            let mut numbered = name.clone();
-            numbered.push(format!(".{n}"));
-            file.with_file_name(numbered)
-        }))
-        .find(|candidate| !candidate.exists())
-        .ok_or_else(|| std::io::Error::other("no name left to set it aside under"))?;
-    std::fs::rename(file, &to)?;
-    Ok(to)
-}
-
 /// `change` made to who `slot` says this session is, read again
 /// now (`me` when it says no one), and written back whole.
 fn keep_in(slot: &Slot, me: &Me, change: impl FnOnce(&mut Me)) -> Result<(), String> {
@@ -303,7 +286,7 @@ impl Chat {
                 // Never written over: set aside, as a layout that does not
                 // read is, and said; a new one made in its place.
                 Err(why) => {
-                    let said = match set_aside(slot.file()) {
+                    let said = match imux_kernel::dirs::set_unreadable_aside(slot.file()) {
                         Ok(to) => format!(
                             "who you are in the chat could not be read ({why}): set aside as {}, a new key made",
                             to.display()

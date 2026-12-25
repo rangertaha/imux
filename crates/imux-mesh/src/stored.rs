@@ -15,7 +15,7 @@ use crate::records::Records;
 use crate::trust::Trust;
 
 /// Whether a call's failure says no store runs (or none could be asked):
-/// the files are used.
+/// the machine's own records are used.
 #[must_use]
 pub fn absent(err: &str) -> bool {
     imux_kernel::client::store_absent(err)

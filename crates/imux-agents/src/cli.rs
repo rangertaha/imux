@@ -1270,7 +1270,7 @@ fn session_id(session: &mut Session) -> Option<String> {
 }
 
 /// The agents' record: nothing when there is none. A file that does not
-/// read (or is not a record) is set aside ([`set_aside`]), and said so,
+/// read (or is not a record) is set aside ([`imux_kernel::dirs::set_unreadable_aside`]), and said so,
 /// never written over: none when it could not be set aside, or the
 /// database gives none back (a locked keychain).
 fn read_record(record: &Slot) -> Option<Value> {
@@ -1297,7 +1297,7 @@ fn read_record(record: &Slot) -> Option<Value> {
         eprintln!("imux agents: their record: {why}: kept by none until started again");
         return None;
     }
-    match set_aside(path) {
+    match imux_kernel::dirs::set_unreadable_aside(path) {
         Ok(aside) => {
             eprintln!(
                 "imux agents: {}: {why}: set aside as {}",
@@ -1316,34 +1316,6 @@ fn read_record(record: &Slot) -> Option<Value> {
             None
         }
     }
-}
-
-/// Record `path` moved aside, to `PATH.unreadable`, else the first of
-/// `PATH.unreadable-2`, `-3`, … not there: one set aside before is never
-/// written over. Where it went.
-fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
-    for n in 1..=1000_u32 {
-        let mut aside = path.as_os_str().to_owned();
-        aside.push(".unreadable");
-        if n > 1 {
-            aside.push(format!("-{n}"));
-        }
-        let aside = PathBuf::from(aside);
-        // Linked under the new name only if none is there, then let go
-        // of under the old: never a rename over one there.
-        match std::fs::hard_link(path, &aside) {
-            Ok(()) => {
-                std::fs::remove_file(path)?;
-                return Ok(aside);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "1000 records set aside already",
-    ))
 }
 
 /// An agent a record names, its pane found as it was left.

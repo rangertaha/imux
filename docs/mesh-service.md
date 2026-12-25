@@ -144,20 +144,24 @@ imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
 imux call mesh.reload                               # the configuration read again
 ```
 
-While `imux store` runs, the mesh keeps its records in its database
-rather than in files: its configuration (mesh.toml is taken in the first
-time, when the store has none, and is from then on only the fallback),
-the revocations (joined with any the files hold: never fewer), the audit
-trail, each peer's last state, and where each session's node takes the
-machine's shell commands. Without a store, the files are used as
-before; one that comes up later takes them over. On a machine with a
-YubiKey, the node's own key is kept there sealed to it, opened with a
-touch and its PIN (`imux mesh key seal|list|export|import`, `imux mesh unlock`,
-[where its records are kept](mesh-records.md)); without one it
-stays in its file. Or the key can stay on the YubiKey itself, vouching a
-day at a time for a key the node runs with (`imux mesh key token`,
-[PKI](pki.md#a-node-s-own-key-on-a-yubikey)). The CA's and people's keys stay in files, or on a
-YubiKey.
+The mesh's records are kept in imux's own encrypted database, on every
+machine with a keychain: the revocations, the audit trail and this node's
+chains. While `imux store` runs, they are in the store's too, with the
+configuration (mesh.toml is taken in the first time, when the store has
+none, and is from then on only the fallback), each peer's last state, and
+where each session's node takes the machine's shell commands. Without a
+store, the machine's own are used; one that comes up later takes them
+over. With no keychain, as on most servers, the machine's own are files in
+`$XDG_STATE_HOME/imux/mesh`.
+
+The node's key is in the system's keychain, or on a machine with a YubiKey
+sealed to it, opened with a touch and its PIN (`imux mesh key
+seal|list|export|import`, `imux mesh unlock`,
+[where its records are kept](mesh-records.md)). Or the key can stay on the
+YubiKey itself, vouching a day at a time for a key the node runs with
+(`imux mesh key token`, [PKI](pki.md#a-node-s-own-key-on-a-yubikey)). The
+CA's key is in the keychain, or a file in the folder `--dir` names; a
+person's is a file. Either can be on a YubiKey.
 
 ```sh
 imux mesh config show                               # what the node takes, as TOML
@@ -206,7 +210,7 @@ since the CA's signature is what counts; a person revoked takes their
 sessions with them.
 
 A revocation ends the peer's access at once (its connections closed)
-and for good (kept in the store, else in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
+and for good ([kept](mesh-records.md) with the store off too), here and on
 every node that lets the revoker publish `revoke` (named so in its
 `publish`: `*` lets a peer publish events, never `revoke`). A CA's key
 is revoked by the CA's own list, never by a peer's `revoke`. Nothing heard runs a

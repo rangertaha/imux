@@ -32,18 +32,18 @@ the crate's map: every module, command, setting and method.
 | `config` | `mesh.toml`: parsed, checked; the node's key; the state folder |
 | `cert` | the fleet's certificates: made, signed, checked; revocation lists |
 | `pki` | `imux mesh ca`, `key`, `login`, `cert` |
-| `records` | where the trust records and the audit log are: imux's own database, or files with no keychain |
+| `records` | where the trust records, the audit log, the chains and the configuration's copy are: imux's own database, or files with no keychain |
 | `enroll` | enrollment codes, issuing and renewing node certificates |
 | `invite` | invitations: two nodes made peers by a code |
 | `handover` | a node's key changed, signed over to the new one by both keys, for its peers to follow |
 | `vault` | the node's key: sealed to a YubiKey, in the store and the state folder, else in the keychain |
-| `keychain` | the system's keychain: a secret kept, given back, taken out |
+| `keychain` | the system's keychain, `imux-kernel`'s, as the mesh asks it |
 | `identity` | keys and peer IDs, as libp2p writes them |
 | `token` | keys on a token over PKCS#11: signing, ECDH, a chain read from a slot |
 | `tokenkey` | the node's own key on a token: a key made at each start, a day's session certificate signed for it |
 | `piv` | a YubiKey's PIV applet over PC/SC: keys made with policies, chains written (the `piv` feature) |
 | `slotcert` | a chain kept in a PIV slot's X.509 certificate |
-| `stored` | the mesh's records in imux store's database, the files as fallback |
+| `stored` | the mesh's records in imux store's database, the machine's own (`records`) as fallback |
 | `trust` | the peers revoked and the CA's lists taken: only ever added to |
 | `join` | what `mesh.join` and `mesh.leave` do to the configuration |
 | `edit` | `imux mesh config`, `peer`, `join` on the command line |
@@ -656,10 +656,12 @@ reading needs no PIN.
 `stored` keeps the configuration, revocations, peers' state, doors and
 sealed keys in imux store's database (`store.mesh.config`,
 `configure`, `trust`, `trusted`, `peers`, `door`, `doors`, `keys`,
-`seal`, `sealed`), and the files always, never older than the store.
+`seal`, `sealed`), and the machine's own copy (`records`) always, never
+older than the store.
 `trust` is the revocations: only ever added to, read from the store and
-the files and joined, so no write loses one. `join` makes a network's
-change to the configuration and writes its secrets' files; `edit` is
+the machine's own and joined, so no write loses one. `join` makes a
+network's change to the configuration, its key put in the keychain and its
+chain in the database; `edit` is
 the command line for `config`, `peer` and `join`.
 
 ### remote, door

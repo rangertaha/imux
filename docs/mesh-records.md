@@ -9,7 +9,7 @@ configuration as it is then, so two at once each count), `imux mesh
 config import` or `mesh.configure`, each checked as the file is and
 taken at once); the revocations
 (`mesh_trust`: the peers revoked here and the CA's lists taken, only
-ever added to, joined with what the files hold); the audit trail (the
+ever added to, joined with the machine's own); the audit trail (the
 `mesh.audit` events); each peer's last state (`mesh_peer`: connected,
 where, admitted until when); and each session's door (`mesh_door`,
 which shell commands try first, a path outside the sockets' folder
@@ -34,10 +34,10 @@ so, until `imux mesh config import FILE` keeps the one to keep. A
 change made straight to the store (`store.mesh.configure`,
 `store.mesh.trusted`, by an admin) is told (`store.mesh.changed`), and
 the node takes it at once, its copy refreshed. A node takes another
-session's revocations too: it reads the state folder's again when they
+session's revocations too: it reads the machine's own again when they
 change (looked at every second) and at each reload. A shell command's
 own node (`imux mesh run` with no session's node to use) holds the same
-revocations, the files' and the store's, and refuses to start when
+revocations, the machine's own and the store's, and refuses to start when
 they cannot be read. Each session's peers' states are forgotten as its
 store starts and as it ends.
 
@@ -103,21 +103,23 @@ knew the old one has to be told by hand. `imux mesh key rotate` changes
 it without that:
 
 1. It makes a new key and a *handover*: both keys' public halves, the
-   time, and each key's signature over both IDs. The new key is written
-   to `node.key.next` in the state folder (beside the file `--key`
-   names, with `.next` added) before any peer hears of it.
+   time, and each key's signature over both IDs. Before any peer hears of
+   it, the new key is kept where the node's is: in the keychain, or sealed
+   to the YubiKey in the state folder's `node.next` (with `--key FILE`, in
+   `FILE.next`).
 2. The session's node, still running on the old key, gives the handover
    to every peer in its configuration, and again to each one as it
    connects (`mesh.handover`).
-3. The new key is put in place: in the file `--key` names, or sealed to
-   the YubiKey when one is set up, as `key import` would. The node goes
-   on with the old key until it restarts. If putting it in place fails
-   (a PIN, a touch), the error names the `.next` file: `imux mesh key
-   import` it, since the peers already follow that key.
+3. The new key is put in place: in the file `--key` names, sealed to
+   the YubiKey when one is set up, or in the keychain, as `key import`
+   would. The node goes on with the old key until it restarts. If putting it in place fails
+   (a PIN, a touch), the error gives the command that does it (`imux mesh
+   key import`, with `FILE.next` for a key in a file), since the peers
+   already follow that key.
 
 A peer takes a handover only from the old key itself, and only while it
 knows a peer by that key. It keeps the handover with its revocations (the
-trust record, in the store and the state folder) and from then on knows
+trust record, in the store and imux's own database) and from then on knows
 that peer by the new key, under the same name, with the same role,
 sessions, tags and limits. A handover never gives a peer more than it
 had. The old key is let in beside the new one (named `NAME@` and the end
