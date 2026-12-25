@@ -16,18 +16,30 @@ use crate::cert::Signer;
 use crate::identity::{PeerId, PublicKey};
 use crate::stream::Stream;
 use crate::wg::held;
-use crate::wire;
+use crate::wg::link::Link;
+use crate::wire::{self, Response};
 
+/// Whether an event was taken is said in less than this.
+const MOST_ANSWER: usize = 64;
 /// What a signature is over, after this.
 const SIGNED_AS: &[u8] = b"imux mesh 2026-12-25 event\0";
 /// How long an event may take to be sent to one peer.
 const SEND_WAIT: Duration = Duration::from_secs(10);
 /// Events being sent to one peer at once: more are lost on it.
 const SENDING: usize = 64;
-/// Events looked at from one peer in a second: more are dropped unread.
-const FROM_ONE: usize = 200;
-/// Events remembered as seen, at most.
-const SEEN: usize = 100_000;
+/// Events looked at from one peer in a second, whoever's they are: more
+/// are dropped unread.
+const FROM_ONE: usize = 1000;
+/// And taken from one author, so one that says much leaves the others who
+/// are heard through the same hub theirs.
+const BY_ONE: usize = 200;
+/// And from one peer by authors not known here. Such may be the CA's
+/// revocations, which whoever holds them may pass on.
+const BY_STRANGERS: usize = 5;
+/// Events remembered as seen, at most: authors known here alone fill it.
+const SEEN: usize = 1_000_000;
+/// How long until an event a peer has to have is said to it again.
+const TELL_AGAIN: Duration = Duration::from_secs(5);
 
 /// An event, as nodes send it.
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -88,11 +100,34 @@ impl Signed {
     }
 }
 
+/// How many events came from each, in the second that began then. Kept past
+/// a peer's leaving: coming back gives it no more.
+#[derive(Debug, Default)]
+struct Counts(HashMap<PeerId, (Instant, usize)>);
+
+impl Counts {
+    /// Whether one more from `peer` is within `most` this second.
+    fn room(&mut self, peer: PeerId, most: usize, now: Instant) -> bool {
+        let over = |since: Instant| now.saturating_duration_since(since) >= Duration::from_secs(1);
+        if !self.0.contains_key(&peer) {
+            self.0.retain(|_, (since, _)| !over(*since));
+        }
+        let (since, count) = self.0.entry(peer).or_insert((now, 0));
+        if over(*since) {
+            (*since, *count) = (now, 0);
+        }
+        *count += 1;
+        *count <= most
+    }
+}
+
 /// The events seen, and how many came from whom.
 #[derive(Debug, Default)]
 pub(super) struct Events {
     seen: HashMap<[u8; 32], Instant>,
-    from: HashMap<PeerId, (Instant, usize)>,
+    from: Counts,
+    by: Counts,
+    strangers: Counts,
     sending: HashMap<PeerId, Arc<Semaphore>>,
 }
 
@@ -113,19 +148,8 @@ impl Events {
             .is_none_or(|at| now.saturating_duration_since(at) >= keep)
     }
 
-    /// Whether one more from `peer` is looked at this second.
-    fn room(&mut self, peer: PeerId, now: Instant) -> bool {
-        let (since, count) = self.from.entry(peer).or_insert((now, 0));
-        if now.saturating_duration_since(*since) >= Duration::from_secs(1) {
-            (*since, *count) = (now, 0);
-        }
-        *count += 1;
-        *count <= FROM_ONE
-    }
-
     /// `peer` is gone.
     pub(super) fn left(&mut self, peer: &PeerId) {
-        self.from.remove(peer);
         self.sending.remove(peer);
     }
 }
@@ -146,13 +170,29 @@ impl Net {
         Ok(())
     }
 
-    /// Says `said` to `peer` alone.
+    /// Says `said` to `peer` alone, again and again until it has it or is
+    /// gone.
     ///
     /// # Errors
     ///
     /// When the key does not sign.
     pub fn tell(&self, peer: PeerId, said: &[u8], author: &dyn Signer) -> Result<(), String> {
-        self.inner.send_event(peer, Signed::new(said, author)?);
+        let event = Signed::new(said, author)?;
+        let Some(link) = self.inner.linked(&peer) else {
+            return Ok(());
+        };
+        tokio::spawn(async move {
+            loop {
+                let said = tokio::time::timeout(SEND_WAIT, say(&link, &event)).await;
+                if matches!(said, Ok(Ok(true))) {
+                    return;
+                }
+                tokio::select! {
+                    _ = link.closed() => return,
+                    () = tokio::time::sleep(TELL_AGAIN) => {}
+                }
+            }
+        });
         Ok(())
     }
 
@@ -162,7 +202,28 @@ impl Net {
     }
 }
 
+/// Says `event` on `link`: whether the peer there has it now.
+async fn say(link: &Link, event: &Signed) -> Result<bool, String> {
+    let mut stream = opened(link, EVENT).await?;
+    wire::write(&mut stream, event)
+        .await
+        .map_err(|err| err.to_string())?;
+    // An end with no answer: it was not looked at.
+    let answer = wire::receive::<_, Response>(&mut stream, MOST_ANSWER).await;
+    Ok(answer.is_ok_and(|answer| answer.ok))
+}
+
 impl Inner {
+    /// Whether events of `author`'s may be the node's to take: a peer it
+    /// knows.
+    fn knows(&self, author: &PeerId) -> bool {
+        if self.gate.certified() {
+            self.gate.lets_in(author)
+        } else {
+            self.allows(author)
+        }
+    }
+
     fn send_on(self: &Arc<Self>, event: &Signed, from: Option<&PeerId>) -> usize {
         let peers: Vec<PeerId> = held(&self.peers)
             .iter()
@@ -190,13 +251,7 @@ impl Inner {
             return;
         };
         tokio::spawn(async move {
-            let sent = async {
-                let mut stream = opened(&link, EVENT).await?;
-                wire::write(&mut stream, &event)
-                    .await
-                    .map_err(|err| err.to_string())
-            };
-            let _ = tokio::time::timeout(SEND_WAIT, sent).await;
+            let _ = tokio::time::timeout(SEND_WAIT, say(&link, &event)).await;
             drop(turn);
         });
     }
@@ -207,7 +262,8 @@ impl Inner {
         if !self.gate.lets_in(&peer) || self.gate.bars(&peer) {
             return;
         }
-        if !held(&self.said).room(peer, Instant::now()) {
+        let now = Instant::now();
+        if !held(&self.said).from.room(peer, FROM_ONE, now) {
             return;
         }
         let most = crate::node::MOST_EVENT + 1024;
@@ -215,7 +271,12 @@ impl Inner {
             return;
         };
         let id = event.id();
+        let had = Response {
+            ok: true,
+            result: String::new(),
+        };
         if held(&self.said).seen.contains_key(&id) {
+            let _ = wire::write(&mut stream, &had).await;
             return;
         }
         // Signed first, then seen: one spoilt on the way must not keep the
@@ -223,7 +284,19 @@ impl Inner {
         let Some(author) = event.author() else {
             return;
         };
-        if author == self.me || !held(&self.said).new_one(id, Instant::now()) {
+        if author == self.me {
+            return;
+        }
+        // One of an author not known here is not remembered, or anyone
+        // could fill the memory: the node says no to it, or finds nothing
+        // new in it the second time.
+        let taken = if self.knows(&author) {
+            let mut said = held(&self.said);
+            said.by.room(author, BY_ONE, now) && said.new_one(id, now)
+        } else {
+            held(&self.said).strangers.room(peer, BY_STRANGERS, now)
+        };
+        if !taken {
             return;
         }
         let heard = Event::Heard {
@@ -231,7 +304,9 @@ impl Inner {
             author,
             event,
         };
-        let _ = self.events.send(heard).await;
+        if self.events.send(heard).await.is_ok() {
+            let _ = wire::write(&mut stream, &had).await;
+        }
     }
 }
 
@@ -270,8 +345,12 @@ mod tests {
         assert!(!events.new_one([1; 32], now));
         assert!(events.new_one([2; 32], now));
         let peer = Keypair::generate_ed25519().public().to_peer_id();
-        let taken = (0..FROM_ONE * 2).filter(|_| events.room(peer, now)).count();
-        assert_eq!(taken, FROM_ONE);
-        assert!(events.room(peer, now + Duration::from_secs(1)));
+        let mut room = |now| events.from.room(peer, FROM_ONE, now);
+        assert_eq!((0..FROM_ONE * 2).filter(|_| room(now)).count(), FROM_ONE);
+        assert!(room(now + Duration::from_secs(1)));
+        // Gone and back, it has no more.
+        assert!(events.by.room(peer, 1, now));
+        events.left(&peer);
+        assert!(!events.by.room(peer, 1, now));
     }
 }

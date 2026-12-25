@@ -724,7 +724,9 @@ do over libp2p. WebSocket addresses are not called.
 
 Events go from peer to peer, each signed by the node it is from, and every
 node passes on the ones it has not seen. A hub that is let hear an event can
-read it. A node that connects is told the revocations it may have missed.
+read it. A node that connects is told the CA's revocation lists it may have
+missed, until it has them. A single `revoke` said while it was away it does
+not get: with a CA, revoke with `imux mesh ca revoke`.
 
 With `mdns = true` a node says every 15 seconds, to the local network (UDP,
 239.192.77.88 port 47788), that it is there. Only nodes that know its ID can
@@ -734,6 +736,12 @@ A server that joins with a code (`imux mesh join CODE`) needs no `pnet` key:
 it shows the code's key as it calls, and is sent the network's key with its
 certificate. Until then it can do nothing else, and a used code gets no
 answer.
+
+A caller is a stranger until the node lets it in. Strangers have 128 places
+together and eight from one address (an IPv6 /64 counts as one), they may
+only show who they are, and one that stays silent goes after 30 seconds.
+When many call at once, each has to show it is at the address it says, so
+packets from made-up addresses take no one's place.
 
 `bootstrap` and `relays` both name hubs. A node stays connected to its hubs
 and tells them where it is. To reach a peer it has no address for, it asks

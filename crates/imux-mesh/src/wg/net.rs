@@ -4,8 +4,11 @@
 //! A tunnel shows that its far end holds a run key. The first stream of a
 //! connection says whose: the caller's [`Vouch`], which must name that
 //! very key. A vouch is no secret (a node tells its own to whoever asks by
-//! its ID), so one said through a tunnel of another key is refused. The
-//! caller knows whom it called already.
+//! its ID), so one said through a tunnel of another key is refused.
+//!
+//! It says whom the caller means to call, too. A node may vouch for a key
+//! that is not its own but another's it saw, and have the calls to it end
+//! up there: the node there sees it is not who was meant, and refuses.
 //!
 //! What a peer may do is not decided here but by the node, on each
 //! request, as it is over libp2p.
@@ -17,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Semaphore, mpsc};
@@ -25,7 +28,7 @@ use tokio::sync::{Semaphore, mpsc};
 use super::held;
 use super::lan;
 use super::link::{Link, Links};
-use super::tunnels::Tunnels;
+use super::tunnels::{TunnelId, Tunnels};
 use super::vouch::{RunKey, Vouch};
 use crate::cert::Signer;
 use crate::gate::Gate;
@@ -50,12 +53,29 @@ const TCP_WAIT: Duration = Duration::from_secs(1);
 const SAY_WAIT: Duration = Duration::from_secs(10);
 /// How long a call waits for its answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
-/// Callers saying who they are at once, at most.
-const SAYING: usize = 32;
-/// A vouch is smaller than this.
+/// Callers saying who they are at once, at most, through one tunnel: how
+/// many tunnels strangers have is held to a few below.
+const SAYING: usize = 2;
+/// What one not let in yet may do: streams at once, and in all, and the
+/// largest request. Enough to show a certificate.
+const STRANGER_STREAMS: u32 = 8;
+const STRANGER_ASKS: usize = 32;
+const STRANGER_REQUEST: usize = 64 << 10;
+/// A hello is smaller than this.
 const MOST_HELLO: usize = 1024;
 /// The name of what a stream is for is shorter than this.
 const MOST_NAME: usize = 64;
+
+/// What a caller says first.
+#[derive(Clone, PartialEq, prost::Message)]
+struct Hello {
+    /// Who it is.
+    #[prost(message, optional, tag = "1")]
+    vouch: Option<Vouch>,
+    /// Whom it calls: a peer ID.
+    #[prost(bytes = "vec", tag = "2")]
+    to: Vec<u8>,
+}
 
 /// Where a peer is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +253,8 @@ struct Peer {
     addresses: Vec<Place>,
     /// Where it last said it is on this network.
     lan: Vec<SocketAddr>,
+    /// When it last said so, by its own clock.
+    lan_said: u64,
     /// Its connections, oldest first.
     links: Vec<(u64, Link)>,
     /// Held while it is called, so two calls to it make one connection.
@@ -542,7 +564,7 @@ impl Inner {
             tokio::select! {
                 _ = every.tick() => {
                     // No network now: said again the next time.
-                    let _ = socket.send_to(&lan::here(&self.me, port), group).await;
+                    let _ = socket.send_to(&lan::here(&self.me, port, crate::node::now_ms()), group).await;
                 }
                 came = socket.recv_from(&mut buffer) => {
                     let Ok((length, from)) = came else {
@@ -551,17 +573,25 @@ impl Inner {
                     };
                     let packet = buffer.get(..length).unwrap_or_default();
                     let known: Vec<PeerId> = held(&self.peers).keys().copied().collect();
-                    if let Some((peer, port)) = lan::heard(packet, known) {
-                        self.is_on_lan(peer, SocketAddr::new(from.ip(), port));
+                    let now = crate::node::now_ms();
+                    if let Some((peer, port, said)) = lan::heard(packet, known, now) {
+                        self.is_on_lan(peer, SocketAddr::new(from.ip(), port), said);
                     }
                 }
             }
         }
     }
 
-    fn is_on_lan(&self, peer: PeerId, at: SocketAddr) {
+    /// `peer` said at `said`, by its clock, that it is `at` there: nothing
+    /// unless it is newer than the last.
+    fn is_on_lan(&self, peer: PeerId, at: SocketAddr, said: u64) {
         let mut peers = held(&self.peers);
-        let lan = &mut peers.entry(peer).or_default().lan;
+        let peer = peers.entry(peer).or_default();
+        if said <= peer.lan_said {
+            return;
+        }
+        peer.lan_said = said;
+        let lan = &mut peer.lan;
         lan.retain(|had| *had != at);
         lan.insert(0, at);
         lan.truncate(MOST_LAN);
@@ -603,7 +633,7 @@ impl Inner {
         } else {
             self.reach_through(peer).await?
         };
-        self.keep(peer, &link).await?;
+        self.keep(peer, &link, false).await?;
         Ok(link)
     }
 
@@ -629,7 +659,7 @@ impl Inner {
             return Ok(link);
         }
         let link = self.call_straight(peer).await?;
-        self.keep(peer, &link).await?;
+        self.keep(peer, &link, false).await?;
         Ok(link)
     }
 
@@ -642,7 +672,7 @@ impl Inner {
         let calls = addresses.into_iter().map(|at| {
             Box::pin(async move {
                 let link = self.call_at(peer, &at).await?;
-                self.say_hello(&link).await?;
+                self.say_hello(&link, &peer).await?;
                 Ok::<_, String>(link)
             })
         });
@@ -680,12 +710,16 @@ impl Inner {
         Ok(futures::future::select_ok(calls).await?.0)
     }
 
-    /// Says who this node is, first thing on `link`.
-    async fn say_hello(&self, link: &Link) -> Result<(), String> {
-        let vouch = held(&self.vouch).clone();
+    /// Says who this node is, first thing on `link`, and that it means to
+    /// call `peer`.
+    async fn say_hello(&self, link: &Link, peer: &PeerId) -> Result<(), String> {
+        let hello = Hello {
+            vouch: Some(held(&self.vouch).clone()),
+            to: peer.to_bytes(),
+        };
         let said = async {
             let mut stream = opened(link, HELLO).await?;
-            wire::write(&mut stream, &vouch)
+            wire::write(&mut stream, &hello)
                 .await
                 .map_err(|err| err.to_string())?;
             wire::receive::<_, Response>(&mut stream, MOST_HELLO)
@@ -693,7 +727,12 @@ impl Inner {
                 .map_err(|err| err.to_string())
         };
         match tokio::time::timeout(SAY_WAIT, said).await {
-            Ok(Ok(answer)) if answer.ok => Ok(()),
+            Ok(Ok(answer)) if answer.ok => {
+                let shown = self.links.tunnels(|all| all.prove(link.tunnel, peer));
+                shown
+                    .then_some(())
+                    .ok_or_else(|| "its key is another node's".to_owned())
+            }
             Ok(Ok(answer)) => Err(answer.result),
             Ok(Err(_)) => Err("it does not let this node in".to_owned()),
             Err(_) => Err("no answer in time".to_owned()),
@@ -707,28 +746,32 @@ impl Inner {
         if named(&mut stream).await.as_deref() != Some(HELLO) {
             return Err("it did not say who it is".to_owned());
         }
-        let vouch: Vouch = wire::receive(&mut stream, MOST_HELLO)
+        let hello: Hello = wire::receive(&mut stream, MOST_HELLO)
             .await
             .map_err(|err| err.to_string())?;
+        if hello.to != self.me.to_bytes() {
+            return Err("a call for another node".to_owned());
+        }
+        let vouch = hello.vouch.ok_or("no vouch")?;
         let vouched = vouch.check(crate::node::now_ms() / 1000)?;
         // The tunnel is what shows it holds the key: a vouch for another
         // is someone else's, repeated.
         if vouched.run != link.run {
             return Err("a vouch for another's key".to_owned());
         }
-        let may = |all: &mut Tunnels| all.may_be(link.tunnel, &vouched.peer);
-        if !self.links.tunnels(may) {
-            return Err("without the network's key".to_owned());
-        }
         if vouched.peer == self.me || !self.allows(&vouched.peer) {
             return Err("not allowed".to_owned());
+        }
+        let may = |all: &mut Tunnels| all.prove(link.tunnel, &vouched.peer);
+        if !self.links.tunnels(may) {
+            return Err("without the network's key, or another node's tunnel".to_owned());
         }
         let welcome = Response {
             ok: true,
             result: String::new(),
         };
         // Before its answer, so it may open streams as soon as it has it.
-        link.let_in();
+        link.let_open(STRANGER_STREAMS);
         wire::write(&mut stream, &welcome)
             .await
             .map_err(|err| err.to_string())?;
@@ -736,11 +779,15 @@ impl Inner {
     }
 
     async fn accept(self: Arc<Self>) {
-        let saying = Arc::new(Semaphore::new(SAYING));
+        let mut saying: HashMap<TunnelId, Arc<Semaphore>> = HashMap::new();
         while let Some(link) = self.links.accept().await {
-            // Too many at once who have not said who they are: the newest
-            // goes, and a peer calls again.
-            let Ok(turn) = Arc::clone(&saying).try_acquire_owned() else {
+            // Too many at once from one that has not said who it is: the
+            // newest goes. No one else's place is taken by them.
+            saying.retain(|_, turns| turns.available_permits() < SAYING);
+            let turns = saying
+                .entry(link.tunnel)
+                .or_insert_with(|| Arc::new(Semaphore::new(SAYING)));
+            let Ok(turn) = Arc::clone(turns).try_acquire_owned() else {
                 link.close("busy");
                 continue;
             };
@@ -748,29 +795,44 @@ impl Inner {
             tokio::spawn(async move {
                 let hello = tokio::time::timeout(SAY_WAIT, inner.hear_hello(&link)).await;
                 drop(turn);
-                match hello {
-                    Ok(Ok(peer)) => {
-                        let _ = inner.keep(peer, &link).await;
-                    }
+                if let Ok(Ok(peer)) = hello {
+                    let _ = inner.keep(peer, &link, true).await;
+                } else {
                     // No word of why: that is for who is known here.
-                    _ => link.close(""),
+                    link.close("");
+                    let now = Instant::now();
+                    inner.links.tunnels(|all| all.turn_away(link.tunnel, now));
                 }
             });
         }
     }
 
     /// `link` is `peer`'s from now on: told, its streams served, until it
-    /// closes.
-    async fn keep(self: &Arc<Self>, peer: PeerId, link: &Link) -> Result<(), String> {
+    /// closes. One that `came` was let in by the allow list: it may have
+    /// been taken off it since.
+    async fn keep(self: &Arc<Self>, peer: PeerId, link: &Link, came: bool) -> Result<(), String> {
         let connection = self.number();
         {
+            // Under this lock whoever takes a peer off the list closes its
+            // connections: this one is there to be closed, or never is.
             let mut peers = held(&self.peers);
+            if self.gate.bars(&peer) || (came && !self.allows(&peer)) {
+                link.close("");
+                return Err("not allowed".to_owned());
+            }
             let links = &mut peers.entry(peer).or_default().links;
             if links.len() >= usize::try_from(crate::node::MOST_PER_PEER).unwrap_or(usize::MAX) {
                 link.close("too many connections");
                 return Err("too many connections to it".to_owned());
             }
+            if !self.links.tunnels(|all| all.hold(link.tunnel)) {
+                link.close("");
+                return Err("the tunnel went".to_owned());
+            }
             links.push((connection, link.clone()));
+        }
+        if self.gate.lets_in(&peer) {
+            self.admit(link);
         }
         if let Some(at) = self.way(link.at) {
             let up = Event::Connected {
@@ -782,9 +844,20 @@ impl Inner {
         }
         let (inner, link) = (Arc::clone(self), link.clone());
         tokio::spawn(async move {
+            let keyed = inner.links.tunnels(|all| all.is_keyed(link.tunnel));
+            let mut asks = 0;
             while let Ok(stream) = link.accept().await {
-                tokio::spawn(Arc::clone(&inner).serve(peer, stream));
+                if !inner.gate.lets_in(&peer) {
+                    asks += 1;
+                    if asks > STRANGER_ASKS {
+                        link.close("");
+                        break;
+                    }
+                }
+                tokio::spawn(Arc::clone(&inner).serve(peer, keyed, stream));
             }
+            let now = Instant::now();
+            inner.links.tunnels(|all| all.let_go(link.tunnel, now));
             let left = {
                 let mut peers = held(&inner.peers);
                 peers.get_mut(&peer).map_or(0, |peer| {
@@ -806,17 +879,32 @@ impl Inner {
         Ok(())
     }
 
+    /// The peer at the far end of `link` is let in by the node.
+    fn admit(&self, link: &Link) {
+        self.links.tunnels(|all| all.admit(link.tunnel));
+        link.let_open(super::link::STREAMS);
+    }
+
     /// A stream `peer` opened: what it is for and asks read here, aside,
-    /// and the node told.
-    async fn serve(self: Arc<Self>, peer: PeerId, mut stream: Stream) {
+    /// and the node told. Of one that came without the private network's
+    /// key (not `keyed`) only what its code is for is taken.
+    async fn serve(self: Arc<Self>, peer: PeerId, keyed: bool, mut stream: Stream) {
+        let most = if self.gate.lets_in(&peer) {
+            wire::MOST_REQUEST
+        } else {
+            STRANGER_REQUEST
+        };
         let read = async {
             let name = named(&mut stream).await?;
+            if !keyed && name != wire::PROTOCOL {
+                return None;
+            }
             if name == EVENT {
                 self.event_heard(peer, stream).await;
                 return None;
             }
-            let request: Request = wire::receive(&mut stream, wire::MOST_REQUEST).await.ok()?;
-            Some((name, request, stream))
+            let request: Request = wire::receive(&mut stream, most).await.ok()?;
+            (keyed || request.method == "mesh.enroll").then_some((name, request, stream))
         };
         let Ok(Some((name, request, stream))) = tokio::time::timeout(SAY_WAIT, read).await else {
             return;
@@ -865,11 +953,15 @@ mod tests {
     }
 
     async fn node(key: &Keypair, allowed: Option<&[PeerId]>) -> Net {
+        node_of(key, allowed, Gate::new(false)).await
+    }
+
+    async fn node_of(key: &Keypair, allowed: Option<&[PeerId]>, gate: Arc<Gate>) -> Net {
         let setup = Setup {
             identity: key,
             network: None,
             allowed: allowed.map(|allowed| allowed.iter().copied().collect()),
-            gate: Gate::new(false),
+            gate,
             hub: false,
             joins: false,
             served: &[wire::FILE],
@@ -994,18 +1086,21 @@ mod tests {
         assert_eq!(b.connected(), [id(&one)]);
     }
 
-    /// A caller through a tunnel of its own that says `vouch`: whether it
-    /// was let in.
-    async fn says(node: PeerId, at: SocketAddr, vouch: &Vouch) -> bool {
+    /// A caller of `node` through a tunnel of its own, run key `run`, that
+    /// says `vouch` and that it calls `to`: whether it was let in.
+    async fn says(node: PeerId, at: SocketAddr, run: RunKey, vouch: &Vouch, to: PeerId) -> bool {
         let identity = Keypair::generate_ed25519();
-        let run = RunKey::generate();
         let own = Vouch::sign(&run, &identity, now()).unwrap();
         let tunnels = Tunnels::new(id(&identity), run, own, None);
         let any = SocketAddr::from(([127, 0, 0, 1], 0));
         let links = Links::listen(any, tunnels).await.unwrap();
         let link = links.call(node, at).await.unwrap();
         let mut stream = opened(&link, HELLO).await.unwrap();
-        wire::write(&mut stream, vouch).await.unwrap();
+        let hello = Hello {
+            vouch: Some(vouch.clone()),
+            to: to.to_bytes(),
+        };
+        wire::write(&mut stream, &hello).await.unwrap();
         wire::receive::<_, Response>(&mut stream, MOST_HELLO)
             .await
             .is_ok_and(|answer| answer.ok)
@@ -1019,8 +1114,77 @@ mod tests {
         let b = node(&two, Some(&[id(&one)])).await;
         let theirs = held(&a.inner.vouch).clone();
         assert_eq!(theirs.check(now()).unwrap().peer, id(&one));
-        assert!(!says(id(&two), b.at().unwrap(), &theirs).await);
+        let (to, at) = (id(&two), b.at().unwrap());
+        assert!(!says(to, at, RunKey::generate(), &theirs, to).await);
         assert_eq!(b.connected(), []);
+    }
+
+    /// One that meant to call another, whose vouch named this node's key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_for_another_node_is_refused() {
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let b = node(&two, Some(&[id(&one)])).await;
+        let (at, other) = (b.at().unwrap(), id(&Keypair::generate_ed25519()));
+        for (to, let_in) in [(other, false), (id(&two), true)] {
+            let run = RunKey::generate();
+            let vouch = Vouch::sign(&run, &one, now()).unwrap();
+            assert_eq!(says(id(&two), at, run, &vouch, to).await, let_in);
+        }
+    }
+
+    /// Connections that say nothing take no one's place.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn silent_callers_keep_no_one_out() {
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let a = node(&one, None).await;
+        let b = node(&two, Some(&[id(&one)])).await;
+        let at = b.at().unwrap();
+        let any = SocketAddr::from(([127, 0, 0, 1], 0));
+        let mut silent = Vec::new();
+        for _ in 0..20 {
+            let (key, run) = (Keypair::generate_ed25519(), RunKey::generate());
+            let own = Vouch::sign(&run, &key, now()).unwrap();
+            let links = Links::listen(any, Tunnels::new(id(&key), run, own, None))
+                .await
+                .unwrap();
+            for _ in 0..3 {
+                if let Ok(link) = links.call(id(&two), at).await {
+                    silent.push((links.clone(), link));
+                }
+            }
+        }
+        assert!(silent.len() >= 20, "{}", silent.len());
+        a.add_address(id(&two), at);
+        let open = a.opener();
+        let called = open.open(id(&two), wire::FILE);
+        let called = tokio::time::timeout(Duration::from_secs(8), called).await;
+        assert!(matches!(called, Ok(Ok(_))), "{called:?}");
+    }
+
+    /// Until the node lets a peer in, it may show who it is and no more.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_not_let_in_yet_may_ask_only_so_much() {
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let mut a = node(&one, None).await;
+        let mut b = node_of(&two, None, Gate::new(true)).await;
+        a.add_address(id(&two), b.at().unwrap());
+        let mut asked = 0;
+        for _ in 0..=STRANGER_ASKS {
+            let _ = a.call(id(&two), asking("mesh.cert"));
+        }
+        // One too many, and it is gone, with what it had under way.
+        loop {
+            match next(&mut b).await {
+                Event::Closed { left: 0, .. } => break,
+                Event::Asked { answer, .. } => {
+                    asked += 1;
+                    answer.send(Response::default());
+                }
+                _ => {}
+            }
+        }
+        assert!((1..=STRANGER_ASKS).contains(&asked), "{asked}");
+        drop(a.event().await);
     }
 
     #[tokio::test(flavor = "multi_thread")]

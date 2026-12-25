@@ -7,11 +7,11 @@
 //! fails, as the node there answers as itself or not at all. A hub sees
 //! who looks for whom and how much they say, never what.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -36,7 +36,11 @@ const HEAD_START: Duration = Duration::from_millis(300);
 const TRY_EVERY: Duration = Duration::from_millis(300);
 const TRIES: u32 = 12;
 /// The addresses a node may say it has, and that are tried.
-const MOST_ADDRESSES: usize = 8;
+const MOST_ADDRESSES: usize = 4;
+/// What a hub is asked by one peer at most, in how long: each question
+/// about another has that one send packets to where the asker says it is.
+const MOST_ASKED: usize = 200;
+const ASKED_IN: Duration = Duration::from_secs(10);
 /// How often the ways to the peers are looked at.
 const WATCH: Duration = Duration::from_secs(1);
 
@@ -47,6 +51,28 @@ pub(super) struct Hubs {
     mine: HashMap<PeerId, Option<TunnelId>>,
     /// Where the peers that told this node so are.
     told: HashMap<PeerId, Told>,
+    /// Where the straight way to a peer is being tried, and how many times
+    /// more.
+    trying: HashMap<PeerId, (Vec<SocketAddr>, u32)>,
+    /// How much each peer asked of this hub, since when.
+    asked: HashMap<PeerId, (Instant, usize)>,
+}
+
+impl Hubs {
+    /// Whether one more question of `peer`'s is answered.
+    fn room(&mut self, peer: PeerId, now: Instant) -> bool {
+        let over = |since: Instant| now.saturating_duration_since(since) >= ASKED_IN;
+        if !self.asked.contains_key(&peer) {
+            // Kept past a peer's leaving: coming back gives it no more.
+            self.asked.retain(|_, (since, _)| !over(*since));
+        }
+        let (since, count) = self.asked.entry(peer).or_insert((now, 0));
+        if over(*since) {
+            (*since, *count) = (now, 0);
+        }
+        *count += 1;
+        *count <= MOST_ASKED
+    }
 }
 
 #[derive(Debug)]
@@ -129,11 +155,11 @@ impl Inner {
                 let link = self.linked(&hub).ok_or("the hub went")?;
                 let id = peer.to_string();
                 let found = ask(&link, "find", &json!({ "id": id })).await?;
-                let addresses = addresses_in(&found);
+                let addresses = addresses_in(&found, self.is_near(&link));
                 if found["relays"] == true {
                     let way = Path::Through(tunnel, name_of(&peer));
                     let link = self.links.call(peer, way).await?;
-                    self.say_hello(&link).await?;
+                    self.say_hello(&link, &peer).await?;
                     return Ok::<_, String>((link, addresses));
                 }
                 // It only knows where the peer is.
@@ -144,7 +170,7 @@ impl Inner {
                     return Err("the hub knows no address of it".to_owned());
                 }
                 let (link, _) = futures::future::select_ok(calls).await?;
-                self.say_hello(&link).await?;
+                self.say_hello(&link, &peer).await?;
                 Ok((link, addresses))
             })
         });
@@ -191,13 +217,18 @@ impl Inner {
     }
 
     /// Tries `addresses` for `peer` a while, aside, until its tunnel goes
-    /// straight.
+    /// straight. Asked again meanwhile it goes on longer, never faster.
     fn try_straight(self: &Arc<Self>, peer: PeerId, addresses: Vec<SocketAddr>) {
+        let trying = held(&self.hubs).trying.insert(peer, (addresses, TRIES));
+        if trying.is_some() {
+            return;
+        }
         let inner = Arc::clone(self);
         let task = tokio::spawn(async move {
-            for _ in 0..TRIES {
+            while let Some(addresses) = inner.next_try(&peer) {
                 if let Some(link) = inner.linked(&peer) {
                     if !matches!(inner.links.way(link.tunnel), Some(Path::Through(..))) {
+                        held(&inner.hubs).trying.remove(&peer);
                         return;
                     }
                     for at in &addresses {
@@ -208,6 +239,24 @@ impl Inner {
             }
         });
         drop(task);
+    }
+
+    /// Where to try `peer` now: none once it was tried often enough.
+    fn next_try(&self, peer: &PeerId) -> Option<Vec<SocketAddr>> {
+        let mut hubs = held(&self.hubs);
+        let (addresses, left) = hubs.trying.get_mut(peer)?;
+        if *left == 0 {
+            hubs.trying.remove(peer);
+            return None;
+        }
+        *left -= 1;
+        Some(addresses.clone())
+    }
+
+    /// Whether `link` goes to this very machine: only then may what comes
+    /// by it say an address of that kind.
+    fn is_near(&self, link: &Link) -> bool {
+        matches!(self.links.way(link.tunnel), Some(Path::Direct(at)) if at.ip().is_loopback())
     }
 
     /// `peer` asks something of this node as a hub, or as a hub of its.
@@ -224,7 +273,11 @@ impl Inner {
     }
 
     fn hub_answer(self: &Arc<Self>, peer: PeerId, asked: &Request) -> Result<Value, String> {
+        if !held(&self.hubs).room(peer, Instant::now()) {
+            return Err("asked too often".to_owned());
+        }
         let params: Value = serde_json::from_str(&asked.params).map_err(|err| err.to_string())?;
+        let near = self.linked(&peer).is_some_and(|link| self.is_near(&link));
         if asked.method == "try" {
             // From a hub of this node's: `id` calls it, from there.
             if !held(&self.hubs).mine.contains_key(&peer) {
@@ -232,7 +285,7 @@ impl Inner {
             }
             let caller = id_in(&params)?;
             if self.allows(&caller) {
-                self.try_straight(caller, addresses_in(&params));
+                self.try_straight(caller, addresses_in(&params, near));
             }
             return Ok(Value::Null);
         }
@@ -246,7 +299,7 @@ impl Inner {
                 if self.hub {
                     self.links.tunnels(|all| all.serve(link.tunnel, &peer));
                 }
-                let addresses = addresses_in(&params);
+                let addresses = addresses_in(&params, near);
                 held(&self.hubs).told.insert(peer, Told { link, addresses });
                 Ok(json!({ "relays": self.hub }))
             }
@@ -332,17 +385,30 @@ impl Inner {
     /// again.
     pub(super) async fn watch(self: Arc<Self>) {
         let mut told: HashMap<u64, Way> = HashMap::new();
+        let mut admitted: HashSet<u64> = HashSet::new();
         loop {
             tokio::time::sleep(WATCH).await;
-            let links: Vec<(PeerId, u64, TunnelId)> = held(&self.peers)
+            let links: Vec<(PeerId, u64, Link)> = held(&self.peers)
                 .iter()
                 .flat_map(|(peer, all)| {
-                    all.links.iter().map(|(id, link)| (*peer, *id, link.tunnel))
+                    all.links
+                        .iter()
+                        .map(|(id, link)| (*peer, *id, link.clone()))
                 })
                 .collect();
             told.retain(|id, _| links.iter().any(|(_, link, _)| link == id));
-            for (peer, connection, tunnel) in links {
-                let Some(at) = self.links.way(tunnel).and_then(|path| self.way(path)) else {
+            admitted.retain(|id| links.iter().any(|(_, link, _)| link == id));
+            for (peer, connection, link) in links {
+                if !admitted.contains(&connection) && self.gate.lets_in(&peer) {
+                    self.admit(&link);
+                    admitted.insert(connection);
+                }
+                let Some(path) = self.links.way(link.tunnel) else {
+                    // Nothing comes or goes any more.
+                    link.close("");
+                    continue;
+                };
+                let Some(at) = self.way(path) else {
                     continue;
                 };
                 if told.insert(connection, at) != Some(at) {
@@ -397,15 +463,22 @@ fn id_in(params: &Value) -> Result<PeerId, String> {
         .ok_or_else(|| "no id".to_owned())
 }
 
-/// Those of `said`'s addresses that a node can have.
-fn addresses_in(said: &Value) -> Vec<SocketAddr> {
+/// Those of `said`'s addresses that a node can have: this machine's own
+/// only from one that is `near`, on it.
+fn addresses_in(said: &Value, near: bool) -> Vec<SocketAddr> {
     said["addresses"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|at| at.as_str()?.parse::<SocketAddr>().ok())
         .filter(|at| {
-            at.port() != 0 && !made_up(at) && !at.ip().is_unspecified() && !at.ip().is_multicast()
+            let ip = at.ip().to_canonical();
+            at.port() != 0
+                && !made_up(at)
+                && !ip.is_unspecified()
+                && !ip.is_multicast()
+                && ip != std::net::IpAddr::V4(std::net::Ipv4Addr::BROADCAST)
+                && (near || !ip.is_loopback())
         })
         .take(MOST_ADDRESSES)
         .collect()
@@ -575,5 +648,36 @@ mod tests {
         gate.bar(id(one));
         let refused = ask(&link, "find", &json!({ "id": id(one).to_string() })).await;
         assert_eq!(refused.unwrap_err(), "not let in here");
+    }
+
+    #[test]
+    fn a_hub_is_asked_so_often_and_takes_no_address_no_node_has() {
+        let mut hubs = Hubs::default();
+        let (peer, now) = (id(&Keypair::generate_ed25519()), Instant::now());
+        let took =
+            |hubs: &mut Hubs, now| (0..MOST_ASKED * 2).filter(|_| hubs.room(peer, now)).count();
+        assert_eq!(took(&mut hubs, now), MOST_ASKED);
+        assert_eq!(took(&mut hubs, now + ASKED_IN), MOST_ASKED);
+        let said = json!({ "addresses": [
+            "127.0.0.1:1", "[::ffff:127.0.0.1]:1", "[::1]:1", "255.255.255.255:1",
+            "224.0.0.1:1", "0.0.0.0:1", "10.0.0.1:0", "10.0.0.1:1",
+        ] });
+        let ours = SocketAddr::from(([10, 0, 0, 1], 1));
+        assert_eq!(addresses_in(&said, false), [ours]);
+        assert_eq!(addresses_in(&said, true).len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_straight_way_is_tried_at_one_pace_however_often_asked() {
+        let key = Keypair::generate_ed25519();
+        let net = node(&key, false, Gate::new(false)).await;
+        let peer = id(&Keypair::generate_ed25519());
+        let at = SocketAddr::from(([10, 0, 0, 1], 1));
+        for _ in 0..200 {
+            net.inner.try_straight(peer, vec![at]);
+        }
+        tokio::time::sleep(2 * TRY_EVERY).await;
+        let left = held(&net.inner.hubs).trying[&peer].1;
+        assert!((TRIES - 4..TRIES).contains(&left), "{left}");
     }
 }

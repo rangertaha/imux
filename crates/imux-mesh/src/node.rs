@@ -1480,6 +1480,24 @@ impl Transport {
         }
     }
 
+    /// The holder of `code` has to have the private network's key again.
+    #[cfg_attr(
+        not(feature = "wireguard"),
+        expect(
+            clippy::unused_self,
+            clippy::missing_const_for_fn,
+            reason = "WireGuard's alone"
+        )
+    )]
+    fn unexpect(&self, code: PeerId) {
+        #[cfg(feature = "wireguard")]
+        if let Self::Wireguard { net, .. } = self {
+            net.expect(code, false);
+        }
+        #[cfg(not(feature = "wireguard"))]
+        let _ = code;
+    }
+
     /// Closes `peer`'s connections.
     fn disconnect(&mut self, peer: PeerId) {
         match self {
@@ -4143,6 +4161,8 @@ impl Node {
             .collect();
         for key in old {
             self.invites.remove(&key);
+            // Its code is over, whatever else the key is of.
+            self.net.unexpect(key);
             if !self.config.peers.values().any(|known| known.id == key) {
                 self.net.disallow(key);
             }

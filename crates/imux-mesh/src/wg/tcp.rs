@@ -6,11 +6,11 @@
 //! handled as what comes over UDP is. The tunnels know it by an address
 //! made up here ([`made_up`]), which no packet from outside may bear.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -18,9 +18,14 @@ use tokio::sync::mpsc;
 
 use super::held;
 
-/// Connections at once, at most, and from one address.
+/// Callers' connections at once, at most.
 const MOST: usize = 256;
+/// This node's own, which callers never take a place of.
+const MOST_OURS: usize = 256;
+/// Callers' from one address that carry no peer's tunnel.
 const MOST_FROM_ONE: usize = 16;
+/// How long a caller's connection has to come to carry one.
+const TO_SHOW: Duration = Duration::from_secs(15);
 /// Packets waiting to go out on one: more are lost, as on any network.
 const QUEUE: usize = 256;
 /// The longest packet: a sealed one that carries another.
@@ -35,9 +40,32 @@ const WAITING: usize = 1024;
 /// The first half of the addresses made up for connections.
 const PREFIX: u64 = 0xfd69_6d75_7800_0001;
 
-fn address(connection: u64) -> SocketAddr {
-    let ip = (u128::from(PREFIX) << 64) | u128::from(connection);
+/// The address made up for connection number `connection` from `from`: the
+/// first half of its second half says from where, for [`counted`].
+fn address(connection: u32, from: IpAddr) -> SocketAddr {
+    let from = blake3::hash(network(from).to_string().as_bytes());
+    let [a, b, c, d, ..] = *from.as_bytes();
+    let own = (u64::from(u32::from_be_bytes([a, b, c, d])) << 32) | u64::from(connection);
+    let ip = (u128::from(PREFIX) << 64) | u128::from(own);
     SocketAddr::from((Ipv6Addr::from(ip), 1))
+}
+
+/// `ip`, or the IPv6 network it is in: all of one is one machine's.
+fn network(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(ip) => Ipv6Addr::from(u128::from(ip) >> 64 << 64).into(),
+        ip @ IpAddr::V4(_) => ip,
+    }
+}
+
+/// What limits count `at` by: its network, and for a connection here the
+/// one it is from.
+#[must_use]
+pub fn counted(at: SocketAddr) -> IpAddr {
+    match at.ip() {
+        IpAddr::V6(ip) if made_up(&at) => Ipv6Addr::from(u128::from(ip) >> 32 << 32).into(),
+        ip => network(ip),
+    }
 }
 
 /// Whether `at` is an address made up here, no machine's.
@@ -51,7 +79,7 @@ pub fn made_up(at: &SocketAddr) -> bool {
 
 #[derive(Debug, Default)]
 struct Inner {
-    next: u64,
+    next: u32,
     open: HashMap<SocketAddr, Open>,
     came: VecDeque<(SocketAddr, Vec<u8>)>,
     waker: Option<Waker>,
@@ -60,7 +88,12 @@ struct Inner {
 #[derive(Debug)]
 struct Open {
     out: mpsc::Sender<Vec<u8>>,
-    from: SocketAddr,
+    from: IpAddr,
+    /// Whether a caller made it, not this node.
+    came: bool,
+    /// Whether it carries a peer's tunnel.
+    used: bool,
+    since: Instant,
     task: tokio::task::AbortHandle,
 }
 
@@ -74,7 +107,7 @@ impl Tcp {
         loop {
             match listener.accept().await {
                 Ok((stream, from)) => {
-                    let _ = self.keep(stream, from);
+                    let _ = self.keep(stream, from, true);
                 }
                 // Out of files, say: not at once again.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -92,30 +125,53 @@ impl Tcp {
             .await
             .map_err(|_| "no answer over TCP".to_owned())?
             .map_err(|err| err.to_string())?;
-        self.keep(stream, at)
+        self.keep(stream, at, false)
             .ok_or_else(|| "too many TCP connections".to_owned())
     }
 
-    fn keep(&self, stream: TcpStream, from: SocketAddr) -> Option<SocketAddr> {
+    fn keep(&self, stream: TcpStream, from: SocketAddr, came: bool) -> Option<SocketAddr> {
+        let from = network(from.ip());
         let _ = stream.set_nodelay(true);
         let (out, packets) = mpsc::channel(QUEUE);
         let mut inner = held(&self.0);
-        let from_one = inner
-            .open
-            .values()
-            .filter(|open| open.from.ip() == from.ip());
-        if inner.open.len() >= MOST || from_one.count() >= MOST_FROM_ONE {
+        let alike = inner.open.values().filter(|open| open.came == came).count();
+        if came {
+            let unused = || {
+                inner
+                    .open
+                    .iter()
+                    .filter(|(_, open)| open.came && !open.used)
+            };
+            if unused().filter(|(_, open)| open.from == from).count() >= MOST_FROM_ONE {
+                return None;
+            }
+            if alike >= MOST {
+                let oldest = unused().min_by_key(|(_, open)| open.since);
+                let oldest = *oldest?.0;
+                if let Some(gone) = inner.open.remove(&oldest) {
+                    gone.task.abort();
+                }
+            }
+        } else if alike >= MOST_OURS {
             return None;
         }
-        inner.next += 1;
-        let at = address(inner.next);
+        inner.next = inner.next.wrapping_add(1);
+        let at = address(inner.next, from);
         let tcp = self.clone();
         let task = tokio::spawn(async move {
             tcp.run(at, stream, packets).await;
             held(&tcp.0).open.remove(&at);
         })
         .abort_handle();
-        inner.open.insert(at, Open { out, from, task });
+        let open = Open {
+            out,
+            from,
+            came,
+            used: false,
+            since: Instant::now(),
+            task,
+        };
+        inner.open.insert(at, open);
         Some(at)
     }
 
@@ -165,6 +221,20 @@ impl Tcp {
                 .out
                 .try_send([&length.to_be_bytes()[..], packet].concat());
         }
+    }
+
+    /// The connections that carry a peer's tunnel are `used`: a caller's
+    /// that does not in time is ended.
+    pub fn used(&self, used: &HashSet<SocketAddr>, now: Instant) {
+        held(&self.0).open.retain(|at, open| {
+            open.used = used.contains(at);
+            let stays =
+                !open.came || open.used || now.saturating_duration_since(open.since) < TO_SHOW;
+            if !stays {
+                open.task.abort();
+            }
+            stays
+        });
     }
 
     /// What came. None yet, `cx` is woken when something does.
@@ -231,6 +301,20 @@ mod tests {
         b.close();
     }
 
+    #[test]
+    fn a_machine_counts_as_one_whichever_address_it_picks() {
+        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 7);
+        assert_eq!(counted(at("2001:db8::1")), counted(at("2001:db8::ffff:1")));
+        assert_ne!(counted(at("2001:db8::1")), counted(at("2001:db8:0:1::1")));
+        assert_eq!(counted(at("::ffff:10.0.0.1")), counted(at("10.0.0.1")));
+        assert_ne!(counted(at("10.0.0.1")), counted(at("10.0.0.2")));
+        let made = |n, ip: &str| address(n, ip.parse().unwrap());
+        assert!(made_up(&made(1, "10.0.0.1")));
+        assert_ne!(made(1, "10.0.0.1"), made(2, "10.0.0.1"));
+        assert_eq!(counted(made(1, "10.0.0.1")), counted(made(2, "10.0.0.1")));
+        assert_ne!(counted(made(1, "10.0.0.1")), counted(made(1, "10.0.0.2")));
+    }
+
     #[tokio::test]
     async fn one_address_has_only_so_many_and_too_long_a_packet_ends_one() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -251,6 +335,22 @@ mod tests {
         streams[0].write_all(&[0xff; 4]).await.unwrap();
         let mut end = [0];
         assert!(!matches!(streams[0].read(&mut end).await, Ok(1..)));
+        // This node's own calls have their places, and callers that carry
+        // no one's tunnel lose theirs.
+        assert!(b.connect(there).await.is_ok());
+        let used = held(&b.0)
+            .open
+            .iter()
+            .find_map(|(at, open)| open.came.then_some(*at))
+            .unwrap();
+        b.used(&HashSet::from([used]), Instant::now() + TO_SHOW);
+        let left: Vec<_> = held(&b.0)
+            .open
+            .iter()
+            .filter(|(_, open)| open.came)
+            .map(|(at, _)| *at)
+            .collect();
+        assert_eq!(left, [used]);
         listening.abort();
         b.close();
     }

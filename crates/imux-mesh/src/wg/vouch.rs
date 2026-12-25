@@ -116,6 +116,13 @@ impl Vouch {
         })
     }
 
+    /// Whose it says it is, nothing checked.
+    #[must_use]
+    pub fn claims(&self) -> Option<PeerId> {
+        let key = PublicKey::try_decode_protobuf(&self.key).ok()?;
+        Some(key.to_peer_id())
+    }
+
     /// Whose run key it is, at `now`: the signature, its time, and that it
     /// is for no longer than a node ever vouches.
     ///

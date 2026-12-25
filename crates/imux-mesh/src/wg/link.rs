@@ -124,7 +124,10 @@ impl Links {
                 let Some(socket) = ticked.upgrade() else {
                     return;
                 };
-                socket.with(|tunnels, out| tunnels.tick(Instant::now(), out));
+                let now = Instant::now();
+                socket.with(|tunnels, out| tunnels.tick(now, out));
+                let used = held(&socket.tunnels).ways_used();
+                socket.tcp.used(&used, now);
             }
         });
         let (connected, callers) = mpsc::channel(64);
@@ -279,11 +282,11 @@ async fn accept_all(endpoint: quinn::Endpoint, socket: Arc<Socket>, connected: m
 }
 
 impl Link {
-    /// Lets the caller at the far end open streams: it said who it is, and
-    /// was let in.
-    pub fn let_in(&self) {
+    /// Lets the caller at the far end open `streams` at once: it said who
+    /// it is.
+    pub fn let_open(&self, streams: u32) {
         self.connection
-            .set_max_concurrent_bi_streams(VarInt::from_u32(STREAMS));
+            .set_max_concurrent_bi_streams(VarInt::from_u32(streams));
     }
 
     /// A stream to the peer. It learns of it with the first bytes.
@@ -753,7 +756,7 @@ mod tests {
         let (called, accepted) = tokio::join!(a.call(id, b.at().unwrap()), b.accept());
         let (called, accepted) = (called.unwrap(), accepted.unwrap());
         assert_eq!((called.run, accepted.run), (run_b, run_a));
-        accepted.let_in();
+        accepted.let_open(STREAMS);
         // One left open and never read, and others go on.
         let mut held_up = called.open().await.unwrap();
         held_up.write_all(b"held").await.unwrap();
@@ -809,7 +812,7 @@ mod tests {
         let _first = called.open().await.unwrap();
         let wait = Duration::from_millis(300);
         assert!(tokio::time::timeout(wait, called.open()).await.is_err());
-        accepted.let_in();
+        accepted.let_open(STREAMS);
         assert!(tokio::time::timeout(wait * 10, called.open()).await.is_ok());
         accepted.close("not here");
         assert!(called.closed().await.contains("not here"));

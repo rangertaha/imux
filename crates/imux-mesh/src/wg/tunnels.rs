@@ -6,8 +6,13 @@
 //! A tunnel shows that its far end holds a run key, not who that is or
 //! what it may do: its first stream says that. The `Tunn` of
 //! `gotatun-noise` answers any handshake given to it, so every packet goes
-//! through its rate limiter here first, and how many callers may be
-//! halfway in is held to [`WAITING`].
+//! through its rate limiter here first.
+//!
+//! A caller is new until the node lets it in ([`Tunnels::admit`]), and new
+//! callers share [`WAITING`] places, from their first packet on: past half
+//! of them each has to show it is where it says it is, and a full house
+//! costs whoever has the most. A tunnel no connection is held in goes
+//! after [`UNUSED`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -35,19 +40,27 @@ pub const MTU: u16 = 1280;
 pub const DATAGRAM: usize = MTU as usize - 2;
 /// Tunnels at once, at most.
 pub const MOST: usize = 1024;
-/// Of those, callers that have not yet shown they hold their key.
-pub const WAITING: usize = 64;
+/// Callers not let in yet, at most: a full handshake makes no difference.
+pub const WAITING: usize = 128;
 /// And of those, from one address.
 pub const WAITING_FROM_ONE: usize = 8;
+/// How long a tunnel stays with no connection held in it.
+pub const UNUSED: Duration = Duration::from_secs(30);
+/// One turned away counts as unused this long already: what is left is for
+/// the word of it to get there.
+const TURNED_AWAY: Duration = Duration::from_secs(28);
 /// How long a caller has to show it.
 pub const WAIT: Duration = Duration::from_secs(10);
 /// Handshakes a second from one address before it must prove, with
 /// WireGuard's cookie, that it is there.
 const HANDSHAKES: u64 = 20;
+/// And from all together: they may come from addresses made up.
+const HANDSHAKES_IN_ALL: usize = 100;
 /// How long one that showed a code has to come.
 const JOINING: Duration = Duration::from_secs(30);
-/// Questions answered a second, and to one address.
-const ANSWERS: usize = 200;
+/// Questions answered a second, and to one address. An answer is never
+/// longer than its question, and costs little to make.
+const ANSWERS: usize = 5000;
 const ANSWERS_TO_ONE: usize = 10;
 /// How often a node is asked again, and how many times in all.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
@@ -113,11 +126,12 @@ impl Path {
         }
     }
 
-    /// The address limits are counted by: for a node behind a hub one made
-    /// of its name, so its neighbours there have theirs.
+    /// The address limits are counted by: a whole IPv6 network, which is
+    /// one machine's to pick from; for a node behind a hub one made of its
+    /// name, so its neighbours there have theirs.
     fn counted(self) -> SocketAddr {
         match self {
-            Self::Direct(at) => at,
+            Self::Direct(at) => SocketAddr::new(super::tcp::counted(at), at.port()),
             Self::Through(_, name) => {
                 let mut ip = [0; 16];
                 ip.copy_from_slice(&name[..16]);
@@ -215,6 +229,7 @@ pub struct Out {
     pub events: Vec<Event>,
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "each a fact of its own")]
 struct Tunnel {
     tunn: Tunn,
     run: [u8; 32],
@@ -231,11 +246,28 @@ struct Tunnel {
     /// What it had passed on in the second that began then, as a hub's
     /// peer.
     passed: (Instant, usize),
-    /// Whom this node called.
-    peer: Option<PeerId>,
+    /// Whom this node called through it. Each showed a vouch for its run
+    /// key: anyone can sign one, so only [`Tunnel::proven`] says who it is.
+    called: Vec<PeerId>,
+    /// Who is at its far end, shown within it. Never another after.
+    proven: Option<PeerId>,
+    /// Whether the node lets them in.
+    admitted: bool,
+    /// The connections held in it.
+    links: usize,
     up: bool,
+    /// When it was made, came up, or had a connection last.
     since: Instant,
+    /// Whether it was asked to show its address, and called again.
+    showed: bool,
     indexes: VecDeque<u32>,
+}
+
+impl Tunnel {
+    /// Whether it is a caller's that is not let in yet.
+    fn is_new(&self) -> bool {
+        self.called.is_empty() && !self.admitted
+    }
 }
 
 /// A node asked for its run key.
@@ -255,6 +287,10 @@ pub struct Tunnels {
     vouch: Vouch,
     network: Option<PresharedKey>,
     limiter: Arc<RateLimiter>,
+    /// The one asked while many call: everyone has to show their address.
+    strict: RateLimiter,
+    /// Handshakes begun by callers in this second.
+    began: usize,
     table: IndexTable,
     open: HashMap<TunnelId, Tunnel>,
     by_run: HashMap<[u8; 32], TunnelId>,
@@ -299,6 +335,8 @@ impl Tunnels {
             vouch,
             network: network.map(|key| PresharedKey::copy_from(key.bytes())),
             limiter: Arc::new(RateLimiter::new(&public, HANDSHAKES)),
+            strict: RateLimiter::new(&public, 0),
+            began: 0,
             table: IndexTable::from_os_rng(),
             open: HashMap::new(),
             by_run: HashMap::new(),
@@ -358,14 +396,74 @@ impl Tunnels {
         }
     }
 
-    /// Whether `peer` may be who is at the far end of `tunnel`, as far as
-    /// the private network's key goes: one that came without it is a
-    /// code's holder and no one else.
+    /// `peer` showed, within `tunnel`, that it is at its far end: whether
+    /// it may be. One tunnel is one node's; and one that came without the
+    /// private network's key is a code's holder and no one else.
+    pub fn prove(&mut self, tunnel: TunnelId, peer: &PeerId) -> bool {
+        let expected = self.expected.contains(peer);
+        let Some(open) = self.open.get_mut(&tunnel) else {
+            return false;
+        };
+        if !open.keyed && !expected {
+            return false;
+        }
+        *open.proven.get_or_insert(*peer) == *peer
+    }
+
+    /// Whether both ends of `tunnel` hold the private network's key, or
+    /// there is none.
     #[must_use]
-    pub fn may_be(&self, tunnel: TunnelId, peer: &PeerId) -> bool {
+    pub fn is_keyed(&self, tunnel: TunnelId) -> bool {
+        self.open.get(&tunnel).is_some_and(|open| open.keyed)
+    }
+
+    /// One more connection is held in `tunnel`: false when it went.
+    pub fn hold(&mut self, tunnel: TunnelId) -> bool {
+        let open = self.open.get_mut(&tunnel);
+        open.map(|open| open.links += 1).is_some()
+    }
+
+    /// One less.
+    pub fn let_go(&mut self, tunnel: TunnelId, now: Instant) {
+        if let Some(open) = self.open.get_mut(&tunnel) {
+            open.links = open.links.saturating_sub(1);
+            open.since = now;
+        }
+    }
+
+    /// The node lets in who is at the far end of `tunnel`: it has a place
+    /// of its own from now on.
+    pub fn admit(&mut self, tunnel: TunnelId) {
+        if let Some(open) = self.open.get_mut(&tunnel) {
+            open.admitted = true;
+        }
+    }
+
+    /// Who is at the far end of `tunnel` was turned away: it goes soon,
+    /// unless a connection is held in it or this node called it.
+    pub fn turn_away(&mut self, tunnel: TunnelId, now: Instant) {
+        if let Some(open) = self.open.get_mut(&tunnel)
+            && open.links == 0
+            && open.called.is_empty()
+            && let Some(since) = now.checked_sub(TURNED_AWAY)
+        {
+            open.since = open.since.min(since);
+        }
+    }
+
+    /// The addresses the tunnels go by, or may again, that a connection is
+    /// held in or this node called.
+    #[must_use]
+    pub fn ways_used(&self) -> HashSet<SocketAddr> {
         self.open
-            .get(&tunnel)
-            .is_some_and(|open| open.keyed || self.expected.contains(peer))
+            .values()
+            .filter(|open| open.links > 0 || !open.called.is_empty())
+            .flat_map(|open| std::iter::once(open.at).chain(open.fallback))
+            .filter_map(|way| match way {
+                Path::Direct(at) => Some(at),
+                Path::Through(..) => None,
+            })
+            .collect()
     }
 
     /// The far end of `tunnel` is one of this node's hubs: what it passes
@@ -515,10 +613,14 @@ impl Tunnels {
             self.told(from, packet, when, out);
             return;
         }
-        match self
-            .limiter
-            .verify_packet(from.counted(), packet_of(packet))
-        {
+        // The first byte of a handshake's first packet.
+        let begins = packet.first() == Some(&1);
+        let limiter = if begins && self.is_pressed(from, when.now) {
+            &self.strict
+        } else {
+            &*self.limiter
+        };
+        match limiter.verify_packet(from.counted(), packet_of(packet)) {
             Ok(WgKind::HandshakeInit(init)) => {
                 let secret = self.run.secret();
                 let public = x25519::PublicKey::from(secret);
@@ -527,7 +629,7 @@ impl Tunnels {
                 };
                 let run = caller.peer_static_public;
                 let known = self.by_run.get(&run).copied();
-                let Some(tunnel) = known.or_else(|| self.let_wait(run, from, when.now)) else {
+                let Some(tunnel) = known.or_else(|| self.let_wait(run, from, when.now, out)) else {
                     return;
                 };
                 let answer = self.open.get_mut(&tunnel).map(|open| {
@@ -551,6 +653,7 @@ impl Tunnels {
             Ok(WgKind::CookieReply(cookie)) => {
                 let index = cookie.receiver_idx.get();
                 self.through(index, from, WgKind::CookieReply(cookie), when, out);
+                self.call_again(index, from, out);
             }
             Ok(WgKind::Data(data)) => {
                 let index = data.header.receiver_idx.get();
@@ -564,12 +667,14 @@ impl Tunnels {
     /// What is due at `now`: wanted a few times a second.
     pub fn tick(&mut self, now: Instant, out: &mut Out) {
         self.limiter.try_reset_count();
+        self.strict.try_reset_count();
         self.joining
             .retain(|_, at| now.saturating_duration_since(*at) < JOINING);
         let mut gone = Vec::new();
         let mut due = Vec::new();
         for (id, open) in &mut self.open {
-            if !open.up && now.saturating_duration_since(open.since) >= WAIT {
+            let wait = if open.up { UNUSED } else { WAIT };
+            if open.links == 0 && now.saturating_duration_since(open.since) >= wait {
                 gone.push(*id);
                 continue;
             }
@@ -590,19 +695,7 @@ impl Tunnels {
             self.sent(id, at, packet, out);
         }
         for tunnel in gone {
-            let Some(open) = self.open.get(&tunnel) else {
-                continue;
-            };
-            if open.up {
-                out.events.push(Event::Down { tunnel });
-            } else if let Some(peer) = open.peer {
-                out.events.push(Event::Unreached {
-                    peer,
-                    at: open.at,
-                    why: "no handshake (another network key?)".to_owned(),
-                });
-            }
-            self.close(tunnel);
+            self.end(tunnel, out);
         }
         let mut again = Vec::new();
         self.calling.retain_mut(|calling| {
@@ -631,11 +724,7 @@ impl Tunnels {
     /// not too often.
     fn asked(&mut self, from: Path, packet: &[u8], when: When, out: &mut Out) {
         let now = when.now;
-        if now.saturating_duration_since(self.second) >= Duration::from_secs(1) {
-            self.second = now;
-            self.answered.clear();
-            self.answered_all = 0;
-        }
+        self.this_second(now);
         let ip = from.counted().ip();
         let to_one = self.answered.get(&ip).copied().unwrap_or_default();
         if self.answered_all >= ANSWERS || to_one >= ANSWERS_TO_ONE {
@@ -646,8 +735,9 @@ impl Tunnels {
             self.answered.insert(ip, to_one + 1);
             if !self.expected.is_empty()
                 && let Some(shown) = who::joiner(packet, &self.me)
+                // Whose it says it is first: checking a signature costs.
+                && shown.claims().is_some_and(|peer| self.expected.contains(&peer))
                 && let Ok(vouched) = shown.check(when.s)
-                && self.expected.contains(&vouched.peer)
             {
                 self.joining.insert(vouched.run, now);
             }
@@ -683,9 +773,21 @@ impl Tunnels {
         if let Some(&tunnel) = self.by_run.get(&vouched.run)
             && let Some(open) = self.open.get_mut(&tunnel)
         {
+            // Anyone can vouch for a key they saw: not for one that is
+            // another's, nor through a tunnel for a code's holder alone.
+            if !open.keyed || open.proven.is_some_and(|proven| proven != peer) {
+                let why = "its key is another node's".to_owned();
+                out.events.push(Event::Unreached { peer, at, why });
+                return;
+            }
             // It called first, or was called at another of its addresses.
-            open.peer = Some(peer);
+            if !open.called.contains(&peer) {
+                open.called.push(peer);
+            }
             if open.up {
+                if open.links == 0 {
+                    open.since = now;
+                }
                 let peer = Some(peer);
                 out.events.push(Event::Up { tunnel, peer });
                 return;
@@ -709,18 +811,112 @@ impl Tunnels {
         }
     }
 
-    /// A caller with key `run` let halfway in, when there is room.
-    fn let_wait(&mut self, run: [u8; 32], from: Path, now: Instant) -> Option<TunnelId> {
-        let waiting = || {
-            self.open
-                .values()
-                .filter(|open| !open.up && open.peer.is_none())
+    /// The counts of a second begin again with the next.
+    fn this_second(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.second) >= Duration::from_secs(1) {
+            self.second = now;
+            self.answered.clear();
+            self.answered_all = 0;
+            self.began = 0;
+        }
+    }
+
+    /// The new callers, by the address they count by, the one that has
+    /// waited longest first.
+    fn new_ones(&self) -> Vec<(IpAddr, Instant, TunnelId)> {
+        let mut new: Vec<_> = self
+            .open
+            .iter()
+            .filter(|(_, open)| open.is_new())
+            .map(|(id, open)| (open.at.counted().ip(), open.since, *id))
+            .collect();
+        new.sort_by_key(|(_, since, id)| (*since, *id));
+        new
+    }
+
+    /// Whether so many call that one from `from` has to show it is there:
+    /// from half of any limit on, so whoever loses a place to another
+    /// loses it to one at an address of its own.
+    fn is_pressed(&mut self, from: Path, now: Instant) -> bool {
+        self.this_second(now);
+        self.began += 1;
+        let new = self.new_ones();
+        let ip = from.counted().ip();
+        let from_one = new.iter().filter(|(at, ..)| *at == ip).count();
+        self.began > HANDSHAKES_IN_ALL
+            || new.len() >= WAITING / 2
+            || from_one >= WAITING_FROM_ONE / 2
+    }
+
+    /// A caller with key `run` given a place among the new ones: its
+    /// address's oldest goes for it, or, all taken, the oldest of whichever
+    /// address has the most.
+    fn let_wait(
+        &mut self,
+        run: [u8; 32],
+        from: Path,
+        now: Instant,
+        out: &mut Out,
+    ) -> Option<TunnelId> {
+        let new = self.new_ones();
+        let ip = from.counted().ip();
+        let count = |ip: IpAddr| new.iter().filter(|(at, ..)| *at == ip).count();
+        let goes = if count(ip) >= WAITING_FROM_ONE {
+            Some(ip)
+        } else if new.len() >= WAITING {
+            // Of those with as many, the first is the oldest.
+            new.iter()
+                .map(|(at, ..)| *at)
+                .rev()
+                .max_by_key(|at| count(*at))
+        } else {
+            None
         };
-        let from_one = waiting()
-            .filter(|open| open.at.counted().ip() == from.counted().ip())
-            .count();
-        (self.open.len() < MOST && waiting().count() < WAITING && from_one < WAITING_FROM_ONE)
-            .then(|| self.add(run, from, None, now))
+        if let Some(goes) = goes {
+            let (.., oldest) = *new.iter().find(|(at, ..)| *at == goes)?;
+            self.end(oldest, out);
+        } else if self.open.len() >= MOST - WAITING {
+            // The rest is for the calls this node makes.
+            return None;
+        }
+        Some(self.add(run, from, None, now))
+    }
+
+    /// `tunnel` closed, and told so.
+    fn end(&mut self, tunnel: TunnelId, out: &mut Out) {
+        let Some(open) = self.open.get(&tunnel) else {
+            return;
+        };
+        if open.up {
+            out.events.push(Event::Down { tunnel });
+        } else {
+            for peer in &open.called {
+                out.events.push(Event::Unreached {
+                    peer: *peer,
+                    at: open.at,
+                    why: "no handshake (another network key?)".to_owned(),
+                });
+            }
+        }
+        self.close(tunnel);
+    }
+
+    /// The node called through the tunnel that said `index` wants to see
+    /// that this one is where it says, and said how: called again at once,
+    /// that one time. (`Tunn` waits five seconds.)
+    fn call_again(&mut self, index: u32, from: Path, out: &mut Out) {
+        let Some(&tunnel) = self.by_index.get(&index) else {
+            return;
+        };
+        let again = self.open.get_mut(&tunnel).and_then(|open| {
+            if open.up || open.called.is_empty() || std::mem::replace(&mut open.showed, true) {
+                return None;
+            }
+            open.tunn.format_handshake_initiation(true)
+        });
+        if let Some(again) = again {
+            self.sent(tunnel, from, again.into(), out);
+        }
     }
 
     fn add(&mut self, run: [u8; 32], at: Path, peer: Option<PeerId>, now: Instant) -> TunnelId {
@@ -750,9 +946,13 @@ impl Tunnels {
                 fallback: matches!(at, Path::Through(..)).then_some(at),
                 heard: now,
                 passed: (now, 0),
-                peer,
+                called: peer.into_iter().collect(),
+                proven: None,
+                admitted: false,
+                links: 0,
                 up: false,
                 since: now,
+                showed: false,
                 indexes: VecDeque::new(),
             },
         );
@@ -788,8 +988,14 @@ impl Tunnels {
         }
         if !open.up {
             open.up = true;
-            let peer = open.peer;
-            out.events.push(Event::Up { tunnel, peer });
+            open.since = when.now;
+            if open.called.is_empty() {
+                out.events.push(Event::Up { tunnel, peer: None });
+            }
+            for peer in &open.called {
+                let peer = Some(*peer);
+                out.events.push(Event::Up { tunnel, peer });
+            }
         }
         let queued: Vec<WgKind> = open.tunn.get_queued_packets(|| MTU).collect();
         for packet in answer.into_iter().chain(queued) {
@@ -1068,11 +1274,25 @@ mod tests {
         }
         let (new, mut issuer, up) = tries(true, true);
         let tunnel = up.unwrap();
-        assert!(issuer.tunnels.may_be(tunnel, &new.id));
-        // As no one else, whatever it says next, nor once the code is used.
-        assert!(!issuer.tunnels.may_be(tunnel, &issuer.id));
+        // As no one else, nor once the code is used.
+        let other = end(3, None).id;
+        assert!(!issuer.tunnels.prove(tunnel, &other));
+        assert!(issuer.tunnels.prove(tunnel, &new.id));
+        assert!(!issuer.tunnels.is_keyed(tunnel));
         issuer.tunnels.expect(new.id, false);
-        assert!(!issuer.tunnels.may_be(tunnel, &new.id));
+        assert!(!issuer.tunnels.prove(tunnel, &new.id));
+        // And a call to one that says that key is its own does not go
+        // through it.
+        let vouched = Vouched {
+            peer: other,
+            run: new.tunnels.run.public(),
+            until: NOW,
+        };
+        let mut out = Out::default();
+        issuer
+            .tunnels
+            .start(&vouched, new.at, Instant::now(), &mut out);
+        assert!(matches!(out.events.as_slice(), [Event::Unreached { .. }]));
     }
 
     #[test]
@@ -1125,58 +1345,125 @@ mod tests {
         assert!(out.send.iter().all(|(_, packet)| who::is_ours(packet)));
     }
 
+    /// The first packet of a caller with a key of its own to `node`, which
+    /// never finishes.
+    fn begins(node: &End, now: Instant) -> Packet {
+        let mut caller = end(2, None);
+        let vouched = Vouched {
+            peer: node.id,
+            run: node.tunnels.run.public(),
+            until: NOW,
+        };
+        let mut out = Out::default();
+        caller.tunnels.start(&vouched, node.at, now, &mut out);
+        out.send.pop().unwrap().1
+    }
+
     #[test]
-    fn a_flood_of_callers_is_held_to_a_few() {
-        let mut node = end(1, None);
+    fn a_flood_of_callers_is_held_to_a_few_and_keeps_no_one_out() {
+        let network = NetworkKey::generate();
+        let mut node = end(1, Some(&network));
         let now = Instant::now();
-        let mut answers = 0;
-        for n in 0..200_u32 {
-            // Each a new key, from one address, which knows the node's ID
-            // and never finishes.
-            let mut caller = end(2, None);
-            let vouched = Vouched {
-                peer: node.id,
-                run: node.tunnels.run.public(),
-                until: NOW,
+        // From one address, then from many, all made up: no answer to any
+        // comes back.
+        for n in 0..400_u16 {
+            let [high, low] = n.to_be_bytes();
+            let from = if n < 50 {
+                SocketAddr::from(([10, 0, 1, 1], 1000 + n))
+            } else {
+                SocketAddr::from(([10, 1, high, low], 1000))
             };
-            let mut out = Out::default();
-            caller.tunnels.start(&vouched, node.at, now, &mut out);
+            let packet = begins(&node, now);
             let mut back = Out::default();
-            let from = SocketAddr::from(([10, 0, 1, 1], 1000 + u16::try_from(n).unwrap()));
-            for (_, packet) in out.send {
-                node.tunnels.heard(from, &packet, now, NOW, &mut back);
-            }
+            node.tunnels.heard(from, &packet, now, NOW, &mut back);
             // No answer is longer than what it answers.
             assert!(back.send.iter().all(|(_, packet)| packet.len() <= 148));
-            answers += back
-                .send
-                .iter()
-                .filter(|(_, p)| p.first() == Some(&2))
-                .count();
-        }
-        assert_eq!(answers, WAITING_FROM_ONE);
-        assert_eq!(node.tunnels.open.len(), WAITING_FROM_ONE);
-        // From many addresses, more, but no more than may wait.
-        for n in 0..200_u32 {
-            let mut caller = end(2, None);
-            let vouched = Vouched {
-                peer: node.id,
-                run: node.tunnels.run.public(),
-                until: NOW,
-            };
-            let mut out = Out::default();
-            caller.tunnels.start(&vouched, node.at, now, &mut out);
-            let from = SocketAddr::from(([10, 0, 2, u8::try_from(n).unwrap()], 1000));
-            for (_, packet) in out.send {
-                node.tunnels
-                    .heard(from, &packet, now, NOW, &mut Out::default());
+            if n == 49 {
+                assert_eq!(node.tunnels.open.len(), WAITING_FROM_ONE / 2);
             }
         }
-        assert_eq!(node.tunnels.open.len(), WAITING);
-        // They go, and one who means it gets in.
-        node.tunnels.tick(now + WAIT, &mut Out::default());
+        assert!(node.tunnels.open.len() <= WAITING / 2);
+        // One who means it shows where it is, and gets in meanwhile.
+        called(&mut end(3, Some(&network)), &mut node);
+        node.tunnels
+            .tick(Instant::now() + UNUSED, &mut Out::default());
         assert!(node.tunnels.open.is_empty());
-        called(&mut end(3, None), &mut node);
+    }
+
+    /// `caller` through its handshake with `node`: its tunnel there,
+    /// whoever makes room for it.
+    fn comes(caller: &mut End, node: &mut End) -> TunnelId {
+        let mut out = Out::default();
+        caller
+            .tunnels
+            .call(node.id, node.at, Instant::now(), &mut out);
+        let (_, there, _) = carry(caller, node, out);
+        there
+            .iter()
+            .find_map(|event| match event {
+                Event::Up { tunnel, .. } => Some(*tunnel),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn callers_that_never_say_who_they_are_make_room_and_go() {
+        let mut node = end(1, None);
+        // Sixteen real addresses, eight finished handshakes each.
+        for n in 0..WAITING + 8 {
+            let mut stranger = end(2, None);
+            stranger.at = SocketAddr::from(([10, 2, 0, u8::try_from(n / 8).unwrap()], 1));
+            comes(&mut stranger, &mut node);
+        }
+        assert_eq!(node.tunnels.open.len(), WAITING);
+        // One more address has its place, and what one address takes past
+        // its own costs itself.
+        let theirs = comes(&mut end(3, None), &mut node);
+        assert_eq!(node.tunnels.open.len(), WAITING);
+        for _ in 0..WAITING_FROM_ONE + 4 {
+            let mut greedy = end(2, None);
+            greedy.at = SocketAddr::from(([10, 2, 0, 5], 1));
+            // (Its questions are counted apart: a second each.)
+            node.tunnels.answered.clear();
+            comes(&mut greedy, &mut node);
+        }
+        assert_eq!(node.tunnels.open.len(), WAITING);
+        assert!(node.tunnels.run_of(theirs).is_some());
+        // Let in, and a connection held, it stays; the rest go.
+        node.tunnels.admit(theirs);
+        assert!(node.tunnels.hold(theirs));
+        let mut out = Out::default();
+        let later = Instant::now() + UNUSED;
+        node.tunnels.tick(later, &mut out);
+        assert_eq!(out.events.len(), WAITING - 1);
+        assert_eq!(node.tunnels.open.len(), 1);
+        node.tunnels.let_go(theirs, later);
+        node.tunnels.tick(later, &mut Out::default());
+        assert_eq!(node.tunnels.open.len(), 1);
+        node.tunnels.tick(later + UNUSED, &mut Out::default());
+        assert!(node.tunnels.open.is_empty());
+    }
+
+    #[test]
+    fn anothers_key_vouched_for_is_not_taken_for_ones_own() {
+        let (mut a, mut b) = (end(1, None), end(2, None));
+        let (ours, _, _) = called(&mut a, &mut b);
+        assert!(a.tunnels.prove(ours, &b.id));
+        // A third node, whom a calls, says b's key is its own.
+        let third = Vouched {
+            peer: end(3, None).id,
+            run: b.tunnels.run.public(),
+            until: NOW,
+        };
+        let mut out = Out::default();
+        a.tunnels.start(&third, b.at, Instant::now(), &mut out);
+        assert!(
+            matches!(out.events.as_slice(), [Event::Unreached { peer, .. }] if *peer == third.peer),
+            "{out:?}"
+        );
+        assert!(!a.tunnels.prove(ours, &third.peer));
+        assert!(a.tunnels.prove(ours, &b.id));
     }
 
     #[test]
@@ -1190,7 +1477,7 @@ mod tests {
             node.tunnels.heard(from, &question, now, NOW, &mut out);
         }
         assert_eq!(out.send.len(), ANSWERS_TO_ONE);
-        for n in 0..1000_u16 {
+        for n in 0..6000_u16 {
             let [high, low] = n.to_be_bytes();
             let from = SocketAddr::from(([10, 1, high, low], 1));
             node.tunnels.heard(from, &question, now, NOW, &mut out);
