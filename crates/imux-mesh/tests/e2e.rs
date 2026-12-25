@@ -25,6 +25,16 @@ fn imux_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_imux-mesh")).with_file_name("imux")
 }
 
+/// Where a node of a test over TCP listens; over WireGuard, which has no
+/// TCP yet, UDP.
+fn tcp_at(port: u16) -> String {
+    if std::env::var_os("IMUX_MESH_WIREGUARD").is_some() {
+        format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
+    } else {
+        format!("/ip4/127.0.0.1/tcp/{port}")
+    }
+}
+
 /// A free UDP port on the loopback.
 fn port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0")
@@ -120,7 +130,15 @@ impl Node {
     fn call(&self, method: &str, params: &str) -> Result<Value, String> {
         let out = self.imux(&["call", "-t", self.name, method, params]);
         if out.status.success() {
-            Ok(serde_json::from_slice(&out.stdout).unwrap())
+            let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+            // Asked to run over WireGuard, it does: else these would pass
+            // and say nothing of it.
+            if let Some(over) = answer["over"].as_str()
+                && std::env::var_os("IMUX_MESH_WIREGUARD").is_some()
+            {
+                assert_eq!(over, "wireguard");
+            }
+            Ok(answer)
         } else {
             Err(String::from_utf8_lossy(&out.stderr).into_owned())
         }
@@ -668,7 +686,7 @@ fn a_run_over_tcp_is_byte_exact_and_ends_when_its_node_does() {
             .port()
     };
     let (a_port, b_port) = (tcp(), tcp());
-    let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
+    let addr = tcp_at;
     std::fs::write(
         a.dir.join("config/imux/mesh.toml"),
         format!(
@@ -1293,7 +1311,7 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
             .port()
     };
     let (a_port, b_port) = (tcp(), tcp());
-    let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
+    let addr = tcp_at;
     let shared = b.dir.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(b.dir.join("secret"), "not shared").unwrap();
@@ -1530,7 +1548,7 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
             }
         });
     }
-    let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
+    let addr = tcp_at;
     std::fs::write(
         a.dir.join("config/imux/mesh.toml"),
         format!(

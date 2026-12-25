@@ -44,6 +44,8 @@ pub mod tokenkey;
 mod tree;
 pub mod trust;
 pub mod vault;
+#[cfg(feature = "wireguard")]
+pub mod wg;
 pub mod wire;
 
 pub use config::{Config, Peer};

@@ -40,6 +40,10 @@ pub struct Config {
     pub relay: bool,
     /// Whether it finds peers on the LAN by mDNS (its allowed peers only).
     pub mdns: bool,
+    /// Whether its peers are reached over WireGuard, all of them: a trial,
+    /// in a build with it only.
+    #[cfg(feature = "wireguard")]
+    pub wireguard: bool,
     /// A private network's key: a stranger cannot even finish a
     /// handshake. TCP only.
     pub pnet: Option<NetworkKey>,
@@ -235,6 +239,9 @@ struct File {
     relay: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     mdns: bool,
+    #[cfg(feature = "wireguard")]
+    #[serde(default)]
+    wireguard: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pnet: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -866,6 +873,8 @@ impl Config {
             relays: named("relays", &file.relays)?,
             relay: file.relay,
             mdns: file.mdns,
+            #[cfg(feature = "wireguard")]
+            wireguard: file.wireguard || std::env::var_os("IMUX_MESH_WIREGUARD").is_some(),
         })
     }
 

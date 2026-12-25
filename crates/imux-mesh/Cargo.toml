@@ -68,6 +68,17 @@ blake3 = "1.8"
 rustix = { version = "1", features = ["fs"] }
 fastcdc = "5"
 
+# The mesh over WireGuard (src/wg), libp2p's successor: the protocol
+# alone, in this process. Pinned: young, split from an audited GotaTun.
+gotatun-crypto = { version = "=0.1.0", optional = true, features = ["aws-lc-rs"] }
+gotatun-noise = { version = "=0.1.0", optional = true, features = ["aws-lc-rs"] }
+gotatun-packet = { version = "=0.1.0", optional = true }
+# Streams inside the tunnels: QUIC, as libp2p carries it now.
+quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+quinn-udp = { version = "0.5", optional = true, default-features = false }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+rcgen = { version = "0.13", optional = true, default-features = false, features = ["crypto", "ring"] }
+
 [dev-dependencies]
 # Time paused in a test: a minute's idle waited for at once.
 tokio = { version = "1", features = ["test-util"] }
@@ -83,3 +94,5 @@ workspace = true
 # `imux mesh key new` and chains on a YubiKey, over PC/SC: needs the PC/SC
 # library (libpcsclite-dev on Linux to build; built into macOS and Windows).
 piv = ["dep:yubikey"]
+# The mesh over WireGuard, not yet used by a node.
+wireguard = ["dep:gotatun-crypto", "dep:gotatun-noise", "dep:gotatun-packet", "dep:quinn", "dep:quinn-udp", "dep:rustls", "dep:rcgen"]

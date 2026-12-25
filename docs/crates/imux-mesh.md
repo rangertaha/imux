@@ -706,3 +706,24 @@ In the state folder, `$XDG_STATE_HOME/imux/mesh` (else
 In the `imux` crate, `mesh` (default) builds the mesh in, and `piv`
 turns on this crate's `piv`. Without `mesh`, `imux mesh` says it was
 built without it.
+
+## Over WireGuard, on trial
+
+With the `wireguard` feature, which no release has, a node whose mesh.toml
+says `wireguard = true` reaches its peers over WireGuard instead of libp2p:
+all of them, so every node has to. `mesh.peers` says which, as `over`.
+
+```sh
+cargo build --features wireguard
+```
+
+It listens on one address, an IP address and a UDP port written as before
+(`/ip4/…/udp/4001/quic-v1`). There are no relays, lookup, LAN discovery or
+events over it yet, and no TCP. Calls, streams, runs, files, forwards,
+certificates and `pnet` work as they do over libp2p.
+
+The code is in `src/wg`: `vouch` (the node's key vouches for the one its
+tunnels use, for a day), `who` (asking a node for that, answered only to
+those who know its ID), `tunnels` (WireGuard, with no input or output of its
+own), `link` (QUIC inside the tunnels) and `net` (who each peer is, calls and
+streams). What a peer may do is decided where it was, in `node`.

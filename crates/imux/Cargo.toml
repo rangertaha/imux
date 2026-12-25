@@ -61,6 +61,9 @@ mesh = ["dep:imux-mesh"]
 # A YubiKey over PC/SC for `imux mesh` (keys made on it, chains in its
 # slots): needs the PC/SC library; release builds turn it on.
 piv = ["mesh", "imux-mesh/piv"]
+# The mesh over WireGuard in place of libp2p, where mesh.toml says so
+# (`wireguard = true`): on trial, in no release.
+wireguard = ["mesh", "imux-mesh/wireguard"]
 # Search by Model2Vec models, one named on Hugging Face fetched once
 # (C and C++ in its tokenizer and TLS, which cross builds lack); without
 # it search goes by hashed words.
