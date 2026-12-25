@@ -187,6 +187,88 @@ async fn a_peer_behind_nat_is_reached_through_a_relay() {
     assert_eq!(answer.unwrap()["session"], "b");
 }
 
+/// Why a node cannot listen is said, which its restart goes by.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_in_use_is_said_to_be() {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let (local, _asked) = mpsc::channel(1);
+    let refused = Node::start(
+        Config::parse(&format!(
+            "listen = [\"/ip4/127.0.0.1/udp/{port}/quic-v1\"]\n"
+        ))
+        .unwrap(),
+        Keypair::generate_ed25519(),
+        Here::default(),
+        local,
+        Audit::open(None).unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("in use"), "{refused}");
+}
+
+/// A relay not there yet as the node starts, then restarted: the node is
+/// reached through it each time it is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_went_is_asked_again() {
+    let (relay_key, a_key, b_key) = (
+        Keypair::generate_ed25519(),
+        Keypair::generate_ed25519(),
+        Keypair::generate_ed25519(),
+    );
+    let id = |key: &Keypair| key.public().to_peer_id();
+    let (relay_id, a, b) = (id(&relay_key), id(&a_key), id(&b_key));
+    // A port that was free a moment ago: the relay comes back to it.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .and_then(|socket| socket.local_addr())
+        .unwrap()
+        .port();
+    let at = format!("/ip4/127.0.0.1/udp/{port}/quic-v1");
+    let through = format!("{at}/p2p/{relay_id}");
+    let _b = node(
+        &format!("relays = [\"{through}\"]\n[peer.a]\nid = \"{a}\"\n"),
+        b_key,
+        "b",
+    )
+    .await;
+    let a_node = node(
+        &format!(
+            "[peer.relay]\nid = \"{relay_id}\"\nrole = \"none\"\n\
+             [peer.b]\nid = \"{b}\"\naddr = [\"{through}/p2p-circuit/p2p/{b}\"]\n"
+        ),
+        a_key,
+        "a",
+    )
+    .await;
+    for _ in 0..2 {
+        let relay = node(
+            &format!(
+                "listen = [\"{at}\"]\nrelay = true\n\
+                 [peer.a]\nid = \"{a}\"\nrole = \"none\"\n\
+                 [peer.b]\nid = \"{b}\"\nrole = \"none\"\n"
+            ),
+            relay_key.clone(),
+            "relay",
+        )
+        .await;
+        let mut answer = Err(String::new());
+        for _ in 0..200 {
+            answer = call(&a_node, "b").await;
+            if answer.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(answer.unwrap()["session"], "b");
+        let (reply, stopped) = oneshot::channel();
+        relay.asks.send(Ask::Stop { reply }).await.unwrap();
+        stopped.await.unwrap();
+        // Gone, so it is not a connection of before that answers next.
+        assert!(call(&a_node, "b").await.is_err());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_reached_over_websocket_calls_back_over_the_same_connection() {
     // As a browser: it dials the node's /ws, listens on nothing, and is

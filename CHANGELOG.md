@@ -181,6 +181,13 @@ version may break things).
 
 ### Fixed
 
+- A node behind a relay asks for its place again when the relay restarts or
+  was not up yet, where it stayed out of reach until its own restart.
+- A node with a certificate shows it to its relays and bootstrap nodes as it
+  connects, so one that knows only the CA's root serves it; it was dropped
+  as a stranger.
+- `imux mesh join` and `imux mesh leave` run on a mesh already joined wait
+  for the node's port to be free again, where they could leave the mesh off.
 - `imux new` on a busy disk no longer fails after five seconds with the
   session starting behind it: it waits, and says so.
 - A link, a copy or a source chosen with the mouse in a table or a widget

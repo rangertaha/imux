@@ -453,3 +453,62 @@ async fn a_reload_checks_every_admission_against_the_ca_anew() {
     assert!(call(&web_node, "pane.list", json!({})).await.is_err());
     let _ = std::fs::remove_dir_all(&fleet.dir);
 }
+
+/// A relay that knows the fleet's root and no node by name: those with a
+/// certificate are reached through it, and may call nothing on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_serves_the_nodes_its_root_certifies() {
+    let fleet = Fleet::new();
+    let key = Keypair::generate_ed25519;
+    let (relay_key, a_key, b_key) = (key(), key(), key());
+    let b = b_key.public().to_peer_id();
+    let root = cert::key_to_text(&fleet.root.public());
+    let (relay, _) = node(
+        &format!(
+            "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\nrelay = true\n\
+             [ca]\nroot = \"{root}\"\nmost = \"none\"\n"
+        ),
+        relay_key,
+    )
+    .await;
+    let through = format!("{}/p2p/{}", relay.listening[0], relay.id);
+    let relays = format!("relays = [\"{through}\"]\n");
+    let certified = |name: &str, key: &Keypair| {
+        let chain = fleet.chain(name, &[fleet.node(name, key, "operator", &[])]);
+        fleet.section(Some(&chain), &[])
+    };
+    let _b = node(&format!("{relays}{}", certified("b", &b_key)), b_key).await;
+    let (a_node, _) = node(
+        &format!(
+            "{relays}{}[peer.relay]\nid = \"{}\"\nrole = \"none\"\naddr = [\"{}\"]\n\
+             [peer.b]\nid = \"{b}\"\naddr = [\"{through}/p2p-circuit/p2p/{b}\"]\n",
+            certified("a", &a_key),
+            relay.id,
+            relay.listening[0]
+        ),
+        a_key,
+    )
+    .await;
+    let list = |node| async {
+        let (reply, answer) = oneshot::channel();
+        let ask = Ask::Call {
+            node,
+            method: "pane.list".into(),
+            params: json!({}),
+            role: None,
+            reply,
+        };
+        a_node.asks.send(ask).await.unwrap();
+        answer.await.unwrap()
+    };
+    let mut answer = Err(String::new());
+    for _ in 0..100 {
+        answer = list("b".to_owned()).await;
+        if answer.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(answer.unwrap()["pane"], 9);
+    assert!(list("relay".to_owned()).await.is_err());
+}

@@ -707,6 +707,34 @@ fn relay_config() -> relay::Config {
     }
 }
 
+/// The longest a node waits before it asks a relay that went for its place
+/// again.
+const RESERVE_WAIT: Duration = Duration::from_secs(30);
+
+/// A place on a relay, which this node is reached through: asked for
+/// again whenever it is lost.
+struct Reservation {
+    relay: PeerId,
+    /// What is listened on for it (`…/p2p/RELAY/p2p-circuit`).
+    circuit: Multiaddr,
+    /// Its listener, while it is held or being asked for.
+    listener: Option<libp2p::core::transport::ListenerId>,
+    /// The times it was asked for since it was last held.
+    tries: u32,
+    /// When to ask again, once lost.
+    again: Instant,
+}
+
+impl Reservation {
+    /// Lost, or not given: to be asked for again a second from now, then
+    /// two, four, up to [`RESERVE_WAIT`].
+    fn lost(&mut self) {
+        self.listener = None;
+        self.again = Instant::now() + RESERVE_WAIT.min(Duration::from_secs(1 << self.tries.min(5)));
+        self.tries += 1;
+    }
+}
+
 /// What waits for a peer to be found.
 type Pending = Box<dyn FnOnce(&mut Node) + Send>;
 
@@ -1037,7 +1065,13 @@ fn prepare(
     swarm: &mut Swarm<Behaviour>,
     config: &Config,
     gate: &Gate,
-) -> Result<HashSet<libp2p::core::transport::ListenerId>, String> {
+) -> Result<
+    (
+        HashSet<libp2p::core::transport::ListenerId>,
+        Vec<Reservation>,
+    ),
+    String,
+> {
     gate.set(admitted(config));
     for peer in config.peers.values() {
         allow(swarm, peer.id);
@@ -1060,16 +1094,26 @@ fn prepare(
         listeners.insert(
             swarm
                 .listen_on(addr.into())
-                .map_err(|err| format!("listen {addr}: {err}"))?,
+                .map_err(|err| format!("listen {addr}: {}", whole(&err)))?,
         );
     }
+    let mut reservations = Vec::new();
     for (id, addr) in &config.relays {
-        // Reachable through it: a reservation, kept up.
+        // Reachable through it: a reservation, kept up
+        // ([`Node::reserve_again`]).
         allow(swarm, *id);
         swarm.add_peer_address((*id).into(), addr.into());
-        swarm
-            .listen_on(Multiaddr::from(addr).with(Protocol::P2pCircuit))
-            .map_err(|err| format!("relay {addr}: {err}"))?;
+        let circuit = Multiaddr::from(addr).with(Protocol::P2pCircuit);
+        let listener = swarm
+            .listen_on(circuit.clone())
+            .map_err(|err| format!("relay {addr}: {}", whole(&err)))?;
+        reservations.push(Reservation {
+            relay: *id,
+            circuit,
+            listener: Some(listener),
+            tries: 0,
+            again: Instant::now(),
+        });
     }
     if !config.listen.is_empty() {
         // It answers others' lookups, as it is reachable.
@@ -1093,7 +1137,33 @@ fn prepare(
         // Known to the bootstrap nodes, so others find it.
         let _ = swarm.behaviour_mut().kad.bootstrap();
     }
-    Ok(listeners)
+    Ok((listeners, reservations))
+}
+
+/// `err` with what caused it: libp2p's own words for a failed listener are
+/// often empty, and say nothing of an address in use.
+fn whole(err: &dyn std::error::Error) -> String {
+    let mut said: Vec<String> = Vec::new();
+    let mut next = Some(err);
+    while let Some(err) = next {
+        let text = err.to_string();
+        let text = text.trim();
+        // One that says its cause too is not said twice.
+        if !text.is_empty() && !said.iter().any(|before| before.contains(text)) {
+            said.push(text.to_owned());
+        }
+        next = err.source();
+    }
+    said.join(": ")
+}
+
+/// `listener` closed: when it was a relay's, its place is to be asked for
+/// again.
+fn lost(reservations: &mut [Reservation], listener: libp2p::core::transport::ListenerId) {
+    let held = |held: &&mut Reservation| held.listener == Some(listener);
+    if let Some(held) = reservations.iter_mut().find(held) {
+        held.lost();
+    }
 }
 
 /// Allows `peer` through the allow list, when there is one.
@@ -1314,6 +1384,8 @@ pub struct Node {
     dropped_said: Option<Instant>,
     /// Its own listeners (mesh.toml's `listen`, not a relay's circuit).
     listeners: HashSet<libp2p::core::transport::ListenerId>,
+    /// Its places on the relays it is reached through.
+    reservations: Vec<Reservation>,
     /// The CA's revocation list held: the newest that checked out.
     crl: crate::cert::Revocations,
     /// Each admitted peer's chain, its serials and keys: revoking any
@@ -1356,7 +1428,7 @@ impl Node {
         }
         let config = without(config, |id| gate.bars(id));
         let mut swarm = swarm(&config, key, &gate).await?;
-        let listeners = prepare(&mut swarm, &config, &gate)?;
+        let (listeners, mut reservations) = prepare(&mut swarm, &config, &gate)?;
         // Where it listens (a port of 0 is chosen now): known before
         // anyone is told, each listener up (by its id: a wildcard gives
         // an address an interface, a relay's circuit is not its own).
@@ -1374,6 +1446,9 @@ impl Node {
                     listening.push(address);
                 }
                 Ok(SwarmEvent::ListenerError { error, .. }) => return Err(error.to_string()),
+                Ok(SwarmEvent::ListenerClosed { listener_id, .. }) => {
+                    lost(&mut reservations, listener_id);
+                }
                 Ok(_) => {}
                 Err(_) => return Err("no address to listen on came up".to_owned()),
             }
@@ -1408,6 +1483,7 @@ impl Node {
             renewing: (None, None),
             gate,
             listeners,
+            reservations,
             channels: Channels::default(),
             streams: Counts::new("streams"),
             runs: Counts::new("runs"),
@@ -1468,6 +1544,7 @@ impl Node {
                 _ = tick.tick() => {
                     self.told_kept();
                     self.drop_unproven();
+                    self.reserve_again();
                     self.forget_old_invites();
                     self.renew_own();
                     self.renew_session();
@@ -2445,6 +2522,21 @@ impl Node {
         }
     }
 
+    /// Asks the relays that went (restarted, out of reach for a while, not
+    /// there yet as this node started) for their places again.
+    fn reserve_again(&mut self) {
+        let now = Instant::now();
+        for held in &mut self.reservations {
+            if held.listener.is_some() || held.again > now || self.gate.bars(&held.relay) {
+                continue;
+            }
+            match self.swarm.listen_on(held.circuit.clone()) {
+                Ok(listener) => held.listener = Some(listener),
+                Err(_) => held.lost(),
+            }
+        }
+    }
+
     /// Peers that did not present a chain in time: closed.
     fn drop_unproven(&mut self) {
         if !self.gate.certified() {
@@ -2565,19 +2657,8 @@ impl Node {
                 endpoint,
                 ..
             } => {
-                let peer_id = PeerId::from(peer_id);
-                self.remotes
-                    .entry(peer_id)
-                    .or_default()
-                    .insert(connection_id, endpoint.get_remote_address().clone());
-                self.connected(peer_id, true);
-                self.told_peer(peer_id, Some(endpoint.get_remote_address()));
-                // Its issuer knows it by its chain: shown as they connect,
-                // not only before a call, so the issuer can call it first.
-                let issuer = self.config.ca.as_ref().and_then(|ca| ca.issuer);
-                if issuer == Some(peer_id) && !self.presented.contains_key(&peer_id) {
-                    self.present(peer_id, Box::new(|_: &mut Self| {}));
-                }
+                let at = endpoint.get_remote_address();
+                self.arrived(peer_id.into(), connection_id, at);
                 return;
             }
             SwarmEvent::NewListenAddr {
@@ -2589,6 +2670,15 @@ impl Node {
                 if self.config.relay && self.listeners.contains(&listener_id) {
                     self.swarm.add_external_address(address);
                 }
+                // Or a relay gave it its place.
+                let held = |held: &&mut Reservation| held.listener == Some(listener_id);
+                if let Some(held) = self.reservations.iter_mut().find(held) {
+                    held.tries = 0;
+                }
+                return;
+            }
+            SwarmEvent::ListenerClosed { listener_id, .. } => {
+                lost(&mut self.reservations, listener_id);
                 return;
             }
             SwarmEvent::ConnectionClosed {
@@ -2613,6 +2703,24 @@ impl Node {
             _ => return,
         };
         self.call_event(event);
+    }
+
+    /// A connection to `peer`, `at` there, is up.
+    fn arrived(&mut self, peer: PeerId, id: libp2p::swarm::ConnectionId, at: &Multiaddr) {
+        self.remotes.entry(peer).or_default().insert(id, at.clone());
+        self.connected(peer, true);
+        self.told_peer(peer, Some(at));
+        // Known by its chain alone, it shows it as they connect, not only
+        // before a call: to its issuer, which can then call it first, and
+        // to its relays and bootstrap nodes, which it never calls and
+        // which give a stranger nothing.
+        let config = &self.config;
+        let shown = config.ca.as_ref().and_then(|ca| ca.issuer) == Some(peer)
+            || config.relays.iter().any(|(relay, _)| *relay == peer)
+            || config.bootstrap.iter().any(|(node, _)| *node == peer);
+        if shown && !self.presented.contains_key(&peer) {
+            self.present(peer, Box::new(|_: &mut Self| {}));
+        }
     }
 
     /// An event of the calls between nodes: a request, an answer, a

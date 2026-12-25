@@ -1651,12 +1651,13 @@ impl Extension {
                 });
             }
         }
-        // Its sockets may take a moment to be let go (QUIC's endpoint
-        // closes after its connections): its addresses asked again.
+        // Its sockets may take some seconds to be let go (QUIC's endpoint
+        // closes after its connections, a relay's not answering among
+        // them): its addresses asked again.
         let mut tries = 0;
         loop {
             match self.reload() {
-                Err(why) if tries < 10 && why.contains("in use") => {
+                Err(why) if tries < 40 && why.contains("in use") => {
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(200));
                 }
