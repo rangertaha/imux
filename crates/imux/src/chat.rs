@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use i3tui_tiles::{Chord, Component, Key, Outcome, PaneCtx, PaneView, Theme};
+use imux_state::Slot;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -104,10 +105,10 @@ pub(crate) enum Out {
 pub(crate) struct Chat {
     me: Me,
     loaded: bool,
-    /// Who this session is is kept in a file (never in a test).
+    /// Who this session is is kept (never in a test).
     persist: bool,
-    /// The file ([`file`], or a test's).
-    kept_at: Option<std::path::PathBuf>,
+    /// Where ([`slot`], or a test's).
+    kept_at: Option<Slot>,
     /// In use here: a pane opened, a command run; this session says it
     /// is here from then on.
     active: bool,
@@ -122,10 +123,16 @@ pub(crate) struct Chat {
     said_here: u64,
 }
 
-/// Who this session is, in a folder of its own: the layouts' folder
-/// lists each `*.json` in it as a session saved.
-fn file() -> Option<std::path::PathBuf> {
-    imux_kernel::dirs::state_home().map(|state| state.join("imux").join("chat").join("me.json"))
+/// Where who this session is is kept: imux's database, or `me.json` in a
+/// folder of its own (the layouts' folder lists each `*.json` in it as a
+/// session saved).
+fn slot() -> Option<Slot> {
+    let state = imux_kernel::dirs::state_home()?.join("imux");
+    Some(slot_in(&crate::kept::place(&state)))
+}
+
+fn slot_in(place: &imux_state::Place) -> Slot {
+    place.slot("chat", "me", "chat/me.json")
 }
 
 /// Where it was kept before, among the layouts (read once, then moved).
@@ -133,18 +140,11 @@ fn file_before() -> Option<std::path::PathBuf> {
     imux_kernel::dirs::state_home().map(|state| state.join("imux").join("chat.json"))
 }
 
-fn write_me(file: &std::path::Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = file.parent() {
-        imux_kernel::dirs::private_dir(dir).map_err(|err| err.to_string())?;
-    }
-    imux_kernel::dirs::write_whole(file, text.as_bytes()).map_err(|err| err.to_string())
-}
-
 /// Who this session is, moved out of the layouts' folder where it was
 /// kept before (as `chat.json`, listed as a session saved): once, at the
 /// server's start and the chat's. A layout saved as `chat` stays.
 pub(crate) fn move_kept() {
-    let (Some(old), Some(new)) = (file_before(), file()) else {
+    let (Some(old), Some(new)) = (file_before(), slot()) else {
         return;
     };
     let Some(text) = imux_kernel::dirs::read_kept(&old)
@@ -153,21 +153,22 @@ pub(crate) fn move_kept() {
     else {
         return;
     };
-    if new.exists() || write_me(&new, &text).is_ok() {
+    if read_me(&new).is_ok_and(|me| me.is_some()) || new.keep(&text).is_ok() {
         let _ = std::fs::remove_file(old);
     }
 }
 
-/// Who file `file` says this session is: none when there is none yet;
-/// an error when it holds something else, or cannot be read.
-fn read_me(file: &std::path::Path) -> Result<Option<Me>, String> {
-    let text = imux_kernel::dirs::read_kept(file).map_err(|err| err.to_string())?;
-    if text.trim().is_empty() {
-        return Ok(None);
-    }
-    me_of(&text)
-        .map(Some)
-        .ok_or_else(|| "not who anyone is".to_owned())
+/// Who `slot` says this session is: none when there is none yet; an
+/// error when it holds something else, or cannot be read.
+fn read_me(slot: &Slot) -> Result<Option<Me>, String> {
+    let text = slot.read_as(|text| {
+        if text.trim().is_empty() || me_of(text).is_some() {
+            Ok(())
+        } else {
+            Err("not who anyone is".to_owned())
+        }
+    })?;
+    Ok(text.as_deref().and_then(me_of))
 }
 
 /// File `file` moved aside, beside it, `.unreadable` added to its name
@@ -187,10 +188,10 @@ fn set_aside(file: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     Ok(to)
 }
 
-/// `change` made to who file `file` says this session is, read again
+/// `change` made to who `slot` says this session is, read again
 /// now (`me` when it says no one), and written back whole.
-fn keep_in(file: &std::path::Path, me: &Me, change: impl FnOnce(&mut Me)) -> Result<(), String> {
-    let mut kept = match read_me(file) {
+fn keep_in(slot: &Slot, me: &Me, change: impl FnOnce(&mut Me)) -> Result<(), String> {
+    let mut kept = match read_me(slot) {
         Ok(Some(kept)) => kept,
         Ok(None) => me.clone(),
         // Set aside when it was loaded; what it is now is not ours to
@@ -199,7 +200,7 @@ fn keep_in(file: &std::path::Path, me: &Me, change: impl FnOnce(&mut Me)) -> Res
     };
     change(&mut kept);
     let text = serde_json::to_string(&kept).map_err(|err| err.to_string())?;
-    write_me(file, &text)
+    slot.keep(&text)
 }
 
 /// Who `text` says this session is: none for anything else (a layout
@@ -279,22 +280,30 @@ impl Chat {
             return;
         }
         move_kept();
-        self.load_at(file());
+        self.load_at(slot());
     }
 
-    /// Who this session is, read from file `at`.
-    fn load_at(&mut self, at: Option<std::path::PathBuf>) {
+    /// Who this session is, read from `at`.
+    fn load_at(&mut self, at: Option<Slot>) {
         self.loaded = true;
         self.persist = true;
         self.kept_at.clone_from(&at);
         let mut kept = None;
-        if let Some(file) = at {
-            match read_me(&file) {
+        if let Some(slot) = at {
+            match read_me(&slot) {
                 Ok(me) => kept = me,
+                // The database's, its keychain locked: left as it is.
+                Err(why) if !slot.file().exists() => {
+                    self.persist = false;
+                    let said = format!(
+                        "who you are in the chat could not be read ({why}): a new key for this session alone"
+                    );
+                    self.system(&said, crate::term::now_ms());
+                }
                 // Never written over: set aside, as a layout that does not
                 // read is, and said; a new one made in its place.
                 Err(why) => {
-                    let said = match set_aside(&file) {
+                    let said = match set_aside(slot.file()) {
                         Ok(to) => format!(
                             "who you are in the chat could not be read ({why}): set aside as {}, a new key made",
                             to.display()
@@ -331,15 +340,15 @@ impl Chat {
     }
 
     /// Who this session is, kept for the next: `change` made to what the
-    /// file holds now (another session may have changed another part of
+    /// slot holds now (another session may have changed another part of
     /// it since this one read it), never this session's whole record
     /// written back over theirs.
     fn keep(&self, change: impl FnOnce(&mut Me)) {
         if !self.persist {
             return;
         }
-        if let Some(file) = &self.kept_at {
-            let _ = keep_in(file, &self.me, change);
+        if let Some(slot) = &self.kept_at {
+            let _ = keep_in(slot, &self.me, change);
         }
     }
 
@@ -1060,10 +1069,14 @@ mod tests {
 
     #[test]
     fn who_this_is_is_kept_out_of_the_layouts_folder_and_told_from_one() {
-        let (Some(file), Some(before)) = (file(), file_before()) else {
+        let (Some(slot), Some(before)) = (slot(), file_before()) else {
             return;
         };
-        assert_ne!(file.parent(), before.parent(), "never among the layouts");
+        assert_ne!(
+            slot.file().parent(),
+            before.parent(),
+            "never among the layouts"
+        );
         assert!(me_of(r#"{"key":"9c53","name":"Taha","status":"away"}"#).is_some());
         // A layout saved as `chat` says no one.
         assert!(me_of(r#"{"tree":{"workspaces":[]},"panes":[]}"#).is_none());
@@ -1140,14 +1153,14 @@ mod tests {
     #[test]
     fn two_sessions_each_keep_only_what_they_changed() {
         let dir = kept_folder("two");
-        let file = dir.join("me.json");
+        let slot = slot_in(&imux_state::Place::files(&dir));
         let mut n1 = Chat::default();
-        n1.load_at(Some(file.clone()));
+        n1.load_at(Some(slot.clone()));
         let mut n2 = Chat::default();
-        n2.load_at(Some(file.clone()));
+        n2.load_at(Some(slot.clone()));
         n1.rename("alice", 1000).ok();
         n2.set_status("busy", 1001).ok();
-        let kept = read_me(&file).ok().flatten().unwrap_or_default();
+        let kept = read_me(&slot).ok().flatten().unwrap_or_default();
         assert_eq!(
             (kept.name.as_str(), kept.status.as_str()),
             ("alice", "busy"),
@@ -1157,14 +1170,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "store")]
+    #[test]
+    fn who_this_is_moves_to_the_database_and_a_locked_one_is_left() {
+        let dir = kept_folder("sealed");
+        let chain = dir.join("keychain");
+        assert!(imux_kernel::dirs::private_dir(&chain).is_ok());
+        let before = dir.join("chat/me.json");
+        assert!(imux_kernel::dirs::private_dir(&dir.join("chat")).is_ok());
+        let me = r#"{"key":"9c53","name":"ann","status":"busy"}"#;
+        assert!(imux_kernel::dirs::write_whole(&before, me.as_bytes()).is_ok());
+        let slot = slot_in(&crate::kept::place(&dir));
+        let mut chat = Chat::default();
+        chat.load_at(Some(slot.clone()));
+        assert_eq!(
+            (chat.me.key.as_str(), chat.me.name.as_str()),
+            ("9c53", "ann")
+        );
+        assert!(!before.exists());
+        chat.rename("bob", 1000).ok();
+        let kept = read_me(&slot).ok().flatten().unwrap_or_default();
+        assert_eq!((kept.key.as_str(), kept.name.as_str()), ("9c53", "bob"));
+        assert!(!before.exists(), "in the database alone");
+        crate::kept::close();
+        assert!(std::fs::write(chain.join("LOCKED"), "").is_ok());
+        let mut locked = Chat::default();
+        locked.load_at(Some(slot));
+        assert_ne!(locked.me.key, "9c53");
+        assert!(!locked.persist && !before.exists());
+        crate::kept::close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn who_this_is_unreadable_is_set_aside_and_said_never_written_over() {
         let dir = kept_folder("aside");
-        let file = dir.join("me.json");
-        assert!(write_me(&file, "{\"key\": \"9c53\", \"name\": ").is_ok());
+        let slot = slot_in(&imux_state::Place::files(&dir));
+        assert!(slot.keep("{\"key\": \"9c53\", \"name\": ").is_ok());
         let mut chat = Chat::default();
-        chat.load_at(Some(file.clone()));
-        let aside = dir.join("me.json.unreadable");
+        chat.load_at(Some(slot.clone()));
+        let aside = dir.join("chat/me.json.unreadable");
         assert_eq!(
             std::fs::read_to_string(&aside).ok().as_deref(),
             Some("{\"key\": \"9c53\", \"name\": "),
@@ -1176,7 +1221,7 @@ mod tests {
                 .is_some_and(|said| said.contains("set aside")),
             "{said:?}"
         );
-        let kept = read_me(&file).ok().flatten().unwrap_or_default();
+        let kept = read_me(&slot).ok().flatten().unwrap_or_default();
         assert!(
             !kept.key.is_empty() && kept.key == chat.me.key,
             "a new one made"

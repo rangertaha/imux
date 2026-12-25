@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
+imux-state.workspace = true
 # The fleet inventory.
 toml = "1"
 

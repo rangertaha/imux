@@ -239,9 +239,9 @@ struct Extension {
     session: Session,
     fleet: Fleet,
     inventory: Option<PathBuf>,
-    /// When the store's copy of the inventory was written, as last read
-    /// ([`crate::store_copy_stamp`]).
-    copy_seen: Option<std::time::SystemTime>,
+    /// The store's copy of the inventory, as last read
+    /// ([`crate::read_store_copy`]).
+    copy_seen: Option<String>,
     /// The runs by when they began (`run-1765432100000`), so the last is
     /// the newest. At most [`MOST_RUNS`], the oldest let go.
     runs: BTreeMap<u64, Run>,
@@ -428,12 +428,12 @@ impl Extension {
         use imux_kernel::params::text as given;
         // Changed from another session (whose store holds the database):
         // no `fleet.changed` comes here, its copy does.
-        if self.inventory.is_none() {
-            let stamp = crate::store_copy_stamp();
-            if stamp != self.copy_seen {
-                self.copy_seen = stamp;
-                self.reload()?;
-            }
+        if self.inventory.is_none()
+            && let Ok(copy) = crate::read_store_copy()
+            && copy != self.copy_seen
+        {
+            self.copy_seen = copy;
+            self.reload()?;
         }
         let text = |key: &str| given(params, key).map(Option::unwrap_or_default);
         match method {
@@ -688,7 +688,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
                 ..Fleet::default()
             },
             inventory: cli.inventory.clone(),
-            copy_seen: crate::store_copy_stamp(),
+            copy_seen: crate::read_store_copy().ok().flatten(),
             runs: BTreeMap::new(),
             streams,
         };

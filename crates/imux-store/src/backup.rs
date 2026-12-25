@@ -29,10 +29,10 @@ pub fn copy(folder: &Path, to: &Path) -> Result<Option<Copied>, String> {
     copy_of(folder, FILE, to)
 }
 
-/// imux's own database ([`crate::state`]) in `folder` copied as [`copy`]
+/// imux's own database ([`imux_state::state`]) in `folder` copied as [`copy`]
 /// copies the store's.
 pub fn copy_state(folder: &Path, to: &Path) -> Result<Option<Copied>, String> {
-    copy_of(folder, crate::state::FILE, to)
+    copy_of(folder, imux_state::state::FILE, to)
 }
 
 fn copy_of(folder: &Path, name: &str, to: &Path) -> Result<Option<Copied>, String> {

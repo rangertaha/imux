@@ -54,7 +54,7 @@ glibc = "*"
 default = ["store", "mesh", "models"]
 # `imux store`: imux-store, the session's history in SQLite (bundled);
 # `--no-default-features` builds imux without it.
-store = ["dep:imux-store"]
+store = ["dep:imux-store", "imux-state/database"]
 # `imux mesh`: libp2p over QUIC, its crypto aws-lc (C), which the BSDs'
 # cross builds lack; they build with `--no-default-features`.
 mesh = ["dep:imux-mesh"]
@@ -70,6 +70,7 @@ models = ["imux-search/download"]
 # imux's own extensions, part of the one program (`imux mesh`, …).
 imux-mesh = { workspace = true, optional = true }
 imux-store = { workspace = true, optional = true }
+imux-state.workspace = true
 imux-fleet.workspace = true
 imux-dag.workspace = true
 imux-agents.workspace = true

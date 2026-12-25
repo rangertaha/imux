@@ -1,6 +1,5 @@
-//! What imux itself keeps (sessions' layouts, notes, the mesh's trust
-//! records and audit log), in an encrypted
-//! database of its own: `state.sqlite3` in a folder with its `key.id`,
+//! What imux itself keeps (sessions' layouts, notes, the mesh's, the
+//! chat's and the agents' records), in an encrypted database of its own: `state.sqlite3` in a folder with its `key.id`,
 //! beside the store's and apart from it. It is there with the store off,
 //! and every session has it open at once; the store's is one's at a time.
 //!
@@ -15,8 +14,6 @@ use imux_kernel::keychain::Keychain;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 
-use crate::database::Kind;
-
 /// The database's file, in its folder.
 pub const FILE: &str = "state.sqlite3";
 
@@ -26,6 +23,36 @@ const LOCK: &str = "open.lock";
 
 /// How long another session's write is waited for.
 const BUSY: Duration = Duration::from_secs(5);
+
+/// What a database's file is, by how it begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Not there, or empty.
+    New,
+    /// SQLite's own, as an older imux wrote it.
+    Plain,
+    /// Encrypted: its first bytes are `SQLCipher`'s salt.
+    Encrypted,
+}
+
+impl Kind {
+    /// What `file` is.
+    pub fn of(file: &Path) -> Result<Self, String> {
+        use std::io::Read as _;
+        let mut begins = Vec::new();
+        match std::fs::File::open(file) {
+            Ok(file) => file.take(16).read_to_end(&mut begins),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::New),
+            Err(err) => Err(err),
+        }
+        .map_err(|err| format!("{}: {err}", file.display()))?;
+        Ok(match begins.as_slice() {
+            [] => Self::New,
+            b"SQLite format 3\0" => Self::Plain,
+            _ => Self::Encrypted,
+        })
+    }
+}
 
 /// A text kept, and when (milliseconds since 1970, as its keeper said).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,7 +342,7 @@ fn unsigned(at_ms: i64) -> u64 {
 }
 
 impl Drop for State {
-    /// Closed, and waited for: as [`crate::database::Database`]'s is.
+    /// Closed, and waited for: so nothing is left unwritten.
     fn drop(&mut self) {
         let open = self.open.get_mut().unwrap_or_else(PoisonError::into_inner);
         if let Some(Open { db, runtime }) = open.take() {

@@ -7724,7 +7724,7 @@ fn forget_logs(socket: &Path, name: &str) {
 }
 
 /// What imux's own extensions kept by session id `id`, deleted: dag's
-/// runs left (`dag/runs/ID/`) and agents' record (`agents/ID.json`),
+/// runs left (`dag/runs/ID/`) and agents' record,
 /// kept for the session brought back from its layout. A session ended on
 /// purpose, its layout forgotten, never comes back to them. A run folder
 /// one of whose runs still runs (its lock held) is left as it is. Called
@@ -7748,7 +7748,9 @@ fn forget_records_in(state: &Path, id: &str, held_here: bool) {
     if std::fs::symlink_metadata(&runs).is_ok_and(|meta| meta.is_dir()) && !runs_held(&runs) {
         let _ = std::fs::remove_dir_all(&runs);
     }
-    let _ = std::fs::remove_file(state.join("agents").join(format!("{id}.json")));
+    if let Err(err) = imux_agents::cli::forget_record(&crate::kept::place(state), id) {
+        eprintln!("imux: the agents' record of a session forgotten: {err}");
+    }
 }
 
 /// Whether a run in dag's run folder `runs` still runs: one of its locks

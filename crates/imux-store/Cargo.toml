@@ -21,6 +21,8 @@ clap.workspace = true
 imux-kernel = { workspace = true, features = ["keychain"] }
 # The fleet's inventory, edited and checked as imux fleet reads it.
 imux-fleet.workspace = true
+# Its key, and imux's own database, which a backup copies.
+imux-state = { workspace = true, features = ["database"] }
 # The store: SQLite (bundled, through sqlx), its tables SeaORM entities.
 # SQLCipher's build of it, which encrypts the file; OpenSSL built in, so
 # the program needs none where it runs.

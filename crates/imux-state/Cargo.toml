@@ -1,0 +1,33 @@
+[package]
+name = "imux-state"
+description = "What imux keeps of its own (layouts, notes, records), in an encrypted SQLite database, or in files where there is no keychain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["imux", "state", "sqlite", "keychain", "terminal"]
+categories = ["command-line-utilities", "database"]
+
+[features]
+# The database; without it (imux built with no store) all is files.
+database = ["dep:libsqlite3-sys", "dep:rand", "dep:sqlx", "dep:tokio", "dep:zeroize"]
+
+[dependencies]
+imux-kernel = { workspace = true, features = ["keychain"] }
+# SQLCipher's build of SQLite, which encrypts the file; OpenSSL built in,
+# so the program needs none where it runs.
+libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"], optional = true }
+rand = { version = "0.10", optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["sqlite-bundled", "runtime-tokio"], optional = true }
+tokio = { version = "1", features = ["rt", "time"], optional = true }
+zeroize = { version = "1.8", optional = true }
+
+[[test]]
+name = "first_open"
+required-features = ["database"]
+
+[lints]
+workspace = true

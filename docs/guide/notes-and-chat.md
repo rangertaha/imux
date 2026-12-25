@@ -50,10 +50,11 @@ nodes of a mesh.
   `:status busy` (`online`, `busy`, `away` or any word), `:who` (who has
   been heard from in the last five minutes, with their status), `:me
   TEXT`, `:msg NAME TEXT`, and `:chat TEXT` to say something without
-  opening the pane. Your name and status are kept in
-  `$XDG_STATE_HOME/imux/chat/me.json`, each session changing only what
-  it set; a file there that does not read is set aside as
-  `me.json.unreadable` (the chat says so) and a new key made.
+  opening the pane. Your name and status are kept in imux's encrypted
+  database, each session changing only what it set. While the keychain is
+  locked, the chat says so and you go by a new key for that session alone.
+  With no keychain they are in `$XDG_STATE_HOME/imux/chat/me.json`; a file
+  there that does not read is set aside as `me.json.unreadable`.
 - **Mentions.** A message naming you (`@james123`), or one for you
   alone (`:msg`), posts a notice: the bar's ⚑ chip, and the desktop when
   no client has the focus.

@@ -7,7 +7,7 @@ use std::sync::Barrier;
 use std::time::Duration;
 
 use imux_kernel::keychain::Keychain;
-use imux_store::state::State;
+use imux_state::state::State;
 
 #[test]
 fn the_first_databases_opened_at_once_all_take_their_keys() {

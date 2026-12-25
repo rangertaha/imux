@@ -20,10 +20,15 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
+imux-state.workspace = true
 # The fleet inventory: tasks and agents on other servers.
 imux-fleet.workspace = true
 # The agents' settings.
 toml = "1"
+
+[dev-dependencies]
+# A session's records, read as the imux it runs keeps them.
+imux-state = { workspace = true, features = ["database"] }
 
 [lints]
 workspace = true

@@ -3392,6 +3392,7 @@ dependencies = [
  "imux-kernel",
  "imux-mesh",
  "imux-search",
+ "imux-state",
  "imux-store",
  "imux-vt100",
  "portable-pty",
@@ -3413,6 +3414,7 @@ dependencies = [
  "clap",
  "imux-fleet",
  "imux-kernel",
+ "imux-state",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
@@ -3437,6 +3439,7 @@ version = "0.0.4"
 dependencies = [
  "clap",
  "imux-kernel",
+ "imux-state",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
@@ -3488,7 +3491,7 @@ dependencies = [
  "futures",
  "imux-kernel",
  "imux-libp2p-stream",
- "imux-store",
+ "imux-state",
  "libp2p",
  "p256",
  "prost",
@@ -3527,6 +3530,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "imux-state"
+version = "0.0.4"
+dependencies = [
+ "imux-kernel",
+ "libsqlite3-sys",
+ "rand 0.10.5",
+ "sqlx",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "imux-store"
 version = "0.0.4"
 dependencies = [
@@ -3534,6 +3549,7 @@ dependencies = [
  "clap",
  "imux-fleet",
  "imux-kernel",
+ "imux-state",
  "libsqlite3-sys",
  "rand 0.10.5",
  "sea-orm",

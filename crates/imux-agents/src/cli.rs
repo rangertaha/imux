@@ -25,6 +25,7 @@ use imux_kernel::ToKernel;
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::plain::Plain;
 use imux_kernel::stream::Streams;
+use imux_state::{Place, Slot};
 use serde_json::{Value, json};
 
 /// How often the agents' screens are looked at.
@@ -118,7 +119,7 @@ struct Agents {
     /// session said its id: kept by that id, never by the session's
     /// name, which it may change and a session before it may have had
     /// (its pane numbers given again since).
-    record: Option<PathBuf>,
+    record: Option<Slot>,
     /// The tokens of the agents removed: still counted against
     /// `total_token_budget`.
     removed_tokens: u64,
@@ -942,16 +943,14 @@ impl Agents {
     /// state or ends: what a later agents extension takes on
     /// ([`Agents::adopt`]), and nothing else.
     fn write_record(&self) {
-        let Some(path) = &self.record else {
+        let Some(record) = &self.record else {
             return;
         };
         // No agents, and none removed that used tokens: no record (a
         // session that never spawns one leaves none).
         if self.known.is_empty() && self.removed_tokens == 0 {
-            if let Err(err) = std::fs::remove_file(path)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("imux agents: {}: {err}", path.display());
+            if let Err(err) = record.forget() {
+                eprintln!("imux agents: their record: {err}");
             }
             return;
         }
@@ -984,8 +983,8 @@ impl Agents {
         // What removed agents used: `total_token_budget` counts it after
         // a restart too.
         let text = json!({ "agents": agents, "removed_tokens": self.removed_tokens }).to_string();
-        if let Err(err) = imux_kernel::dirs::write_whole(path, text.as_bytes()) {
-            eprintln!("imux agents: {}: {err}", path.display());
+        if let Err(err) = record.keep(&text) {
+            eprintln!("imux agents: their record: {err}");
         }
     }
 
@@ -997,10 +996,10 @@ impl Agents {
     /// as it was, with its profile, prompt and worktree; its transcript
     /// holds what it writes from now.
     fn adopt(&mut self) {
-        let record = match self.record.as_deref().map(read_record) {
+        let record = match self.record.as_ref().map(read_record) {
             Some(Some(record)) => record,
-            // One that could not be set aside is never written over:
-            // these agents are kept by no record.
+            // One that cannot be read (a locked keychain), or set aside, is
+            // never written over: these agents are kept by no record.
             Some(None) => {
                 self.record = None;
                 Value::Null
@@ -1198,33 +1197,49 @@ impl Agents {
     }
 }
 
+/// The kind of text a session's record of its agents is kept as.
+const RECORDS: &str = "agents";
+
 /// Where the agents spawned in the session of id `id` ([`session_id`])
-/// are recorded: `$XDG_STATE_HOME/imux/agents/ID.json`, private.
-fn record_path(id: &str) -> Option<PathBuf> {
-    let dir = imux_kernel::dirs::state_home()?.join("imux/agents");
-    imux_kernel::dirs::private_dir(&dir).ok()?;
-    Some(dir.join(format!("{id}.json")))
+/// are recorded: in imux's own database (`agents/ID.json` in the state
+/// folder with no keychain).
+fn record_in(place: &Place, id: &str) -> Slot {
+    place.slot(RECORDS, id, &format!("agents/{id}.json"))
 }
 
-/// Removes the records beside `own` (other sessions' agents, and those
-/// set aside unreadable) not written in [`KEPT_FOR`]: the sessions they
-/// were kept for are gone. A record `ID.json` goes only when its
-/// session's records may ([`imux_kernel::kept::may_forget`]): never one
-/// a saved layout names, whose agents' panes, brought back gated, would
-/// wait for it however old, nor a live session's.
-fn sweep_records(own: &Path) {
-    let Some(dir) = own.parent() else {
-        return;
+/// The record of session `id`'s agents deleted: the session ended on
+/// purpose, or its layout was forgotten.
+pub fn forget_record(place: &Place, id: &str) -> Result<(), String> {
+    record_in(place, id).forget()
+}
+
+/// Removes the records but `own`'s (other sessions' agents, and those set
+/// aside unreadable) not written in [`KEPT_FOR`]: the sessions they were
+/// kept for are gone. A session's record goes only when its records may
+/// ([`imux_kernel::kept::may_forget`]): never one a saved layout names,
+/// whose agents' panes, brought back gated, would wait for it however old,
+/// nor a live session's.
+fn sweep_records(place: &Place, own: &str) {
+    let state = place.folder();
+    let since = |at_ms| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH + Duration::from_millis(at_ms))
+            .unwrap_or_default()
     };
-    // imux's state folder: `agents/` is in it.
-    let Some(state) = dir.parent() else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    // Asked of a keychain that is locked: another time.
+    for (id, at_ms) in place.names(RECORDS).unwrap_or_default() {
+        if id != own && since(at_ms) >= KEPT_FOR && imux_kernel::kept::may_forget(state, &id, false)
+        {
+            let _ = forget_record(place, &id);
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(state.join("agents")) else {
         return;
     };
     for path in entries.flatten().map(|entry| entry.path()) {
-        if path == own {
+        let name = path.file_name().and_then(|name| name.to_str());
+        // In the database now, and the person's to delete.
+        if path.extension().is_some_and(|ext| ext == "moved") {
             continue;
         }
         // A file of this user's, never a link followed.
@@ -1235,11 +1250,9 @@ fn sweep_records(own: &Path) {
                     .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= KEPT_FOR))
         });
         // One set aside (`ID.json.…`) is read by nothing: age is enough.
-        let forgettable = path
-            .file_name()
-            .and_then(|name| name.to_str())
+        let forgettable = name
             .and_then(|name| name.strip_suffix(".json"))
-            .is_none_or(|id| imux_kernel::kept::may_forget(state, id, false));
+            .is_none_or(|id| id != own && imux_kernel::kept::may_forget(state, id, false));
         if old && forgettable {
             let _ = std::fs::remove_file(&path);
         }
@@ -1256,45 +1269,53 @@ fn session_id(session: &mut Session) -> Option<String> {
         .then(|| id.to_owned())
 }
 
-/// The agents' record at `path`: nothing when there is none. One that
-/// does not read (or is not a record) is set aside ([`set_aside`]),
-/// and said so, never written over: none when it could not be set
-/// aside.
-fn read_record(path: &Path) -> Option<Value> {
-    let read = match imux_kernel::dirs::read_kept(path) {
-        // None yet.
-        Ok(text) if text.is_empty() => return Some(Value::Null),
-        Ok(text) => serde_json::from_str::<Value>(&text)
-            .map_err(|err| err.to_string())
-            .and_then(|record| {
-                if record["agents"].is_array() {
-                    Ok(record)
-                } else {
-                    Err("not a record of agents".to_owned())
-                }
-            }),
-        Err(err) => Err(err.to_string()),
+/// The agents' record: nothing when there is none. A file that does not
+/// read (or is not a record) is set aside ([`set_aside`]), and said so,
+/// never written over: none when it could not be set aside, or the
+/// database gives none back (a locked keychain).
+fn read_record(record: &Slot) -> Option<Value> {
+    let is_record = |text: &str| {
+        let record = serde_json::from_str::<Value>(text).map_err(|err| err.to_string())?;
+        if record["agents"].is_array() {
+            Ok(())
+        } else {
+            Err("not a record of agents".to_owned())
+        }
     };
-    read.map_or_else(
-        |err| match set_aside(path) {
-            Ok(aside) => {
-                eprintln!(
-                    "imux agents: {}: {err}: set aside as {}",
-                    path.display(),
-                    aside.display()
-                );
-                Some(Value::Null)
-            }
-            Err(moved) => {
-                eprintln!(
-                    "imux agents: {}: {err}; not set aside ({moved}): not written over",
-                    path.display()
-                );
-                None
-            }
-        },
-        Some,
-    )
+    let read = || {
+        let text = record.read_as(is_record)?;
+        Ok(text.map_or(Value::Null, |text| {
+            serde_json::from_str(&text).unwrap_or_default()
+        }))
+    };
+    let why = match read() {
+        Ok(record) => return Some(record),
+        Err(why) => why,
+    };
+    let path = record.file();
+    if !path.exists() {
+        eprintln!("imux agents: their record: {why}: kept by none until started again");
+        return None;
+    }
+    match set_aside(path) {
+        Ok(aside) => {
+            eprintln!(
+                "imux agents: {}: {why}: set aside as {}",
+                path.display(),
+                aside.display()
+            );
+            read()
+                .map_err(|why: String| eprintln!("imux agents: their record: {why}"))
+                .ok()
+        }
+        Err(moved) => {
+            eprintln!(
+                "imux agents: {}: {why}; not set aside ({moved}): not written over",
+                path.display()
+            );
+            None
+        }
+    }
 }
 
 /// Record `path` moved aside, to `PATH.unreadable`, else the first of
@@ -1352,7 +1373,7 @@ struct Recorded {
 /// The agents `record` names whose panes `listed` (`pane.list`) still
 /// holds as they were: the pane of the number recorded, a terminal, of
 /// the title recorded. The record is this session's own: it is kept by
-/// the session's id ([`record_path`]).
+/// the session's id ([`record_in`]).
 fn recorded(record: &Value, listed: &[Value]) -> Vec<Recorded> {
     let words = |value: &Value| -> Vec<String> {
         value
@@ -1451,10 +1472,12 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         let target = cli.session.clone();
         let imux = imux_program(cli.imux.clone());
         let mut session = Session::join(&imux, target.as_deref(), "agents", &[RENAMED])?;
-        let record = session_id(&mut session).and_then(|id| record_path(&id));
-        if let Some(record) = &record {
-            sweep_records(record);
-        }
+        let record = session_id(&mut session)
+            .zip(Place::here())
+            .map(|(id, place)| {
+                sweep_records(&place, &id);
+                record_in(&place, &id)
+            });
         let mut agents = Agents {
             session,
             streams: Streams::new(&imux, target.as_deref()),
@@ -1618,9 +1641,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("imux-agents-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(std::fs::create_dir_all(&dir).is_ok());
-        let path = dir.join("abc.json");
+        let record = record_in(&Place::files(&dir), "abc");
+        let (path, dir) = (record.file().to_owned(), dir.join("agents"));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
         // None yet: nothing, nothing set aside.
-        assert_eq!(read_record(&path), Some(Value::Null));
+        assert_eq!(read_record(&record), Some(Value::Null));
         // Each set aside under a name of its own: a second never
         // written over the first.
         let bads = [
@@ -1630,7 +1655,7 @@ mod tests {
         ];
         for (bad, _) in bads {
             assert!(std::fs::write(&path, bad).is_ok());
-            assert_eq!(read_record(&path), Some(Value::Null), "{bad}");
+            assert_eq!(read_record(&record), Some(Value::Null), "{bad}");
             assert!(!path.exists(), "{bad}: moved away");
         }
         for (bad, aside) in bads {
@@ -1642,7 +1667,7 @@ mod tests {
         }
         let good = json!({ "agents": [] });
         assert!(std::fs::write(&path, good.to_string()).is_ok());
-        assert_eq!(read_record(&path), Some(good));
+        assert_eq!(read_record(&record), Some(good));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1676,6 +1701,7 @@ mod tests {
             "own.json",
             "old.json",
             "old.json.unreadable",
+            "old.json.moved",
             "new.json",
             "named.json",
             "live.json",
@@ -1686,11 +1712,12 @@ mod tests {
                 assert!(file.and_then(|file| file.set_modified(week)).is_ok());
             }
         }
-        sweep_records(&dir.join("own.json"));
+        sweep_records(&Place::files(&state), "own");
         assert!(dir.join("own.json").exists(), "this session's");
         assert!(dir.join("new.json").exists(), "written lately");
         assert!(!dir.join("old.json").exists());
         assert!(!dir.join("old.json.unreadable").exists());
+        assert!(dir.join("old.json.moved").exists(), "the person's");
         assert!(dir.join("named.json").exists(), "a saved layout names it");
         assert!(dir.join("live.json").exists(), "its session runs");
         drop(live);

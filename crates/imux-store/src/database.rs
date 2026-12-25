@@ -25,6 +25,8 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+pub(crate) use imux_state::state::Kind;
+
 use crate::entity::{
     archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, fdc3_channel, file_chunk,
     fleet_inventory, mesh_config, mesh_door, mesh_key, mesh_peer, mesh_trust, metric, note,
@@ -1728,35 +1730,6 @@ impl Database {
                 .exec_without_returning(&conn.db)
                 .await
                 .map(drop)
-        })
-    }
-}
-
-/// What a database's file is, by how it begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    /// Not there, or empty.
-    New,
-    /// SQLite's own, as an older imux wrote it.
-    Plain,
-    /// Encrypted: its first bytes are `SQLCipher`'s salt.
-    Encrypted,
-}
-
-impl Kind {
-    pub(crate) fn of(file: &Path) -> Result<Self, String> {
-        use std::io::Read as _;
-        let mut begins = Vec::new();
-        match std::fs::File::open(file) {
-            Ok(file) => file.take(16).read_to_end(&mut begins),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::New),
-            Err(err) => Err(err),
-        }
-        .map_err(|err| format!("{}: {err}", file.display()))?;
-        Ok(match begins.as_slice() {
-            [] => Self::New,
-            b"SQLite format 3\0" => Self::Plain,
-            _ => Self::Encrypted,
         })
     }
 }

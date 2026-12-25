@@ -13,6 +13,7 @@ application can build on.
 | [imux](imux.md) | the program: sessions, pane kinds, commands |
 | [imux-kernel](imux-kernel.md) | the router of messages between a session and its services |
 | [imux-store](imux-store.md) | the database: what was typed and run, notes, timings, the mesh's records |
+| `imux-state` | what imux keeps of its own (layouts, notes, records), encrypted, or in files with no keychain |
 | [imux-search](imux-search.md) | search over what the panes showed |
 | [imux-mesh](imux-mesh.md) | sessions on many machines, over libp2p |
 | [imux-fleet](imux-fleet.md) | the machines imux reaches, named and tagged |

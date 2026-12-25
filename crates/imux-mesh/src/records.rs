@@ -1,6 +1,6 @@
 //! Where the mesh's records are: its trust ([`Trust`]), its audit log,
 //! this node's chains and the copy of the store's configuration. In imux's
-//! own encrypted database ([`imux_store::state`]), or in the mesh's state
+//! own encrypted database ([`imux_state::state`]), or in the mesh's state
 //! folder's files on a machine with no keychain, where that database
 //! cannot be.
 //!
@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use imux_kernel::dirs::{read_kept, set_aside};
 use imux_kernel::keychain::Keychain;
-use imux_store::state::{Kept, State};
+use imux_state::state::{Kept, State};
+use imux_state::{Place, Slot};
 use serde_json::Value;
 
 use crate::trust::{self, Trust};
@@ -101,7 +102,7 @@ impl Records {
     /// The database, opened when it was not; none where files are used.
     fn database(&self) -> Result<Option<Arc<State>>, String> {
         let folder = self.dir.parent().unwrap_or(&self.dir);
-        imux_store::kept::state(folder, self.keychain)
+        imux_state::kept::state(folder, self.keychain)
             .map_err(|why| format!("the mesh's records are in imux's database: {why}"))
     }
 
@@ -130,97 +131,46 @@ impl Records {
     /// The copy of the store's configuration ([`crate::stored`]), when
     /// one was kept.
     pub fn copy(&self) -> Result<Option<Value>, String> {
-        let text = self.text(CONFIG, COPY, &self.dir.join(COPY_FILE))?;
+        let text = self.config_slot().read()?;
         Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
     }
 
     /// `copy` kept in place of the one there; none, none kept.
     pub fn keep_copy(&self, copy: Option<&Value>) -> Result<(), String> {
-        let file = self.dir.join(COPY_FILE);
-        match copy {
-            Some(copy) => self.keep_text(CONFIG, COPY, &file, &copy.to_string()),
-            None => self.forget_text(CONFIG, COPY, &file),
-        }
+        let slot = self.config_slot();
+        copy.map_or_else(|| slot.forget(), |copy| slot.keep(&copy.to_string()))
+    }
+
+    fn config_slot(&self) -> Slot {
+        self.slot(CONFIG, COPY, COPY_FILE)
     }
 
     /// This node's chain kept as `name`.
     pub fn chain(&self, name: &str) -> Result<Option<String>, String> {
-        self.text(CHAINS, name, &self.chain_file(name))
+        self.chain_slot(name).read()
     }
 
     /// Chain `text` kept as `name`, whole over the last: never a moment
     /// with none.
     pub fn keep_chain(&self, name: &str, text: &str) -> Result<(), String> {
-        let text = format!("{}\n", text.trim());
-        self.keep_text(CHAINS, name, &self.chain_file(name), &text)
+        self.chain_slot(name).keep(&format!("{}\n", text.trim()))
     }
 
     /// No chain kept as `name` any more.
     pub fn forget_chain(&self, name: &str) -> Result<(), String> {
-        self.forget_text(CHAINS, name, &self.chain_file(name))
+        self.chain_slot(name).forget()
     }
 
-    fn chain_file(&self, name: &str) -> PathBuf {
-        self.dir.join(format!("{name}.chain"))
+    fn chain_slot(&self, name: &str) -> Slot {
+        self.slot(CHAINS, name, &format!("{name}.chain"))
     }
 
-    /// The text kept as `name` of `kind`; `file` is where it is without
-    /// the database, and where an older imux left it.
-    fn text(&self, kind: &str, name: &str, file: &Path) -> Result<Option<String>, String> {
-        let text = if let Some(state) = self.database()? {
-            self.move_text(&state, kind, name, file)?;
-            state.get(kind, name)?.map(|kept| kept.text)
-        } else {
-            Some(read_kept(file).map_err(|err| format!("{}: {err}", file.display()))?)
-        };
-        Ok(text.filter(|text| !text.is_empty()))
-    }
-
-    fn keep_text(&self, kind: &str, name: &str, file: &Path, text: &str) -> Result<(), String> {
-        if let Some(state) = self.database()? {
-            // An older imux's file first: left there, it would be taken
-            // for a newer one the next time.
-            self.move_text(&state, kind, name, file)?;
-            return state.put(kind, name, text, crate::node::now_ms());
-        }
-        imux_kernel::dirs::private_dir(&self.dir)
-            .and_then(|()| imux_kernel::dirs::write_whole(file, text.as_bytes()))
-            .map_err(|err| format!("{}: {err}", file.display()))
-    }
-
-    fn forget_text(&self, kind: &str, name: &str, file: &Path) -> Result<(), String> {
-        if let Some(state) = self.database()? {
-            state.delete(kind, name)?;
-        }
-        match std::fs::remove_file(file) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("{}: {err}", file.display()))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// `file`, when an older imux wrote one, put in the database over what
-    /// is there (it is the later) and set aside once read back.
-    fn move_text(&self, state: &State, kind: &str, name: &str, file: &Path) -> Result<(), String> {
-        if !file.exists() {
-            return Ok(());
-        }
-        let _lock = trust::lock(&self.dir)?;
-        let failed = |err: std::io::Error| format!("{}: {err}", file.display());
-        // Another session moved it while the lock was waited for.
-        if !file.exists() {
-            return Ok(());
-        }
-        let text = read_kept(file).map_err(failed)?;
-        state.put(kind, name, &text, crate::node::now_ms())?;
-        if state.get(kind, name)?.is_none_or(|kept| kept.text != text) {
-            return Err(format!(
-                "imux's database did not give {} back as it was",
-                file.display()
-            ));
-        }
-        set_aside(file).map_err(failed)
+    /// Text `name` of `kind`, `file` its file in the mesh's folder.
+    fn slot(&self, kind: &'static str, name: &str, file: &str) -> Slot {
+        let folder = self.dir.parent().unwrap_or(&self.dir);
+        let within = self.dir.strip_prefix(folder).unwrap_or(Path::new(""));
+        let file = within.join(file);
+        Place::of(folder, self.keychain).slot(kind, name, &file.to_string_lossy())
     }
 
     /// Those of `names` there as files in the state folder.
@@ -288,7 +238,7 @@ impl Records {
             return Ok(None);
         };
         let state = State::open(
-            &folder.join(imux_store::kept::FOLDER),
+            &folder.join(imux_state::kept::FOLDER),
             &keychain,
             std::time::Duration::from_secs(3),
         )?;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
+members = ["crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-state", "crates/imux-store", "crates/imux-search", "crates/imux-mesh", "crates/imux-nu"]
 # The patched crates (vt100, libp2p-stream; vendor/README.md): not
 # members, published as imux-vt100 and imux-libp2p-stream.
 exclude = ["vendor"]
@@ -30,6 +30,7 @@ i3tui-fdc3 = { path = "../i3tui/crates/i3tui-fdc3", default-features = false }
 imux-kernel = { path = "crates/imux-kernel", version = "0.0.4" }
 imux-fleet = { path = "crates/imux-fleet", version = "0.0.4" }
 imux-mesh = { path = "crates/imux-mesh", version = "0.0.4" }
+imux-state = { path = "crates/imux-state", version = "0.0.4" }
 imux-store = { path = "crates/imux-store", version = "0.0.4" }
 imux-dag = { path = "crates/imux-dag", version = "0.0.4" }
 imux-agents = { path = "crates/imux-agents", version = "0.0.4" }

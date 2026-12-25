@@ -10,6 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use imux_kernel::keychain::Keychain;
+use imux_state::Place;
+
 fn imux_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_imux-agents")).with_file_name("imux")
 }
@@ -534,16 +537,29 @@ fn a_prompt_past_what_one_argument_may_be_is_refused_at_once() {
     );
 }
 
-/// The agents records in the session's state folder.
-fn records(session: &Session) -> Vec<PathBuf> {
-    std::fs::read_dir(session.dir.join("state/imux/agents"))
-        .map(|dir| {
-            dir.flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-                .collect()
-        })
-        .unwrap_or_default()
+/// The texts of `kind` in the session's database.
+fn kept(session: &Session, kind: &'static str) -> Vec<String> {
+    let place = Place::of(&session.dir.join("state/imux"), |state| {
+        Some(Keychain::Folder(state.parent()?.join("keychain")))
+    });
+    let names = place.names(kind).unwrap();
+    let read = |(name, _): (String, u64)| place.slot(kind, &name, "none").read().unwrap();
+    names.into_iter().filter_map(read).collect()
+}
+
+/// The agents records the session's extension keeps.
+fn records(session: &Session) -> Vec<String> {
+    let folder = session.dir.join("state/imux/agents");
+    let files = std::fs::read_dir(folder).map_or(0, Iterator::count);
+    assert_eq!(files, 0, "in the database alone");
+    kept(session, "agents")
+}
+
+/// Whether the session's saved layout has `text` in it.
+fn saved_with(session: &Session, text: &str) -> bool {
+    kept(session, "layout")
+        .iter()
+        .any(|saved| saved.contains(text))
 }
 
 #[test]
@@ -557,7 +573,7 @@ fn an_agents_record_is_kept_only_while_there_are_agents() {
     }
     assert_eq!(
         records(&session),
-        Vec::<PathBuf>::new(),
+        Vec::<String>::new(),
         "none spawned: none"
     );
     spawn(
@@ -574,7 +590,7 @@ fn an_agents_record_is_kept_only_while_there_are_agents() {
         .unwrap();
     assert_eq!(
         records(&session),
-        Vec::<PathBuf>::new(),
+        Vec::<String>::new(),
         "the last removed: none"
     );
 }
@@ -594,9 +610,8 @@ fn an_agent_is_taken_on_after_its_session_crashed_and_came_back() {
     )
     .unwrap();
     session.wait_for("stay", "working");
-    let saved = session.dir.join("state/imux/agents.json");
     for _ in 0..200 {
-        if std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("stay")) {
+        if saved_with(&session, "stay") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -700,14 +715,12 @@ fn an_agent_that_ended_is_never_run_again_after_a_crash() {
     session.wait_for("once", "done");
     // Its end recorded, and the layout saved with its pane.
     let ended = || {
-        records(&session).iter().any(|record| {
-            std::fs::read_to_string(record).is_ok_and(|text| text.contains("\"ended\":true"))
-        })
+        records(&session)
+            .iter()
+            .any(|record| record.contains("\"ended\":true"))
     };
-    let saved = session.dir.join("state/imux/agents.json");
     for _ in 0..200 {
-        if ended() && std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("agent once"))
-        {
+        if ended() && saved_with(&session, "agent once") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));

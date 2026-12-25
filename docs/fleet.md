@@ -123,8 +123,8 @@ The first change copies `fleet.toml` into the store (`imux store`), and
 from then the store's inventory is the fleet of every session on the
 machine: the fleet extension, plans' and agents' nodes. Each change is
 told (`fleet.changed`) and the fleet reads it at once. The store also
-keeps a copy, `$XDG_STATE_HOME/imux/fleet.toml`, written as it opens and
-with every change: a session whose store does not answer (another
+keeps a copy in imux's own encrypted database (with no keychain, in
+`$XDG_STATE_HOME/imux/fleet.toml`), written as it opens and with every change: a session whose store does not answer (another
 session's holds the database) reads that copy, and reads it again when
 it changes, never the `fleet.toml` the store took over from. A store
 that answers with an error (none in time, its database failing) is

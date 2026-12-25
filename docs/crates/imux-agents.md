@@ -306,8 +306,9 @@ $ imux subscribe 'agent.*'
 
 ## Its record, and restarts
 
-The extension keeps a record of its agents in
-`$XDG_STATE_HOME/imux/agents/ID.json`, `ID` being the session's own id
+The extension keeps a record of its agents in imux's encrypted database
+(with no keychain, in `$XDG_STATE_HOME/imux/agents/ID.json`), by `ID`, the
+session's own id
 (`session_id` of `session.metrics`, kept through a rename and with the
 saved layout). It holds each agent's pane, title, profile, prompt,
 worktree, state and, once it ended, its exit code. It is written when
@@ -325,7 +326,7 @@ waiting at their gates. The extension lets those still running run
 again, reading their output from the first byte, and closes the panes of
 agents recorded as ended, which stay listed as they ended.
 
-A record that does not read is set aside as `ID.json.unreadable` (then
+A file that does not read is set aside as `ID.json.unreadable` (then
 `-2`, `-3` and on), and the extension says so in its log. Other
 sessions' records, and those set aside, not written for seven days are
 removed when an agents extension starts, unless a live session or a

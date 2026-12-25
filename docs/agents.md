@@ -77,8 +77,9 @@ agents stop`, then `start`, or killed), the extension takes on the
 agents still in their panes: listed, watched and counted against
 `max_agents` as before, with their profile, prompt and worktree, their
 output kept from then on. A rename does not start it again: told the
-new name (`session.renamed`), it runs on. It knows them by its record,
-`$XDG_STATE_HOME/imux/agents/ID.json`, `ID` the session's own (as
+new name (`session.renamed`), it runs on. It knows them by its record, in
+imux's encrypted database (with no keychain,
+`$XDG_STATE_HOME/imux/agents/ID.json`), `ID` the session's own (as
 dag's: kept through a rename and with the saved layout, never another
 session's), each agent's pane, title, profile, state and, once it
 ended, its exit code, written as agents are spawned, change state, end
@@ -88,7 +89,7 @@ brought back after a crash brings its agents' panes back waiting at
 their gates: the extension takes them on and lets those still running
 run, their transcripts reading from the first byte; an agent recorded
 as ended is never run again: its pane brought back is closed, and it is
-listed as it ended (`done`, `failed`, its exit code). A record that does not
+listed as it ended (`done`, `failed`, its exit code). A file that does not
 read is set aside as `ID.json.unreadable` (`-2`, `-3` and on when one
 is there already), and the extension says so (in its log), never
 written over. The record goes when the session is ended on purpose or
