@@ -84,10 +84,10 @@ The config (mesh.toml, extensions) goes in the first volume, the
 mesh's keys and the store in the second. `docker stop` ends the session.
 
 A release is a tag: with the workspace's version set in `Cargo.toml`,
-`git tag v0.0.4 && git push origin v0.0.4` runs
-`.github/workflows/release.yml`, which builds each platform with
+`git tag v0.0.4 && git push origin v0.0.4`, then
+`gh workflow run release.yml --ref v0.0.4`. The workflow builds each platform with
 `contrib/release/package.sh` (`make dist` does the same for this machine)
-and publishes the release. Started by hand, the workflow only builds and
+and publishes the release. Started on a branch, the workflow only builds and
 keeps the archives as the run's artifacts.
 
 ## Build

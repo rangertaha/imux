@@ -29,8 +29,8 @@ tells how the crates fit together, and `make book` builds the docs
 ## Pull requests
 
 - Branch from `develop`, and open the pull request against `develop`.
-  CI runs with each release's tag, not on every push: `make check` is
-  the check before then, and a maintainer can run CI on a branch by hand
+  CI runs only when it is started by hand: `make check` is the check
+  before then, and a maintainer can run CI on a branch
   (`gh workflow run CI --ref BRANCH`). `main` only takes what has passed
   it.
 - `make check` passes before you push. A bug fix comes with a test that
