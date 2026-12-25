@@ -350,7 +350,7 @@ closes them.
 
 ## The menu
 
-`M` at the bar's left end, `Space s m`, `$mod+o s m`, or a right-click
+`≡` at the bar's left end, `Space s m`, `$mod+o s m`, or a right-click
 on a pane.
 
 | keys | does |

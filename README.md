@@ -28,7 +28,7 @@ pane search, the tree exploded.
 - **Sessions that last.** Detach, reattach, survive a crash or a reboot
   with the layout and each pane's directory brought back. Each client
   can have a view of its own.
-- **One menu that teaches.** `M` on the bar (or a right-click) has
+- **One menu that teaches.** `≡` on the bar (or a right-click) has
   every command, and says each one's key and `:command` as you pick it.
 - **It shows you where to look.** A command that fails, or a line
   matching `:/ ERROR`, weighs its pane: the borders above it and its
@@ -88,7 +88,7 @@ $ imux ls                  # the sessions
 Inside, `$mod` is Alt. You type into the terminal as usual;
 `$mod+Return` opens another, `$mod+m` one below, `$mod+arrows` move
 between them, and `$mod+Space` shows every action with its key (a click
-on `M` opens the same as a menu).
+on `≡` opens the same as a menu).
 
 ## Docs
 

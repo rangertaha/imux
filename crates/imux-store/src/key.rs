@@ -54,6 +54,30 @@ fn here(folder: &Path) -> Keychain {
     }
 }
 
+/// SQLite started, whole, by one thread, the others waiting: it calls
+/// itself started before `SQLCipher` in it is, and a database another
+/// thread opens in between is refused its key. Here, as no encrypted
+/// database is opened without a key.
+fn started() -> Result<(), String> {
+    static STARTED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    STARTED
+        .get_or_init(|| {
+            use sqlx::Connection as _;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| err.to_string())?
+                .block_on(async {
+                    sqlx::SqliteConnection::connect("sqlite::memory:")
+                        .await?
+                        .close()
+                        .await
+                })
+                .map_err(|err: sqlx::Error| format!("SQLite does not start: {err}"))
+        })
+        .clone()
+}
+
 /// The key of the database in `folder`; made when it has none and
 /// `encrypted` says no database needs the one missing.
 pub(crate) fn key(folder: &Path, encrypted: bool) -> Result<Key, String> {
@@ -67,6 +91,7 @@ pub(crate) fn key_in(
     folder: &Path,
     encrypted: bool,
 ) -> Result<Key, String> {
+    started()?;
     if let Some(given) = keychain::credential(CREDENTIAL)? {
         return raw(&given);
     }

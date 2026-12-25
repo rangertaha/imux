@@ -19,6 +19,9 @@ WORDS = [
     ("Every command of i3tui's own:", "Every command of imux's own:"),
     ("sent from outside through the host.", "sent from outside (`imux cmd …`)."),
     ("i3tui's own", "imux's own"),
+    # imux's default over i3tui's (DEFAULTS, main.rs).
+    ("| `rounded`, `middle`, `edge` | `rounded` |", "| `rounded`, `middle`, `edge` | `middle` |"),
+    ("| `box`, `lines` | `lines` |", "| `box`, `lines` | `box` |"),
 ]
 
 for name in ("settings", "commands"):

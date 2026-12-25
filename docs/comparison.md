@@ -86,7 +86,7 @@ Versions compared: **imux 0.0.2**, **tmux 3.8** (2026-09-09)
 
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
-| **Bar, discoverability** | A transparent bar of the menu, the workspaces, the clock and the mode; the command line over the last row (or on a pane's status line, off by default); a which-key panel (Space in it); help (`?`); a config mode's keys after a pause; one menu (`M` on the bar, a right-click on a pane) that shows each item's command and key | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
+| **Bar, discoverability** | A transparent bar of the menu, the workspaces, the clock and the mode; the command line over the last row (or on a pane's status line, off by default); a which-key panel (Space in it); help (`?`); a config mode's keys after a pause; one menu (`≡` on the bar, a right-click on a pane) that shows each item's command and key | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
 | **Sharing** | One user per session (the socket folder is 0700); several of your own clients, read-only ones too (`attach -r`); other people through the [mesh](mesh.md), by role and certificate ([PKI](pki.md)) | `server-access` ACLs, read-only [2] | Several clients; web client with tokens, read-only sharing [11] | `multiuser`, per-window ACLs [22] |
 | **First release, community** | 2026; new | 2007 (1.0 in 2009); ~50.8k★ [1][2] | 2021; ~36.5k★ [11] | 1987; on Savannah [25] |
 

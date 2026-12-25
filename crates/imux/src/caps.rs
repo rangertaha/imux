@@ -483,7 +483,7 @@ fn lone(symbol: &str) -> Option<char> {
 /// and square, the eighths a half or a line, the shapes and marks
 /// their nearest. Those fonts have the light and double lines and their
 /// joins, `█ ▀ ▄ ▌ ▐ ░ ▒ ▓`, `■ □ ▪ ▫ ▲ ► ▼ ◄ ○ ● ◊ ♦`, the arrows `← ↑ → ↓
-/// ↔ ↕`, `√ • … ‹ › « » ⌂`.
+/// ↔ ↕`, `√ • … ‹ › « » ⌂ ≡`.
 fn basic(symbol: &str) -> Option<&'static str> {
     Some(match lone(symbol)? {
         '━' | '┄' | '┅' | '┈' | '┉' | '╌' | '╍' | '╴' | '╶' | '╸' | '╺' | '╼' | '╾' => {
@@ -558,7 +558,7 @@ fn ascii(symbol: &str) -> Option<&'static str> {
         '█' | '▓' | '▒' | '░' | '▀' | '▄' | '▌' | '▐' => "#",
         '↑' | '▲' => "^",
         '↓' | '▼' | '√' => "v",
-        '↔' => "=",
+        '↔' | '≡' => "=",
         '⌂' => "~",
         _ => return None,
     })
@@ -719,6 +719,7 @@ mod tests {
             ("✗", "x", "x"),
             ("⇄", "↔", "="),
             ("⌂", "⌂", "~"),
+            ("≡", "≡", "="),
             ("⏎", "◄", "<"),
             ("▏", "│", "|"),
             ("█", "█", "#"),

@@ -70,6 +70,11 @@ use crate::term::Spawn;
 
 /// The keys imux adds to i3tui's defaults; a config file is read over them.
 pub(crate) const DEFAULTS: &str = "\
+# Every pane is a box with square corners, as i3tui's components are.
+lines middle
+focus_border box
+# The status line at the right, the mode last.
+statusline | program position mode
 # i3's $mod+Shift+c reads the config again; its $mod+Shift+e detaches:
 # the session runs on, `imux attach` comes back to it.
 bindsym $mod+Shift+c host reload
@@ -2400,9 +2405,12 @@ fn run(cli: Cli) -> Result<(), String> {
             kill(&dir, &target(name)?, server::KillLayout::kept(keep))
         }
         Some(Command::Forget { names }) => forget_saved(&dir, &names),
-        Some(Command::NotesExport { folder }) => notes::Notes::default()
-            .export(&folder)
-            .map(|count| println!("{count} notes in {}", folder.display())),
+        Some(Command::NotesExport { folder }) => {
+            notes::Notes::default().export(&folder).map(|count| {
+                let notes = if count == 1 { "note" } else { "notes" };
+                println!("{count} {notes} in {}", folder.display());
+            })
+        }
         Some(command @ (Command::Backup { .. } | Command::Restore { .. })) => {
             back_up_or_restore(&dir, command)
         }

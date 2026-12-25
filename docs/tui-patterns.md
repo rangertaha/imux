@@ -52,10 +52,11 @@ screen's last row, shown only while in use. `chrome/statusline.rs`,
 
 **One for the screen, above the command line.** By default
 (`statusbars screen`) one status line spans the screen's foot, as
-Neovim's `laststatus=3`, with the `:` line on the row below: the mode
-written whole when the screen is wide (`WHOLE_MODE` columns), where the
-focused pane is (`1>1>3`), its program and position. The bar then keeps
-no mode of its own. *Why:* the owner's taste (2026-12-17), from Neovim:
+Neovim's `laststatus=3`, with the `:` line on the row below: at its right
+end the focused pane's program and position, then the mode, written whole
+when the screen is wide (`WHOLE_MODE` columns; the mode moved from the
+left and the pane's path left out on 2026-12-24, the owner's choice). The
+bar then keeps no mode of its own. *Why:* the owner's taste (2026-12-17), from Neovim:
 the mode and where one is read in one place, the command line never
 covering them.
 
@@ -65,6 +66,11 @@ shows the mode's first letter and how far down its history it is, on no
 colour of its own; every other pane's row is blank. *Why:* the owner's
 taste: where the focus is reads at a glance without chrome competing
 with what the panes hold.
+
+**Every pane a box.** `focus_border box` and `lines middle` are imux's
+defaults. *Why:* the owner's choice (2026-12-24):
+panes look as i3tui's components do, and one alone on the screen has
+corners too; the lean lines are a setting away.
 
 **A row held never moves.** With status lines on, every pane keeps its
 status line's row, focused or not (`Bars::holds` ignores the focus). *Why:* the focus
@@ -150,7 +156,7 @@ counted, the least counted forgotten.
 
 **A first run greets.** With `hints on` (off by default), the command
 line names the keys to begin with (`i types into the pane · ? help ·
-click M for the menu`) until a first `$mod` key; `:tour` walks five steps, each the key as it is bound.
+click ≡ for the menu`) until a first `$mod` key; `:tour` walks five steps, each the key as it is bound.
 
 ## The tiling
 

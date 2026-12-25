@@ -5,16 +5,17 @@ The bar along the bottom, the `:` command line and the menu: where every command
 ![The menu](../img/menu.svg)
 
 The bar at the top is lean and transparent (the terminal's own colour
-shows through; `client.bar #rrggbb` paints it): `M` (the menu), the
+shows through; `client.bar #rrggbb` paints it): `≡` (the menu), the
 workspaces, the clock (with the notices not seen before it, while there
-are any). Boxes and frames have rounded corners (`lines`, below).
+are any). Boxes and frames have square corners (`lines`, below).
 
 At the foot of the screen is one status line, as Neovim's global one
 (`laststatus=3`), right above the `:` command line, on the bar's band:
+all of it at the right end, the focused pane's program and position, then
 the mode in its colour, written whole on a wide screen (`Command`,
-`Input`, `Visual`, `Resize`) and by its first letter on a narrow one;
-where the focused pane is in the tiling (`1>1>3`: its workspace, then its
-place at each level down); and its program and position at the right.
+`Input`, `Visual`, `Resize`) and by its first letter on a narrow one.
+`pane` in `statusline` adds where the focused pane is in the tiling
+(`1>1>3`: its workspace, then its place at each level down).
 With `statusbars off` the mode goes back to the bar, right of the clock,
 by its first letter.
 
@@ -40,17 +41,19 @@ The config chooses what it shows (`default.config` has these commented
 out):
 
 ```
-statusline mode pane | program position # the default; all of them:
+statusline | program position mode # the default; all of them:
                           # mode git path pane status | keys program host position percent
 statusbars screen         # screen (one, above the command line), all,
                           # focused (the others' rows blank) or off
 node_numbers off          # on: a node's place on its title, tab and corner
-lines rounded             # panes', finders' and floats' lines: rounded (the
-                          # default), box drawing with rounded corners; middle,
-                          # box drawing with square ones; edge, on their cells'
+lines middle              # panes', finders' and floats' lines: middle (the
+                          # default), box drawing with square corners; rounded,
+                          # box drawing with rounded ones; edge, on their cells'
                           # edge (a top line on its row's top, a bottom line on
                           # its bottom, a side line on its inner side, no corners)
-focus_border lines        # box: the focused pane closed on all four sides
+focus_border box          # every pane closed on all four sides (the default);
+                          # lines: only the lines between panes, two rows and
+                          # two columns more for programs
 focus_lines heavy         # the focus's lines: heavy (thicker), thin or double
 name_chip on              # off: no pane's name on its top line
 mode_chip off             # on: the mode's letter in each pane's top left corner
@@ -193,7 +196,7 @@ line is the shell's, `;`s and all: `:!make; exit` runs `make; exit` in
 that pane, never imux's `exit` after it. The leader's panel (`$mod+Space`; Space in COMMAND)
 slides up from the foot, the same on every pane.
 
-The `M` at the bar's left end opens the menu, the one there is
+The `≡` at the bar's left end opens the menu, the one there is
 (`$mod+Space s m`, or a right-click on a pane, which focuses it first):
 PANE, the active pane's keys, modes and commands (split, float, send to
 a workspace, its VIEW); WORKSPACES; MODES: every mode with the key that

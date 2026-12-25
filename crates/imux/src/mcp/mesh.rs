@@ -426,20 +426,35 @@ mod tests {
         assert_eq!(tail_of(&mut short, 25), (b"ok\n".to_vec(), 0));
     }
 
-    // A signal (INT) and the exit it asks for: Unix's.
+    /// A program that ends on SIGINT as `imux mesh run` does, its trap
+    /// set: one signalled before it is would die of the signal.
     #[cfg(unix)]
-    #[test]
-    fn a_run_stopped_is_signalled_first_and_ends_as_it_asks() {
-        // A program that ends on SIGINT as `imux mesh run` does (its
-        // trap the pane's closing there): it ends of the signal, in
-        // time, not killed.
+    fn trapping() -> std::process::Child {
         let Ok(mut child) = Command::new("sh")
-            .args(["-c", "trap 'exit 130' INT; while :; do sleep 0.05; done"])
+            .args([
+                "-c",
+                "trap 'exit 130' INT; echo set; while :; do sleep 0.05; done",
+            ])
+            .stdout(std::process::Stdio::piped())
             .spawn()
         else {
             panic!("sh starts");
         };
-        std::thread::sleep(Duration::from_millis(200));
+        let mut said = [0; 4];
+        let read = child
+            .stdout
+            .take()
+            .map(|mut out| std::io::Read::read_exact(&mut out, &mut said));
+        assert!(matches!(read, Some(Ok(()))) && said == *b"set\n");
+        child
+    }
+
+    // A signal (INT) and the exit it asks for: Unix's.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_stopped_is_signalled_first_and_ends_as_it_asks() {
+        // It ends of the signal, in time, not killed.
+        let mut child = trapping();
         let since = Instant::now();
         stop(&mut child, "INT");
         let status = child.wait().ok().and_then(|status| status.code());
@@ -453,12 +468,7 @@ mod tests {
     fn a_cancelled_run_ends_at_once_signalled_and_is_not_answered() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
-        let Ok(mut child) = Command::new("sh")
-            .args(["-c", "trap 'exit 130' INT; while :; do sleep 0.05; done"])
-            .spawn()
-        else {
-            panic!("sh starts");
-        };
+        let mut child = trapping();
         let flag = Arc::new(AtomicBool::new(false));
         super::super::CANCEL.with(|cancel| *cancel.borrow_mut() = Some(Arc::clone(&flag)));
         let cancel = std::thread::spawn(move || {

@@ -31,14 +31,14 @@ outlined too, in any mode, each a shade fainter the
 farther out, so the tree shows in the lines' colours; where two
 outlines meet they are one line, the inner one's colour.
 
-`focus_border box` closes the focused pane on all four sides: the
-tiling's outer edges take a line too, on every pane along them, so the
-focus's box is whole wherever it sits and no program is resized as the
-focus moves (`focus_border lines`, the default, draws only the lines
-that part panes). Every line of the focus is its colour. A pane's name
+Every pane is a box (`focus_border box`, the default): the tiling's
+outer edges take a line too, on every pane along them, so the focus's
+box is whole wherever it sits and no program is resized as the focus
+moves. `focus_border lines` draws only the lines that part panes, which
+leaves programs two rows and two columns more. Every line of the focus is its colour. A pane's name
 sits at its left edge on its top line: the focused pane's a chip in its
 lines' colour (the focus's in COMMAND, INPUT's in INPUT), every other
-pane's plain; `name_chip off` (`:set name_chip off`) shows no name. The mode is on the status line; a floating pane's top left corner is a blank chip, the focused one's in the mode's colour, to drag it by. With `mode_chip on`, left of the name, in the top left corner, each pane shows the mode's letter (`C`, `I`, `V`, `R`), the focused pane's a chip in the mode's colour as on the bar. A pane with a top line has it in its corner, a titled one's and one's under tabs or a stack alike; a pane with no top line (the default lines draw only those between panes) has it on the top of the line left of it, or, the leftmost, on its own first cell. The selected row of a menu, a list or a finder is
+pane's plain; `name_chip off` (`:set name_chip off`) shows no name. The mode is on the status line; a floating pane's top left corner is a blank chip, the focused one's in the mode's colour, to drag it by. With `mode_chip on`, left of the name, in the top left corner, each pane shows the mode's letter (`C`, `I`, `V`, `R`), the focused pane's a chip in the mode's colour as on the bar. A pane with a top line has it in its corner, a titled one's and one's under tabs or a stack alike; a pane with no top line (`focus_border lines` draws only those between panes) has it on the top of the line left of it, or, the leftmost, on its own first cell. The selected row of a menu, a list or a finder is
 `client.selected`'s colour, `client.focused`'s unless the config sets it.
 
 **Compact panes.** A pane too small to use (under 16 columns or 4 rows,

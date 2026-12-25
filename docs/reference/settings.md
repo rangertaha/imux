@@ -11,14 +11,14 @@ with their values now). How the config is read is in
 |---|---|---|---|
 | `theme` | The colours: one of the built-in themes | `i3tui`, `tron`, `amber`, `mono`, `light`, `bootstrap-dark`, `bootstrap-light`, `i3tui-cb`, `harbor`, `ember`, `moss`, `dusk`, `glacier`, `saffron`, `orchid`, `slate`, `ink`, `cinder`, `lagoon`, `aurora`, `copper`, `midnight`, `pine`, `nebula`, `rust`, `cobalt`, `paper`, `linen`, `chalk`, `sand`, `mint`, `frost`, `blossom` | `tron` |
 | `statusbars` | The status line: one for the screen above the command line, every pane's, the focused one's, or none | `screen`, `all`, `focused`, `off` | `screen` |
-| `lines` | How borders are drawn: rounded corners, square ones (middle), or at the screen's edge | `rounded`, `middle`, `edge` | `rounded` |
+| `lines` | How borders are drawn: rounded corners, square ones (middle), or at the screen's edge | `rounded`, `middle`, `edge` | `middle` |
 | `timezone` | The zone times are shown in: local (the system's), UTC, an offset (+05:30) or a zone's name (America/New_York) | see what it does | `local` |
 | `os` | The system you type on, for its keys (a client over SSH; IMUX_OS wins) | `nix`, `win`, `mac` | the system the app runs on |
 | `glyphs` | The symbols drawn: Unicode, the Windows console fonts' (basic), or ASCII (IMUX_GLYPHS wins) | `unicode`, `basic`, `ascii` | `unicode`; `basic` on `win` |
 | `option_as_alt` | On a Mac, Option's characters read as the Alt keys bound | `on`, `off` | `off` |
 | `focus_wrapping` | A focus key past the edge stays (no) or goes round (yes) | `yes`, `no` | `no` |
 | `workspace_auto_back_and_forth` | `workspace N`, and a move there, naming the one showing stays (no) or goes to the one before (yes) | `yes`, `no` | `no` |
-| `focus_border` | The focused pane marked by its lines, or closed on all four sides (box) | `box`, `lines` | `lines` |
+| `focus_border` | The focused pane marked by its lines, or closed on all four sides (box) | `box`, `lines` | `box` |
 | `focus_lines` | The focused pane's lines: heavy, thin or double | `heavy`, `thin`, `double` | `heavy` |
 | `name_chip` | A pane's name on its top line | `on`, `off` | `on` |
 | `mode_chip` | The mode's letter in a pane's top left corner | `on`, `off` | `off` |

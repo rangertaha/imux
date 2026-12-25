@@ -6,7 +6,7 @@ You do not have to remember the keys.
 
 `$mod+Space` opens it at the foot of the screen: every action, each with
 its own key beside it, groups marked `+` (`w` the window, `l` layouts,
-`f` find). Click `M` at the left of the bar, or right-click a pane, for
+`f` find). Click `≡` at the left of the bar, or right-click a pane, for
 the same as a list. Either way the menu teaches the keys as you use it.
 
 ![The menu](../img/menu.svg)

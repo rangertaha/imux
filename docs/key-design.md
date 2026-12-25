@@ -2,7 +2,7 @@
 
 Background to [keys](keys.md), which lists every key. Status: built as
 below; the owner chose every recommendation (the decisions are at the
-end). The one menu is built: `M` on the bar, the
+end). The one menu is built: `≡` on the bar, the
 active pane's items first, a right-click on a pane, the command line's
 row saying what the item chosen runs and its key, `/` to search it, a
 tour, and a hint at start. It audits imux's default keys against the
@@ -254,7 +254,7 @@ those keys today, always; at its edge is still to come.
 ## One menu, made to teach
 
 Each pane had its own `MENU`, and the bar a second for the
-workspaces. Built: **one menu**, `M` on the bar, opened by a click,
+workspaces. Built: **one menu**, `≡` on the bar, opened by a click,
 `Space s m` in COMMAND, or `$mod+o s m` from any mode. It always applies to the active pane;
 a right-click on a pane focuses it and opens the same menu. The
 mark on each pane's title goes, which gives the title its room back.
@@ -296,7 +296,7 @@ It is made to help someone who knows none of the keys:
   run; `:tour stop` ends it.
 - **A hint for newcomers:** until a first `$mod` key or the menu, the
   command line's row says, at start, `i types into the pane · ? help ·
-  click M for the menu`, with the keys as they are bound, with `hints on`
+  click ≡ for the menu`, with the keys as they are bound, with `hints on`
   in the config (off by default since 2026-12-07).
 
 ## Decisions the owner made

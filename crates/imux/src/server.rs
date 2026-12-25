@@ -560,8 +560,9 @@ impl Components for Parts {
         }
     }
 
+    /// The icon i3tui's menus have.
     fn menu_name(&self) -> String {
-        "M".to_owned()
+        "≡".to_owned()
     }
 
     fn segment(&self, name: &str, pane: &i3tui_tiles::SegmentPane<'_>) -> Option<String> {

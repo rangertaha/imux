@@ -23,9 +23,9 @@ $ imux
 ```
 
 You are in session `0`, with one terminal filling the screen under a
-thin bar. The bar shows, from the left: `M` (the menu), the workspaces
-(`1`) and the clock. The line at the foot says where you are: `Input`,
-the pane, its program.
+thin bar. The bar shows, from the left: `≡` (the menu), the workspaces
+(`1`) and the clock. The line at the foot says, at its right end,
+the pane's program, where in it you are, and the mode: `Input`.
 
 ![imux with four terminals tiled](../img/hero.svg)
 

@@ -25,7 +25,7 @@ include themes/ocean        # a colour theme
 stays:
 
 ```
-:set focus_border box     # the focused pane boxed on all four sides
+:set focus_border lines   # only the lines between panes, no boxes
 :set theme light
 ```
 

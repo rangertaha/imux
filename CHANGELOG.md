@@ -9,6 +9,14 @@ version may break things).
 
 ### Added
 
+- Two databases opened at the same moment as a session starts are never
+  refused their key.
+- Every pane is a box with square corners, as i3tui's components are.
+  `focus_border lines` leaves only the lines between panes, and
+  `lines rounded` brings the round corners back.
+- The menu's button on the bar is `≡`, not `M`.
+- The status line is at the right, the mode last, without the pane's path
+  (`statusline mode pane | program position` is the line before).
 - Sessions' layouts and the notes are kept in an encrypted database, its
   key in the system keychain, no longer in files. Those there are moved in
   and renamed `.moved`, never deleted. With no keychain they stay files.

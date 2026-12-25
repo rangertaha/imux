@@ -3936,9 +3936,17 @@ impl Attached {
         u16::try_from(row).ok()
     }
 
-    /// What the client shows.
+    /// What the client shows, without the sides of a pane's box: each
+    /// line of the one pane as its program has it.
     fn shown(&self) -> String {
-        self.screen.lock().unwrap().screen().contents()
+        let side = ['│', '┃'];
+        let whole = self.screen.lock().unwrap().screen().contents();
+        whole.lines().fold(String::new(), |mut shown, line| {
+            let line = line.strip_prefix(side).unwrap_or(line);
+            shown.push_str(line.strip_suffix(side).unwrap_or(line));
+            shown.push('\n');
+            shown
+        })
     }
 
     /// `text` typed into the client, as a person types it.
@@ -4195,11 +4203,11 @@ fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
     });
 }
 
-/// The iterm box's row: right above the screen's status line, which is
-/// above the command line's row at the foot.
+/// The iterm box's row: right above its pane's bottom line, which is
+/// above the screen's status line and the command line's row at the foot.
 fn box_row(shown: &str) -> Option<&str> {
     let rows: Vec<&str> = shown.lines().collect();
-    rows.len().checked_sub(3).map(|at| rows[at])
+    rows.len().checked_sub(4).map(|at| rows[at])
 }
 
 /// In an iterm whose last command was a `printf`, after `echo
@@ -4222,16 +4230,16 @@ fn recalls(client: &mut Attached) {
 /// copies what it went over, a click on a header folds its block.
 fn drags_copy(client: &mut Attached) {
     // A drag over the output chooses it, highlighted, and copies it as the
-    // button is let go (SGR mouse reports, a row and column from 1).
+    // button is let go (SGR mouse reports, a row and column from 1, the box's side the first).
     let Some(row) = client.row_of("imux-42") else {
         panic!("the output not shown:\n{}", client.shown());
     };
     let row = row + 1;
     client.type_in(&format!(
-        "\x1b[<0;1;{row}M\x1b[<32;4;{row}M\x1b[<32;7;{row}M"
+        "\x1b[<0;2;{row}M\x1b[<32;5;{row}M\x1b[<32;8;{row}M"
     ));
     client.shows("the drag highlighted", |_| client.reversed(row - 1, 3));
-    client.type_in(&format!("\x1b[<0;7;{row}m"));
+    client.type_in(&format!("\x1b[<0;8;{row}m"));
     let since = Instant::now();
     while client.copied().as_deref() != Some("imux-42") {
         assert!(
@@ -4245,9 +4253,9 @@ fn drags_copy(client: &mut Attached) {
     // its text and the output under it.
     let header = row - 1;
     for event in [
-        format!("\x1b[<0;8;{header}M"),
-        format!("\x1b[<32;9;{row}M"),
-        format!("\x1b[<0;9;{row}m"),
+        format!("\x1b[<0;9;{header}M"),
+        format!("\x1b[<32;10;{row}M"),
+        format!("\x1b[<0;10;{row}m"),
     ] {
         client.type_in(&event);
         std::thread::sleep(Duration::from_millis(100));
@@ -4268,11 +4276,11 @@ fn drags_copy(client: &mut Attached) {
     client.type_in("\x1b");
     client.shows("the highlight gone", |_| !client.reversed(row - 1, 3));
     // A click on a header, undragged, folds its block; again, unfolds it.
-    client.type_in(&format!("\x1b[<0;8;{header}M\x1b[<0;8;{header}m"));
+    client.type_in(&format!("\x1b[<0;9;{header}M\x1b[<0;9;{header}m"));
     client.shows("the block folded by a click", |shown| {
         !shown.contains("\nimux-42")
     });
-    client.type_in(&format!("\x1b[<0;8;{header}M\x1b[<0;8;{header}m"));
+    client.type_in(&format!("\x1b[<0;9;{header}M\x1b[<0;9;{header}m"));
     client.shows("the block unfolded", |shown| shown.contains("\nimux-42"));
 }
 
