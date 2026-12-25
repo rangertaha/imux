@@ -175,6 +175,8 @@ version may break things).
 
 ### Fixed
 
+- `imux new` on a busy disk no longer fails after five seconds with the
+  session starting behind it: it waits, and says so.
 - A link, a copy or a source chosen with the mouse in a table or a widget
   that already has the focus acts at once; a source chosen so did nothing.
 - The time a running command has taken moves on by itself in an iterm's

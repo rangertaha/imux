@@ -1309,6 +1309,13 @@ fn not_nested() -> Result<(), String> {
     Ok(())
 }
 
+/// How long a server started, and running yet, has to answer: it waits
+/// for the disk as it opens its database, seconds on a busy one.
+const STARTING: Duration = Duration::from_secs(60);
+
+/// When a start this slow is said, so the wait is not taken for a hang.
+const STARTING_SAID: Duration = Duration::from_secs(5);
+
 /// Whether a session answers on `socket`.
 fn running(socket: &Path) -> bool {
     client::connect(socket).is_ok()
@@ -1408,7 +1415,12 @@ fn start(
         }))
     };
     let since = Instant::now();
-    while since.elapsed() < Duration::from_secs(5) {
+    let mut told = false;
+    while since.elapsed() < STARTING {
+        if !told && since.elapsed() >= STARTING_SAID {
+            told = true;
+            eprintln!("imux: session {name} is still starting");
+        }
         // Ended first, before the socket is looked at: a server that
         // failed (another start took the name first) is never taken for
         // the session answering there.

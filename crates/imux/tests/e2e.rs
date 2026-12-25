@@ -3383,6 +3383,26 @@ fn a_program_pinging_itself_stops_whatever_else_it_hears() {
 }
 
 #[test]
+fn a_session_slow_to_open_its_database_is_waited_for() {
+    let session = Session::start("slowdisk");
+    let out = session.imux(&["kill", "-t", "slowdisk"]);
+    assert!(out.status.success(), "{out:?}");
+    // Its database held back, as a busy disk does.
+    let lock = std::fs::File::open(session.dir.join("state/imux/kept/open.lock")).unwrap();
+    lock.lock().unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(7));
+        drop(lock);
+    });
+    let out = session.imux(&["new", "-s", "slowdisk", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("still starting"), "{said}");
+    held.join().unwrap();
+    session.call("pane.list", "{}");
+}
+
+#[test]
 fn a_layout_forgotten_takes_its_extensions_records_with_it() {
     let session = Session::start("forgot");
     let id = session.call("session.metrics", "{}")["session_id"]
