@@ -1994,6 +1994,19 @@ fn a_gated_program_never_runs_without_its_gate_opened() {
 }
 
 #[test]
+fn whoever_runs_a_mesh_is_told_the_next_release_changes_it() {
+    let session = Session::start("told");
+    let out = session.imux(&["mesh", "status", "-t", "told"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Upgrade all your nodes together"), "{out:?}");
+    // The answer itself is as it was, and the others say nothing of it.
+    let answer = String::from_utf8_lossy(&out.stdout);
+    assert!(answer.starts_with("mesh: ") && answer.lines().count() == 1);
+    let out = session.imux(&["search", "status", "-t", "told"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("nodes"));
+}
+
+#[test]
 fn a_setting_is_kept_only_when_it_reads_and_never_another_line() {
     let session = Session::start("sets");
     let config = session.dir.join("config/imux/config");

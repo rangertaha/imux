@@ -4,9 +4,6 @@ name: nix
 
 # On a release's tag only, or by hand.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:

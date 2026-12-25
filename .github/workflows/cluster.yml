@@ -7,8 +7,6 @@ name: cluster
 
 # On a release's tag only, or by hand (with a node count).
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       nodes:

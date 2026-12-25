@@ -8,8 +8,6 @@ name: Release
 # without releasing anything; the packages are installed in fresh
 # containers either way.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:

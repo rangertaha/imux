@@ -2,6 +2,13 @@
 
 ## Install
 
+> **If you run a mesh:** the release after 0.0.5 moves it to WireGuard, and
+> its nodes cannot reach nodes on 0.0.5 or older. Upgrade all your nodes
+> together, relays first, and not over the mesh itself.
+
+0.0.5 itself comes built for Linux, and from the source everywhere else
+(`cargo install --locked imux`): it is 0.0.4 with that notice.
+
 Each release on [GitHub](https://github.com/rangertaha/imux/releases)
 carries imux built for Linux (x86_64, aarch64; glibc 2.35 or
 later), macOS (Apple silicon, Intel) and Windows (x86_64), for FreeBSD
@@ -9,10 +16,10 @@ without the mesh and the store, and `SHA256SUMS`. Each archive but
 FreeBSD's holds the [Nushell plugin](nushell.md) too (`nu_plugin_imux`):
 
 ```console
-$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.4/imux-0.0.4-x86_64-unknown-linux-gnu.tar.gz
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.5/imux-0.0.5-x86_64-unknown-linux-gnu.tar.gz
 $ grep x86_64-unknown-linux-gnu SHA256SUMS | sha256sum -c   # SHA256SUMS from the same release
-$ tar xzf imux-0.0.4-x86_64-unknown-linux-gnu.tar.gz
-$ install -m755 imux-0.0.4-x86_64-unknown-linux-gnu/imux ~/.local/bin/
+$ tar xzf imux-0.0.5-x86_64-unknown-linux-gnu.tar.gz
+$ install -m755 imux-0.0.5-x86_64-unknown-linux-gnu/imux ~/.local/bin/
 ```
 
 On Debian, Ubuntu, Fedora and the like, the release's `.deb` and `.rpm`
@@ -21,11 +28,11 @@ install the same programs in `/usr/bin`, the systemd user unit in
 for its use), and upgrade and remove as any package does:
 
 ```console
-$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.4/imux_0.0.4_amd64.deb
-$ sudo apt install ./imux_0.0.4_amd64.deb          # arm64: imux_0.0.4_arm64.deb
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.5/imux_0.0.5_amd64.deb
+$ sudo apt install ./imux_0.0.5_amd64.deb          # arm64: imux_0.0.5_arm64.deb
 
-$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.4/imux-0.0.4.x86_64.rpm
-$ sudo dnf install ./imux-0.0.4.x86_64.rpm         # aarch64: imux-0.0.4.aarch64.rpm
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.5/imux-0.0.5.x86_64.rpm
+$ sudo dnf install ./imux-0.0.5.x86_64.rpm         # aarch64: imux-0.0.5.aarch64.rpm
 ```
 
 `SHA256SUMS` covers them as it covers the archives.
@@ -84,7 +91,7 @@ The config (mesh.toml, extensions) goes in the first volume, the
 mesh's keys and the store in the second. `docker stop` ends the session.
 
 A release is a tag: with the workspace's version set in `Cargo.toml`,
-`git tag v0.0.4 && git push origin v0.0.4` runs
+`git tag v0.0.5 && git push origin v0.0.5` runs
 `.github/workflows/release.yml`, which builds each platform with
 `contrib/release/package.sh` (`make dist` does the same for this machine)
 and publishes the release. Started by hand, the workflow only builds and

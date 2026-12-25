@@ -2617,7 +2617,16 @@ fn switch_extension_here(
     Ok(())
 }
 
+/// What whoever runs a mesh has to know before the next release.
+const MESH_CHANGES: &str = "the next release moves the mesh to WireGuard: nodes on it and nodes \
+on this one cannot reach each other. Upgrade all your nodes together, relays first, and not over \
+the mesh itself (over SSH, say). Keys and certificates stay as they are.";
+
 fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Result<(), String> {
+    // To stderr: what scripts read of the answer stays as it was.
+    if name == "mesh" && matches!(verb, "enable" | "start" | "status") {
+        eprintln!("imux mesh: {MESH_CHANGES}");
+    }
     if ext::own(name).is_some_and(|own| !own.built) && verb != "status" && verb != "logs" {
         return Err(format!(
             "{name} is not built into this imux (built without its feature)"
