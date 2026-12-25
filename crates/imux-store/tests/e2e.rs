@@ -34,6 +34,11 @@ impl Session {
             .unwrap()
     }
 
+    fn new_session(&self, name: &str) {
+        let new = self.imux(&["new", "-s", name, "-d"]);
+        assert!(new.status.success(), "{new:?}");
+    }
+
     fn call(&self, method: &str, params: &str) -> Result<serde_json::Value, String> {
         self.call_in("store", method, params)
     }
@@ -138,7 +143,7 @@ fn session(name: &str) -> Session {
 #[test]
 fn a_store_asked_to_end_forgets_its_session_s_peers() {
     let session = session("peers");
-    assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
+    session.new_session("store");
     session.until("store.events", "{}", serde_json::Value::is_array);
     // What the session's mesh node said of a peer (`mesh.peer`, a topic
     // of the session's own): its row, as the store keeps it, written into
@@ -179,7 +184,7 @@ fn a_store_asked_to_end_forgets_its_session_s_peers() {
     let stopped = session.imux(&["store", "stop", "-t", "store"]);
     assert!(stopped.status.success(), "{stopped:?}");
     // Another session's store, on the same database once it is let go.
-    assert!(session.imux(&["new", "-s", "other", "-d"]).status.success());
+    session.new_session("other");
     let peers = session.until_in(
         "other",
         "store.mesh.peers",
@@ -196,7 +201,7 @@ fn a_store_asked_to_end_forgets_its_session_s_peers() {
 #[test]
 fn events_and_output_are_kept_and_found() {
     let session = session("e2e");
-    assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
+    session.new_session("store");
     // The store joins as the session starts.
     session.until("store.events", "{}", serde_json::Value::is_array);
 
@@ -289,7 +294,7 @@ fn events_and_output_are_kept_and_found() {
 #[test]
 fn the_channels_a_session_changed_are_the_next_sessions() {
     let session = session("channels");
-    assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
+    session.new_session("store");
     session.until("store.events", "{}", serde_json::Value::is_array);
     let added = session.call_in(
         "store",
@@ -305,7 +310,7 @@ fn the_channels_a_session_changed_are_the_next_sessions() {
     });
     assert!(session.imux(&["kill", "-t", "store"]).status.success());
     // The next session is given them as its store starts.
-    assert!(session.imux(&["new", "-s", "other", "-d"]).status.success());
+    session.new_session("other");
     let channels = session.until_in("other", "fdc3.channels", "{}", |answer| {
         answer["channels"]
             .as_array()
@@ -338,7 +343,7 @@ fn a_fleet_changed_from_imux_is_the_stores_until_it_is_reset() {
         "[node.file1]\nssh = \"deploy@file1\"\n",
     )
     .unwrap();
-    assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
+    session.new_session("store");
     session.until("store.events", "{}", serde_json::Value::is_array);
     assert!(
         session

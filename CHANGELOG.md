@@ -9,6 +9,10 @@ version may break things).
 
 ### Added
 
+- This node's certificate chains and the mesh's copy of the store's
+  configuration are kept in the encrypted database too. `[ca] chain` names a
+  chain there as `kept:session` (what `imux mesh login` keeps) or
+  `kept:network-N`; a mesh.toml with the old file's path still works.
 - The mesh's revocations, key handovers and audit log are kept in imux's
   encrypted database, no longer in files, and `imux mesh audit` prints the
   log. The files there are moved in and renamed `.moved`, never deleted.

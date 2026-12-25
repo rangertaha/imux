@@ -167,7 +167,7 @@ imux mesh leave --forget-peers
 | `--mdns` | find peers on the LAN too |
 
 The secrets are read from files; the private key is kept in the system's
-keychain, the chain in the state folder (`network-N.chain`, mode 0600);
+keychain, the chain in imux's database (`kept:network-N`);
 the configuration names them, and no answer repeats them. With no
 `--listen` and none before, the node listens on port 4001: TCP with a
 private key, QUIC without. `leave` takes the addresses, key and CA out
@@ -350,7 +350,7 @@ imux mesh login --pkcs11 /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --slot 9a
 | `--user-chain FILE` | the chain in the token's slot, with `--pkcs11` | the person's chain (`ca sign user`) |
 | `--hours N` | 8 | how long it lasts, 1 to 8760 |
 | `--role ROLE` | `admin` | the role asked for, never more than the person's |
-| `--out FILE` | `session.chain` in the state folder | where the chain goes: what `[ca] chain` names |
+| `--out FILE` | imux's database, as `kept:session` | where the chain goes: what `[ca] chain` names |
 | `--pkcs11`, `--slot` | `--slot 9c` | the person's key on a token |
 
 It signs a session certificate for this machine's mesh key, named
@@ -361,6 +361,7 @@ It signs a session certificate for this machine's mesh key, named
 
 ```sh
 imux mesh cert show web1.chain          # each certificate as JSON, leaf first
+imux mesh cert show kept:session        # the one login kept
 imux mesh enroll imux-enroll-1:…        # on a server
 ```
 
@@ -398,7 +399,7 @@ open = ["make test", "cargo *"]
 [ca]
 root = "ecdsa:…"
 most = "operator"
-chain = "~/.local/state/imux/mesh/session.chain"
+chain = "kept:session"
 ```
 
 Top level:
@@ -445,7 +446,7 @@ by name and its words exactly; a last `*` allows more arguments
 | `root` | required | the root's public key (`ecdsa:…` or `ed25519:…`) |
 | `most` | `viewer` | the most a certificate gets here (`none` too) |
 | `tags` | none | this node's tags: a certificate for other tags is not for it |
-| `chain` | none | this node's own chain, shown to the peers it reaches; a renewed one is written there |
+| `chain` | none | this node's own chain, shown to the peers it reaches: a file, or `kept:NAME` in imux's database; a renewed one is written there |
 | `wait` | 10 | seconds a stranger has to present its chain |
 | `revocations` | none | a CA's revocation list to start with |
 | `issue` | none | an issuing CA's folder: this node signs certificates for enrollment and renewal |
@@ -683,11 +684,10 @@ In the state folder, `$XDG_STATE_HOME/imux/mesh` (else
 | `key.moved` | the open key of an older imux, moved to the keychain: yours to delete |
 | `key.sealed` | the node's key sealed to a YubiKey |
 | `unlock` | which token's key opens it (no secret) |
-| `config.json` | the store's configuration, copied |
+| `config.json` | with no keychain: the store's configuration, copied. Else in imux's database |
 | `revoked`, `revocations`, `handovers` | with no keychain: the peers revoked here, a peer ID a line; the CA's lists taken; peers' new keys. Else in imux's database |
 | `audit.log`, `audit.log.1` | with no keychain: the audit trail, a JSON line a request. Else in imux's database |
-| `session.chain` | `login`'s chain, by default |
-| `network-N.chain` | this node's chain for a joined network's CA (mode 0600) |
+| `session.chain`, `network-N.chain` | with no keychain: the chains kept as `kept:session` (`login`'s) and `kept:network-N` (a joined network's), mode 0600. Else in imux's database |
 | `ca/` | the CA's folder by default: `ca.id` and `root.id` (whose keys the keychain holds), `ca.cert`, `revoked`, `revocations`; a CA folder `--dir` names has its keys as files, `ca.key` and `root.key` |
 
 ## Features

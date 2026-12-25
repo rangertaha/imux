@@ -39,7 +39,12 @@ pub struct Kept {
 /// The database, open.
 pub struct State {
     /// Taken only to be closed, as it is dropped.
-    db: Mutex<Option<SqliteConnection>>,
+    open: Mutex<Option<Open>>,
+}
+
+/// The connection, and what waits on it.
+struct Open {
+    db: SqliteConnection,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -54,6 +59,10 @@ impl State {
     /// `keychain`, which is waited for as long as `wait`. With no keychain
     /// at all the error holds [`imux_kernel::keychain::NONE`].
     pub fn open(folder: &Path, keychain: &Keychain, wait: Duration) -> Result<Self, String> {
+        apart(|| Self::opened(folder, keychain, wait))
+    }
+
+    fn opened(folder: &Path, keychain: &Keychain, wait: Duration) -> Result<Self, String> {
         imux_kernel::dirs::private_dir(folder)
             .map_err(|err| format!("{}: {err}", folder.display()))?;
         let path = folder.join(LOCK);
@@ -99,20 +108,21 @@ impl State {
             .map_err(|err| format!("{}: {err}", file.display()))?;
         drop(lock);
         Ok(Self {
-            db: Mutex::new(Some(db)),
-            runtime,
+            open: Mutex::new(Some(Open { db, runtime })),
         })
     }
 
-    fn run<T>(
+    fn run<T: Send>(
         &self,
-        work: impl AsyncFnOnce(&mut SqliteConnection) -> Result<T, sqlx::Error>,
+        work: impl AsyncFnOnce(&mut SqliteConnection) -> Result<T, sqlx::Error> + Send,
     ) -> Result<T, String> {
-        let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        let db = db.as_mut().ok_or("imux's database is closed")?;
-        self.runtime
-            .block_on(work(db))
-            .map_err(|err| format!("imux's database: {err}"))
+        apart(|| {
+            let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+            let Open { db, runtime } = open.as_mut().ok_or("imux's database is closed")?;
+            runtime
+                .block_on(work(db))
+                .map_err(|err| format!("imux's database: {err}"))
+        })
     }
 
     /// What is kept as `name` of `kind`.
@@ -286,6 +296,16 @@ impl State {
     }
 }
 
+/// `work` done, on a thread of its own when this one runs async tasks (the
+/// mesh's node): the database waits on a runtime, which panics there.
+fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return work();
+    }
+    std::thread::scope(|scope| scope.spawn(work).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 fn signed(at_ms: u64) -> i64 {
     i64::try_from(at_ms).unwrap_or(i64::MAX)
 }
@@ -297,9 +317,12 @@ fn unsigned(at_ms: i64) -> u64 {
 impl Drop for State {
     /// Closed, and waited for: as [`crate::database::Database`]'s is.
     fn drop(&mut self) {
-        let db = self.db.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if let Some(db) = db.take() {
-            let _ = self.runtime.block_on(db.close());
+        let open = self.open.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Open { db, runtime }) = open.take() {
+            // The runtime too: it cannot be let go of in a task either.
+            apart(move || {
+                let _ = runtime.block_on(db.close());
+            });
         }
     }
 }
@@ -343,6 +366,20 @@ mod tests {
         drop(opened);
         let again = State::open(&folder, &chain, WAIT).unwrap();
         assert_eq!(again.names("layout").unwrap(), [("work".to_owned(), 2)]);
+    }
+
+    #[test]
+    fn an_async_task_keeps_and_reads_too() {
+        let dir = crate::scratch::Scratch::new("state-async");
+        let chain = Keychain::Folder(dir.path().join("keychain"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let state = State::open(&dir.path().join("state"), &chain, WAIT).unwrap();
+            state.put("note", "1", "kept", 1).unwrap();
+            assert_eq!(state.get("note", "1").unwrap().unwrap().text, "kept");
+        });
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cert::{self, Cert, Kind, Signer};
 use crate::config;
+use crate::records::Chain;
 use clap::{Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
@@ -300,8 +301,8 @@ pub(crate) struct LoginHow {
     /// The role it asks for: never more than the person's
     #[arg(long, default_value = "admin")]
     pub(crate) role: String,
-    /// Where the chain goes [default: `session.chain` in the mesh's state
-    /// folder]: what `[ca] chain` names
+    /// A file the chain goes to [default: kept by imux, as `kept:session`]:
+    /// what `[ca] chain` names
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
 }
@@ -311,8 +312,8 @@ pub(crate) struct LoginHow {
 pub(crate) enum Certs {
     /// Show a chain's certificates, as JSON
     Show {
-        /// The file (a certificate a line, leaf first)
-        file: PathBuf,
+        /// The file (a certificate a line, leaf first), or `kept:NAME`
+        file: String,
     },
 }
 
@@ -723,23 +724,16 @@ pub(crate) fn login(
     );
     body.not_after = now().saturating_add(how.hours.saturating_mul(3600));
     let session = Cert::sign(&body, person.as_ref())?;
-    let out = how
-        .out
-        .clone()
-        .or_else(|| config::state_dir().map(|dir| dir.join("session.chain")))
-        .ok_or("neither XDG_STATE_HOME nor HOME is set")?;
-    // Written whole over the last: never a moment with no chain, which
-    // would stop the node's config reading.
-    imux_kernel::dirs::write_whole(
-        &out,
-        format!("{}\n{}\n", session.to_text(), text.trim()).as_bytes(),
-    )
-    .map_err(|err| format!("{}: {err}", out.display()))?;
+    let out = match &how.out {
+        Some(file) => Chain::File(file.clone()),
+        None => Chain::Kept(crate::records::SESSION.to_owned()),
+    };
+    // Whole over the last: never a moment with no chain, which would stop
+    // the node's config reading.
+    out.write(&format!("{}\n{}", session.to_text(), text.trim()))?;
     Ok(format!(
-        "{} for {} hours: {} (`[ca] chain`; imux call mesh.reload)",
-        user.name,
-        how.hours,
-        out.display()
+        "{} for {} hours: {out} (`[ca] chain`; imux call mesh.reload)",
+        user.name, how.hours,
     ))
 }
 
@@ -747,8 +741,7 @@ pub(crate) fn login(
 pub(crate) fn certs(what: &Certs) -> Result<String, String> {
     match what {
         Certs::Show { file } => {
-            let text = std::fs::read_to_string(file)
-                .map_err(|err| format!("{}: {err}", file.display()))?;
+            let text = Chain::named(file)?.read()?;
             let shown = cert::chain_from_text(&text)?
                 .iter()
                 .map(|cert| cert.body().map(|body| shown(&body)))

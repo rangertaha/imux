@@ -69,8 +69,8 @@ pub struct Ca {
     pub tags: Vec<String>,
     /// This node's own chain, presented to the peers it reaches.
     pub chain: Vec<crate::cert::Cert>,
-    /// The file it was read from: a renewed chain is kept there.
-    pub chain_path: Option<PathBuf>,
+    /// Where it was read from: a renewed chain is kept there.
+    pub chain_at: Option<crate::records::Chain>,
     /// How long a peer that is not in mesh.toml has to present its chain.
     pub wait: std::time::Duration,
     /// The CA's revocation list as given (`[ca] revocations`), as text.
@@ -117,11 +117,15 @@ impl CaFile {
                     .map_err(|err| format!("ca.most: {err}"))?,
             ),
         };
-        let chain_path = self.chain.as_deref().map(expand).transpose()?;
-        let chain = match &chain_path {
-            Some(path) => {
-                let text = std::fs::read_to_string(path)
-                    .map_err(|err| format!("ca.chain {}: {err}", path.display()))?;
+        let chain_at = self
+            .chain
+            .as_deref()
+            .map(crate::records::Chain::named)
+            .transpose()
+            .map_err(|err| format!("ca.chain: {err}"))?;
+        let chain = match &chain_at {
+            Some(at) => {
+                let text = at.read().map_err(|err| format!("ca.chain {err}"))?;
                 crate::cert::chain_from_text(&text)?
             }
             None => Vec::new(),
@@ -132,7 +136,7 @@ impl CaFile {
             most,
             tags: self.tags,
             chain,
-            chain_path,
+            chain_at,
             wait: std::time::Duration::from_secs(self.wait.max(1)),
             revocations: match &self.revocations {
                 Some(path) => {

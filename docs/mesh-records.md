@@ -15,13 +15,12 @@ where, admitted until when); and each session's door (`mesh_door`,
 which shell commands try first, a path outside the sockets' folder
 never taken). Reading what grants access needs an operator, changing it
 an admin. The machine keeps its own all the same, never older than the store:
-the configuration the store holds is copied into the state folder
-(`config.json`, taken in place of mesh.toml while mesh.toml says what
-it said when copied; a mesh.toml changed since is the person's word), the
-revocations and every audit entry to imux's own encrypted database
-(`kept/state.sqlite3`, where layouts and notes are too; a revocation is a
-row of its own, only ever added, so two sessions writing at once each
-add). A node that finds no store
+a copy of the configuration the store holds (taken in place of mesh.toml
+while mesh.toml says what it said when copied; a mesh.toml changed since
+is the person's word), the revocations, every audit entry and this node's
+own chains, in imux's own encrypted database (`kept/state.sqlite3`, where
+layouts and notes are too; a revocation is a row of its own, only ever
+added, so two sessions writing at once each add). A node that finds no store
 (it stopped, is not up yet, or is another session's, waiting on the
 database) takes these, and lets no peer back in that the store took
 away or revoked. A store that comes up later (`store.ready`, each time

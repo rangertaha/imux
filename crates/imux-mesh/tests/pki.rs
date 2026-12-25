@@ -190,6 +190,21 @@ fn a_person_logs_in_with_their_key_and_chain() {
         ("alice", Some(imux_kernel::Role::Operator))
     );
     assert!(grant.until <= now + 2 * 3600 + 1);
+    // Kept by imux unless a file is named: no file of it, shown by name.
+    let said = mesh(
+        &[
+            "login",
+            "--user-key",
+            &path("alice.key"),
+            "--user-chain",
+            &path("alice.chain"),
+        ],
+        &dir,
+    );
+    assert!(said.contains("kept:session"), "{said}");
+    assert!(!dir.join("imux/mesh/session.chain").exists());
+    let shown = mesh(&["cert", "show", "kept:session"], &dir);
+    assert!(shown.contains("alice@"), "{shown}");
     // Someone else's key with alice's chain: refused.
     mesh(&["key", "new", &path("mallory.key")], &dir);
     let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))

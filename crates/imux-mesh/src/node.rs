@@ -3546,8 +3546,8 @@ impl Node {
 
     /// This node's chain, when `[ca] issuer` names who issued it and a
     /// third or less of its time is left: renewal asked of the issuer
-    /// (once an hour at most), and its answer, when one came, kept in
-    /// the chain's file and presented to the peers from now on.
+    /// (once an hour at most), and its answer, when one came, kept
+    /// where the chain was and presented to the peers from now on.
     fn renew_own(&mut self) {
         if let Some(waiting) = self.renewing.0.as_mut() {
             match waiting.try_recv() {
@@ -3565,7 +3565,7 @@ impl Node {
         let Some(ca) = self.config.ca.as_ref() else {
             return;
         };
-        let (Some(issuer), Some(_)) = (ca.issuer, ca.chain_path.as_ref()) else {
+        let (Some(issuer), Some(_)) = (ca.issuer, ca.chain_at.as_ref()) else {
             return;
         };
         let asked_lately = self
@@ -3680,23 +3680,20 @@ impl Node {
     }
 
     /// A renewed chain `answer` (its text, as JSON): checked to hold for
-    /// this node, kept in the chain's file, and presented from now on.
+    /// this node, kept where the last was, and presented from now on.
     fn take_renewed(&mut self, answer: &Value) -> Result<(), String> {
         let text = answer.as_str().ok_or("the answer is no chain")?;
         let me = self.id();
         let session = self.own.as_ref().map(|own| own.session.clone());
         let ca = self.config.ca.as_mut().ok_or("no [ca]")?;
-        let path = ca.chain_path.clone().ok_or("no chain file")?;
+        let at = ca.chain_at.clone().ok_or("no chain named")?;
         let chain = crate::cert::chain_from_text(text)?;
         // Checked as it is presented: behind the session, on a token.
         let presented: Vec<_> = session.into_iter().chain(chain.iter().cloned()).collect();
         crate::cert::check(&presented, &ca.root, &me, now_ms() / 1000, &|_, _| false)?;
-        let mut kept = text.trim().to_owned();
-        kept.push('\n');
-        imux_kernel::dirs::write_whole(&path, kept.as_bytes())
-            .map_err(|err| format!("{}: {err}", path.display()))?;
+        at.write(text)?;
         ca.chain.clone_from(&chain);
-        // The file's too: the configuration is made again from it at each
+        // The configuration's too: the configuration is made again from it at each
         // rebuild, which would present the old chain once more.
         if let Some(ca) = self.file.ca.as_mut() {
             ca.chain = chain;

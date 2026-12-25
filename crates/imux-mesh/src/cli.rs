@@ -1160,15 +1160,18 @@ impl Extension {
     /// `config` with the network key an older imux left in a file moved
     /// to the keychain, and kept so; as it was when it cannot be.
     fn network_key_moved(&mut self, config: Value) -> Value {
-        let Some(dir) = config::state_dir() else {
+        let Some(records) = Records::here() else {
             return config;
         };
-        let moved = crate::join::moved(&config, &dir).and_then(|moved| {
+        let moved = crate::join::moved(&config, records.dir()).and_then(|moved| {
             let Some((now, file)) = moved else {
                 return Ok(None);
             };
             if let Err(why) = self.keep(&now) {
-                crate::join::forget(&crate::join::replaced(Some(&now), &config, &dir));
+                crate::join::forget(
+                    &crate::join::replaced(Some(&now), &config, &records),
+                    &records,
+                );
                 return Err(why);
             }
             let aside = vault::put_aside(&file)?;
@@ -1238,18 +1241,18 @@ impl Extension {
         stored::file_config(&self.path)
     }
 
-    /// The store's configuration `value` copied into the state folder,
+    /// The store's configuration `value` copied into this machine's records,
     /// for when no store answers ([`stored::fallback`]).
     fn keep_copy(&self, value: &Value) -> Result<(), String> {
-        let dir = config::state_dir().ok_or("no state folder")?;
-        stored::keep_copy(value, &self.path, &dir)
+        let records = Records::here().ok_or("no state folder")?;
+        stored::keep_copy(value, &self.path, &records)
     }
 
     /// The configuration: the store's while it runs (mesh.toml's kept
     /// there when it has none, or when it was changed while no store
     /// answered: [`stored::settle`]), else mesh.toml's. Which it was is
-    /// [`Extension::stored`]. The store's is copied into the state folder
-    /// too: what a node takes when no store answers is never older than
+    /// [`Extension::stored`]. The store's is copied into this machine's
+    /// records too: what a node takes when no store answers is never older than
     /// the store (a peer taken away there stays away), nor the store's
     /// than what was changed while it was away. When both changed, neither
     /// is taken: refused.
@@ -1258,8 +1261,8 @@ impl Extension {
             Ok(answer) => {
                 self.stored = true;
                 if answer["config"].is_object() {
-                    let dir = config::state_dir();
-                    let settled = stored::settle(&answer["config"], &self.path, dir.as_deref())
+                    let records = Records::here();
+                    let settled = stored::settle(&answer["config"], &self.path, records.as_ref())
                         .inspect_err(|_| self.stored = false)?;
                     let value = match settled {
                         stored::Settled::Store(value) => {
@@ -1271,9 +1274,9 @@ impl Extension {
                         stored::Settled::Files(value) => {
                             Config::from_value(&value)
                                 .map_err(|err| format!("{}: {err}", self.path.display()))?;
-                            let dir = dir.ok_or("no state folder")?;
+                            let records = records.ok_or("no state folder")?;
                             let (session, path) = (&mut self.session, &self.path);
-                            stored::keep_stored(&value, path, &dir, |value| {
+                            stored::keep_stored(&value, path, &records, |value| {
                                 session
                                     .call("store.mesh.configure", json!({ "config": value }))
                                     .map(drop)
@@ -1300,7 +1303,7 @@ impl Extension {
             }
             Err(err) if stored::absent(&err) => {
                 self.stored = false;
-                stored::fallback(&self.path, config::state_dir().as_deref())
+                stored::fallback(&self.path, Records::here().as_ref())
             }
             Err(err) => Err(err),
         }
@@ -1584,25 +1587,24 @@ impl Extension {
 
     /// `mesh.join {bootstrap?, relays?, listen?, mdns?, pnet_key?, ca_root?,
     /// ca_most?, chain?, peers?}`: a network joined ([`crate::join`]): its
-    /// key in the keychain, its chain in a file, the configuration kept and
+    /// key in the keychain, its chain with the records, the configuration kept and
     /// taken. What it answers names no secret.
     fn join(&mut self, params: &Value) -> Result<Value, String> {
         let join = crate::join::Join::from_params(params)?;
-        let dir = config::state_dir().ok_or("no state folder for the network's secrets")?;
+        let records = Records::here().ok_or("no state folder for the network's secrets")?;
         let before = self.configured()?;
-        let joined = crate::join::join(before.clone(), &join, &dir)?;
+        let joined = crate::join::join(before.clone(), &join, &records)?;
         let kept = Config::from_value(&joined.config).and_then(|_| self.keep(&joined.config));
         if let Err(why) = kept {
-            crate::join::forget(&joined.written);
+            crate::join::forget(&joined.written, &records);
             return Err(why);
         }
         // The secrets this join replaced: its configuration's, no longer
         // named (never another session's).
-        crate::join::forget(&crate::join::replaced(
-            before.as_ref(),
-            &joined.config,
-            &dir,
-        ));
+        crate::join::forget(
+            &crate::join::replaced(before.as_ref(), &joined.config, &records),
+            &records,
+        );
         let taken = self.restart()?;
         Ok(json!({ "network": joined.said, "node": taken }))
     }
@@ -1615,13 +1617,13 @@ impl Extension {
         let current = self
             .configured()?
             .ok_or("no network to leave: the mesh has no configuration")?;
-        let dir = config::state_dir().ok_or("no state folder")?;
-        let (config, files) = crate::join::leave(current, forget, &dir);
+        let records = Records::here().ok_or("no state folder")?;
+        let (config, secrets) = crate::join::leave(current, forget, &records);
         Config::from_value(&config)?;
         self.keep(&config)?;
-        crate::join::forget(&files);
+        crate::join::forget(&secrets, &records);
         let taken = self.restart()?;
-        Ok(json!({ "left": true, "secrets_deleted": files.len(), "node": taken }))
+        Ok(json!({ "left": true, "secrets_deleted": secrets.len(), "node": taken }))
     }
 
     /// The node started again on the configuration kept: what a join or a
@@ -1670,15 +1672,15 @@ impl Extension {
     }
 
     /// Keeps configuration `value`: in the store when one answers (asked
-    /// each time: one come up since is used), its copy in the state folder
+    /// each time: one come up since is used), its copy in the records
     /// first and put back when the store does not take it
     /// ([`stored::keep_stored`]); else as mesh.toml.
     fn keep(&mut self, value: &Value) -> Result<(), String> {
-        let Some(dir) = config::state_dir() else {
+        let Some(records) = Records::here() else {
             return self.keep_file(value);
         };
         let (session, path) = (&mut self.session, &self.path);
-        let kept = stored::keep_stored(value, path, &dir, |value| {
+        let kept = stored::keep_stored(value, path, &records, |value| {
             session
                 .call("store.mesh.configure", json!({ "config": value }))
                 .map(drop)

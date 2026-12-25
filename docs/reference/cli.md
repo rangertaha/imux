@@ -1676,8 +1676,8 @@ Options:
                                  the token's slot, with --pkcs11]
       --hours <HOURS>            How long it lasts, 1 to 8760 hours (a year) [default: 8]
       --role <ROLE>              The role it asks for: never more than the person's [default: admin]
-      --out <OUT>                Where the chain goes [default: `session.chain` in the mesh's state
-                                 folder]: what `[ca] chain` names
+      --out <OUT>                A file the chain goes to [default: kept by imux, as
+                                 `kept:session`]: what `[ca] chain` names
       --pkcs11 <PKCS11>          A PKCS#11 module: the key is on a token (a `YubiKey`:
                                  `libykcs11.so`), its PIN in `IMUX_PKCS11_PIN`
       --slot <SLOT>              The key's PIV slot (9a, 9c, 9d, 9e) or `id:HEX` [default: 9c for a
@@ -1712,7 +1712,7 @@ Show a chain's certificates, as JSON
 Usage: imux mesh cert show [OPTIONS] <FILE>
 
 Arguments:
-  <FILE>  The file (a certificate a line, leaf first)
+  <FILE>  The file (a certificate a line, leaf first), or `kept:NAME`
 
 Options:
   -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the

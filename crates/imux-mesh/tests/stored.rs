@@ -198,8 +198,11 @@ fn the_mesh_keeps_its_records_in_the_store() {
     assert_eq!(config["config"]["peer"]["laptop"]["role"], "operator");
     let peers = session.call("mesh.peers", "{}").unwrap();
     assert!(peers.to_string().contains(&laptop), "{peers}");
-    let copy = dir.join("state/imux/mesh/config.json");
-    let file = std::fs::read_to_string(&copy).unwrap();
+    let state = dir.join("state/imux/mesh");
+    let records = Records::of(&state, |state| {
+        Some(Keychain::Folder(state.parent()?.join("keychain")))
+    });
+    let file = records.copy().unwrap().unwrap().to_string();
     assert!(
         file.contains(&laptop),
         "copied for when no store runs: {file}"
@@ -268,8 +271,9 @@ fn the_mesh_keeps_its_records_in_the_store() {
     session.until("mesh.peers", "{}", |peers| {
         peers.to_string().contains(&direct)
     });
-    let file = std::fs::read_to_string(&copy).unwrap();
+    let file = records.copy().unwrap().unwrap().to_string();
     assert!(file.contains(&direct), "{file}");
+    assert!(!state.join("config.json").exists(), "in the database alone");
 
     // What the mesh would refuse is not kept.
     let refused = session.run(
@@ -289,10 +293,6 @@ fn the_mesh_keeps_its_records_in_the_store() {
         .unwrap();
     session.until("store.mesh.trust", "{}", |trust| {
         trust["revoked"] == serde_json::json!([laptop])
-    });
-    let state = dir.join("state/imux/mesh");
-    let records = Records::of(&state, |state| {
-        Some(Keychain::Folder(state.parent()?.join("keychain")))
     });
     let revoked = || records.trust().unwrap().to_value()["revoked"].to_string();
     assert!(revoked().contains(&laptop), "kept here too: {}", revoked());
@@ -354,7 +354,7 @@ fn the_mesh_keeps_its_records_in_the_store() {
             .get("laptop")
             .is_none()
     );
-    let file = std::fs::read_to_string(&copy).unwrap();
+    let file = records.copy().unwrap().unwrap().to_string();
     assert!(!file.contains(&laptop), "gone from the copy too: {file}");
 
     // The store stopped: the node, reloaded, takes the files, which know

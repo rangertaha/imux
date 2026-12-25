@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use imux_kernel::keychain::Keychain;
+use imux_mesh::records::Records;
 use serde_json::Value;
 
 fn imux_bin() -> PathBuf {
@@ -1195,7 +1197,12 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     let ca_said = &config["config"]["ca"];
     assert_eq!(ca_said["root"], root.as_str(), "{config}");
     assert_eq!(ca_said["issuer"], a_id.as_str(), "{config}");
-    let chain = std::fs::read_to_string(ca_said["chain"].as_str().unwrap()).unwrap();
+    let kept = ca_said["chain"].as_str().unwrap().strip_prefix("kept:");
+    let kept = kept.unwrap().to_owned();
+    let records = Records::of(&b.dir.join("state/imux/mesh"), |state| {
+        Some(Keychain::Folder(state.parent()?.join("keychain")))
+    });
+    let chain = records.chain(&kept).unwrap().unwrap();
     let chain = imux_mesh::cert::chain_from_text(&chain).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1232,7 +1239,6 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
 
     // b's chain due (two of its three days gone): b asks its issuer, which
     // signs it again, the same name and tags, three days from now.
-    let path = PathBuf::from(ca_said["chain"].as_str().unwrap());
     let issuing = imux_mesh::config::key(&a.dir.join("ca/ca.key")).unwrap();
     let ca_cert = std::fs::read_to_string(a.dir.join("ca/ca.cert")).unwrap();
     let b_key = imux_mesh::cert::key_from_text(&b_id).unwrap();
@@ -1247,12 +1253,14 @@ fn an_enrollment_code_gets_a_server_its_certificate_once_and_it_joins_the_fleet(
     body.tags = vec!["web".to_owned()];
     body.not_before = now - 2 * 86_400;
     let due = imux_mesh::cert::Cert::sign(&body, &issuing).unwrap();
-    std::fs::write(&path, format!("{}\n{}", due.to_text(), ca_cert.trim())).unwrap();
+    records
+        .keep_chain(&kept, &format!("{}\n{}", due.to_text(), ca_cert.trim()))
+        .unwrap();
     b.call("mesh.reload", "{}").unwrap();
     let since = std::time::Instant::now();
     let renewed = loop {
         let chain =
-            imux_mesh::cert::chain_from_text(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            imux_mesh::cert::chain_from_text(&records.chain(&kept).unwrap().unwrap()).unwrap();
         let body = chain[0].body().unwrap();
         if body.not_before >= now - 60 {
             break body;

@@ -1,7 +1,8 @@
-//! Where the mesh's records are: its trust ([`Trust`]) and its audit log,
-//! in imux's own encrypted database ([`imux_store::state`]), or in the
-//! mesh's state folder's files on a machine with no keychain, where that
-//! database cannot be.
+//! Where the mesh's records are: its trust ([`Trust`]), its audit log,
+//! this node's chains and the copy of the store's configuration. In imux's
+//! own encrypted database ([`imux_store::state`]), or in the mesh's state
+//! folder's files on a machine with no keychain, where that database
+//! cannot be.
 //!
 //! In the database a trust record is a row, only ever added: two nodes
 //! adding at once each add theirs, and neither takes the other's away.
@@ -23,6 +24,22 @@ const REVOKED: &str = "mesh.revoked";
 const REVOCATIONS: &str = "mesh.revocations";
 const HANDOVERS: &str = "mesh.handovers";
 const AUDIT: &str = "mesh.audit";
+const CHAINS: &str = "mesh.chain";
+const CONFIG: &str = "mesh.config";
+/// The one name [`CONFIG`] has.
+const COPY: &str = "copy";
+/// The file the configuration's copy was in, and is in without the
+/// database.
+const COPY_FILE: &str = "config.json";
+
+/// How the configuration names a chain kept here: `kept:NAME`.
+pub const KEPT: &str = "kept:";
+
+/// The chain `imux mesh login` keeps.
+pub const SESSION: &str = "session";
+
+/// What the chain of a joined network is kept as starts with.
+pub const NETWORK: &str = "network-";
 
 /// The files each trust record was in, and is in without the database.
 const FILES: [&str; 3] = ["revoked", "revocations", "handovers"];
@@ -75,6 +92,12 @@ impl Records {
         }
     }
 
+    /// The mesh's state folder.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The database, opened when it was not; none where files are used.
     fn database(&self) -> Result<Option<Arc<State>>, String> {
         let folder = self.dir.parent().unwrap_or(&self.dir);
@@ -102,6 +125,102 @@ impl Records {
         }
         add(&state, more)?;
         kept(&state)
+    }
+
+    /// The copy of the store's configuration ([`crate::stored`]), when
+    /// one was kept.
+    pub fn copy(&self) -> Result<Option<Value>, String> {
+        let text = self.text(CONFIG, COPY, &self.dir.join(COPY_FILE))?;
+        Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    /// `copy` kept in place of the one there; none, none kept.
+    pub fn keep_copy(&self, copy: Option<&Value>) -> Result<(), String> {
+        let file = self.dir.join(COPY_FILE);
+        match copy {
+            Some(copy) => self.keep_text(CONFIG, COPY, &file, &copy.to_string()),
+            None => self.forget_text(CONFIG, COPY, &file),
+        }
+    }
+
+    /// This node's chain kept as `name`.
+    pub fn chain(&self, name: &str) -> Result<Option<String>, String> {
+        self.text(CHAINS, name, &self.chain_file(name))
+    }
+
+    /// Chain `text` kept as `name`, whole over the last: never a moment
+    /// with none.
+    pub fn keep_chain(&self, name: &str, text: &str) -> Result<(), String> {
+        let text = format!("{}\n", text.trim());
+        self.keep_text(CHAINS, name, &self.chain_file(name), &text)
+    }
+
+    /// No chain kept as `name` any more.
+    pub fn forget_chain(&self, name: &str) -> Result<(), String> {
+        self.forget_text(CHAINS, name, &self.chain_file(name))
+    }
+
+    fn chain_file(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.chain"))
+    }
+
+    /// The text kept as `name` of `kind`; `file` is where it is without
+    /// the database, and where an older imux left it.
+    fn text(&self, kind: &str, name: &str, file: &Path) -> Result<Option<String>, String> {
+        let text = if let Some(state) = self.database()? {
+            self.move_text(&state, kind, name, file)?;
+            state.get(kind, name)?.map(|kept| kept.text)
+        } else {
+            Some(read_kept(file).map_err(|err| format!("{}: {err}", file.display()))?)
+        };
+        Ok(text.filter(|text| !text.is_empty()))
+    }
+
+    fn keep_text(&self, kind: &str, name: &str, file: &Path, text: &str) -> Result<(), String> {
+        if let Some(state) = self.database()? {
+            // An older imux's file first: left there, it would be taken
+            // for a newer one the next time.
+            self.move_text(&state, kind, name, file)?;
+            return state.put(kind, name, text, crate::node::now_ms());
+        }
+        imux_kernel::dirs::private_dir(&self.dir)
+            .and_then(|()| imux_kernel::dirs::write_whole(file, text.as_bytes()))
+            .map_err(|err| format!("{}: {err}", file.display()))
+    }
+
+    fn forget_text(&self, kind: &str, name: &str, file: &Path) -> Result<(), String> {
+        if let Some(state) = self.database()? {
+            state.delete(kind, name)?;
+        }
+        match std::fs::remove_file(file) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {err}", file.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `file`, when an older imux wrote one, put in the database over what
+    /// is there (it is the later) and set aside once read back.
+    fn move_text(&self, state: &State, kind: &str, name: &str, file: &Path) -> Result<(), String> {
+        if !file.exists() {
+            return Ok(());
+        }
+        let _lock = trust::lock(&self.dir)?;
+        let failed = |err: std::io::Error| format!("{}: {err}", file.display());
+        // Another session moved it while the lock was waited for.
+        if !file.exists() {
+            return Ok(());
+        }
+        let text = read_kept(file).map_err(failed)?;
+        state.put(kind, name, &text, crate::node::now_ms())?;
+        if state.get(kind, name)?.is_none_or(|kept| kept.text != text) {
+            return Err(format!(
+                "imux's database did not give {} back as it was",
+                file.display()
+            ));
+        }
+        set_aside(file).map_err(failed)
     }
 
     /// Those of `names` there as files in the state folder.
@@ -207,6 +326,84 @@ impl Records {
             .saturating_sub(usize::try_from(most).unwrap_or(usize::MAX));
         Ok(filed.split_off(first))
     }
+}
+
+/// Where this node's chain is, as `[ca] chain` names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chain {
+    /// A file of the person's.
+    File(PathBuf),
+    /// Kept here, by this name.
+    Kept(String),
+}
+
+impl Chain {
+    /// What `named` names: `kept:NAME`, or a file. The path an older imux
+    /// kept a chain at (`session.chain`, `network-N.chain` in the state
+    /// folder) names the one kept here now, so a mesh.toml with it in
+    /// still holds.
+    pub fn named(named: &str) -> Result<Self, String> {
+        if let Some(name) = named.strip_prefix(KEPT) {
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+            if name.is_empty() || !name.chars().all(plain) {
+                return Err(format!("{named}: letters, digits, - and _ after {KEPT}"));
+            }
+            return Ok(Self::Kept(name.to_owned()));
+        }
+        let path = imux_kernel::dirs::expand_home(named)
+            .ok_or_else(|| format!("{named}: no home folder"))?;
+        let dir = crate::config::state_dir();
+        Ok(match dir.and_then(|dir| ours(&path, &dir)) {
+            Some(name) => Self::Kept(name),
+            None => Self::File(path),
+        })
+    }
+
+    /// The chain's text.
+    pub fn read(&self) -> Result<String, String> {
+        match self {
+            Self::File(path) => std::fs::read_to_string(path).map_err(|err| err.to_string()),
+            Self::Kept(name) => records()?.chain(name)?.ok_or_else(|| {
+                "none kept: `imux mesh login`, or join the network again".to_owned()
+            }),
+        }
+        .map_err(|err| format!("{self}: {err}"))
+    }
+
+    /// `text` kept as the chain, whole over the last.
+    pub fn write(&self, text: &str) -> Result<(), String> {
+        match self {
+            Self::File(path) => {
+                let text = format!("{}\n", text.trim());
+                imux_kernel::dirs::write_whole(path, text.as_bytes()).map_err(|err| err.to_string())
+            }
+            Self::Kept(name) => records()?.keep_chain(name, text),
+        }
+        .map_err(|err| format!("{self}: {err}"))
+    }
+}
+
+impl std::fmt::Display for Chain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Kept(name) => write!(f, "{KEPT}{name}"),
+        }
+    }
+}
+
+fn records() -> Result<Records, String> {
+    Records::here().ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())
+}
+
+/// The name the chain at `path` is kept by, when it is one imux itself
+/// wrote into the state folder `dir`. A link there is the person's.
+pub(crate) fn ours(path: &Path, dir: &Path) -> Option<String> {
+    if path.parent() != Some(dir) || path.extension()? != "chain" || path.is_symlink() {
+        return None;
+    }
+    let name = path.file_stem()?.to_str()?;
+    (name == SESSION || name.starts_with(NETWORK)).then(|| name.to_owned())
 }
 
 /// `trust`'s records put in the database, those there already left.
@@ -378,8 +575,66 @@ mod tests {
         std::fs::write(base.join("keychain/LOCKED"), "").unwrap();
         assert!(records.trust().is_err());
         assert!(records.join(&trust("imux-handover-1:a")).is_err());
+        assert!(records.copy().is_err());
+        assert!(records.keep_chain(SESSION, "one").is_err());
+        assert!(!records.dir.join("session.chain").exists());
         assert!(!records.dir.join("revoked").exists(), "nothing in the open");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn an_older_imuxs_chain_and_configuration_move_in_and_a_later_one_counts() {
+        let (base, records) = records("chains", true);
+        let chain = records.dir.join("session.chain");
+        let write = |text: &str| imux_kernel::dirs::write_whole(&chain, text.as_bytes()).unwrap();
+        assert_eq!(records.chain(SESSION).unwrap(), None);
+        write("one\n");
+        assert_eq!(records.chain(SESSION).unwrap().unwrap(), "one\n");
+        assert!(!chain.exists());
+        assert!(records.dir.join("session.chain.moved").exists());
+        records.keep_chain(SESSION, "two").unwrap();
+        assert_eq!(records.chain(SESSION).unwrap().unwrap(), "two\n");
+        assert!(!chain.exists(), "kept in the database alone");
+        // An older imux's login since: the later word, until the next.
+        write("three\n");
+        assert_eq!(records.chain(SESSION).unwrap().unwrap(), "three\n");
+        write("four\n");
+        records.keep_chain(SESSION, "five").unwrap();
+        assert_eq!(records.chain(SESSION).unwrap().unwrap(), "five\n");
+        write("six\n");
+        records.forget_chain(SESSION).unwrap();
+        assert_eq!(records.chain(SESSION).unwrap(), None);
+
+        let config = serde_json::json!({ "config": { "mdns": true } });
+        std::fs::write(records.dir.join(COPY_FILE), config.to_string()).unwrap();
+        assert_eq!(records.copy().unwrap(), Some(config));
+        assert!(!records.dir.join(COPY_FILE).exists());
+        records.keep_copy(None).unwrap();
+        assert_eq!(records.copy().unwrap(), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_chain_is_named_by_what_keeps_it() {
+        let dir = Path::new("/state/imux/mesh");
+        let ours = |path: &str| ours(Path::new(path), dir);
+        assert_eq!(ours("/state/imux/mesh/session.chain").unwrap(), "session");
+        assert_eq!(
+            ours("/state/imux/mesh/network-1f.chain").unwrap(),
+            "network-1f"
+        );
+        assert_eq!(ours("/state/imux/mesh/web1.chain"), None, "the person's");
+        assert_eq!(ours("/srv/session.chain"), None);
+        let kept = Chain::named("kept:network-1f").unwrap();
+        assert_eq!(kept, Chain::Kept("network-1f".to_owned()));
+        assert_eq!(kept.to_string(), "kept:network-1f");
+        assert_eq!(
+            Chain::named("/srv/hub.chain").unwrap(),
+            Chain::File("/srv/hub.chain".into())
+        );
+        for bad in ["kept:", "kept:../key", "kept:a/b"] {
+            assert!(Chain::named(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -390,6 +645,9 @@ mod tests {
         assert!(records.dir.join("revoked").exists());
         assert_eq!(records.trust().unwrap(), given);
         assert!(records.audit_writer().unwrap().is_none());
+        records.keep_chain(SESSION, "one").unwrap();
+        assert!(records.dir.join("session.chain").exists());
+        assert_eq!(records.chain(SESSION).unwrap().unwrap(), "one\n");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
