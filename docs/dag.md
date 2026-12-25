@@ -101,9 +101,9 @@ way, a relative `cwd` and a pipe's relative `file:PATH` are taken from
 the plan file's folder (a link's own folder, not its target's), and `~`
 is the home folder in both. A plan that is no file (`imux dag
 /dev/stdin`, `<(gen-plan)`) takes them from the current folder. While a
-served plan runs, its record is kept in
-`$XDG_STATE_HOME/imux/dag/runs/ID/` (made as the session's first run
-begins), `ID` the session's own (random, given as it starts, kept
+served plan runs, its record is kept in imux's encrypted database (with
+no keychain, in `$XDG_STATE_HOME/imux/dag/runs/ID/`, the folder of its
+lock, made as the session's first run begins), by `ID`, the session's own (random, given as it starts, kept
 through `imux rename` and saved with its layout, so the session brought
 back after a crash is the same one; `session_id` of `session.metrics`):
 a dag extension of the same session started after one that was killed

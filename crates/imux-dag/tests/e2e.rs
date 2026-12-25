@@ -9,6 +9,9 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use imux_kernel::keychain::Keychain;
+use imux_state::Place;
+
 /// The `imux` built beside this package's `imux-dag`.
 fn imux_bin() -> PathBuf {
     let dag = PathBuf::from(env!("CARGO_BIN_EXE_imux-dag"));
@@ -958,11 +961,21 @@ impl Session {
     /// A session whose dag extension it keeps running itself (as one
     /// enabled is), waited for.
     fn start_served(name: &str) -> Self {
+        Self::served(name, true)
+    }
+
+    /// One with no keychain: its layout and its runs' records are files.
+    fn start_served_in_files(name: &str) -> Self {
+        Self::served(name, false)
+    }
+
+    fn served(name: &str, keychain: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("imux-dag-e2e-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // With no keychain its layout is a file, which some here read.
-        std::fs::create_dir_all(dir.join("state/keychain")).unwrap();
-        std::fs::write(dir.join("state/keychain/NONE"), "").unwrap();
+        if !keychain {
+            std::fs::create_dir_all(dir.join("state/keychain")).unwrap();
+            std::fs::write(dir.join("state/keychain/NONE"), "").unwrap();
+        }
         std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
         dag_on(&dir);
         std::fs::write(
@@ -1002,6 +1015,16 @@ impl Session {
         .unwrap();
     }
 
+    /// The texts of `kind` in its database.
+    fn kept(&self, kind: &'static str) -> Vec<String> {
+        let place = Place::of(&self.dir.join("state/imux"), |state| {
+            Some(Keychain::Folder(state.parent()?.join("keychain")))
+        });
+        let read = |(name, _): (String, u64)| place.slot(kind, &name, "none").read().unwrap();
+        let names = place.names(kind).unwrap();
+        names.into_iter().filter_map(read).collect()
+    }
+
     /// Whether a pane titled `title` runs.
     fn runs(&self, title: &str) -> bool {
         self.panes()
@@ -1026,12 +1049,17 @@ fn a_run_cut_off_by_a_crash_is_ended_as_the_session_comes_back_never_run_again()
         session.runs("slow") && ran.exists()
     });
     // Its layout saved with the task's pane in it.
-    let saved = session
-        .dir
-        .join(format!("state/imux/{}.json", session.name));
     wait_for("the layout is saved", || {
-        std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("slow"))
+        session
+            .kept("layout")
+            .iter()
+            .any(|text| text.contains("slow"))
     });
+    let records = session.kept("dag");
+    assert!(
+        records.len() == 1 && records[0].contains("slow"),
+        "its record, in the database: {records:?}"
+    );
     // The server killed (no time to save or end anything): the parent of
     // its first pane's shell.
     let shell = session
@@ -1113,7 +1141,7 @@ fn a_run_goes_on_through_a_rename_and_runs_after_it_reach_the_new_name() {
 
 #[test]
 fn a_layout_copied_and_started_takes_an_id_of_its_own_never_the_runs_of_the_first() {
-    let session = Session::start_served("dag-twin");
+    let session = Session::start_served_in_files("dag-twin");
     session.dag("slow.toml", "[task.slow]\nrun = \"sleep 60\"\n");
     wait_for("the slow task runs", || session.runs("slow"));
     let state = session.dir.join("state/imux");
@@ -1157,6 +1185,10 @@ fn a_kept_task_pane_brought_back_by_its_session_never_waits_at_its_gate() {
             .iter()
             .any(|pane| pane["title"] == "hello" && pane["status"]["exit_code"] == 0)
     });
+    wait_for("the run is over, its record kept with the pane", || {
+        let records = session.kept("dag");
+        records.len() == 1 && records[0].contains("\"over\":true")
+    });
     let out = session.run(&imux_bin(), &["kill", "--keep", "-t", "dag-kept"]);
     assert!(out.status.success(), "{out:?}");
     session.begin();
@@ -1167,19 +1199,8 @@ fn a_kept_task_pane_brought_back_by_its_session_never_waits_at_its_gate() {
         !session.panes().iter().any(|pane| pane["title"] == "hello")
     });
     assert!(gone, "not at its gate for ever: {:?}", session.panes());
-    let runs = session.dir.join("state/imux/dag/runs");
     wait_for("the record goes with the pane", || {
-        std::fs::read_dir(&runs)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .all(|dir| {
-                std::fs::read_dir(dir.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .all(|file| file.path().extension().is_none_or(|ext| ext != "json"))
-            })
+        session.kept("dag").is_empty()
     });
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), "hello\n");
 }
@@ -1200,4 +1221,5 @@ fn a_session_killed_mid_run_leaves_no_run_folder() {
     let out = session.run(&imux_bin(), &["kill", "-t", "dag-gone"]);
     assert!(out.status.success(), "{out:?}");
     assert!(!runs.exists(), "forgotten with its session");
+    assert_eq!(session.kept("dag"), Vec::<String>::new());
 }

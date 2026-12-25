@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
+imux-state.workspace = true
 # The session's own reader of a command: a plan's layout and workspace
 # checked as the session will read them.
 i3tui-core.workspace = true
@@ -27,6 +28,10 @@ i3tui-core.workspace = true
 imux-fleet.workspace = true
 # The DAG file.
 toml = "1"
+
+[dev-dependencies]
+# A session's records, read as the imux it runs keeps them.
+imux-state = { workspace = true, features = ["database"] }
 
 [lints]
 workspace = true

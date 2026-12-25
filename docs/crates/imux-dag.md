@@ -333,8 +333,9 @@ The store keeps these as history when it runs.
 
 ## Records and restarts
 
-A served run keeps a record in `$XDG_STATE_HOME/imux/dag/runs/ID/`, `ID`
-being the session's own id. Its tasks' panes open at a gate and run
+A served run keeps a record in imux's encrypted database (with no
+keychain, in `$XDG_STATE_HOME/imux/dag/runs/ID/`), by `ID`, the session's
+own id. That folder holds the runs' locks either way. Its tasks' panes open at a gate and run
 only once the record names them. If the extension or the session is
 killed mid-run, the next dag extension of that session closes the panes
 the record names and publishes those tasks and the run `failed`, `why`

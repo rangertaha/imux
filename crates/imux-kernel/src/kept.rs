@@ -1,9 +1,8 @@
 //! What a session keeps by its id, and when that may go.
 //!
 //! A session has an id of its own, kept in its saved layout and through
-//! renames; imux's extensions keep records by it (dag's runs folder
-//! `dag/runs/ID/`, agents' `agents/ID.json`) for the session brought
-//! back from that layout. [`may_forget`] is the one answer to whether
+//! renames; imux's extensions keep records by it (dag's of its runs, agents'
+//! of its agents) for the session brought back from that layout. [`may_forget`] is the one answer to whether
 //! they may be deleted, asked by every place that deletes them: a session
 //! ended on purpose, `imux forget`, and the sweeps of records long left.
 

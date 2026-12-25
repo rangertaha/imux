@@ -11,7 +11,7 @@
 )]
 
 use crate::plumbing;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use crate::{Ended, Plan, Scheduler, State};
 use clap::Parser;
 use imux_kernel::{FromKernel, ToKernel};
+use imux_state::{Place, Slot};
 use serde_json::{Value, json};
 
 /// How often the run looks at its timeouts while nothing happens.
@@ -193,7 +194,7 @@ struct Run {
     /// The run's record while it runs, served (`:dag`): what a dag
     /// extension started after this one ended finds, to close what it
     /// left running and tell of the run's end.
-    record: Option<PathBuf>,
+    record: Option<Slot>,
     /// The tasks whose panes are being opened, the scheduler not yet
     /// told: each pane once the session gave it (none before), in the
     /// record too, so a dag extension killed while a pane opens leaves
@@ -401,9 +402,9 @@ impl Run {
 
     /// Writes the run's record (served runs only): its name, its plan's,
     /// the tasks running, being opened and kept, by pane, and whether it
-    /// is over. Not synced: it outlives this program, not the machine.
+    /// is over.
     fn write_record(&self) {
-        let Some(path) = &self.record else {
+        let Some(record) = &self.record else {
             return;
         };
         let running: BTreeMap<&String, u32> = self
@@ -415,8 +416,8 @@ impl Run {
                 _ => None,
             })
             .collect();
-        write_record_file(
-            path,
+        keep_record(
+            record,
             &json!({
                 "run": self.id,
                 "plan": self.title,
@@ -1035,14 +1036,14 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
     run_plan_recorded(plan, title, imux, target, None)
 }
 
-/// Runs `plan` as [`run_plan`] does, its record kept in folder `records`
+/// Runs `plan` as [`run_plan`] does, its record kept among `records`
 /// while it runs, when given.
 fn run_plan_recorded(
     plan: Plan,
     title: &str,
     imux: &Path,
     target: Option<&str>,
-    records: Option<&Path>,
+    records: Option<&Runs>,
 ) -> Result<bool, String> {
     let mut session = Session::join(imux, target, "dag", &TOPICS)?;
     let began = std::time::SystemTime::now()
@@ -1052,13 +1053,14 @@ fn run_plan_recorded(
     // plan of the same name, begun the same millisecond, has: a run
     // kept no record (`imux dag PLAN`) claims its id the same way.
     let claims = records
-        .map(Path::to_path_buf)
-        .or_else(|| session_id(&mut session).and_then(|id| records_dir(&id)));
+        .cloned()
+        .or_else(|| session_id(&mut session).and_then(|id| Runs::here(&id)))
+        .map(|runs| runs.dir());
     let (id, alive) = match &claims {
         Some(dir) => claim_id(dir, &format!("{title}-{began}")),
         None => (format!("{title}-{began}-{}", std::process::id()), None),
     };
-    let record = records.map(|dir| dir.join(format!("{id}.json")));
+    let record = records.map(|runs| runs.slot(&id));
     let mut run = Run {
         id,
         title: title.to_owned(),
@@ -1090,7 +1092,7 @@ fn run_plan_recorded(
     // extension of a session brought back to close them by.
     if let Some(record) = run.record.clone().filter(|_| !cut_off) {
         if run.kept_panes.is_empty() {
-            let _ = std::fs::remove_file(record);
+            forget_record(&record);
         } else {
             run.over = true;
             run.write_record();
@@ -1154,7 +1156,7 @@ fn gone_within(session: &mut Session, within: Duration) -> bool {
     }
 }
 
-/// A run's id in records folder `dir`, `base` when it is free, else
+/// A run's id in runs folder `dir`, `base` when it is free, else
 /// `base-2`, `base-3`, …: the first whose lock could be made new, held
 /// (locked) while the run runs, so a record whose lock is free is one
 /// its run left. No lock when none could be made (the id `base`, as
@@ -1199,25 +1201,129 @@ fn session_id(session: &mut Session) -> Option<String> {
         .then(|| id.to_owned())
 }
 
-/// The folder served runs' records are kept in, for the session of id
-/// `id` ([`session_id`]): never by its name, which a session before it
-/// may have had (its pane numbers, and titles, given again since) and
-/// which it may change. Made only as a run claims its id there
-/// ([`claim_id`]).
-fn records_dir(id: &str) -> Option<PathBuf> {
-    Some(state_folder()?.join(RUNS).join(id))
+/// One session's runs: the records of the served ones, in imux's own
+/// database (`dag/runs/ID/RUN.json` in the state folder with no
+/// keychain), and in that folder, `dag/runs/ID`, their locks, which only
+/// a file can be. By the session's id ([`session_id`]), never its name,
+/// which a session before it may have had (its pane numbers, and titles,
+/// given again since) and which it may change.
+#[derive(Debug, Clone)]
+struct Runs {
+    place: Place,
+    id: String,
 }
 
-/// imux's state folder (`$XDG_STATE_HOME/imux`): its saved layouts, and
-/// every session's runs folder in [`RUNS`].
-fn state_folder() -> Option<PathBuf> {
-    Some(imux_kernel::dirs::state_home()?.join("imux"))
+/// The kind of text a run's record is kept as, named `ID/RUN`.
+const RECORDS: &str = "dag";
+
+impl Runs {
+    /// Session `id`'s, on this machine.
+    fn here(id: &str) -> Option<Self> {
+        Some(Self::of(&Place::here()?, id))
+    }
+
+    fn of(place: &Place, id: &str) -> Self {
+        Self {
+            place: place.clone(),
+            id: id.to_owned(),
+        }
+    }
+
+    /// The folder of their locks. Made only as a run claims its id there
+    /// ([`claim_id`]).
+    fn dir(&self) -> PathBuf {
+        self.place.folder().join(RUNS).join(&self.id)
+    }
+
+    /// Where run `run`'s record is kept.
+    fn slot(&self, run: &str) -> Slot {
+        let name = format!("{}/{run}", self.id);
+        let file = format!("{RUNS}/{name}.json");
+        self.place.slot(RECORDS, &name, &file)
+    }
+
+    /// The runs a record is kept of: those in the database, and those in
+    /// files (an older imux's, or with no keychain).
+    fn recorded(&self) -> Result<BTreeSet<String>, String> {
+        let mut runs: BTreeSet<String> = self
+            .place
+            .names(RECORDS)?
+            .into_iter()
+            .filter_map(|(name, _)| {
+                Some(name.strip_prefix(&self.id)?.strip_prefix('/')?.to_owned())
+            })
+            .collect();
+        for path in files_in(&self.dir(), "json") {
+            runs.extend(
+                path.file_stem()
+                    .and_then(|run| run.to_str())
+                    .map(str::to_owned),
+            );
+        }
+        Ok(runs)
+    }
+
+    /// Whether run `run`'s lock is held: it still runs.
+    fn held(&self, run: &str) -> bool {
+        lock_file_held(&self.dir().join(format!("{run}.lock")))
+    }
+
+    /// Whether any run still runs.
+    fn any_held(&self) -> bool {
+        files_in(&self.dir(), "lock")
+            .iter()
+            .any(|lock| lock_file_held(lock))
+    }
+
+    /// Every record deleted, and the folder with its locks. A record an
+    /// older imux left there, moved to the database since (`.moved`), is
+    /// the person's to delete: the folder stays with it.
+    fn forget(&self) -> Result<(), String> {
+        for run in self.recorded()? {
+            self.slot(&run).forget()?;
+        }
+        let dir = self.dir();
+        // A folder of this user's, never a link followed.
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "moved") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        let _ = std::fs::remove_dir(&dir);
+        Ok(())
+    }
+}
+
+/// The records and locks of session `id`'s runs deleted: the session
+/// ended on purpose, or its layout was forgotten. Nothing is while one of
+/// them still runs.
+pub fn forget_runs(place: &Place, id: &str) -> Result<(), String> {
+    let runs = Runs::of(place, id);
+    if runs.any_held() {
+        return Ok(());
+    }
+    runs.forget()
+}
+
+/// The files in `dir` with extension `ext`.
+fn files_in(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some(ext))
+        .collect()
 }
 
 /// The folder in the state folder every session's runs folder is in.
 const RUNS: &str = "dag/runs";
 
-/// How long a session's runs folder is kept untouched, its runs' locks
+/// How long a session's runs are kept untouched, their locks
 /// not held, before a dag extension of another session removes it: the
 /// session it was kept for is gone (killed, or ended by a crash and
 /// started afresh), or has run no plan since. Never one a saved layout
@@ -1225,38 +1331,47 @@ const RUNS: &str = "dag/runs";
 /// session brought back comes back to it, however old.
 const KEPT_FOR: Duration = Duration::from_hours(7 * 24);
 
-/// Removes the runs folders in state folder `state`'s [`RUNS`] (each
-/// session's, [`records_dir`]) that none of their files touched in
-/// [`KEPT_FOR`], no run still running holds a lock in, and whose
-/// session's records may go ([`imux_kernel::kept::may_forget`]), but
-/// `own`, this session's.
-fn sweep_runs(state: &Path, own: &str) {
-    let Ok(entries) = std::fs::read_dir(state.join(RUNS)) else {
+/// Forgets the runs of each session but `own`, this one's, whose records
+/// and folder were not touched in [`KEPT_FOR`], none of whose runs still
+/// runs, and whose records may go ([`imux_kernel::kept::may_forget`]).
+fn sweep_runs(place: &Place, own: &str) {
+    // The last a record of each session was written; asked of a keychain
+    // that is locked: another time.
+    let Ok(names) = place.names(RECORDS) else {
         return;
     };
-    for entry in entries.flatten() {
-        let dir = entry.path();
+    let mut written = BTreeMap::<String, u64>::new();
+    for (name, at_ms) in names {
+        if let Some((id, _)) = name.split_once('/') {
+            let last = written.entry(id.to_owned()).or_default();
+            *last = at_ms.max(*last);
+        }
+    }
+    let state = place.folder();
+    for entry in std::fs::read_dir(state.join(RUNS))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         // A folder of this user's, never a link followed.
-        let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir());
-        if !is_dir || entry.file_name() == own || !untouched_for(&dir, KEPT_FOR) {
-            continue;
+        let is_dir = std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_dir());
+        if let Some(id) = entry.file_name().to_str().filter(|_| is_dir) {
+            written.entry(id.to_owned()).or_default();
         }
-        let forgettable = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|id| imux_kernel::kept::may_forget(state, id, false));
-        if !forgettable {
-            continue;
-        }
-        let held = std::fs::read_dir(&dir).is_ok_and(|files| {
-            files.flatten().any(|file| {
-                let path = file.path();
-                path.extension().and_then(|ext| ext.to_str()) == Some("lock")
-                    && lock_file_held(&path)
-            })
-        });
-        if !held {
-            let _ = std::fs::remove_dir_all(&dir);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    for (id, at_ms) in written {
+        let runs = Runs::of(place, &id);
+        let dir = runs.dir();
+        if id != own
+            && now.saturating_sub(Duration::from_millis(at_ms)) >= KEPT_FOR
+            && (!dir.exists() || untouched_for(&dir, KEPT_FOR))
+            && imux_kernel::kept::may_forget(state, &id, false)
+            && !runs.any_held()
+        {
+            let _ = runs.forget();
         }
     }
 }
@@ -1280,37 +1395,43 @@ fn untouched_for(dir: &Path, age: Duration) -> bool {
 /// (killed before the session's answer came) the pane named for it that
 /// still waits at its gate, which no run still running names. What is
 /// said of them.
-fn finish_left(session: &mut Session, dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
+    let recorded = match runs.recorded() {
+        Ok(recorded) => recorded,
+        // Left for the next dag extension, their locks with them.
+        Err(why) => return vec![format!("dag: the runs left could not be read: {why}")],
     };
     let mut said = Vec::new();
-    remove_bare_locks(dir);
+    remove_bare_locks(&runs.dir(), &recorded);
+    if recorded.is_empty() {
+        return said;
+    }
     let panes = session.call("pane.list", json!({})).unwrap_or_default();
     let listed: Vec<&Value> = panes.as_array().into_iter().flatten().collect();
-    let records: Vec<(PathBuf, bool)> = record_files(entries)
+    let records: Vec<(String, bool)> = recorded
         .into_iter()
-        .map(|path| {
-            let held = lock_held(&path);
-            (path, held)
+        .map(|run| {
+            let held = runs.held(&run);
+            (run, held)
         })
         .collect();
     // The panes runs still running name: never taken for one left.
-    let live: std::collections::BTreeSet<u64> = records
+    let live: BTreeSet<u64> = records
         .iter()
         .filter(|(_, held)| *held)
-        .flat_map(|(path, _)| record_panes(&read_record(path)))
+        .filter_map(|(run, _)| read_record(&runs.slot(run)))
+        .flat_map(|record| record_panes(&record))
         .collect();
-    for (path, held) in records {
+    for (name, held) in records {
         if held {
             continue;
         }
-        let _ = std::fs::remove_file(path.with_extension("lock"));
-        let mut beside = path.as_os_str().to_owned();
-        beside.push(".new");
-        let _ = std::fs::remove_file(PathBuf::from(beside));
-        let record = read_record(&path);
-        let _ = std::fs::remove_file(&path);
+        let slot = runs.slot(&name);
+        let Some(record) = read_record(&slot) else {
+            continue;
+        };
+        let _ = std::fs::remove_file(runs.dir().join(format!("{name}.lock")));
+        forget_record(&slot);
         let (Some(run), Some(plan)) = (record["run"].as_str(), record["plan"].as_str()) else {
             continue;
         };
@@ -1319,8 +1440,8 @@ fn finish_left(session: &mut Session, dir: &Path) -> Vec<String> {
         // the record with them, as over.
         let showing = close_kept_at_gate(session, &record, &listed);
         if !showing.is_empty() {
-            write_record_file(
-                &path,
+            keep_record(
+                &slot,
                 &json!({ "run": run, "plan": plan, "kept": showing, "over": true }),
             );
         }
@@ -1406,15 +1527,19 @@ fn close_kept_at_gate(
 }
 
 /// A kept pane closed (`pane.closed`, pane `pane`): the records of runs
-/// over in folder `dir` let go of it, and each that then keeps no pane
+/// over among `runs` let go of it, and each that then keeps no pane
 /// removed.
-fn kept_pane_closed(dir: &Path, pane: u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn kept_pane_closed(runs: &Runs, pane: u64) {
+    // No run ever claimed an id here: nothing to ask the database.
+    if !runs.dir().exists() {
         return;
-    };
-    for path in record_files(entries) {
-        let mut record = read_record(&path);
-        if record["over"] != true || lock_held(&path) {
+    }
+    for run in runs.recorded().unwrap_or_default() {
+        let slot = runs.slot(&run);
+        let Some(mut record) = read_record(&slot) else {
+            continue;
+        };
+        if record["over"] != true || runs.held(&run) {
             continue;
         }
         let Some(kept) = record["kept"].as_object_mut() else {
@@ -1423,39 +1548,40 @@ fn kept_pane_closed(dir: &Path, pane: u64) {
         let before = kept.len();
         kept.retain(|_, kept| kept.as_u64() != Some(pane));
         if kept.is_empty() {
-            let _ = std::fs::remove_file(&path);
+            forget_record(&slot);
         } else if kept.len() != before {
-            write_record_file(&path, &record);
+            keep_record(&slot, &record);
         }
     }
 }
 
-/// Writes run record `record` to `path`, whole or not at all.
-fn write_record_file(path: &Path, record: &Value) {
-    let text = record.to_string();
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".new");
-    let beside = PathBuf::from(beside);
-    let _ = std::fs::remove_file(&beside);
-    let written = imux_kernel::dirs::private_file(&beside, imux_kernel::dirs::Private::New)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| std::fs::rename(&beside, path));
-    if let Err(err) = written {
-        eprintln!("imux dag: {}: {err}", path.display());
+/// Run record `record` kept in `slot`, whole or not at all.
+fn keep_record(slot: &Slot, record: &Value) {
+    if let Err(err) = slot.keep(&record.to_string()) {
+        eprintln!("imux dag: a run's record: {err}");
     }
 }
 
-/// Run record `path`, read (nothing when it does not read).
-fn read_record(path: &Path) -> Value {
-    imux_kernel::dirs::read_kept(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// The run record in `slot` deleted.
+fn forget_record(slot: &Slot) {
+    if let Err(err) = slot.forget() {
+        eprintln!("imux dag: a run's record: {err}");
+    }
 }
 
-/// Whether run record `path`'s lock is held: its run still runs.
-fn lock_held(path: &Path) -> bool {
-    lock_file_held(&path.with_extension("lock"))
+/// The run record in `slot`: nothing in it when it is no record, none
+/// when it could not be read (a locked keychain), and is left as it is.
+fn read_record(slot: &Slot) -> Option<Value> {
+    match slot.read() {
+        Ok(text) => Some(
+            text.and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
+        ),
+        Err(err) => {
+            eprintln!("imux dag: a run's record: {err}");
+            None
+        }
+    }
 }
 
 /// Whether lock `lock` is held: the run that claimed it still runs.
@@ -1469,17 +1595,16 @@ fn lock_file_held(lock: &Path) -> bool {
 /// holding it.
 const CLAIMING: Duration = Duration::from_secs(60);
 
-/// Removes the locks in `dir` no record is beside and no run holds:
+/// Removes the locks in `dir` of no run `recorded` and none running:
 /// those a run that keeps no record (`imux dag PLAN`, from the command
 /// line) left, killed. Its tasks' panes are not closed: no record says
 /// which they are, and a pane is never closed on its title alone.
-fn remove_bare_locks(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for lock in entries.flatten().map(|entry| entry.path()) {
-        let bare = lock.extension().and_then(|ext| ext.to_str()) == Some("lock")
-            && !lock.with_extension("json").exists();
+fn remove_bare_locks(dir: &Path, recorded: &BTreeSet<String>) {
+    for lock in files_in(dir, "lock") {
+        let bare = lock
+            .file_stem()
+            .and_then(|run| run.to_str())
+            .is_none_or(|run| !recorded.contains(run));
         let settled = std::fs::symlink_metadata(&lock)
             .and_then(|meta| meta.modified())
             .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= CLAIMING));
@@ -1487,15 +1612,6 @@ fn remove_bare_locks(dir: &Path) {
             let _ = std::fs::remove_file(&lock);
         }
     }
-}
-
-/// The run records among `entries`.
-fn record_files(entries: std::fs::ReadDir) -> Vec<PathBuf> {
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
-        .collect()
 }
 
 /// The panes run record `record` names: running, being opened, and kept.
@@ -1527,23 +1643,23 @@ fn at_gate(session: &mut Session, pane: u64) -> bool {
 /// What a dag extension does as it starts serving: the runs an earlier
 /// one left unfinished ended (the methods are this one's, so that one is
 /// gone), other sessions' folders long left removed, and the bar told.
-/// This session's runs folder.
-fn take_over(session: &mut Session) -> Result<Option<PathBuf>, String> {
+/// This session's runs.
+fn take_over(session: &mut Session) -> Result<Option<Runs>, String> {
     let own = session_id(session);
-    let records = own.as_deref().and_then(records_dir);
-    if let (Some(state), Some(own)) = (state_folder(), &own) {
-        sweep_runs(&state, own);
+    let runs = own.as_deref().and_then(Runs::here);
+    if let Some(runs) = &runs {
+        sweep_runs(&runs.place, &runs.id);
     }
-    let left = records
-        .as_deref()
-        .map(|dir| finish_left(session, dir))
+    let left = runs
+        .as_ref()
+        .map(|runs| finish_left(session, runs))
         .unwrap_or_default();
     let ready = left
         .last()
         .cloned()
         .unwrap_or_else(|| "dag: ready".to_owned());
     session.call("bar.set", json!({ "segment": "dag", "text": ready }))?;
-    Ok(records)
+    Ok(runs)
 }
 
 /// Serves the session as an extension: `:dag PLAN` runs a plan, a run at
@@ -1583,8 +1699,8 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                 continue;
             }
             FromKernel::Event { topic, data } if topic == "pane.closed" => {
-                if let (Some(dir), Some(pane)) = (&records, data["pane"].as_u64()) {
-                    kept_pane_closed(dir, pane);
+                if let (Some(runs), Some(pane)) = (&records, data["pane"].as_u64()) {
+                    kept_pane_closed(runs, pane);
                 }
                 continue;
             }
@@ -1634,7 +1750,7 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                         &title,
                         &imux,
                         target.as_deref(),
-                        records.as_deref(),
+                        records.as_ref(),
                     ) {
                         Ok(true) => format!("dag: {path} done"),
                         Ok(false) => format!("dag: {path} FAILED"),
@@ -1821,7 +1937,7 @@ mod tests {
         // back to its runs, however old.
         assert!(std::fs::create_dir_all(&home).is_ok());
         assert!(std::fs::write(state.join("g4.json"), r#"{"id":"named"}"#).is_ok());
-        for name in ["old", "own", "held", "new", "named"] {
+        for name in ["old", "own", "held", "new", "named", "moved"] {
             assert!(std::fs::create_dir_all(home.join(name)).is_ok());
             let file = home.join(name).join("r.lock");
             assert!(std::fs::write(&file, "").is_ok());
@@ -1830,16 +1946,59 @@ mod tests {
                 age(&home.join(name), week);
             }
         }
+        let moved = home.join("moved/r.json.moved");
+        assert!(std::fs::write(&moved, "{}").is_ok());
+        age(&moved, week);
+        age(&home.join("moved"), week);
         let held =
             std::fs::File::open(home.join("held/r.lock")).unwrap_or_else(|err| panic!("{err}"));
         assert!(held.try_lock().is_ok());
-        super::sweep_runs(&state, "own");
+        super::sweep_runs(&imux_state::Place::files(&state), "own");
         assert!(!home.join("old").exists(), "untouched a week, no lock held");
+        assert!(!home.join("moved/r.lock").exists() && moved.exists());
         assert!(home.join("own").exists(), "this session's");
         assert!(home.join("held").exists(), "a run still runs");
         assert!(home.join("new").exists(), "touched lately");
         assert!(home.join("named").exists(), "a saved layout names it");
         drop(held);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn records_are_of_their_own_session_and_an_older_one_s_file_moves_in() {
+        use imux_kernel::keychain::Keychain;
+        let state = std::env::temp_dir().join(format!("imux-dag-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let place = imux_state::Place::of(&state, |state| {
+            Some(Keychain::Folder(state.join("keychain")))
+        });
+        let (ours, theirs) = (
+            super::Runs::of(&place, "ab"),
+            super::Runs::of(&place, "abc"),
+        );
+        let record = serde_json::json!({ "run": "p-1", "over": true, "kept": { "t": 4, "u": 5 } });
+        super::keep_record(&theirs.slot("p-1"), &record);
+        assert!(!theirs.slot("p-1").file().exists(), "in the database");
+        assert_eq!(ours.recorded(), Ok([].into()));
+        // An older imux's.
+        assert!(std::fs::create_dir_all(ours.dir()).is_ok());
+        assert!(std::fs::write(ours.dir().join("p-2.json"), record.to_string()).is_ok());
+        assert_eq!(ours.recorded(), Ok(["p-2".to_owned()].into()));
+        super::kept_pane_closed(&ours, 4);
+        assert!(ours.dir().join("p-2.json.moved").exists());
+        let left = super::read_record(&ours.slot("p-2")).unwrap_or_default();
+        assert_eq!(super::record_panes(&left), [5]);
+        super::kept_pane_closed(&ours, 5);
+        assert_eq!(ours.recorded(), Ok([].into()), "it keeps no pane");
+
+        // One still running keeps them all.
+        let (_, lock) = super::claim_id(&theirs.dir(), "p-1");
+        assert!(super::forget_runs(&place, "abc").is_ok());
+        assert_eq!(theirs.recorded(), Ok(["p-1".to_owned()].into()));
+        drop(lock);
+        assert!(super::forget_runs(&place, "abc").is_ok());
+        assert!(theirs.recorded() == Ok([].into()) && !theirs.dir().exists());
+        imux_state::kept::close();
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -1855,10 +2014,9 @@ mod tests {
                 age(&dir.join(format!("{name}.lock")), hour);
             }
         }
-        assert!(std::fs::write(dir.join("beside.json"), "{}").is_ok());
         let held = std::fs::File::open(dir.join("held.lock")).unwrap_or_else(|err| panic!("{err}"));
         assert!(held.try_lock().is_ok());
-        super::remove_bare_locks(&dir);
+        super::remove_bare_locks(&dir, &["beside".to_owned()].into());
         assert!(!dir.join("left.lock").exists(), "left, not held");
         assert!(dir.join("held.lock").exists(), "its run runs");
         assert!(

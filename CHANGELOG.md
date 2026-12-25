@@ -12,6 +12,7 @@ version may break things).
 - Your name, status and key in the chat, the agents' records and the copy
   of the store's fleet inventory are kept in the encrypted database, no
   longer in files. `~/.config/imux/fleet.toml` is yours and stays a file.
+- So are the records of plans run with `:dag`. Their locks stay files.
 - This node's certificate chains and the mesh's copy of the store's
   configuration are kept in the encrypted database too. `[ca] chain` names a
   chain there as `kept:session` (what `imux mesh login` keeps) or

@@ -7724,10 +7724,10 @@ fn forget_logs(socket: &Path, name: &str) {
 }
 
 /// What imux's own extensions kept by session id `id`, deleted: dag's
-/// runs left (`dag/runs/ID/`) and agents' record,
-/// kept for the session brought back from its layout. A session ended on
-/// purpose, its layout forgotten, never comes back to them. A run folder
-/// one of whose runs still runs (its lock held) is left as it is. Called
+/// runs left and agents' record, kept for the session brought back from
+/// its layout. A session ended on purpose, its layout forgotten, never
+/// comes back to them. Its runs' are left while one of them still runs
+/// (its lock, in `dag/runs/ID/`, held). Called
 /// with the id's lock held (or none to be had), its own layout deleted:
 /// nothing is deleted while another saved layout (a copy) names the id,
 /// as it would come back to them ([`imux_kernel::kept::may_forget`]).
@@ -7743,12 +7743,11 @@ fn forget_records_in(state: &Path, id: &str, held_here: bool) {
     if !imux_kernel::kept::may_forget(state, id, held_here) {
         return;
     }
-    // A folder of this user's, never a link followed.
-    let runs = state.join("dag/runs").join(id);
-    if std::fs::symlink_metadata(&runs).is_ok_and(|meta| meta.is_dir()) && !runs_held(&runs) {
-        let _ = std::fs::remove_dir_all(&runs);
+    let place = crate::kept::place(state);
+    if let Err(err) = imux_dag::cli::forget_runs(&place, id) {
+        eprintln!("imux: the records of a session's runs forgotten: {err}");
     }
-    if let Err(err) = imux_agents::cli::forget_record(&crate::kept::place(state), id) {
+    if let Err(err) = imux_agents::cli::forget_record(&place, id) {
         eprintln!("imux: the agents' record of a session forgotten: {err}");
     }
 }

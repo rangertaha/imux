@@ -483,8 +483,8 @@ assert_eq!(words(&params, "words"), Ok(vec!["ls".to_owned(), "-l".to_owned()]));
 (`commands`) and refuses any other word. See [input
 history](../guide/input-history.md#input-history-what-you-typed-and-pasted).
 
-`kept` answers when the records a session keeps by its id (dag's
-`dag/runs/ID/`, agents' `agents/ID.json`) may be deleted.
+`kept` answers when the records a session keeps by its id (of its plan
+runs and its agents) may be deleted.
 `plainly_an_id(id)`: letters and digits, at most 64.
 `may_forget(state, id, held_here)`: the id is plainly one, no live
 session holds its lock (`ids/ID.lock`) unless the caller does, and no
