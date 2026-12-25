@@ -1,12 +1,7 @@
-# The flake built from source: when it, the lock files or this change,
-# for each release tag, and by hand.
+# The flake built from source, by hand.
 name: nix
 
-# On a release's tag only, or by hand.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:

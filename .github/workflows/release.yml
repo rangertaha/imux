@@ -3,13 +3,11 @@ name: Release
 # A tag vX.Y.Z (matching the workspace's version) builds every program for
 # each platform and publishes a GitHub release with the archives, the
 # Linux .deb and .rpm packages and their SHA256SUMS, once CI has passed
-# on it (called here: CI runs on nothing else but by hand). Run by hand
-# (workflow_dispatch), it builds and keeps them as the run's artifacts
+# on it (called here). Start it by hand on the tag. Run on a branch,
+# it builds and keeps them as the run's artifacts
 # without releasing anything; the packages are installed in fresh
 # containers either way.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:

@@ -3,10 +3,8 @@
 # run when they change, and by hand.
 name: winget
 
-# On a release's tag only, or by hand.
+# By hand only.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
