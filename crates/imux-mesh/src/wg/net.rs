@@ -10,19 +10,23 @@
 //! What a peer may do is not decided here but by the node, on each
 //! request, as it is over libp2p.
 
+mod hub;
+
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Semaphore, mpsc};
 
+use super::held;
 use super::link::{Link, Links};
 use super::tunnels::Tunnels;
 use super::vouch::{RunKey, Vouch};
 use crate::cert::Signer;
+use crate::gate::Gate;
 use crate::identity::PeerId;
 use crate::netkey::NetworkKey;
 use crate::stream::Stream;
@@ -31,6 +35,10 @@ use crate::wire::{self, Request, Response};
 /// The first stream of a connection: the caller's [`Vouch`], then whether
 /// it is let in.
 const HELLO: &str = "/imux/mesh/hello/1";
+/// What nodes say to their hubs, and hubs to them.
+const HUB: &str = "/imux/mesh/hub/1";
+/// How long after UDP a peer is called over TCP.
+const TCP_WAIT: Duration = Duration::from_secs(1);
 /// How long a caller has to say who it is, and a peer to say what a stream
 /// is for.
 const SAY_WAIT: Duration = Duration::from_secs(10);
@@ -43,6 +51,36 @@ const MOST_HELLO: usize = 1024;
 /// The name of what a stream is for is shorter than this.
 const MOST_NAME: usize = 64;
 
+/// Where a peer is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Its machine, by address or name: a name is looked up at each call.
+    pub host: String,
+    /// The port.
+    pub port: u16,
+    /// Over TCP, for where UDP does not get through.
+    pub tcp: bool,
+}
+
+impl From<SocketAddr> for Place {
+    fn from(at: SocketAddr) -> Self {
+        Self {
+            host: at.ip().to_string(),
+            port: at.port(),
+            tcp: false,
+        }
+    }
+}
+
+/// The way to a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// Straight to its address.
+    At(SocketAddr),
+    /// Through this hub.
+    Hub(PeerId),
+}
+
 /// Something a peer did, or a call's answer.
 #[derive(Debug)]
 pub enum Event {
@@ -52,8 +90,17 @@ pub enum Event {
         peer: PeerId,
         /// The connection, by a number never used again.
         connection: u64,
-        /// Where it is.
-        at: SocketAddr,
+        /// The way to it.
+        at: Way,
+    },
+    /// The way to a peer connected changed, or is told for the first time.
+    Moved {
+        /// The peer.
+        peer: PeerId,
+        /// The connection.
+        connection: u64,
+        /// The way to it now.
+        at: Way,
     },
     /// A connection is gone.
     Closed {
@@ -116,6 +163,10 @@ pub struct Setup<'a> {
     /// The peers let connect: none, anyone may (with `[ca]`), to show a
     /// chain.
     pub allowed: Option<HashSet<PeerId>>,
+    /// Who is let in, by the node's own rules: those it serves as a hub.
+    pub(crate) gate: Arc<Gate>,
+    /// Whether it passes packets on between its peers.
+    pub hub: bool,
     /// The stream protocols served.
     pub served: &'static [&'static str],
     /// Seconds since the Unix epoch.
@@ -144,6 +195,13 @@ struct Inner {
     allowed: Mutex<Option<HashSet<PeerId>>>,
     peers: Mutex<HashMap<PeerId, Peer>>,
     served: &'static [&'static str],
+    gate: Arc<Gate>,
+    hub: bool,
+    hubs: Mutex<hub::Hubs>,
+    /// Where it listens over TCP.
+    tcp: Mutex<Vec<SocketAddr>>,
+    /// Ended with the node.
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     events: mpsc::Sender<Event>,
     next: AtomicU64,
 }
@@ -151,7 +209,7 @@ struct Inner {
 #[derive(Debug, Default)]
 struct Peer {
     /// Where to call it.
-    addresses: Vec<SocketAddr>,
+    addresses: Vec<Place>,
     /// Its connections, oldest first.
     links: Vec<(u64, Link)>,
     /// Held while it is called, so two calls to it make one connection.
@@ -178,9 +236,16 @@ impl Net {
             allowed: Mutex::new(setup.allowed),
             peers: Mutex::default(),
             served: setup.served,
+            gate: setup.gate,
+            hub: setup.hub,
+            hubs: Mutex::default(),
+            tcp: Mutex::default(),
+            tasks: Mutex::default(),
             events: told,
             next: AtomicU64::new(1),
         });
+        let watching = tokio::spawn(Arc::clone(&inner).watch());
+        held(&inner.tasks).push(watching.abort_handle());
         let accepting = tokio::spawn(Arc::clone(&inner).accept());
         Ok(Self {
             inner,
@@ -204,6 +269,12 @@ impl Net {
         self.inner.links.at()
     }
 
+    /// Where it listens over TCP too.
+    #[must_use]
+    pub fn at_tcp(&self) -> Vec<SocketAddr> {
+        held(&self.inner.tcp).clone()
+    }
+
     /// What happens next.
     pub async fn event(&mut self) -> Option<Event> {
         self.events.recv().await
@@ -225,12 +296,33 @@ impl Net {
     }
 
     /// Calls `peer` at `at` from now on, too.
-    pub fn add_address(&self, peer: PeerId, at: SocketAddr) {
+    pub fn add_address(&self, peer: PeerId, at: impl Into<Place>) {
+        let at = at.into();
         let mut peers = held(&self.inner.peers);
         let addresses = &mut peers.entry(peer).or_default().addresses;
         if !addresses.contains(&at) {
             addresses.push(at);
         }
+    }
+
+    /// Takes calls over TCP at `at` too: where it does.
+    ///
+    /// # Errors
+    ///
+    /// When the address cannot be had.
+    pub async fn listen_tcp(&self, at: SocketAddr) -> Result<SocketAddr, String> {
+        let said = |err: std::io::Error| format!("listen {at}, TCP: {err}");
+        let listener = tokio::net::TcpListener::bind(at).await.map_err(said)?;
+        let at = listener.local_addr().map_err(said)?;
+        held(&self.inner.tasks).push(self.inner.links.listen_tcp(listener));
+        held(&self.inner.tcp).push(at);
+        Ok(at)
+    }
+
+    /// `hub`, whose address is told by [`Net::add_address`], is a hub of
+    /// this node's from now on.
+    pub fn add_hub(&self, hub: PeerId) {
+        self.inner.add_hub(hub);
     }
 
     /// Whether `peer` is connected.
@@ -311,14 +403,23 @@ impl Net {
 
     /// Closes every connection, saying so to their peers.
     pub async fn close(&self) {
-        self.accepting.abort();
+        self.stop();
         self.inner.links.close().await;
+    }
+}
+
+impl Net {
+    fn stop(&self) {
+        self.accepting.abort();
+        for task in held(&self.inner.tasks).drain(..) {
+            task.abort();
+        }
     }
 }
 
 impl Drop for Net {
     fn drop(&mut self) {
-        self.accepting.abort();
+        self.stop();
     }
 }
 
@@ -399,23 +500,89 @@ impl Inner {
         if !self.allows(&peer) {
             return Err("not a peer allowed here".to_owned());
         }
-        let addresses = held(&self.peers)
-            .get(&peer)
+        let straight = !self.addresses(&peer).is_empty();
+        let link = if straight {
+            let ways = [
+                futures::future::Either::Left(self.call_straight(peer)),
+                futures::future::Either::Right(self.reach_through_later(peer, true)),
+            ];
+            let ways = ways.into_iter().map(Box::pin);
+            futures::future::select_ok(ways).await?.0
+        } else {
+            self.reach_through(peer).await?
+        };
+        self.keep(peer, &link).await?;
+        Ok(link)
+    }
+
+    fn addresses(&self, peer: &PeerId) -> Vec<Place> {
+        held(&self.peers)
+            .get(peer)
             .map(|peer| peer.addresses.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// A connection to `peer` at one of its addresses, never through a
+    /// hub: a hub itself.
+    async fn reach_straight(self: &Arc<Self>, peer: PeerId) -> Result<Link, String> {
+        let calling = {
+            let mut peers = held(&self.peers);
+            Arc::clone(&peers.entry(peer).or_default().calling)
+        };
+        let _calling = calling.lock().await;
+        if let Some(link) = self.linked(&peer) {
+            return Ok(link);
+        }
+        let link = self.call_straight(peer).await?;
+        self.keep(peer, &link).await?;
+        Ok(link)
+    }
+
+    /// `peer` called at each of its addresses: the first to answer.
+    async fn call_straight(&self, peer: PeerId) -> Result<Link, String> {
+        let addresses = self.addresses(&peer);
         if addresses.is_empty() {
             return Err("no address to reach it at".to_owned());
         }
         let calls = addresses.into_iter().map(|at| {
             Box::pin(async move {
-                let link = self.links.call(peer, at).await?;
+                let link = self.call_at(peer, &at).await?;
                 self.say_hello(&link).await?;
                 Ok::<_, String>(link)
             })
         });
         let (link, _) = futures::future::select_ok(calls).await?;
-        self.keep(peer, &link).await?;
         Ok(link)
+    }
+
+    /// `peer` called at `place`, at each address its name has.
+    async fn call_at(&self, peer: PeerId, place: &Place) -> Result<Link, String> {
+        let named = tokio::time::timeout(
+            SAY_WAIT,
+            tokio::net::lookup_host((place.host.as_str(), place.port)),
+        );
+        let found: Vec<SocketAddr> = named
+            .await
+            .map_err(|_| format!("{}: its name was not looked up in time", place.host))?
+            .map_err(|err| format!("{}: {err}", place.host))?
+            .collect();
+        if found.is_empty() {
+            return Err(format!("{}: no address", place.host));
+        }
+        if place.tcp {
+            // UDP first: it does better where it gets through.
+            tokio::time::sleep(TCP_WAIT).await;
+        }
+        let calls = found.into_iter().map(|at| {
+            Box::pin(async move {
+                if place.tcp {
+                    self.links.call_tcp(peer, at).await
+                } else {
+                    self.links.call(peer, at).await
+                }
+            })
+        });
+        Ok(futures::future::select_ok(calls).await?.0)
     }
 
     /// Says who this node is, first thing on `link`.
@@ -506,12 +673,14 @@ impl Inner {
             }
             links.push((connection, link.clone()));
         }
-        let up = Event::Connected {
-            peer,
-            connection,
-            at: link.at,
-        };
-        let _ = self.events.send(up).await;
+        if let Some(at) = self.way(link.at) {
+            let up = Event::Connected {
+                peer,
+                connection,
+                at,
+            };
+            let _ = self.events.send(up).await;
+        }
         let (inner, link) = (Arc::clone(self), link.clone());
         tokio::spawn(async move {
             while let Ok(stream) = link.accept().await {
@@ -524,6 +693,7 @@ impl Inner {
                     peer.links.len()
                 })
             };
+            inner.hub_left(&peer, &link);
             let down = Event::Closed {
                 peer,
                 connection,
@@ -545,6 +715,10 @@ impl Inner {
         let Ok(Some((name, request))) = tokio::time::timeout(SAY_WAIT, read).await else {
             return;
         };
+        if name == HUB {
+            self.hub_asked(peer, &request, stream);
+            return;
+        }
         let event = if name == wire::PROTOCOL {
             Event::Asked {
                 peer,
@@ -570,10 +744,6 @@ impl Inner {
     }
 }
 
-fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
-    lock.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 #[cfg(test)]
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
@@ -593,6 +763,8 @@ mod tests {
             identity: key,
             network: None,
             allowed: allowed.map(|allowed| allowed.iter().copied().collect()),
+            gate: Gate::new(false),
+            hub: false,
             served: &[wire::FILE],
             now: now(),
         };
@@ -612,7 +784,7 @@ mod tests {
     async fn next_said(net: &mut Net) -> Event {
         loop {
             match next(net).await {
-                Event::Connected { .. } | Event::Closed { .. } => {}
+                Event::Connected { .. } | Event::Closed { .. } | Event::Moved { .. } => {}
                 event => return event,
             }
         }

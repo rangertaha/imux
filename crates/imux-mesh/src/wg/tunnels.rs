@@ -9,7 +9,7 @@
 //! through its rate limiter here first, and how many callers may be
 //! halfway in is held to [`WAITING`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use gotatun_noise::rate_limiter::RateLimiter;
 use gotatun_noise::{PresharedKey, Tunn, TunnResult};
 use gotatun_packet::{Packet, WgKind};
 
+use super::tcp::made_up;
 use super::vouch::{RunKey, Vouch, Vouched};
 use super::who::{self, Asked};
 use crate::identity::PeerId;
@@ -52,6 +53,95 @@ const ASKS: u32 = 5;
 /// The handshakes of a tunnel whose packets may still come: `Tunn` keeps
 /// eight sessions, and the handshakes under way.
 const INDEXES: usize = 12;
+
+/// The most a relayed packet makes of the one that carries it: a whole
+/// sealed one of [`MTU`], and whom it is for.
+const CARRYING: u16 = 1360;
+/// A tunnel whose way said nothing for this long goes by a worse one it
+/// knows, a hub's say. A connection says something every five seconds.
+const QUIET: Duration = Duration::from_secs(12);
+/// The bytes a hub passes on for one peer in a second, at most.
+const RELAYED: usize = 16 << 20;
+/// In the length a packet begins with: it is one to pass on, or one passed
+/// on. A datagram's own is always less.
+const TO: u16 = 0x8000;
+const CAME: u16 = 0x4000;
+
+/// A node as a hub's packets name it: a hash of its ID, all of one length.
+pub type Name = [u8; 32];
+
+/// What hubs' packets call `peer`.
+#[must_use]
+pub fn name_of(peer: &PeerId) -> Name {
+    blake3::derive_key("imux mesh 2026-12-25 relayed", &peer.to_bytes())
+}
+
+/// The way to a tunnel's far end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Path {
+    /// Straight to an address.
+    Direct(SocketAddr),
+    /// Through the hub at the end of this tunnel, which knows the far end
+    /// by this name. It passes on sealed packets, and cannot open them.
+    Through(TunnelId, Name),
+}
+
+impl From<SocketAddr> for Path {
+    fn from(at: SocketAddr) -> Self {
+        Self::Direct(at)
+    }
+}
+
+impl std::fmt::Display for Path {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Direct(at) => at.fmt(f),
+            Self::Through(..) => f.write_str("through a hub"),
+        }
+    }
+}
+
+impl Path {
+    /// How good a way it is, the best 0: UDP, then TCP, then a hub.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Direct(at) if made_up(&at) => 1,
+            Self::Direct(_) => 0,
+            Self::Through(..) => 2,
+        }
+    }
+
+    /// The address limits are counted by: for a node behind a hub one made
+    /// of its name, so its neighbours there have theirs.
+    fn counted(self) -> SocketAddr {
+        match self {
+            Self::Direct(at) => at,
+            Self::Through(_, name) => {
+                let mut ip = [0; 16];
+                ip.copy_from_slice(&name[..16]);
+                SocketAddr::from((ip, 0))
+            }
+        }
+    }
+}
+
+/// When something came.
+#[derive(Debug, Clone, Copy)]
+struct When {
+    now: Instant,
+    /// Seconds since the Unix epoch.
+    s: u64,
+}
+
+/// A packet inside a hub's tunnel: whom it is for or from, and itself.
+fn relayed(plain: &Packet) -> Option<(u16, Name, &[u8])> {
+    let (first, rest) = plain.split_first_chunk::<2>()?;
+    let first = u16::from_be_bytes(*first);
+    let (kind, length) = (first & (TO | CAME), usize::from(first & !(TO | CAME)));
+    let (name, rest) = rest.split_first_chunk::<32>()?;
+    (kind == TO || kind == CAME).then_some(())?;
+    Some((kind, *name, rest.get(..length)?))
+}
 
 /// A tunnel, by a number never used again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -108,7 +198,7 @@ pub enum Event {
         /// The node.
         peer: PeerId,
         /// Where it was called.
-        at: SocketAddr,
+        at: Path,
         /// What went wrong.
         why: String,
     },
@@ -127,8 +217,16 @@ struct Tunnel {
     tunn: Tunn,
     run: [u8; 32],
     /// Where its packets go: where the last one that proved itself came
-    /// from, so a peer whose address changes is followed.
-    at: SocketAddr,
+    /// from, so a peer whose address changes is followed. A better way is
+    /// kept while it answers, whatever comes by a worse one.
+    at: Path,
+    /// A worse way it was heard by, for when this one goes quiet.
+    fallback: Option<Path>,
+    /// When a packet last came by the way it has.
+    heard: Instant,
+    /// What it had passed on in the second that began then, as a hub's
+    /// peer.
+    passed: (Instant, usize),
     /// Whom this node called.
     peer: Option<PeerId>,
     up: bool,
@@ -141,7 +239,7 @@ struct Calling {
     asked: Asked,
     packet: Vec<u8>,
     peer: PeerId,
-    at: SocketAddr,
+    at: Path,
     last: Instant,
     times: u32,
 }
@@ -158,6 +256,11 @@ pub struct Tunnels {
     by_run: HashMap<[u8; 32], TunnelId>,
     by_index: HashMap<u32, TunnelId>,
     calling: Vec<Calling>,
+    /// The tunnels to this node's hubs: packets passed on are taken from
+    /// them alone.
+    hubs: HashSet<TunnelId>,
+    /// The peers this node is a hub for.
+    served: HashMap<Name, TunnelId>,
     answered: HashMap<IpAddr, usize>,
     answered_all: usize,
     second: Instant,
@@ -190,6 +293,8 @@ impl Tunnels {
             by_run: HashMap::new(),
             by_index: HashMap::new(),
             calling: Vec::new(),
+            hubs: HashSet::new(),
+            served: HashMap::new(),
             answered: HashMap::new(),
             answered_all: 0,
             second: Instant::now(),
@@ -220,12 +325,75 @@ impl Tunnels {
 
     /// Where `tunnel`'s packets go.
     #[must_use]
-    pub fn at(&self, tunnel: TunnelId) -> Option<SocketAddr> {
+    pub fn at(&self, tunnel: TunnelId) -> Option<Path> {
         self.open.get(&tunnel).map(|open| open.at)
     }
 
+    /// The far end of `tunnel` is one of this node's hubs: what it passes
+    /// on is taken.
+    ///
+    /// `was` is the tunnel to it before this one: what goes through that
+    /// goes through this now.
+    pub fn is_hub(&mut self, tunnel: TunnelId, was: Option<TunnelId>) {
+        if !self.open.contains_key(&tunnel) {
+            return;
+        }
+        self.hubs.insert(tunnel);
+        let Some(was) = was.filter(|was| *was != tunnel) else {
+            return;
+        };
+        self.hubs.remove(&was);
+        for open in self.open.values_mut() {
+            for way in std::iter::once(&mut open.at).chain(open.fallback.as_mut()) {
+                if let Path::Through(hub, _) = way
+                    && *hub == was
+                {
+                    *hub = tunnel;
+                }
+            }
+        }
+    }
+
+    /// No longer a hub for the far end of `tunnel`.
+    pub fn unserve(&mut self, tunnel: TunnelId) {
+        self.served.retain(|_, to| *to != tunnel);
+    }
+
+    /// This node is a hub for `peer`, at the end of `tunnel`: what its
+    /// other peers send it is passed on, and what it sends them.
+    pub fn serve(&mut self, tunnel: TunnelId, peer: &PeerId) {
+        if self.open.contains_key(&tunnel) {
+            self.served.insert(name_of(peer), tunnel);
+        }
+    }
+
+    /// Tries whether the far end of `tunnel`, reached through a hub, is
+    /// reached at `at` too: the first packet to come straight from it
+    /// moves the tunnel. Both ends try at once, so each one's packet lets
+    /// the other's in where there is NAT.
+    pub fn punch(&mut self, tunnel: TunnelId, at: SocketAddr, out: &mut Out) {
+        if let Some(open) = self.open.get(&tunnel)
+            && open.up
+            && open.at.rank() > 0
+        {
+            self.say_nothing(tunnel, at.into(), out);
+        }
+    }
+
+    /// An empty packet through `tunnel`: it shows whom it is from.
+    fn say_nothing(&mut self, tunnel: TunnelId, at: Path, out: &mut Out) {
+        if let Some(open) = self.open.get_mut(&tunnel)
+            && let Some(sealed) = open
+                .tunn
+                .handle_outgoing_packet(Packet::from_bytes(BytesMut::new()), || MTU)
+        {
+            self.sent(tunnel, at, sealed, out);
+        }
+    }
+
     /// Calls `peer` at `at`: [`Event::Up`] or [`Event::Unreached`] later.
-    pub fn call(&mut self, peer: PeerId, at: SocketAddr, now: Instant, out: &mut Out) {
+    pub fn call(&mut self, peer: PeerId, at: impl Into<Path>, now: Instant, out: &mut Out) {
+        let at = at.into();
         if self
             .calling
             .iter()
@@ -234,7 +402,7 @@ impl Tunnels {
             return;
         }
         let (asked, packet) = who::ask(&peer);
-        out.send.push((at, packet_of(&packet)));
+        self.dispatch(at, packet_of(&packet), out);
         self.calling.push(Calling {
             asked,
             packet,
@@ -274,6 +442,8 @@ impl Tunnels {
     pub fn close(&mut self, tunnel: TunnelId) {
         if let Some(gone) = self.open.remove(&tunnel) {
             self.by_run.remove(&gone.run);
+            self.hubs.remove(&tunnel);
+            self.served.retain(|_, to| *to != tunnel);
             for index in gone.indexes {
                 self.by_index.remove(&index);
             }
@@ -290,15 +460,22 @@ impl Tunnels {
         now_s: u64,
         out: &mut Out,
     ) {
+        self.came(from.into(), packet, When { now, s: now_s }, out);
+    }
+
+    fn came(&mut self, from: Path, packet: &[u8], when: When, out: &mut Out) {
         if who::is_ours(packet) {
             if packet.len() == who::ASK {
-                self.asked(from, packet, now, out);
+                self.asked(from, packet, when.now, out);
             }
             // An answer may be as long as a question too.
-            self.told(from, packet, now, now_s, out);
+            self.told(from, packet, when, out);
             return;
         }
-        match self.limiter.verify_packet(from, packet_of(packet)) {
+        match self
+            .limiter
+            .verify_packet(from.counted(), packet_of(packet))
+        {
             Ok(WgKind::HandshakeInit(init)) => {
                 let secret = self.run.secret();
                 let public = x25519::PublicKey::from(secret);
@@ -307,7 +484,7 @@ impl Tunnels {
                 };
                 let run = caller.peer_static_public;
                 let known = self.by_run.get(&run).copied();
-                let Some(tunnel) = known.or_else(|| self.let_wait(run, from, now)) else {
+                let Some(tunnel) = known.or_else(|| self.let_wait(run, from, when.now)) else {
                     return;
                 };
                 let answer = self.open.get_mut(&tunnel).map(|open| {
@@ -326,17 +503,17 @@ impl Tunnels {
             }
             Ok(WgKind::HandshakeResp(answer)) => {
                 let index = answer.receiver_idx.get();
-                self.through(index, from, WgKind::HandshakeResp(answer), out);
+                self.through(index, from, WgKind::HandshakeResp(answer), when, out);
             }
             Ok(WgKind::CookieReply(cookie)) => {
                 let index = cookie.receiver_idx.get();
-                self.through(index, from, WgKind::CookieReply(cookie), out);
+                self.through(index, from, WgKind::CookieReply(cookie), when, out);
             }
             Ok(WgKind::Data(data)) => {
                 let index = data.header.receiver_idx.get();
-                self.through(index, from, WgKind::Data(data), out);
+                self.through(index, from, WgKind::Data(data), when, out);
             }
-            Err(TunnResult::WriteToNetwork(cookie)) => out.send.push((from, cookie.into())),
+            Err(TunnResult::WriteToNetwork(cookie)) => self.dispatch(from, cookie.into(), out),
             Err(_) => {}
         }
     }
@@ -350,6 +527,13 @@ impl Tunnels {
             if !open.up && now.saturating_duration_since(open.since) >= WAIT {
                 gone.push(*id);
                 continue;
+            }
+            if let Some(worse) = open.fallback
+                && worse.rank() > open.at.rank()
+                && now.saturating_duration_since(open.heard) >= QUIET
+            {
+                open.at = worse;
+                open.heard = now;
             }
             match open.tunn.update_timers() {
                 Ok(None) => {}
@@ -375,6 +559,7 @@ impl Tunnels {
             }
             self.close(tunnel);
         }
+        let mut again = Vec::new();
         self.calling.retain_mut(|calling| {
             if now.saturating_duration_since(calling.last) < ASK_AGAIN {
                 return true;
@@ -389,32 +574,36 @@ impl Tunnels {
             }
             calling.times += 1;
             calling.last = now;
-            out.send.push((calling.at, packet_of(&calling.packet)));
+            again.push((calling.at, packet_of(&calling.packet)));
             true
         });
+        for (at, packet) in again {
+            self.dispatch(at, packet, out);
+        }
     }
 
     /// A question from `from`: answered when it knows this node's ID, and
     /// not too often.
-    fn asked(&mut self, from: SocketAddr, packet: &[u8], now: Instant, out: &mut Out) {
+    fn asked(&mut self, from: Path, packet: &[u8], now: Instant, out: &mut Out) {
         if now.saturating_duration_since(self.second) >= Duration::from_secs(1) {
             self.second = now;
             self.answered.clear();
             self.answered_all = 0;
         }
-        let to_one = self.answered.get(&from.ip()).copied().unwrap_or_default();
+        let ip = from.counted().ip();
+        let to_one = self.answered.get(&ip).copied().unwrap_or_default();
         if self.answered_all >= ANSWERS || to_one >= ANSWERS_TO_ONE {
             return;
         }
         if let Some(answer) = who::answer(packet, &self.me, &self.vouch) {
             self.answered_all += 1;
-            self.answered.insert(from.ip(), to_one + 1);
-            out.send.push((from, packet_of(&answer)));
+            self.answered.insert(ip, to_one + 1);
+            self.dispatch(from, packet_of(&answer), out);
         }
     }
 
     /// An answer from `from`: the node called there is handshaken with.
-    fn told(&mut self, from: SocketAddr, packet: &[u8], now: Instant, now_s: u64, out: &mut Out) {
+    fn told(&mut self, from: Path, packet: &[u8], when: When, out: &mut Out) {
         // One that is no answer is as if it never came: anyone may send
         // one from the node's address.
         let found = self
@@ -422,15 +611,16 @@ impl Tunnels {
             .iter()
             .enumerate()
             .filter(|(_, calling)| calling.at == from)
-            .find_map(|(n, calling)| Some((n, calling.asked.told(packet, now_s).ok()?)));
+            .find_map(|(n, calling)| Some((n, calling.asked.told(packet, when.s).ok()?)));
         if let Some((n, vouched)) = found {
             self.calling.swap_remove(n);
-            self.start(&vouched, from, now, out);
+            self.start(&vouched, from, when.now, out);
         }
     }
 
     /// A tunnel to the node `vouched` for, at `at`.
-    fn start(&mut self, vouched: &Vouched, at: SocketAddr, now: Instant, out: &mut Out) {
+    fn start(&mut self, vouched: &Vouched, at: impl Into<Path>, now: Instant, out: &mut Out) {
+        let at = at.into();
         let peer = vouched.peer;
         if vouched.run == self.run.public() {
             let why = "that is this node".to_owned();
@@ -467,24 +657,20 @@ impl Tunnels {
     }
 
     /// A caller with key `run` let halfway in, when there is room.
-    fn let_wait(&mut self, run: [u8; 32], from: SocketAddr, now: Instant) -> Option<TunnelId> {
+    fn let_wait(&mut self, run: [u8; 32], from: Path, now: Instant) -> Option<TunnelId> {
         let waiting = || {
             self.open
                 .values()
                 .filter(|open| !open.up && open.peer.is_none())
         };
-        let from_one = waiting().filter(|open| open.at.ip() == from.ip()).count();
+        let from_one = waiting()
+            .filter(|open| open.at.counted().ip() == from.counted().ip())
+            .count();
         (self.open.len() < MOST && waiting().count() < WAITING && from_one < WAITING_FROM_ONE)
             .then(|| self.add(run, from, None, now))
     }
 
-    fn add(
-        &mut self,
-        run: [u8; 32],
-        at: SocketAddr,
-        peer: Option<PeerId>,
-        now: Instant,
-    ) -> TunnelId {
+    fn add(&mut self, run: [u8; 32], at: Path, peer: Option<PeerId>, now: Instant) -> TunnelId {
         self.next += 1;
         let id = TunnelId(self.next);
         let tunn = Tunn::new(
@@ -502,6 +688,9 @@ impl Tunnels {
                 tunn,
                 run,
                 at,
+                fallback: matches!(at, Path::Through(..)).then_some(at),
+                heard: now,
+                passed: (now, 0),
                 peer,
                 up: false,
                 since: now,
@@ -512,7 +701,7 @@ impl Tunnels {
     }
 
     /// A packet for the tunnel that said `index`.
-    fn through(&mut self, index: u32, from: SocketAddr, packet: WgKind, out: &mut Out) {
+    fn through(&mut self, index: u32, from: Path, packet: WgKind, when: When, out: &mut Out) {
         let Some(&tunnel) = self.by_index.get(&index) else {
             return;
         };
@@ -526,7 +715,18 @@ impl Tunnels {
             TunnResult::WriteToTunnel(plain) => (None, Some(plain)),
             TunnResult::Done | TunnResult::Err(_) => return,
         };
-        open.at = from;
+        let before = open.at;
+        if from.rank() <= before.rank() || when.now.saturating_duration_since(open.heard) >= QUIET {
+            open.at = from;
+            open.heard = when.now;
+        }
+        // A better way at last: it is the far end's too, once it hears so.
+        let moved = from.rank() < before.rank();
+        if moved {
+            open.fallback = Some(before);
+        } else if from.rank() > open.at.rank() {
+            open.fallback = Some(from);
+        }
         if !open.up {
             open.up = true;
             let peer = open.peer;
@@ -536,14 +736,92 @@ impl Tunnels {
         for packet in answer.into_iter().chain(queued) {
             self.sent(tunnel, from, packet, out);
         }
-        if let Some(datagram) = plain.and_then(Datagram::of) {
-            out.events.push(Event::Got { tunnel, datagram });
+        if moved {
+            self.say_nothing(tunnel, from, out);
+        }
+        let Some(plain) = plain else {
+            return;
+        };
+        match relayed(&plain) {
+            // A hub is reached straight: packets within packets within
+            // packets fit no path.
+            Some(_) if !matches!(from, Path::Direct(_)) => {}
+            Some((TO, to, packet)) => self.pass_on(tunnel, &to, packet, when.now, out),
+            Some((_, name, packet)) => {
+                if self.hubs.contains(&tunnel) {
+                    self.came(Path::Through(tunnel, name), packet, when, out);
+                }
+            }
+            None => {
+                if let Some(datagram) = Datagram::of(plain) {
+                    out.events.push(Event::Got { tunnel, datagram });
+                }
+            }
+        }
+    }
+
+    /// `packet` from the far end of `tunnel` passed on to the peer it
+    /// names, when this node is a hub for both.
+    fn pass_on(&mut self, tunnel: TunnelId, to: &Name, packet: &[u8], now: Instant, out: &mut Out) {
+        let Some(&next) = self.served.get(to) else {
+            return;
+        };
+        let Some(from) = self
+            .served
+            .iter()
+            .find_map(|(name, at)| (*at == tunnel).then_some(*name))
+        else {
+            return;
+        };
+        let Some(open) = self.open.get_mut(&tunnel) else {
+            return;
+        };
+        if now.saturating_duration_since(open.passed.0) >= Duration::from_secs(1) {
+            open.passed = (now, 0);
+        }
+        open.passed.1 += packet.len();
+        if open.passed.1 <= RELAYED {
+            self.carry(next, CAME, &from, packet, out);
+        }
+    }
+
+    /// `packet` inside `tunnel`, to a hub or from this one.
+    fn carry(&mut self, tunnel: TunnelId, kind: u16, name: &Name, packet: &[u8], out: &mut Out) {
+        let Some(open) = self.open.get_mut(&tunnel) else {
+            return;
+        };
+        let Path::Direct(at) = open.at else {
+            return;
+        };
+        let Some(length) = u16::try_from(packet.len())
+            .ok()
+            .filter(|length| *length <= CARRYING - 2 - 32)
+        else {
+            return;
+        };
+        let mut bytes = BytesMut::with_capacity(usize::from(CARRYING));
+        bytes.extend_from_slice(&(kind | length).to_be_bytes());
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(packet);
+        if let Some(sealed) = open
+            .tunn
+            .handle_outgoing_packet(Packet::from_bytes(bytes), || CARRYING)
+        {
+            self.sent(tunnel, at.into(), sealed, out);
+        }
+    }
+
+    /// `packet`, sealed, on its way.
+    fn dispatch(&mut self, at: Path, packet: Packet, out: &mut Out) {
+        match at {
+            Path::Direct(at) => out.send.push((at, packet)),
+            Path::Through(hub, name) => self.carry(hub, TO, &name, &packet, out),
         }
     }
 
     /// `packet` of `tunnel`'s to send, the index its answers will name
     /// noted.
-    fn sent(&mut self, tunnel: TunnelId, at: SocketAddr, packet: WgKind, out: &mut Out) {
+    fn sent(&mut self, tunnel: TunnelId, at: Path, packet: WgKind, out: &mut Out) {
         let index = match &packet {
             WgKind::HandshakeInit(init) => Some(init.sender_idx.get()),
             WgKind::HandshakeResp(answer) => Some(answer.sender_idx.get()),
@@ -558,7 +836,7 @@ impl Tunnels {
                 self.by_index.remove(&old);
             }
         }
-        out.send.push((at, packet.into()));
+        self.dispatch(at, packet.into(), out);
     }
 }
 
@@ -748,7 +1026,7 @@ mod tests {
                 .heard(elsewhere, packet, Instant::now(), NOW, &mut out);
         }
         assert!(out.events.is_empty(), "{:?}", out.events);
-        assert_eq!(b.tunnels.at(theirs), Some(a.at));
+        assert_eq!(b.tunnels.at(theirs), Some(a.at.into()));
         assert_eq!(b.tunnels.open.len(), 1);
         // Of all of it only the question is answered: it did nothing the
         // first time either.
@@ -840,7 +1118,7 @@ mod tests {
         let mut out = Out::default();
         a.tunnels.send(ours, b"moved", &mut out);
         assert_eq!(got(&carry(&mut a, &mut b, out).1), [b"moved"]);
-        assert_eq!(b.tunnels.at(theirs), Some(a.at));
+        assert_eq!(b.tunnels.at(theirs), Some(a.at.into()));
     }
 
     #[test]
@@ -897,5 +1175,165 @@ mod tests {
         let mut out = Out::default();
         a.tunnels.send(ours, b"x", &mut out);
         assert!(out.send.is_empty());
+    }
+
+    /// `ends` and the packets going between them: each to whoever is at
+    /// its address, unless `lets` drops it, until none are left.
+    fn settle(
+        ends: &mut [&mut End],
+        first: Vec<(SocketAddr, SocketAddr, Packet)>,
+        now: Instant,
+        lets: impl Fn(SocketAddr, SocketAddr) -> bool,
+    ) -> Vec<(PeerId, Event)> {
+        let (mut going, mut told) = (VecDeque::from(first), Vec::new());
+        while let Some((from, to, packet)) = going.pop_front() {
+            if !lets(from, to) {
+                continue;
+            }
+            let Some(end) = ends.iter_mut().find(|end| end.at == to) else {
+                continue;
+            };
+            let mut out = Out::default();
+            end.tunnels.heard(from, &packet, now, NOW, &mut out);
+            told.extend(out.events.into_iter().map(|event| (end.id, event)));
+            going.extend(out.send.into_iter().map(|(next, p)| (to, next, p)));
+        }
+        told
+    }
+
+    fn from(end: &End, out: Out) -> Vec<(SocketAddr, SocketAddr, Packet)> {
+        out.send
+            .into_iter()
+            .map(|(to, packet)| (end.at, to, packet))
+            .collect()
+    }
+
+    /// Two nodes that reach each other only through a hub, connected: the
+    /// tunnel between them, at each.
+    fn behind(hub: &mut End, a: &mut End, b: &mut End) -> (TunnelId, TunnelId) {
+        let mut ways = Vec::new();
+        for node in [&mut *a, &mut *b] {
+            let (ours, theirs, _) = called(node, hub);
+            node.tunnels.is_hub(ours, None);
+            hub.tunnels.serve(theirs, &node.id);
+            ways.push(ours);
+        }
+        let mut out = Out::default();
+        let now = Instant::now();
+        let to_b = Path::Through(ways[0], name_of(&b.id));
+        a.tunnels.call(b.id, to_b, now, &mut out);
+        let first = from(a, out);
+        let (one, two) = (a.at, b.at);
+        let told = settle(&mut [hub, a, b], first, now, |x, y| {
+            (x, y) != (one, two) && (x, y) != (two, one)
+        });
+        let up = |id: PeerId| {
+            told.iter()
+                .find_map(|(at, event)| match event {
+                    Event::Up { tunnel, .. } if *at == id => Some(*tunnel),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        (up(a.id), up(b.id))
+    }
+
+    #[test]
+    fn two_nodes_behind_a_hub_reach_each_other_through_it() {
+        let (mut hub, mut a, mut b) = (end(1, None), end(2, None), end(3, None));
+        let (ours, theirs) = behind(&mut hub, &mut a, &mut b);
+        assert!(matches!(a.tunnels.at(ours), Some(Path::Through(..))));
+        assert_eq!(b.tunnels.run_of(theirs), Some(a.tunnels.run.public()));
+        for size in [0, 1, 1000, DATAGRAM] {
+            let said = vec![9; size];
+            let mut out = Out::default();
+            a.tunnels.send(ours, &said, &mut out);
+            // On the wire it fits what a home line takes, IPv6 and all.
+            assert!(out.send.iter().all(|(_, packet)| packet.len() + 48 <= 1492));
+            let first = from(&a, out);
+            let told = settle(
+                &mut [&mut hub, &mut a, &mut b],
+                first,
+                Instant::now(),
+                |_, _| true,
+            );
+            let [(at, Event::Got { datagram, .. })] = told.as_slice() else {
+                panic!("{size}: {told:?}");
+            };
+            assert_eq!((*at, datagram.bytes()), (b.id, said.as_slice()));
+        }
+    }
+
+    #[test]
+    fn a_tunnel_through_a_hub_goes_straight_once_it_can_and_back_when_it_cannot() {
+        let (mut hub, mut a, mut b) = (end(1, None), end(2, None), end(3, None));
+        let (ours, theirs) = behind(&mut hub, &mut a, &mut b);
+        let now = Instant::now();
+        let mut out = Out::default();
+        a.tunnels.punch(ours, b.at, &mut out);
+        let first = from(&a, out);
+        // Dropped on the way: nothing changes.
+        assert!(settle(&mut [&mut hub, &mut a, &mut b], first, now, |_, _| false).is_empty());
+        assert!(matches!(a.tunnels.at(ours), Some(Path::Through(..))));
+        let mut out = Out::default();
+        a.tunnels.punch(ours, b.at, &mut out);
+        let first = from(&a, out);
+        settle(&mut [&mut hub, &mut a, &mut b], first, now, |_, _| true);
+        assert_eq!(a.tunnels.at(ours), Some(b.at.into()));
+        assert_eq!(b.tunnels.at(theirs), Some(a.at.into()));
+        // A late packet through the hub does not move it back.
+        let mut out = Out::default();
+        let hub_way = a.tunnels.open[&ours].fallback.unwrap();
+        a.tunnels.say_nothing(ours, hub_way, &mut out);
+        let first = from(&a, out);
+        settle(&mut [&mut hub, &mut a, &mut b], first, now, |_, _| true);
+        assert_eq!(b.tunnels.at(theirs), Some(a.at.into()));
+        // The straight way silent, it goes through the hub again.
+        a.tunnels.tick(now + QUIET, &mut Out::default());
+        assert_eq!(a.tunnels.at(ours), Some(hub_way));
+        let mut out = Out::default();
+        a.tunnels.send(ours, b"still here", &mut out);
+        let first = from(&a, out);
+        let told = settle(
+            &mut [&mut hub, &mut a, &mut b],
+            first,
+            now + QUIET,
+            |_, _| true,
+        );
+        assert!(told.iter().any(|(at, event)| *at == b.id
+            && matches!(event, Event::Got { datagram, .. } if datagram.bytes() == b"still here")));
+        assert!(matches!(b.tunnels.at(theirs), Some(Path::Through(..))));
+    }
+
+    #[test]
+    fn a_hub_passes_on_only_between_those_it_serves_and_so_much() {
+        let (mut hub, mut a, mut b) = (end(1, None), end(2, None), end(3, None));
+        let (ours, _) = behind(&mut hub, &mut a, &mut b);
+        let now = Instant::now();
+        let passed = |hub: &mut End, a: &mut End| {
+            let mut out = Out::default();
+            a.tunnels.send(ours, b"x", &mut out);
+            let mut on = Out::default();
+            for (_, packet) in out.send {
+                hub.tunnels.heard(a.at, &packet, now, NOW, &mut on);
+            }
+            on.send.len()
+        };
+        assert_eq!(passed(&mut hub, &mut a), 1);
+        // Past its bytes for this second.
+        let from_a = hub.tunnels.served[&name_of(&a.id)];
+        hub.tunnels.open.get_mut(&from_a).unwrap().passed = (now, RELAYED);
+        assert_eq!(passed(&mut hub, &mut a), 0);
+        hub.tunnels.open.get_mut(&from_a).unwrap().passed = (now, 0);
+        // One of them not served (any more).
+        hub.tunnels.served.remove(&name_of(&a.id));
+        assert_eq!(passed(&mut hub, &mut a), 0);
+        // And what a node that is no hub of b's passes on is not taken.
+        hub.tunnels.serve(from_a, &a.id);
+        b.tunnels.hubs.clear();
+        let mut out = Out::default();
+        a.tunnels.send(ours, b"y", &mut out);
+        let first = from(&a, out);
+        assert!(settle(&mut [&mut hub, &mut a, &mut b], first, now, |_, _| true).is_empty());
     }
 }

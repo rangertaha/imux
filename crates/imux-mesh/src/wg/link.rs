@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,9 @@ use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
-use super::tunnels::{DATAGRAM, Datagram, Event, Out, TunnelId, Tunnels};
+use super::held;
+use super::tcp::{Tcp, made_up};
+use super::tunnels::{DATAGRAM, Datagram, Event, Out, Path, TunnelId, Tunnels};
 use crate::identity::PeerId;
 use crate::stream::Stream;
 
@@ -47,7 +49,7 @@ const BATCH: usize = 8;
 const CONNECTING: usize = 2;
 
 /// Who waits for a tunnel, to where.
-type Waiting = (SocketAddr, oneshot::Sender<Result<TunnelId, String>>);
+type Waiting = (Path, oneshot::Sender<Result<TunnelId, String>>);
 
 /// A node's connections.
 #[derive(Debug, Clone)]
@@ -78,8 +80,10 @@ pub struct Link {
     connection: quinn::Connection,
     /// The run key at the far end.
     pub run: [u8; 32],
-    /// Where it was as it connected.
-    pub at: SocketAddr,
+    /// The way to it, as it connected.
+    pub at: Path,
+    /// Its tunnel.
+    pub tunnel: TunnelId,
 }
 
 impl Links {
@@ -97,6 +101,7 @@ impl Links {
         let _ = state.set_recv_buffer_size(UdpSockRef::from(&socket), BUFFER);
         let socket = Arc::new(Socket {
             udp: socket,
+            tcp: Tcp::default(),
             state,
             tunnels: Mutex::new(tunnels),
             incoming: Mutex::new(Incoming::new()),
@@ -142,6 +147,39 @@ impl Links {
         self.socket.udp.local_addr()
     }
 
+    /// Takes TCP connections on `listener` too, for as long as the task it
+    /// gives runs.
+    pub fn listen_tcp(&self, listener: tokio::net::TcpListener) -> tokio::task::AbortHandle {
+        tokio::spawn(self.socket.tcp.clone().listen(listener)).abort_handle()
+    }
+
+    /// [`Links::call`], over TCP to `at`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Links::call`]'s.
+    pub async fn call_tcp(&self, peer: PeerId, at: SocketAddr) -> Result<Link, String> {
+        let way = self
+            .socket
+            .tcp
+            .connect(at)
+            .await
+            .map_err(|err| format!("{at}: {err}"))?;
+        self.call(peer, way).await
+    }
+
+    /// The way `tunnel` goes now.
+    #[must_use]
+    pub fn way(&self, tunnel: TunnelId) -> Option<Path> {
+        self.tunnels(|all| all.at(tunnel))
+    }
+
+    /// Tries `tunnel` straight to `at`.
+    pub fn punch(&self, tunnel: TunnelId, at: SocketAddr) {
+        self.socket
+            .with(|tunnels, out| tunnels.punch(tunnel, at, out));
+    }
+
     /// The tunnels, for as long as `with` takes.
     pub fn tunnels<T>(&self, with: impl FnOnce(&mut Tunnels) -> T) -> T {
         with(&mut held(&self.socket.tunnels))
@@ -153,7 +191,8 @@ impl Links {
     /// # Errors
     ///
     /// When it cannot be reached there, or is not that node.
-    pub async fn call(&self, peer: PeerId, at: SocketAddr) -> Result<Link, String> {
+    pub async fn call(&self, peer: PeerId, at: impl Into<Path>) -> Result<Link, String> {
+        let at = at.into();
         let called = async {
             let (told, up) = oneshot::channel();
             {
@@ -192,6 +231,7 @@ impl Links {
     pub async fn close(&self) {
         self.endpoint.close(VarInt::from_u32(0), b"stopped");
         let _ = tokio::time::timeout(Duration::from_secs(1), self.endpoint.wait_idle()).await;
+        self.socket.tcp.close();
     }
 }
 
@@ -274,6 +314,12 @@ impl Link {
         Ok(joined(send, receive))
     }
 
+    /// Whether `other` is this connection.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        self.connection.stable_id() == other.connection.stable_id()
+    }
+
     /// Ends the connection, saying `why`.
     pub fn close(&self, why: &str) {
         self.connection.close(VarInt::from_u32(1), why.as_bytes());
@@ -305,10 +351,6 @@ fn tunnel_at(inner: SocketAddr) -> Option<TunnelId> {
         .map(|id| TunnelId(u64::from_be_bytes(*id)))
 }
 
-fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
-    lock.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// What came in and QUIC has not taken yet, and what it is read into.
 struct Incoming {
     got: VecDeque<(TunnelId, Datagram)>,
@@ -328,6 +370,7 @@ impl Incoming {
 /// receives was opened.
 struct Socket {
     udp: UdpSocket,
+    tcp: Tcp,
     state: UdpSocketState,
     tunnels: Mutex<Tunnels>,
     incoming: Mutex<Incoming>,
@@ -372,7 +415,7 @@ impl Socket {
 
     /// Tells those who wait for `peer` that it is reached, wherever they
     /// called it; or that it is not, those who called it `at` there.
-    fn tell(&self, peer: PeerId, what: &Result<TunnelId, String>, at: Option<SocketAddr>) {
+    fn tell(&self, peer: PeerId, what: &Result<TunnelId, String>, at: Option<Path>) {
         let mut all = held(&self.waiting);
         let waiting = all.remove(&peer).unwrap_or_default();
         let (told, others): (Vec<_>, Vec<_>) = waiting
@@ -396,6 +439,7 @@ impl Socket {
             connection,
             run,
             at,
+            tunnel,
         })
     }
 
@@ -406,6 +450,11 @@ impl Socket {
         let mut rest = packets;
         let mut batch = Vec::new();
         while let Some((destination, first)) = rest.first() {
+            if made_up(destination) {
+                self.tcp.send(destination, first);
+                rest = rest.get(1..).unwrap_or_default();
+                continue;
+            }
             let size = first.len();
             batch.clear();
             let mut count = 0;
@@ -449,6 +498,24 @@ impl Socket {
         Ok(())
     }
 
+    /// Reads what came over TCP: whether anything did.
+    fn read_tcp(&self, incoming: &mut Incoming, cx: &Context<'_>) -> bool {
+        let came = self.tcp.taken(cx);
+        if came.is_empty() {
+            return false;
+        }
+        let (now, now_s) = (Instant::now(), crate::node::now_ms() / 1000);
+        let mut out = Out::default();
+        {
+            let mut tunnels = held(&self.tunnels);
+            for (from, packet) in &came {
+                tunnels.heard(*from, packet, now, now_s, &mut out);
+            }
+        }
+        incoming.got.extend(self.done(out));
+        true
+    }
+
     /// Reads what the socket has.
     fn read(&self, incoming: &mut Incoming) -> io::Result<()> {
         let mut metas = [RecvMeta::default(); BATCH];
@@ -468,6 +535,11 @@ impl Socket {
         {
             let mut tunnels = held(&self.tunnels);
             for (buffer, meta) in incoming.buffers.iter().zip(&metas).take(read) {
+                // No machine has such an address: it is made to look like
+                // a TCP connection of this node's.
+                if made_up(&meta.addr) {
+                    continue;
+                }
                 let came = buffer.get(..meta.len).unwrap_or_default();
                 for packet in came.chunks(meta.stride.max(1)) {
                     tunnels.heard(meta.addr, packet, now, now_s, &mut out);
@@ -516,6 +588,9 @@ impl AsyncUdpSocket for Socket {
     ) -> Poll<io::Result<usize>> {
         let mut incoming = held(&self.incoming);
         while incoming.got.is_empty() {
+            if self.read_tcp(&mut incoming, cx) {
+                continue;
+            }
             ready!(self.udp.poll_recv_ready(cx))?;
             // Nothing there after all, or an address's ICMP error: on to
             // the next, which waits.

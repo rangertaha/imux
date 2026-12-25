@@ -489,6 +489,11 @@ async fn a_revoked_bootstrap_is_not_handed_out_by_kademlia() {
 async fn a_peer_of_many_addresses_is_found_at_the_one_it_is_reached_at() {
     use futures::StreamExt as _;
     use libp2p::swarm::SwarmEvent;
+
+    // libp2p's table, asked by libp2p's own nodes.
+    if std::env::var_os("IMUX_MESH_WIREGUARD").is_some() {
+        return;
+    }
     for trial in 0..4 {
         let (p_key, q_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
         let (p, q) = (p_key.public().to_peer_id(), q_key.public().to_peer_id());

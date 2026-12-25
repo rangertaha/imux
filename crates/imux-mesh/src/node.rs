@@ -1459,10 +1459,27 @@ impl Transport {
             Self::Libp2p { swarm, .. } => swarm.add_peer_address(peer.into(), addr.into()),
             #[cfg(feature = "wireguard")]
             Self::Wireguard { net, .. } => {
-                if let Some(at) = udp_at(addr) {
-                    net.add_address(peer, at);
+                let Some(at) = place(addr) else {
+                    return;
+                };
+                match (addr.relayed, addr.node) {
+                    // Its relay's address: found through that one.
+                    (Some(_), Some(relay)) => {
+                        net.add_address(relay, at);
+                        net.add_hub(relay);
+                    }
+                    (Some(_), None) => {}
+                    (None, _) => net.add_address(peer, at),
                 }
             }
+        }
+    }
+
+    /// `hub` is a node the others are found and reached through.
+    #[cfg(feature = "wireguard")]
+    fn add_hub(&self, hub: PeerId) {
+        if let Self::Wireguard { net, .. } = self {
+            net.add_hub(hub);
         }
     }
 
@@ -1473,8 +1490,11 @@ impl Transport {
             #[cfg(feature = "wireguard")]
             Self::Wireguard { net, .. } => net
                 .at()
-                .map(|at| vec![multiaddr(at).to_string()])
-                .unwrap_or_default(),
+                .map(multiaddr)
+                .into_iter()
+                .chain(net.at_tcp().into_iter().map(tcp_multiaddr))
+                .map(|at| at.to_string())
+                .collect(),
         }
     }
 
@@ -1546,14 +1566,35 @@ impl Transport {
     }
 }
 
-/// Where `addr` takes UDP, when it says by number.
+/// The address `addr` is listened on over WireGuard, and whether over TCP.
 #[cfg(feature = "wireguard")]
-fn udp_at(addr: &crate::addr::Addr) -> Option<std::net::SocketAddr> {
+fn listen_at(addr: &crate::addr::Addr) -> Option<(std::net::SocketAddr, bool)> {
     use crate::addr::{Host, Over};
     match (&addr.host, addr.over, addr.relayed) {
-        (Host::Ip(ip), Over::Quic, None) => Some((*ip, addr.port).into()),
+        (Host::Ip(ip), Over::Quic, None) => Some(((*ip, addr.port).into(), false)),
+        (Host::Ip(ip), Over::Tcp, None) => Some(((*ip, addr.port).into(), true)),
         _ => None,
     }
+}
+
+/// Where `addr` is called over WireGuard: nowhere for a `WebSocket`.
+#[cfg(feature = "wireguard")]
+fn place(addr: &crate::addr::Addr) -> Option<crate::wg::net::Place> {
+    use crate::addr::{Host, Over};
+    let host = match &addr.host {
+        Host::Ip(ip) => ip.to_string(),
+        Host::Dns(name) | Host::Dns4(name) | Host::Dns6(name) => name.clone(),
+    };
+    let tcp = match addr.over {
+        Over::Quic => false,
+        Over::Tcp => true,
+        Over::Ws | Over::Wss => return None,
+    };
+    Some(crate::wg::net::Place {
+        host,
+        port: addr.port,
+        tcp,
+    })
 }
 
 /// `at` as addresses are told until libp2p goes.
@@ -1562,6 +1603,23 @@ fn multiaddr(at: std::net::SocketAddr) -> Multiaddr {
     Multiaddr::from(at.ip())
         .with(Protocol::Udp(at.port()))
         .with(Protocol::QuicV1)
+}
+
+#[cfg(feature = "wireguard")]
+fn tcp_multiaddr(at: std::net::SocketAddr) -> Multiaddr {
+    Multiaddr::from(at.ip()).with(Protocol::Tcp(at.port()))
+}
+
+/// The way to a peer, as addresses are told until libp2p goes.
+#[cfg(feature = "wireguard")]
+fn way(way: crate::wg::net::Way) -> Multiaddr {
+    use crate::wg::net::Way;
+    match way {
+        Way::At(at) => multiaddr(at),
+        Way::Hub(hub) => Multiaddr::empty()
+            .with(Protocol::P2p(hub.into()))
+            .with(Protocol::P2pCircuit),
+    }
 }
 
 /// What a node starts with: its transport, its peers told to it, and where
@@ -1575,26 +1633,36 @@ struct Up {
 
 /// Over WireGuard, as `config` says.
 #[cfg(feature = "wireguard")]
-async fn up_over_wireguard(config: &Config, key: Keypair, gate: &Gate) -> Result<Up, String> {
-    let at = match config.listen.as_slice() {
-        [] => None,
-        [addr] => Some(udp_at(addr).ok_or(format!("listen {addr}: an IP address and a UDP port"))?),
-        _ => return Err("listen: one address, over WireGuard".to_owned()),
-    };
+async fn up_over_wireguard(config: &Config, key: Keypair, gate: &Arc<Gate>) -> Result<Up, String> {
+    let (mut at, mut tcp) = (None, Vec::new());
+    for addr in &config.listen {
+        match listen_at(addr) {
+            Some((on, true)) => tcp.push(on),
+            Some((on, false)) if at.is_none() => at = Some(on),
+            Some(_) => return Err("listen: one UDP address, over WireGuard".to_owned()),
+            None => return Err(format!("listen {addr}: an IP address, over UDP or TCP")),
+        }
+    }
     gate.set(admitted(config));
     let setup = crate::wg::net::Setup {
         identity: &key,
         network: config.pnet.as_ref(),
         allowed: (!gate.certified()).then(|| admitted(config).collect()),
+        gate: Arc::clone(gate),
+        hub: config.relay,
         served: &ACCEPTED,
         now: now_ms() / 1000,
     };
     let any = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
     let net = Net::listen(at.unwrap_or(any), setup).await?;
-    let listening = match at {
+    let mut listening = match at {
         None => Vec::new(),
         Some(_) => vec![multiaddr(net.at().map_err(|err| err.to_string())?)],
     };
+    for on in tcp {
+        let on = net.listen_tcp(on).await?;
+        listening.push(tcp_multiaddr(on));
+    }
     let mut net = Transport::Wireguard { net, key };
     for peer in config.peers.values() {
         for addr in &peer.addrs {
@@ -1603,6 +1671,7 @@ async fn up_over_wireguard(config: &Config, key: Keypair, gate: &Gate) -> Result
     }
     for (id, addr) in config.bootstrap.iter().chain(&config.relays) {
         net.add_address(*id, addr);
+        net.add_hub(*id);
     }
     Ok(Up {
         net,
@@ -1990,7 +2059,16 @@ impl Node {
                 peer,
                 connection,
                 at,
-            } => self.arrived(peer, LinkId::Wireguard(connection), &multiaddr(at)),
+            } => self.arrived(peer, LinkId::Wireguard(connection), &way(at)),
+            Event::Moved {
+                peer,
+                connection,
+                at,
+            } => {
+                if let Some(links) = self.remotes.get_mut(&peer) {
+                    links.insert(LinkId::Wireguard(connection), way(at));
+                }
+            }
             Event::Closed {
                 peer,
                 connection,
@@ -3782,6 +3860,9 @@ impl Node {
                     "tags": peer.tags,
                     "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
                     "connected": self.net.is_connected(&peer.id),
+                    "at": self.remotes.get(&peer.id).map(|links| {
+                        links.values().map(ToString::to_string).collect::<Vec<_>>()
+                    }),
                 })
             })
             .collect();

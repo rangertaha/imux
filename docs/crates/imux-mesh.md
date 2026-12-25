@@ -717,13 +717,24 @@ all of them, so every node has to. `mesh.peers` says which, as `over`.
 cargo build --features wireguard
 ```
 
-It listens on one address, an IP address and a UDP port written as before
-(`/ip4/…/udp/4001/quic-v1`). There are no relays, lookup, LAN discovery or
-events over it yet, and no TCP. Calls, streams, runs, files, forwards,
-certificates and `pnet` work as they do over libp2p.
+It listens on one UDP address, and any number of TCP ones, each an IP
+address written as before (`/ip4/…/udp/4001/quic-v1`, `/ip4/…/tcp/443`).
+Calls, streams, runs, files, forwards, certificates and `pnet` work as they
+do over libp2p. There are no events or LAN discovery over it yet, and
+WebSocket addresses are not called.
+
+`bootstrap` and `relays` both name hubs. A node stays connected to its hubs
+and tells them where it is. To reach a peer it has no address for, it asks
+them, calls it through one with `relay = true` at once, and both ends try the
+straight way meanwhile: the connection moves over when it opens, and back to
+the hub after twelve seconds of silence. A hub passes on sealed packets, which
+it cannot open, between the peers it lets in. TCP is tried a second after UDP;
+it is not made to look like HTTPS. `mesh.peers` gives the way to each peer as
+`at`.
 
 The code is in `src/wg`: `vouch` (the node's key vouches for the one its
 tunnels use, for a day), `who` (asking a node for that, answered only to
 those who know its ID), `tunnels` (WireGuard, with no input or output of its
-own), `link` (QUIC inside the tunnels) and `net` (who each peer is, calls and
-streams). What a peer may do is decided where it was, in `node`.
+own), `link` (QUIC inside the tunnels), `tcp` (their packets where UDP is blocked),
+`net` (who each peer is, calls and streams) and `net::hub` (hubs, from either
+side). What a peer may do is decided where it was, in `node`.

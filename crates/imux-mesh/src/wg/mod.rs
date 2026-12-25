@@ -8,6 +8,13 @@
 
 pub mod link;
 pub mod net;
+pub mod tcp;
 pub mod tunnels;
 pub mod vouch;
 pub mod who;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
