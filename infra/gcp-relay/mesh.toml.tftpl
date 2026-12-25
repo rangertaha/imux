@@ -1,4 +1,4 @@
-listen = ["/ip4/0.0.0.0/udp/${port}/quic-v1", "/ip4/0.0.0.0/tcp/${port}"]
+listen = ["/ip4/0.0.0.0/udp/${port}/quic-v1", "/ip4/0.0.0.0/tcp/${port}", "/ip4/0.0.0.0/tcp/443"]
 relay = true
 %{ if ca_root != null ~}
 

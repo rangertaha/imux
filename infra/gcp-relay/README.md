@@ -9,7 +9,8 @@ and how much, not what is said. The nodes can call nothing on it.
   putting imux and its service in. There is no key in it.
 - the rest: [OpenTofu](https://opentofu.org), 1.6 or later, makes the
   servers. Each has a network, a fixed address and a key of its own, UDP
-  and TCP port 4001 open to all, and SSH through Google's tunnel only.
+  port 4001 and TCP ports 4001 and 443 open to all, and SSH through
+  Google's tunnel only.
 
 Not yet run on Google Cloud itself: the image and the servers are checked
 only as far as a machine without an account can.
@@ -25,7 +26,8 @@ packer build -var project_id=MY-PROJECT -var imux_binary=../../../target/release
 
 Packer makes a server for some minutes, in the project's `default` network
 unless `-var network=NAME` says otherwise. A build that cannot run imux on
-Debian 13 fails here.
+Debian 13 fails here. The imux in it has to be one whose mesh goes over
+WireGuard, as the nodes' own: 0.0.5 and before cannot reach it.
 
 ## The keys
 
@@ -61,30 +63,31 @@ fetches its own at boot, and can read no other's.
 
 ## Using them
 
-`tofu output` gives the lines for each node's `mesh.toml`. A node
-behind NAT names the relays it is reached through; with two or more, it
-stays reachable when one goes:
+`tofu output relays` gives the lines for each node's `mesh.toml`: a
+relay's UDP address, and TCP 443 for a network that lets no UDP out. Every
+node that is to be reached, or to reach others, through the relays names
+them. With two or more, it stays reachable when one goes:
 
 ```toml
 relays = [
   "/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooW…",
+  "/ip4/203.0.113.7/tcp/443/p2p/12D3KooW…",
   "/ip4/198.51.100.9/udp/4001/quic-v1/p2p/12D3KooW…",
+  "/ip4/198.51.100.9/tcp/443/p2p/12D3KooW…",
 ]
 ```
 
-On the nodes that call it, `addr` is each of those addresses it is reached
-through, then `/p2p-circuit/p2p/` and its own ID (for one in `peers`,
-`peer_addresses` has them), and each relay is a peer with no rights:
+A peer is then found by its ID, with no address:
 
 ```toml
-[peer.relay-eu]
-id = "12D3KooW…"
-role = "none"
-
 [peer.laptop]
 id = "12D3KooW…"
-addr = ["/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooW…/p2p-circuit/p2p/12D3KooW…"]
 ```
+
+Two nodes start through a relay and go straight once they can. Those that
+cannot (a node on TCP never does) lose each other when their relay restarts,
+for up to a minute, unless they share a second one. The relays
+themselves have no rights on the nodes, and need no `[peer.…]` of their own.
 
 ## Looking after them
 

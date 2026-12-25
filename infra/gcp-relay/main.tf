@@ -48,7 +48,7 @@ resource "google_compute_firewall" "mesh" {
 
   allow {
     protocol = "tcp"
-    ports    = [var.port]
+    ports    = [var.port, 443]
   }
 }
 

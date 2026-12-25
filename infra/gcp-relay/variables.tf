@@ -58,9 +58,14 @@ variable "image_project" {
 }
 
 variable "port" {
-  description = "Port it listens on, UDP and TCP."
+  description = "Port it listens on, UDP and TCP. TCP 443 is always open too, for networks that let nothing else out."
   type        = number
   default     = 4001
+
+  validation {
+    condition     = var.port > 0 && var.port < 65536 && var.port != 443
+    error_message = "A port from 1 to 65535, and not 443, which is open already."
+  }
 }
 
 variable "ca_root" {

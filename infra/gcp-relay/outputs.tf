@@ -1,20 +1,10 @@
-locals {
-  addresses = {
-    for name, relay in var.relays :
-    name => "/ip4/${google_compute_address.relay[name].address}/udp/${var.port}/quic-v1/p2p/${relay.id}"
-  }
-}
-
 output "relays" {
-  description = "For `relays` in mesh.toml on the nodes behind NAT: the nearest, or several."
-  value       = local.addresses
-}
-
-output "peer_addresses" {
-  description = "For `addr` in mesh.toml on the nodes calling them, through each relay."
+  description = "For `relays` in mesh.toml: each relay's addresses, UDP first, then TCP where UDP is blocked."
   value = {
-    for name, id in var.peers :
-    name => [for address in local.addresses : "${address}/p2p-circuit/p2p/${id}"]
+    for name, relay in var.relays : name => [
+      for way in ["udp/${var.port}/quic-v1", "tcp/443"] :
+      "/ip4/${google_compute_address.relay[name].address}/${way}/p2p/${relay.id}"
+    ]
   }
 }
 
