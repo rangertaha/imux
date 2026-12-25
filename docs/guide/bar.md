@@ -188,7 +188,7 @@ does: Tab and Shift+Tab step through the completions, Up and
 Down recall the commands run before (those beginning with what is typed),
 `Ctrl+c` or Esc cancels. Neovim's
 names work: `:q` closes the pane (the session ends with the last), `:qa`
-ends it all, `:sp` and `:vs` open a pane below and beside, `:bn` and `:bp`
+leaves the session running, `:sp` and `:vs` open a pane below and beside, `:bn` and `:bp`
 go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`
 make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
 `:ls` the panes. `:!make test` (or `exec make test`) runs a line where

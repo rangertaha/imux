@@ -308,7 +308,7 @@ fn may_run_parsed(role: imux_kernel::Role, command: &i3tui_tiles::Command) -> Re
         // hold it to: held to this one's role now.
         i3tui_tiles::Command::PaneBind(_, command)
         | i3tui_tiles::Command::PaneDefine(_, command) => may_run_parsed(role, command),
-        // Ends the session as kill-session does.
+        // Lets the clients go, as detach does.
         i3tui_tiles::Command::Exit if role < imux_kernel::Role::Admin => {
             Err("exit needs the admin role".to_owned())
         }
@@ -2140,9 +2140,9 @@ impl Session {
     fn effects(&mut self, by: Option<u64>, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                // Quit as a kill does: ended on purpose, the layout
-                // forgotten. As kill-session, an admin's: `exit` or `qa`
-                // from a call below it ends nothing.
+                // `exit` and `qa` leave, as detach does: the session runs
+                // on, and only kill-session ends it. An admin's, as detach
+                // is: from a call below it they do nothing.
                 Effect::Exit => {
                     if let Some(role) = self.caller
                         && let Err(why) = may_run_parsed(role, &i3tui_tiles::Command::Exit)
@@ -2150,8 +2150,7 @@ impl Session {
                         self.refused = Some(why);
                         continue;
                     }
-                    self.ending = Some("the session ended".to_owned());
-                    self.keep = false;
+                    self.host(by, DETACH);
                 }
                 Effect::Copy(text) => self.copy(&text),
                 Effect::Host(line) => {

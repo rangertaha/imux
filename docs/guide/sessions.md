@@ -105,9 +105,10 @@ NAME` brings its panes back (`--fresh` forgets it;
 `imux forget NAME` deletes it without starting one, and what its
 extensions kept for it: dag's runs, agents' record, unless a live
 session or another saved layout, a copy of it, still has them).
-One *killed* (`imux kill`, `:kill-session`) or *quit* (`exit`, Space s
-q) forgets it, as does one whose last pane closed: there is nothing to
-bring back. A layout that cannot be written (the folder not writable, a full
+One *killed* (`imux kill`, `:kill-session`, Space s q) forgets it, as
+does one whose last pane closed: there is nothing to bring back. `:exit`
+and `:qa` only leave, as `:detach` does: the session runs on, and `imux
+attach` comes back to it. A layout that cannot be written (the folder not writable, a full
 disk) is said on the bar; `imux kill --keep` then leaves the session
 running, why on the bar, and fails rather than end it with its layout
 lost (`imux kill` alone ends it). A saved layout that does not read, or

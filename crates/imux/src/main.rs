@@ -117,9 +117,11 @@ leader f n host notes
 leader f p host find
 leader t n host note
 leader t c host chat
-# The sessions: choose one to switch to, or name a new one; detach.
+# The sessions: choose one to switch to, or name a new one; detach; end
+# this one.
 leader s S host sessions
 leader s d host detach
+leader s q host kill-session
 # imux's COMMAND keys (docs/keys.md): ] pastes the last copy, / finds
 # a pane as Telescope finds files, and i3's Shift+e leaves: the session
 # runs on.

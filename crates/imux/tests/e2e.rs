@@ -820,6 +820,24 @@ fn a_client_that_reads_slowly_stays_attached() {
     assert!(attached(), "a client that reads, however slowly, stays");
 }
 
+/// `exit` and `qa` let the client go; the session and its panes run on.
+#[test]
+fn exit_leaves_the_session_running() {
+    let session = Session::start("leaving");
+    for line in ["exit", "qa"] {
+        let _client = attach_reading(&session, 100, 30);
+        let out = session.imux(&["cmd", "-t", "leaving", line]);
+        assert!(out.status.success(), "{line}: {out:?}");
+        wait_for("the client let go", || {
+            let views = session.imux(&["views", "-t", "leaving"]);
+            String::from_utf8_lossy(&views.stdout).contains(" 0 attached")
+        });
+        let panes = session.imux(&["panes", "-t", "leaving"]);
+        assert!(panes.status.success(), "{line}: {panes:?}");
+        assert!(!panes.stdout.is_empty(), "{line}: its panes run on");
+    }
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn a_client_stopped_by_a_signal_puts_its_terminal_back() {

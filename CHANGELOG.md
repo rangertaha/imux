@@ -105,6 +105,8 @@ version may break things).
 
 ### Changed
 
+- `:exit` and `:qa` leave the session running, as detach does. `imux kill`,
+  `:kill-session` or Space s q ends it.
 - An address in mesh.toml no node can be reached at (`/ip4/…/udp/4001`
   without `/quic-v1`) is refused, saying why, as the file is read. It was
   taken before, and only calls to that peer failed. `/dnsaddr` names are no
