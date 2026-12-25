@@ -722,6 +722,39 @@ pub fn put_aside(path: &Path) -> Result<PathBuf, String> {
     Ok(moved)
 }
 
+/// Whether the keychain holds the key in file `path`, set aside there (a
+/// node's, a CA's, or a joined network's): the file is not the only one.
+pub fn in_keychain(path: &Path) -> Result<bool, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name.contains(".pnet.") {
+        return network_key_kept(path);
+    }
+    let key = config::existing_key(path)?;
+    let id = key.public().to_peer_id();
+    for name in [entry(id), ca_entry(id)] {
+        let held = crate::keychain::here().get(&name, crate::keychain::SHORT)?;
+        let held = held.and_then(|bytes| Keypair::from_protobuf_encoding(&bytes).ok());
+        if held.is_some_and(|held| held.public() == key.public()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the network key in file `path` is the one the configuration
+/// names in the keychain.
+fn network_key_kept(path: &Path) -> Result<bool, String> {
+    let file = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let toml = config::default_path().ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+    let config = stored::fallback(&toml, crate::records::Records::here().as_ref())?;
+    let named = config.as_ref().and_then(|config| config["pnet"].as_str());
+    named
+        .and_then(|named| named.strip_prefix(crate::keychain::NAMED))
+        .map_or(Ok(false), |name| {
+            crate::join::kept_key(name).map(|held| held.trim() == file.trim())
+        })
+}
+
 /// `path` gone, there or not.
 fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {

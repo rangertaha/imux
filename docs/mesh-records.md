@@ -83,7 +83,8 @@ systemd-creds encrypt --name=imux-mesh-node node.key /etc/credstore.encrypted/im
 
 A key an older imux left open in the state folder (`key`) is moved to the
 keychain at the node's next start and read back; the file is then
-`key.moved`, no longer read, for you to delete once the mesh runs.
+`key.moved`, no longer read. Once the mesh runs, `imux state clean` deletes
+it, and only if the keychain has that key.
 
 ```sh
 ykman piv keys generate --touch-policy ALWAYS 9d pub.pem   # once, on the YubiKey

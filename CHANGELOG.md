@@ -9,6 +9,8 @@ version may break things).
 
 ### Added
 
+- `imux state clean` lists the `.moved` files an older imux's layouts, notes,
+  records and keys were left in, and deletes them once you say so.
 - Your name, status and key in the chat, the agents' records and the copy
   of the store's fleet inventory are kept in the encrypted database, no
   longer in files. `~/.config/imux/fleet.toml` is yours and stays a file.

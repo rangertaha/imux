@@ -8,7 +8,7 @@ typed after `:` inside imux are in [commands](commands.md).
 
 | group | commands |
 |---|---|
-| [Sessions](#sessions) | `new`, `tutor`, `attach`, `list`, `kill`, `forget`, `rename`, `views`, `backup`, `restore`, `server` |
+| [Sessions](#sessions) | `new`, `tutor`, `attach`, `list`, `kill`, `forget`, `rename`, `views`, `backup`, `restore`, `state`, `server` |
 | [Panes](#panes) | `open`, `popup`, `panes`, `pane`, `send-keys`, `capture`, `run`, `keys`, `reload`, `trigger` |
 | [Programs and services](#programs-and-services) | `stream`, `streams`, `service`, `services`, `call`, `api`, `ext`, `publish`, `subscribe`, `channel` |
 | [Signals](#signals) | `notify`, `progress`, `fdc3` |
@@ -183,6 +183,38 @@ Options:
       --keep-config       Leave the config folder here as it is
       --passphrase-stdin  Read the passphrase from stdin's first line, not the terminal
   -h, --help              Print help
+```
+
+### `imux state`
+
+What imux keeps on this machine
+
+```text
+Usage: imux state [OPTIONS] <COMMAND>
+
+Commands:
+  clean  Lists the files an older imux kept things in, moved since into the database or the keychain
+         (`NAME.moved`), and deletes them once you say so. A key the keychain does not have stays
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
+                       [default: `$XDG_CONFIG_HOME/imux/config`]
+  -h, --help           Print help
+```
+
+#### `imux state clean`
+
+Lists the files an older imux kept things in, moved since into the database or the keychain (`NAME.moved`), and deletes them once you say so. A key the keychain does not have stays
+
+```text
+Usage: imux state clean [OPTIONS]
+
+Options:
+      --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
+                       [default: `$XDG_CONFIG_HOME/imux/config`]
+      --yes            Delete them without asking
+  -h, --help           Print help
 ```
 
 ### `imux server`

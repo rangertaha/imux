@@ -3383,6 +3383,50 @@ fn a_program_pinging_itself_stops_whatever_else_it_hears() {
 }
 
 #[test]
+fn files_moved_from_are_listed_then_deleted_when_told_a_lone_key_kept() {
+    let session = Session::start("cleaned");
+    let state = session.dir.join("state/imux");
+    let (layout, key) = (state.join("old.json.moved"), state.join("mesh/key.moved"));
+    let root = state.join("mesh/ca/root.key.moved");
+    std::fs::create_dir_all(state.join("mesh/ca")).unwrap();
+    std::fs::write(&layout, "{}").unwrap();
+    // The node's key, in the keychain, and one that is nowhere else.
+    let out = session.imux(&["mesh", "key", "export", key.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let out = session.imux(&["mesh", "key", "new", root.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let pnet = |key: &str| format!("/key/swarm/psk/1.0.0/\n/base16/\n{}\n", key.repeat(32));
+    let network = state.join("mesh/network-1f.pnet.moved");
+    std::fs::write(&network, pnet("ab")).unwrap();
+
+    let out = session.imux(&["state", "clean"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success() && said.contains("old.json.moved"),
+        "{out:?}"
+    );
+    assert!(layout.exists() && key.exists(), "only listed");
+
+    // Locked, then lost, the files may be all there is.
+    let locked = session.dir.join("state/keychain/LOCKED");
+    std::fs::write(&locked, "").unwrap();
+    let out = session.imux(&["state", "clean", "--yes"]);
+    assert!(!out.status.success() && layout.exists(), "{out:?}");
+    std::fs::remove_file(locked).unwrap();
+    let database = state.join("kept/state.sqlite3");
+    std::fs::rename(&database, database.with_extension("away")).unwrap();
+    let out = session.imux(&["state", "clean", "--yes"]);
+    assert!(!out.status.success() && layout.exists(), "{out:?}");
+    assert!(!database.exists(), "none made");
+    std::fs::rename(database.with_extension("away"), &database).unwrap();
+
+    let out = session.imux(&["state", "clean", "--yes"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!layout.exists() && !key.exists(), "{out:?}");
+    assert!(root.exists() && network.exists(), "the only ones: {out:?}");
+}
+
+#[test]
 fn a_session_slow_to_open_its_database_is_waited_for() {
     let session = Session::start("slowdisk");
     let out = session.imux(&["kill", "-t", "slowdisk"]);

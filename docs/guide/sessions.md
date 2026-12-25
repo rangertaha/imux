@@ -175,8 +175,9 @@ a saved session's id, nothing of its layout. [Back it up](backup.md) with
 - **From an older imux.** A layout file is moved in as its session starts,
   and the note files as a session runs: each copied, read back, then
   renamed to `NAME.json.moved` or `ID.md.moved`. Those are still readable:
-  delete them once you have seen your panes and notes. An older imux does
-  not see what has moved.
+  once you have seen your panes and notes, `imux state clean` lists them
+  and deletes them when you say so. An older imux does not see what has
+  moved.
 - **No keychain** (most servers and containers): layouts and notes are
   files, as before, unless systemd gives a key
   (`LoadCredentialEncrypted=imux-store`).

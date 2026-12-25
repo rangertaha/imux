@@ -14,6 +14,7 @@ mod backup;
 mod blocks;
 mod caps;
 mod chat;
+mod clean;
 mod client;
 mod copy;
 mod desktop;
@@ -251,6 +252,11 @@ enum Command {
         /// Read the passphrase from stdin's first line, not the terminal
         #[arg(long)]
         passphrase_stdin: bool,
+    },
+    /// What imux keeps on this machine
+    State {
+        #[command(subcommand)]
+        command: StateCommand,
     },
     /// Writes every note to a folder, each a Markdown file (`:notes` finds
     /// and edits them in a session)
@@ -2441,12 +2447,10 @@ fn run(cli: Cli) -> Result<(), String> {
             kill(&dir, &target(name)?, server::KillLayout::kept(keep))
         }
         Some(Command::Forget { names }) => forget_saved(&dir, &names),
-        Some(Command::NotesExport { folder }) => {
-            notes::Notes::default().export(&folder).map(|count| {
-                let notes = if count == 1 { "note" } else { "notes" };
-                println!("{count} {notes} in {}", folder.display());
-            })
-        }
+        Some(Command::State {
+            command: StateCommand::Clean { yes },
+        }) => clean::run(yes),
+        Some(Command::NotesExport { folder }) => export_notes(&folder),
         Some(command @ (Command::Backup { .. } | Command::Restore { .. })) => {
             back_up_or_restore(&dir, command)
         }
@@ -2457,6 +2461,27 @@ fn run(cli: Cli) -> Result<(), String> {
             command,
         }) => serve(&dir, cli.config.as_ref(), &name, fresh, die_with, command),
     }
+}
+
+/// `imux notes-export`.
+fn export_notes(folder: &Path) -> Result<(), String> {
+    let count = notes::Notes::default().export(folder)?;
+    let notes = if count == 1 { "note" } else { "notes" };
+    println!("{count} {notes} in {}", folder.display());
+    Ok(())
+}
+
+/// `imux state`'s.
+#[derive(Debug, Subcommand)]
+enum StateCommand {
+    /// Lists the files an older imux kept things in, moved since into the
+    /// database or the keychain (`NAME.moved`), and deletes them once you
+    /// say so. A key the keychain does not have stays
+    Clean {
+        /// Delete them without asking
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// `imux backup` and `imux restore`.
