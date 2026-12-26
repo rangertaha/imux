@@ -17,7 +17,7 @@ real one.
   its published SHA-256. In a script, `imux cloud get-tofu` does that;
 - Google's `gcloud`, logged in (`gcloud auth login`), and a project with
   billing on;
-- imux for the servers: an [image made with Packer](https://github.com/Rangertaha/imux/tree/main/infra/gcp-relay),
+- imux for the servers: an [image made with Packer](https://github.com/Rangertaha/imux/tree/HEAD/infra/gcp-relay),
   or a release's archive. 0.0.5 and before cannot reach nodes of this
   version.
 
