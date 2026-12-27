@@ -5,6 +5,8 @@ server with an address of its own. `imux cloud` puts relays in the regions
 you name on Google Cloud, and takes them away again. A relay passes on what
 it cannot read ([how a mesh finds its nodes](mesh-service.md)).
 
+![imux cloud has OpenTofu make a relay in your Google Cloud project; two nodes that cannot reach each other meet at it](diagrams/cloud-relays.svg)
+
 It has been tried only against stand-ins for Google Cloud so far, never the
 real one.
 

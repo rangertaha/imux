@@ -437,39 +437,44 @@ def free_port(wanted):
     raise SystemExit("no port is free")
 
 
-def proxy():
-    """The mesh's proxy in a pane, and curl reaching a node by its name: a
-    second session, its folders its own, is the node."""
+def imux(env, *words):
+    return subprocess.run([f"{BIN}/imux", *words], env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def web1(more=""):
+    """A mesh of two: this session's node, `laptop`, and `web1`, a second
+    session with folders of its own; `more` goes in web1's mesh.toml."""
     here, work = ENV, ENV["HOME"]
     there = dict(here, **{name: f"{work}/web1/{folder}" for name, folder in
                           (("IMUX_DIR", "run"), ("XDG_STATE_HOME", "state"),
                            ("XDG_CONFIG_HOME", "cfg"), ("IMUX_KEYCHAIN_DIR", "keychain"))})
     os.makedirs(f"{there['XDG_CONFIG_HOME']}/imux")
-    os.makedirs(f"{work}/site")
-    with open(f"{work}/site/index.html", "w") as page:
-        page.write("hello from web1\n")
-
-    def imux(env, *words):
-        return subprocess.run([f"{BIN}/imux", *words], env=env, check=True,
-                              capture_output=True, text=True).stdout.strip()
-
-    port, ours, theirs = free_port(8080), free_port(0), free_port(0)
+    ours, theirs = free_port(0), free_port(0)
     ids = [imux(env, "mesh", "id") for env in (here, there)]
     at = "/ip4/127.0.0.1/udp/{}/quic-v1"
-    with open(f"{here['XDG_CONFIG_HOME']}/imux/mesh.toml", "w") as file:
-        file.write(f'listen = ["{at.format(ours)}"]\n[peer.web1]\nid = "{ids[1]}"\n'
-                   f'role = "operator"\naddr = ["{at.format(theirs)}"]\n')
-    with open(f"{there['XDG_CONFIG_HOME']}/imux/mesh.toml", "w") as file:
-        file.write(f'listen = ["{at.format(theirs)}"]\n[forward]\nallow = ["localhost:{port}"]\n'
-                   f'role = "operator"\n[peer.laptop]\nid = "{ids[0]}"\nrole = "operator"\n'
-                   f'addr = ["{at.format(ours)}"]\n')
-    site = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "-b", "127.0.0.1",
-                             "-d", f"{work}/site"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    AFTER.append(lambda: (site.kill(), site.wait()))
+    for env, port, peer, peer_id, peer_port, own in ((here, ours, "web1", ids[1], theirs, ""),
+                                                     (there, theirs, "laptop", ids[0], ours, more)):
+        with open(f"{env['XDG_CONFIG_HOME']}/imux/mesh.toml", "w") as file:
+            file.write(f'listen = ["{at.format(port)}"]\n{own}[peer.{peer}]\nid = "{peer_id}"\n'
+                       f'role = "operator"\naddr = ["{at.format(peer_port)}"]\n')
     AFTER.append(lambda: imux(there, "kill", "-t", "web1"))
     imux(there, "new", "-s", "web1", "-d")
     imux(there, "mesh", "start")
     imux(here, "mesh", "start")
+    time.sleep(2.0)
+
+
+def proxy():
+    """The mesh's proxy in a pane, and curl reaching a node by its name."""
+    site, port = f"{ENV['HOME']}/site", free_port(8080)
+    os.makedirs(site)
+    with open(f"{site}/index.html", "w") as page:
+        page.write("hello from web1\n")
+    server = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "-b", "127.0.0.1",
+                               "-d", site], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    AFTER.append(lambda: (server.kill(), server.wait()))
+    web1(f'[forward]\nallow = ["localhost:{port}"]\nrole = "operator"\n')
     local = free_port(1080)
     command_line(f"proxy {local}", 2.5)
     command_line("label proxy", 0.3)
@@ -481,10 +486,40 @@ def proxy():
     return "imux · the mesh's proxy in a pane: web1's port by its name, and nothing else"
 
 
+def rotate():
+    """The node's key rotated, and the peer that has taken the new one."""
+    web1()
+    type_line("clear", 0.5)
+    type_line("imux mesh key rotate | jq '{was, new, took}'", 3.0)
+    type_line("imux mesh key rotate --status | jq -c '{took, waiting, refused}'", 1.5)
+    return "imux · a node's key rotated: web1 has taken the new one"
+
+
+def backup():
+    """A backup made, its passphrase asked for twice, and what is in it."""
+    imux(ENV, "mesh", "id")       # a key of the node's to back up
+    type_line("clear", 0.5)
+    type_line("imux backup ~/imux.age", 1.5)
+    type_line("correct horse battery staple", 0.8)
+    type_line("correct horse battery staple", 3.0)
+    type_line("imux restore ~/imux.age --list", 1.5)
+    type_line("correct horse battery staple", 3.0)
+    return "imux · a backup sealed with a passphrase, and what is in it"
+
+
+def ascii_only():
+    """The dashboard on a client that has ASCII alone (CLIENT)."""
+    dashboard()
+    keys("M-h", "M-h", pause=0.8)
+    return "imux · IMUX_GLYPHS=ascii: the same session on a console with no line drawing"
+
+
 # What a scene that starts more than a client needs: the session's
 # environment, and what to stop after it.
 ENV = {}
 AFTER = []
+# A scene's own settings for its client.
+CLIENT = {"ascii": {"IMUX_GLYPHS": "ascii"}}
 
 SCENES = {"hero": hero, "scrollback": scrollback, "tabbed": tabbed, "stacked": stacked, "floating": floating,
           "explode": explode, "menu": menu, "carousel": carousel, "command": command, "dag": dag,
@@ -493,7 +528,8 @@ SCENES = {"hero": hero, "scrollback": scrollback, "tabbed": tabbed, "stacked": s
           "history": history, "chat": chat, "notes": notes, "tables": tables,
           "charts": charts, "channels": channels, "stats": stats, "settings": settings,
           "help": help_keys, "tasks": tasks, "nushell": nushell, "find": find,
-          "config": config, "proxy": proxy}
+          "config": config, "proxy": proxy, "rotate": rotate, "backup": backup,
+          "ascii": ascii_only}
 
 
 def shoot(name):
@@ -528,7 +564,7 @@ def shoot(name):
     try:
         subprocess.run([f"{BIN}/imux", "new", "-s", "demo", "-d"], env=env, check=True, cwd=project)
         subprocess.run([*TMUX, "new-session", "-d", "-s", "shot", "-x", str(COLS), "-y", str(ROWS),
-                        f"{BIN}/imux attach -t demo"], env=dict(env, SHELL="/bin/sh"), check=True,
+                        f"{BIN}/imux attach -t demo"], env=dict(env, SHELL="/bin/sh", **CLIENT.get(name, {})), check=True,
                        cwd=project)
         subprocess.run([*TMUX, "set", "-g", "default-terminal", "tmux-256color"], check=False)
         time.sleep(1.5)

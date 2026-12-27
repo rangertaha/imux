@@ -118,6 +118,8 @@ it without that:
    key import`, with `FILE.next` for a key in a file), since the peers
    already follow that key.
 
+![The key rotated: the old ID, the new one, and web1, which has taken it](img/rotate.svg)
+
 A peer takes a handover only from the old key itself, and only while it
 knows a peer by that key. It keeps the handover with its revocations (the
 trust record, in the store and imux's own database) and from then on knows

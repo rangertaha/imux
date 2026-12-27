@@ -9,6 +9,8 @@ $ imux restore ~/imux.age              # put back, where imux keeps nothing yet
 $ imux restore ~/imux.age --replace    # what is here is set aside first
 ```
 
+![A backup made, its passphrase asked for twice, then what is in it listed](../img/backup.svg)
+
 imux keeps its keys in the system keychain, not in files, so a copy of
 `~/.local/state/imux` alone cannot be opened elsewhere: the history stays
 encrypted, and the mesh has no node key. A backup has the keys in it.

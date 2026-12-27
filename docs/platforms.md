@@ -34,6 +34,8 @@ The symbols come in three sets, each client its own:
   take it themselves. Latin-1 (`°`, `×`, `·`, `«`, `»`), which the Linux
   console shows, stays.
 
+![A session on a client with IMUX_GLYPHS=ascii: its borders and the tree drawn with + - and |](img/ascii.svg)
+
 A client says its own with `IMUX_GLYPHS=unicode|basic|ascii`
 (`IMUX_ASCII=1` is `ascii`); one that does not gets the config's
 `glyphs` (`:set glyphs basic`, Tab listing them), else its system's
