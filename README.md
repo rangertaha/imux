@@ -73,7 +73,7 @@ Download an archive for Linux, macOS or Windows from the
 
 ```console
 $ cargo install --locked imux
-$ cargo install --locked --git https://github.com/rangertaha/imux imux   # the latest
+$ cargo install --locked --git https://github.com/rangertaha/imux --tag v0.0.5 imux
 ```
 
 ## Start

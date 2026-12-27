@@ -40,11 +40,14 @@ releases by itself):
 > scoop install imux/imux
 ```
 
-With Nix, the repository is a flake, built from the source:
+With Nix, the repository is a flake, built from the source. Name a release:
+between releases imux builds against an [i3tui](https://github.com/rangertaha/i3tui)
+that is not published yet, from a clone beside its own (`../i3tui`), which
+neither Nix nor `cargo install --git` fetches.
 
 ```console
-$ nix run github:rangertaha/imux
-$ nix profile install github:rangertaha/imux
+$ nix run github:rangertaha/imux/v0.0.5
+$ nix profile install github:rangertaha/imux/v0.0.5
 ```
 
 Or from the source, with Cargo and Rust 1.95 or later (a clone builds
@@ -52,7 +55,7 @@ with the toolchain `rust-toolchain.toml` pins):
 
 ```console
 $ cargo install --locked imux                    # from crates.io
-$ cargo install --locked --git https://github.com/rangertaha/imux imux   # the latest
+$ cargo install --locked --git https://github.com/rangertaha/imux --tag v0.0.5 imux
 $ make install                                   # in a clone: to ~/.local/bin
 ```
 
@@ -71,7 +74,7 @@ published as `imux-vt100`, and i3tui's of `rune`, `i3tui-rune`.
 
 Each release is also an image, `ghcr.io/rangertaha/imux` (amd64 and
 arm64): a headless session `main` (`imux server -s main`), for a server
-or a mesh node.
+or a mesh node. 0.0.5 has none: `latest` is 0.0.4.
 
 ```sh
 docker run -d --name imux \
