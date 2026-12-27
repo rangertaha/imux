@@ -67,15 +67,21 @@ fn is_a_sessions(path: &Path) -> bool {
 /// pane was given that one's as [`SOCKET_VAR`]: what it stood for is in
 /// [`DESKTOP_VAR`], else the default.
 pub(crate) fn desktop_socket() -> Option<PathBuf> {
-    desktop_socket_in(|name| std::env::var_os(name).filter(|value| !value.is_empty()))
+    desktop_socket_in(
+        |name| std::env::var_os(name).filter(|value| !value.is_empty()),
+        imux_kernel::dirs::runtime_dir(),
+    )
 }
 
-fn desktop_socket_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+fn desktop_socket_in(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    runtime: Option<PathBuf>,
+) -> Option<PathBuf> {
     [SOCKET_VAR, DESKTOP_VAR]
         .iter()
         .filter_map(|name| var(name).map(PathBuf::from))
         .find(|path| !is_a_sessions(path))
-        .or_else(|| var("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("i3tui/fdc3.sock")))
+        .or_else(|| runtime.map(|dir| dir.join("i3tui/fdc3.sock")))
 }
 
 /// What the session's programs find in their environment: its socket,
@@ -371,27 +377,25 @@ mod tests {
 
     #[test]
     fn a_sessions_socket_is_never_taken_for_the_desktops() {
-        let find = |vars: &[(&str, &str)]| {
-            desktop_socket_in(|name| {
-                vars.iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| (*value).into())
-            })
+        let find = |vars: &[(&str, &str)], runtime: Option<&str>| {
+            let var = |name: &str| {
+                let found = vars.iter().find(|(key, _)| *key == name);
+                found.map(|(_, value)| (*value).into())
+            };
+            desktop_socket_in(var, runtime.map(PathBuf::from))
         };
         let ours = "/run/user/1/imux/.fdc3-0123456789abcdef.sock";
-        let run = ("XDG_RUNTIME_DIR", "/run/user/1");
+        let run = Some("/run/user/1");
         let default = Some(PathBuf::from("/run/user/1/i3tui/fdc3.sock"));
-        assert_eq!(find(&[run]), default);
+        let named = Some(PathBuf::from("/d.sock"));
+        assert_eq!(find(&[], run), default);
+        assert_eq!(find(&[(SOCKET_VAR, "/d.sock")], run), named);
+        assert_eq!(find(&[(SOCKET_VAR, ours)], run), default);
         assert_eq!(
-            find(&[(SOCKET_VAR, "/d.sock"), run]),
-            Some("/d.sock".into())
+            find(&[(SOCKET_VAR, ours), (DESKTOP_VAR, "/d.sock")], run),
+            named
         );
-        assert_eq!(find(&[(SOCKET_VAR, ours), run]), default);
-        assert_eq!(
-            find(&[(SOCKET_VAR, ours), (DESKTOP_VAR, "/d.sock"), run]),
-            Some("/d.sock".into())
-        );
-        assert_eq!(find(&[(SOCKET_VAR, ours)]), None);
+        assert_eq!(find(&[(SOCKET_VAR, ours)], None), None);
         assert!(is_a_sessions(&socket(
             Path::new("/run"),
             "0123456789abcdefXYZ"
