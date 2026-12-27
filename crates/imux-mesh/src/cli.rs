@@ -220,6 +220,22 @@ enum Command {
         #[arg(short = 'R', long)]
         reverse: bool,
     },
+    /// A SOCKS5 proxy into the mesh, for a program that takes one (a
+    /// browser, curl): `web1.mesh:8080` is port 8080 on the node web1, its
+    /// own localhost, where its `[forward]` lets it; until Ctrl+C. Give the
+    /// program `socks5h://`, so names come here and not to DNS
+    Proxy {
+        /// The port or socket here
+        #[arg(default_value = "1080")]
+        local: String,
+        /// The address to listen on here [default: 127.0.0.1]
+        #[arg(long)]
+        bind: Option<String>,
+        /// Every address but NODE.mesh through this node (without it they
+        /// are refused)
+        #[arg(long, value_name = "NODE")]
+        via: Option<String>,
+    },
     /// Copy files to or from another node, as scp does: one side
     /// `NODE:PATH` (a peer's name in mesh.toml), the other here. Only the
     /// chunks the receiving side lacks are sent
@@ -960,7 +976,7 @@ fn publishable(topic: &str) -> Result<(), String> {
 }
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 20] = [
+const METHODS: [(&str, Role); 21] = [
     ("mesh.unlock", Role::Admin),
     ("mesh.invite", Role::Admin),
     ("mesh.enrollment", Role::Admin),
@@ -973,6 +989,7 @@ const METHODS: [(&str, Role); 20] = [
     ("command.mesh", Role::Viewer),
     ("command.cp", Role::Operator),
     ("command.forward", Role::Operator),
+    ("command.proxy", Role::Operator),
     ("mesh.peers", Role::Viewer),
     ("mesh.transfers", Role::Operator),
     ("mesh.call", Role::Viewer),
@@ -981,6 +998,23 @@ const METHODS: [(&str, Role); 20] = [
     ("mesh.revoke", Role::Admin),
     ("mesh.rotate", Role::Admin),
     ("mesh.reload", Role::Admin),
+];
+
+/// The commands it gives the `:` line, and what each says of itself.
+const COMMANDS: [(&str, &str); 4] = [
+    ("mesh", "the mesh as a tree: its nodes, their panes"),
+    (
+        "cp",
+        "FROM TO: files to or from a node (NODE:PATH), in a pane of its own",
+    ),
+    (
+        "forward",
+        "NODE:[HOST:]PORT [LOCAL]: a port here reaching a node's service, while its pane is open",
+    ),
+    (
+        "proxy",
+        "[PORT] [--via NODE]: a SOCKS5 proxy into the mesh, while its pane is open",
+    ),
 ];
 
 impl Extension {
@@ -997,13 +1031,15 @@ impl Extension {
             .map_err(|_| "the node stopped".to_owned())
     }
 
-    /// `:cp ARGS` and `:forward ARGS`: `imux NAME ARGS` in a pane of its
-    /// own, in the folder of the pane it was typed in, held when it ends
-    /// (to read). A copy's progress is that pane's bar and the progress
-    /// list's; a forward lasts as long as its pane: closing it stops it.
+    /// `:cp`, `:forward` and `:proxy ARGS`: `imux mesh NAME ARGS` in a
+    /// pane of its own, in the folder of the pane it was typed in, held
+    /// when it ends (to read). A copy's progress is that pane's bar and
+    /// the progress list's; a forward or a proxy lasts as long as its
+    /// pane: closing it stops it.
     fn in_a_pane(&mut self, name: &str, params: &Value) -> Result<Value, String> {
         let (fewest, usage) = match name {
             "cp" => (2, "cp FROM TO: one of them NODE:PATH"),
+            "proxy" => (0, "proxy [PORT] [--via NODE] [--bind ADDRESS]"),
             _ => (1, "forward NODE:[HOST:]PORT [LOCAL] [--bind ADDRESS]"),
         };
         // The words after the name, as the command line gives them (one
@@ -1020,9 +1056,10 @@ impl Extension {
         if words.len() < fewest {
             return Err(usage.to_owned());
         }
-        let title = format!("{name} {}", words.join(" "));
+        let title = [&[name.to_owned()], &words[..]].concat().join(" ");
         let mut command = vec![
             self.imux.display().to_string(),
+            "mesh".to_owned(),
             name.to_owned(),
             "-t".to_owned(),
             self.session.name.clone(),
@@ -2027,6 +2064,7 @@ impl Extension {
             "command.mesh" => self.show_tree().map(|()| json!({})),
             "command.cp" => self.in_a_pane("cp", params),
             "command.forward" => self.in_a_pane("forward", params),
+            "command.proxy" => self.in_a_pane("proxy", params),
             "mesh.transfers" => match &self.node {
                 Some(_) => self.ask(|reply| Ask::Transfers { reply }),
                 None => Ok(json!({ "transfers": [] })),
@@ -2251,18 +2289,10 @@ impl Extension {
                 .map(|(name, role)| ((*name).to_owned(), *role))
                 .collect(),
         })?;
-        self.session.call(
-            "command.register",
-            json!({ "name": "mesh", "help": "the mesh as a tree: its nodes, their panes" }),
-        )?;
-        self.session.call(
-            "command.register",
-            json!({ "name": "cp", "help": "FROM TO: files to or from a node (NODE:PATH), in a pane of its own" }),
-        )?;
-        self.session.call(
-            "command.register",
-            json!({ "name": "forward", "help": "NODE:[HOST:]PORT [LOCAL]: a port here reaching a node's service, while its pane is open" }),
-        )?;
+        for (name, help) in COMMANDS {
+            self.session
+                .call("command.register", json!({ "name": name, "help": help }))?;
+        }
         loop {
             if self.asked_to_end.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(());
@@ -2706,6 +2736,30 @@ fn copy_there(cli: &Cli) -> Result<(), String> {
     }
 }
 
+/// `imux mesh proxy`: listens here, warned when others on the network can
+/// use it.
+fn proxy_here(cli: &Cli, local: &str, bind: Option<&str>, via: Option<&str>) -> Result<(), String> {
+    let host = bind.unwrap_or("127.0.0.1");
+    let here = crate::forward::here(local, host, false)?;
+    let ours = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|at| at.is_loopback());
+    if !ours && matches!(here, crate::forward::Service::Tcp { .. }) {
+        eprintln!(
+            "imux mesh proxy: anyone who reaches {host} reaches the mesh as this node: it asks no password"
+        );
+    }
+    // As `forward`: on a token, a key of its own.
+    let key = run_key(cli)?.ok_or("the node's key: locked")?;
+    let path = cli
+        .config
+        .clone()
+        .or_else(config::default_path)
+        .ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+    remote::proxy(reach(cli, key, path), &here, via)
+}
+
 /// `imux mesh ARGS` (`args` its words, the first the program's name):
 /// the node as its session's extension when no command is given.
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
@@ -2759,6 +2813,15 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("imux forward: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(Command::Proxy { local, bind, via }) = &cli.command {
+        return match proxy_here(&cli, local, bind.as_deref(), via.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("imux mesh proxy: {err}");
                 ExitCode::FAILURE
             }
         };

@@ -1157,6 +1157,9 @@ Commands:
             which connects to the service where its `[forward]` lets it; until Ctrl+C. With -R, the
             other way, as `ssh -R`: the node listens on the port, where its `[forward] listen` lets
             it, and each connection to it reaches localhost:LOCAL here
+  proxy     A SOCKS5 proxy into the mesh, for a program that takes one (a browser, curl):
+            `web1.mesh:8080` is port 8080 on the node web1, its own localhost, where its `[forward]`
+            lets it; until Ctrl+C. Give the program `socks5h://`, so names come here and not to DNS
   cp        Copy files to or from another node, as scp does: one side `NODE:PATH` (a peer's name in
             mesh.toml), the other here. Only the chunks the receiving side lacks are sent
   help      Print this message or the help of the given subcommand(s)
@@ -2013,6 +2016,25 @@ Arguments:
 Options:
       --bind <BIND>       The address to listen on here [default: 127.0.0.1]
   -R, --reverse           A port on the node reaching a service here (`ssh -R`)
+  -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the
+                          command's name alike
+  -h, --help              Print help
+```
+
+#### `imux mesh proxy`
+
+A SOCKS5 proxy into the mesh, for a program that takes one (a browser, curl): `web1.mesh:8080` is port 8080 on the node web1, its own localhost, where its `[forward]` lets it; until Ctrl+C. Give the program `socks5h://`, so names come here and not to DNS
+
+```text
+Usage: imux mesh proxy [OPTIONS] [LOCAL]
+
+Arguments:
+  [LOCAL]  The port or socket here [default: 1080]
+
+Options:
+      --bind <BIND>       The address to listen on here [default: 127.0.0.1]
+      --via <NODE>        Every address but NODE.mesh through this node (without it they are
+                          refused)
   -t, --target <SESSION>  The session [default: the one this runs in, else 0]; before or after the
                           command's name alike
   -h, --help              Print help

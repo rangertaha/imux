@@ -18,6 +18,7 @@
 //! (`unix:PATH`, Unix only); or both are UDP ports (`udp:PORT`), each
 //! client's datagrams carried as a connection is ([`udp`]).
 
+pub mod socks;
 pub mod udp;
 
 use std::time::Duration;

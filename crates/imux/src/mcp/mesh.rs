@@ -235,6 +235,23 @@ pub(super) fn forward(dir: &Path, args: &Value) -> Result<String, String> {
     Ok(mesh(dir, args, "command.forward", json!({ "args": words }))?.to_string())
 }
 
+/// `mesh_proxy {port?, via?}`: `imux mesh proxy` in a pane of its own.
+pub(super) fn proxy(dir: &Path, args: &Value) -> Result<String, String> {
+    use imux_kernel::params;
+    let mut words = Vec::new();
+    if let Some(port) = params::count(args, "port")? {
+        if port == 0 || port > u64::from(u16::MAX) {
+            return Err("port: 1 to 65535".to_owned());
+        }
+        words.push(port.to_string());
+    }
+    if let Some(via) = params::text(args, "via")? {
+        known_node(dir, args, &via)?;
+        words.extend(["--via".to_owned(), via]);
+    }
+    Ok(mesh(dir, args, "command.proxy", json!({ "args": words }))?.to_string())
+}
+
 /// `mesh_copy {from, to, force?, also?, timeout_ms?}`: `imux mesh cp`
 /// through the session's node, a path here from `/`: what it copied, or
 /// why not.

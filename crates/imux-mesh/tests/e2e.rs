@@ -1855,6 +1855,176 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     assert!(log.contains("\"forward.connect\""), "{log}");
 }
 
+/// Asks the SOCKS5 proxy at `conn` for `host`:`port`: the code it answers.
+#[cfg(target_os = "linux")]
+fn socks(conn: &mut (impl std::io::Read + std::io::Write), host: &str, port: u16) -> u8 {
+    conn.write_all(&[5, 1, 0]).unwrap();
+    let mut method = [0; 2];
+    conn.read_exact(&mut method).unwrap();
+    assert_eq!(method, [5, 0]);
+    let mut ask = vec![5, 1, 0, 3, u8::try_from(host.len()).unwrap()];
+    ask.extend(host.as_bytes());
+    ask.extend(port.to_be_bytes());
+    conn.write_all(&ask).unwrap();
+    let mut answer = [0; 10];
+    conn.read_exact(&mut answer).unwrap();
+    answer[1]
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_proxy_here_reaches_nodes_by_name_and_the_rest_only_through_via() {
+    let (a, b) = (Node::new("proxya"), Node::new("proxyb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    // b's service, saying back what it is sent; and one b does not list.
+    let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let service_port = service.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut conn in service.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut out = conn.try_clone().unwrap();
+                let _ = std::io::copy(&mut conn, &mut out);
+            });
+        }
+    });
+    let hidden = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hidden_port = hidden.local_addr().unwrap().port();
+    hidden.set_nonblocking(true).unwrap();
+    let (a_port, b_port) = (free(), free());
+    let write = |node: &Node, text: String| {
+        std::fs::write(node.dir.join("config/imux/mesh.toml"), text).unwrap();
+    };
+    write(
+        &a,
+        format!(
+            "listen = [\"{}\"]\n[peer.b]\nid = \"{b_id}\"\naddr = [\"{}\"]\n",
+            tcp_at(a_port),
+            tcp_at(b_port)
+        ),
+    );
+    write(
+        &b,
+        format!(
+            "listen = [\"{}\"]\n[forward]\nallow = [\"localhost:{service_port}\", \"127.0.0.1:{service_port}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"admin\"\naddr = [\"{}\"]\n",
+            tcp_at(b_port),
+            tcp_at(a_port)
+        ),
+    );
+    for node in [&a, &b] {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        })
+        .unwrap();
+    }
+    let proxy = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command
+            .args(["-t", a.name, "proxy"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        a.env(&mut command);
+        command.spawn().unwrap()
+    };
+    let connect = |port: u16| {
+        for _ in 0..100 {
+            if let Ok(conn) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                conn.set_read_timeout(Some(Duration::from_secs(15)))
+                    .unwrap();
+                return conn;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("127.0.0.1:{port}: nothing listening");
+    };
+    let echoed = |conn: &mut dyn ReadWrite| {
+        conn.write_all(b"over the mesh").unwrap();
+        let mut back = [0; 13];
+        conn.read_exact(&mut back).unwrap();
+        assert_eq!(&back, b"over the mesh");
+    };
+
+    let local = free();
+    let mut only = proxy(&[&local.to_string()]);
+    let mut conn = connect(local);
+    assert_eq!(socks(&mut conn, "b.mesh", service_port), 0);
+    echoed(&mut conn);
+    assert_eq!(
+        socks(&mut connect(local), "127.0.0.1", service_port),
+        2,
+        "no --via"
+    );
+    assert_eq!(
+        socks(&mut connect(local), "b.mesh", hidden_port),
+        1,
+        "not listed"
+    );
+    assert_eq!(socks(&mut connect(local), "nobody.mesh", service_port), 1);
+    assert!(hidden.accept().is_err(), "never reached");
+    // The one open went on through the refusals.
+    echoed(&mut conn);
+    drop(conn);
+    let _ = only.kill();
+    let said = only.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&said.stderr);
+    assert!(said.contains("not where this node forwards"), "{said}");
+    assert!(said.contains("no --via"), "{said}");
+
+    // At a socket, through a node: gone with the proxy.
+    let socket = a.dir.join("proxy.sock");
+    let mut through = proxy(&[socket.to_str().unwrap(), "--via", "b"]);
+    let mut conn = (0..100)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            std::os::unix::net::UnixStream::connect(&socket).ok()
+        })
+        .unwrap_or_else(|| panic!("{}: nothing listening", socket.display()));
+    conn.set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    assert_eq!(socks(&mut conn, "127.0.0.1", service_port), 0);
+    echoed(&mut conn);
+    let _ = Command::new("kill").arg(through.id().to_string()).status();
+    let _ = through.wait();
+    assert!(!socket.exists(), "its file goes with it");
+
+    // From the command line: in a pane, as long as the pane is.
+    let local = free();
+    let opened = a
+        .call("command.proxy", &format!("{{\"args\": \"{local}\"}}"))
+        .unwrap();
+    assert_eq!(socks(&mut connect(local), "b.mesh", service_port), 0);
+    a.call(
+        "pane.close",
+        &serde_json::json!({ "pane": opened["pane"] }).to_string(),
+    )
+    .unwrap();
+    let stopped = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        std::net::TcpStream::connect(("127.0.0.1", local)).is_err()
+    });
+    assert!(stopped, "the proxy outlived its pane");
+}
+
+#[cfg(target_os = "linux")]
+trait ReadWrite: std::io::Read + std::io::Write {}
+#[cfg(target_os = "linux")]
+impl<T: std::io::Read + std::io::Write> ReadWrite for T {}
+
 #[test]
 #[allow(
     clippy::too_many_lines,

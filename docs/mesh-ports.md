@@ -1,4 +1,4 @@
-# Port forwarding: imux forward
+# Port forwarding: imux forward and imux mesh proxy
 
 `imux forward` (the same as `imux mesh forward`) makes a port here
 reach a service on a node, as `ssh -L` does: a database, a dev server,
@@ -39,6 +39,41 @@ matched by the name asked, so list the names peers use). Every
 connection is in the audit log; a peer has at most 64 at once through a
 node. While one is open it is in the node's `mesh.transfers`, its bytes
 both ways so far.
+
+## Every node at once: a SOCKS5 proxy
+
+A forward reaches one service. `imux mesh proxy` reaches any a node
+allows, by name, for a program that takes a SOCKS5 proxy (a browser, curl):
+
+```sh
+imux mesh proxy                       # on 127.0.0.1:1080
+curl -x socks5h://127.0.0.1:1080 http://web1.mesh:8080
+```
+
+`web1.mesh:8080` is port 8080 on the node `web1`, its own `localhost`: list
+it there as `localhost:8080`. Nothing else is reached unless you name a node
+to go through, for the hosts only it can see:
+
+```sh
+imux mesh proxy 1081 --via gw1        # 10.0.0.5:80 is then what gw1 reaches there
+```
+
+Each connection is a forward like any other: `[forward] allow` and `role`
+on the node decide, and it is audited, counted and limited the same way. A
+host is matched as the program asked for it, so `gw1` lists `10.0.0.5:80`.
+
+- Say `socks5h`, with the `h`: with `socks5` curl asks DNS for the name
+  first. In Firefox, tick "Proxy DNS when using SOCKS v5".
+- A browser asks for names in lower case, so it reaches only nodes named so.
+- It takes TCP only, at most 256 connections at once.
+- It asks no password: any user of this machine can use a port on
+  127.0.0.1, as with a forward. A socket in a folder of yours keeps them out,
+  where the program takes one: `imux mesh proxy ~/.mesh.sock`.
+- `--bind` listens on another address, for anyone who can reach it.
+
+`:proxy [PORT] [--via NODE]` runs one in a pane, and `mesh_proxy` does it
+for an agent. It lasts as long as the pane, and is back with the session, as
+a forward is.
 
 ## The other way: a port there reaching a service here
 

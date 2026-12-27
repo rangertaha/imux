@@ -425,7 +425,6 @@ pub(crate) fn forward(
     asked: &crate::forward::Asked,
     here: &crate::forward::Service,
 ) -> Result<(), String> {
-    use futures::StreamExt as _;
     linked(reach, |link| async move {
         let listener = here.listen().await?;
         eprintln!(
@@ -434,26 +433,93 @@ pub(crate) fn forward(
             asked.node,
             asked.service.said()
         );
-        let mut going = futures::stream::FuturesUnordered::new();
-        // Ctrl+C, its pane closed (a hangup) or a kill: ended as one, so
-        // a socket listened on here is removed.
-        let stop = interrupted();
-        tokio::pin!(stop);
-        loop {
-            tokio::select! {
-                accepted = listener.accept() => match accepted {
-                    Ok(conn) => going.push(forward_one(&link, asked, conn)),
-                    // Out of files, say: told once a pause, never a spin.
-                    Err(err) => {
-                        eprintln!("imux forward: {err}");
-                        tokio::time::sleep(ACCEPT_PAUSE).await;
-                    }
-                },
-                Some(()) = going.next(), if !going.is_empty() => {}
-                _ = &mut stop => return Ok(()),
+        let one = |conn| forward_one(&link, asked, conn);
+        each(&listener, "imux forward", usize::MAX, one).await;
+        Ok(())
+    })
+}
+
+/// `imux mesh proxy`: a SOCKS5 proxy at `here` (a port or a socket) into
+/// the mesh, each connection a forward of its own, until Ctrl+C.
+pub(crate) fn proxy(
+    reach: Reach,
+    here: &crate::forward::Service,
+    via: Option<&str>,
+) -> Result<(), String> {
+    linked(reach, |link| async move {
+        let listener = here.listen().await?;
+        eprintln!(
+            "SOCKS5 at {} reaches NODE.mesh:PORT{} (Ctrl+C to stop)",
+            listener.at(),
+            via.map(|via| format!(", and the rest through {via}"))
+                .unwrap_or_default()
+        );
+        let one = |conn| proxy_one(&link, via, conn);
+        each(
+            &listener,
+            "imux mesh proxy",
+            crate::forward::socks::MOST,
+            one,
+        )
+        .await;
+        Ok(())
+    })
+}
+
+/// One connection to the proxy: where it asks to go, its stream opened on
+/// that node, then bytes both ways until either side ends.
+async fn proxy_one(link: &Link, via: Option<&str>, mut conn: crate::forward::Conn) {
+    use crate::forward::socks::{self, Answer};
+    let asked = match socks::asked(&mut conn, via).await {
+        Ok(asked) => asked,
+        Err(why) => {
+            eprintln!("imux mesh proxy: {why}");
+            return;
+        }
+    };
+    match link
+        .open(&asked.node, "forward", asked.service.params())
+        .await
+    {
+        Ok(pipe) => {
+            if socks::answer(&mut conn, Answer::Open).await.is_ok() {
+                crate::forward::pipe(pipe, conn, |_| {}).await;
             }
         }
-    })
+        Err(why) => {
+            eprintln!("imux mesh proxy: {}: {why}", asked.node);
+            let _ = socks::answer(&mut conn, Answer::Failed).await;
+        }
+    }
+}
+
+/// Runs `one` on each connection made to `listener`, `most` at once (more
+/// wait to be accepted), until Ctrl+C, its pane closed (a hangup) or a
+/// kill: ended as one, so a socket listened on here is removed.
+async fn each<Work: Future<Output = ()>>(
+    listener: &crate::forward::Listener,
+    name: &str,
+    most: usize,
+    one: impl Fn(crate::forward::Conn) -> Work,
+) {
+    use futures::StreamExt as _;
+    let mut going = futures::stream::FuturesUnordered::new();
+    let stop = interrupted();
+    tokio::pin!(stop);
+    loop {
+        tokio::select! {
+            accepted = listener.accept(), if going.len() < most => match accepted {
+                Ok(conn) => going.push(one(conn)),
+                // Out of files, say: told once a pause, never a spin.
+                Err(err) => {
+                    eprintln!("{name}: {err}");
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                }
+            },
+            Some(()) = going.next(), if !going.is_empty() => {}
+            _ = &mut stop => return,
+        }
+    }
 }
 
 /// `imux forward -R`: where `asked` says on its node reaching `here` (a

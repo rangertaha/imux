@@ -25,6 +25,9 @@ version may break things).
   would do and what it may cost, and does nothing before you say yes. Without
   an OpenTofu, it offers to download one for its own use. Not yet run on
   Google Cloud itself.
+- `imux mesh proxy` (`:proxy`, `mesh_proxy`) is a SOCKS5 proxy into the
+  mesh: a browser or curl reaches `web1.mesh:8080` with no forward set up
+  for it, and with `--via NODE` the hosts that node can see.
 - `imux mesh admit NAME` prints a code that lets one new machine into the
   mesh, and `imux mesh join CODE` there does the rest: its certificate, the
   CA's root, the bootstrap nodes and the relays. `ca enroll` and `enroll`
