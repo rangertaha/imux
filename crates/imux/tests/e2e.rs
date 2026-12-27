@@ -2079,6 +2079,43 @@ fn a_setting_is_kept_only_when_it_reads_and_never_another_line() {
     let _ = session.imux(&["kill", "-t", "sets2"]);
 }
 
+/// The mesh's proxy is named to new panes' programs when the config says
+/// so, and to none before or after.
+#[test]
+#[cfg(target_os = "linux")]
+fn new_panes_have_the_mesh_s_proxy_only_while_the_config_names_one() {
+    let session = Session::start("proxied");
+    let config = session.dir.join("config/imux/config");
+    let opened = || {
+        session.call("pane.open", r#"{"command": ["sleep", "300"]}"#)["pane"]
+            .as_u64()
+            .unwrap()
+    };
+    let reload = |text: &str| {
+        std::fs::write(&config, text).unwrap();
+        let done = session.imux(&["reload", "-t", "proxied"]);
+        assert!(done.status.success(), "{done:?}");
+    };
+    let (own, none) = (std::env::var("ALL_PROXY"), std::env::var("NO_PROXY"));
+    let before = opened();
+    reload("set $mesh_proxy 1080\n");
+    let on = opened();
+    reload("set $mesh_proxy off\n");
+    let after = opened();
+    let proxy = |pane| pane_variable(&session, pane, "ALL_PROXY");
+    assert_eq!(proxy(on), "socks5h://127.0.0.1:1080");
+    assert_eq!(
+        pane_variable(&session, on, "all_proxy"),
+        "socks5h://127.0.0.1:1080"
+    );
+    assert_eq!(
+        pane_variable(&session, on, "NO_PROXY"),
+        none.unwrap_or_else(|_| "localhost,127.0.0.1,::1".to_owned())
+    );
+    let own = own.unwrap_or_default();
+    assert_eq!((proxy(before), proxy(after)), (own.clone(), own));
+}
+
 #[test]
 fn a_setting_changed_leaves_the_scripts_running_and_a_reload_runs_them_again() {
     let session = Session::start("keeps");

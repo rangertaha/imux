@@ -27,7 +27,8 @@ version may break things).
   Google Cloud itself.
 - `imux mesh proxy` (`:proxy`, `mesh_proxy`) is a SOCKS5 proxy into the
   mesh: a browser or curl reaches `web1.mesh:8080` with no forward set up
-  for it, and with `--via NODE` the hosts that node can see.
+  for it, and with `--via NODE` the hosts that node can see. `set
+  $mesh_proxy 1080` in the config has programs in new panes use it.
 - An FDC3 app built on i3tui's client joins the session's own agent when
   it is started in a pane, with no `i3tui-fdc3` daemon needed. It is on
   its pane's channel, and takes and raises intents as a pane does.
@@ -215,6 +216,9 @@ version may break things).
 
 ### Fixed
 
+- `imux mesh` commands given `--key` or `--config` go through the session's
+  node when it has that key and configuration. A second node of one key
+  could be cut off behind a relay, or cut the session's off.
 - `imux cloud` could crash as it ended, its work done and kept, and be
   taken for failed.
 - A node behind a relay asks for its place again when the relay restarts or

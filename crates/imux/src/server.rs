@@ -501,6 +501,8 @@ pub(crate) struct Options {
     /// How long a pane no view shows is kept (`set $unshown_ttl 24h`):
     /// none, for ever.
     pub(crate) unshown_ttl: Option<Duration>,
+    /// The proxy new panes' programs use (`set $mesh_proxy`).
+    pub(crate) mesh_proxy: Option<String>,
     /// The built-ins switched off (`service finder off`).
     pub(crate) off: Vec<String>,
     /// What the config said that did not read and was left out.
@@ -519,6 +521,8 @@ pub(crate) struct Reloaded {
     pub(crate) scrollback: usize,
     /// How long a pane no view shows is kept.
     pub(crate) unshown_ttl: Option<Duration>,
+    /// The proxy new panes' programs use (`set $mesh_proxy`).
+    pub(crate) mesh_proxy: Option<String>,
     /// What the config said that did not read and was left out (a
     /// manifest, a service shadowed): said, the rest applied.
     pub(crate) warnings: Vec<String>,
@@ -3489,6 +3493,7 @@ impl Session {
             off: reloaded.off,
             scrollback: reloaded.scrollback,
             unshown_ttl: reloaded.unshown_ttl,
+            mesh_proxy: reloaded.mesh_proxy,
         };
         let added: Vec<String> = self
             .script_config
@@ -7470,8 +7475,33 @@ fn added_lines(
     shell
         .plain_shells
         .store(own.off.iter().any(|off| off == HOOKS), Ordering::Relaxed);
+    share_mesh_proxy(own.mesh_proxy.as_deref(), shell);
     share_iterm_editor(config, shell);
     refused
+}
+
+/// The variables programs find a proxy by, and those they reach without:
+/// each in both cases, as some read only one.
+const PROXY: [&str; 2] = ["ALL_PROXY", "all_proxy"];
+const NO_PROXY: [&str; 2] = ["NO_PROXY", "no_proxy"];
+
+/// The proxy at `at` (`set $mesh_proxy`) named to the programs of the
+/// panes opened from now on, or none. This machine's own ports are reached
+/// without it, unless the person's environment says what is.
+fn share_mesh_proxy(at: Option<&str>, shell: &Shell) {
+    let mut env = shell
+        .env
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    env.retain(|(key, _)| !PROXY.iter().chain(&NO_PROXY).any(|name| key == name));
+    let Some(at) = at else {
+        return;
+    };
+    // Names asked of the proxy (`socks5h`): only it knows NODE.mesh.
+    env.extend(PROXY.map(|name| (name.to_owned(), format!("socks5h://{at}"))));
+    if NO_PROXY.iter().all(|name| std::env::var_os(name).is_none()) {
+        env.extend(NO_PROXY.map(|name| (name.to_owned(), "localhost,127.0.0.1,::1".to_owned())));
+    }
 }
 
 /// The config's `iterm_editor`, put where the iterms opened from now on
@@ -8164,6 +8194,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         off: options.off,
         scrollback: options.scrollback,
         unshown_ttl: options.unshown_ttl,
+        mesh_proxy: options.mesh_proxy.clone(),
     };
     for (line, why) in added_lines(&mut config, &script_config, &mut own, &shell) {
         warnings.push(format!("a script's config {line:?}: {why}"));

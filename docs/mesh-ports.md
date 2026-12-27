@@ -66,10 +66,25 @@ host is matched as the program asked for it, so `gw1` lists `10.0.0.5:80`.
   first. In Firefox, tick "Proxy DNS when using SOCKS v5".
 - A browser asks for names in lower case, so it reaches only nodes named so.
 - It takes TCP only, at most 256 connections at once.
+- A command given `--key` or `--config` still goes through the session's node
+  when that node has the same key and configuration.
 - It asks no password: any user of this machine can use a port on
   127.0.0.1, as with a forward. A socket in a folder of yours keeps them out,
   where the program takes one: `imux mesh proxy ~/.mesh.sock`.
 - `--bind` listens on another address, for anyone who can reach it.
+
+To have programs in new panes use it with nothing said to each, put its port
+(or `HOST:PORT`) in the config:
+
+```text
+set $mesh_proxy 1080
+```
+
+New panes then have `ALL_PROXY=socks5h://127.0.0.1:1080`, and `NO_PROXY` for
+this machine's own ports (yours is kept if you set one). It is off unless
+you say so, for two reasons: a program that reads `ALL_PROXY` sends it
+everything, so without `--via` it reaches nothing but the mesh, and with no
+proxy running it reaches nothing at all. imux does not start the proxy.
 
 `:proxy [PORT] [--via NODE]` runs one in a pane, and `mesh_proxy` does it
 for an agent. It lasts as long as the pane, and is back with the session, as

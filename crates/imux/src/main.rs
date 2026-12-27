@@ -938,6 +938,8 @@ struct Settings {
     off: Vec<String>,
     /// `set $unshown_ttl 24h`: how long a pane no view shows is kept.
     unshown_ttl: Option<std::time::Duration>,
+    /// `set $mesh_proxy ADDRESS`: the proxy new panes' programs use.
+    mesh_proxy: Option<String>,
     /// What did not read and was left out (a manifest, one shadowed): the
     /// session says them as it says every such thing.
     warnings: Vec<String>,
@@ -945,7 +947,13 @@ struct Settings {
 
 /// imux's own keywords and variables: lines i3tui keeps for it, read as
 /// every line is.
-const OWN_WORDS: [&str; 4] = ["exec-service", "service", "$scrollback", "$unshown_ttl"];
+const OWN_WORDS: [&str; 5] = [
+    "exec-service",
+    "service",
+    "$scrollback",
+    "$unshown_ttl",
+    "$mesh_proxy",
+];
 
 /// What imux's own lines (`exec-service`, `service`, its variables), as
 /// i3tui read them ([`Config::host_lines`]), say, from imux's defaults;
@@ -1015,6 +1023,10 @@ fn own_lines_over(
                     "$unshown_ttl" => {
                         own.unshown_ttl = duration(&value)
                             .map_err(|err| refused(format!("$unshown_ttl: {err}")))?;
+                    }
+                    "$mesh_proxy" => {
+                        own.mesh_proxy = mesh_proxy(&value)
+                            .map_err(|err| refused(format!("$mesh_proxy is {err}")))?;
                     }
                     _ => {}
                 }
@@ -1097,6 +1109,23 @@ pub(crate) struct Own {
     pub(crate) scrollback: usize,
     /// `set $unshown_ttl TIME`: none for ever.
     pub(crate) unshown_ttl: Option<std::time::Duration>,
+    /// `set $mesh_proxy ADDRESS`, as `HOST:PORT`: none, no proxy is named.
+    pub(crate) mesh_proxy: Option<String>,
+}
+
+/// Where `value` (a port here, or `HOST:PORT`) says an `imux mesh proxy`
+/// listens, as `HOST:PORT`; none for `off`.
+fn mesh_proxy(value: &str) -> Result<Option<String>, String> {
+    if value == "off" {
+        return Ok(None);
+    }
+    let (host, port) = value.rsplit_once(':').unwrap_or(("127.0.0.1", value));
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-_:[]".contains(c);
+    if host.is_empty() || !host.chars().all(plain) || !port.parse().is_ok_and(|port: u16| port > 0)
+    {
+        return Err("a port, HOST:PORT, or off".to_owned());
+    }
+    Ok(Some(format!("{host}:{port}")))
 }
 
 impl Own {
@@ -1120,6 +1149,7 @@ impl Default for Own {
             off: OFF_BY_DEFAULT.map(str::to_owned).to_vec(),
             scrollback: term::SCROLLBACK,
             unshown_ttl: Some(std::time::Duration::from_hours(24)),
+            mesh_proxy: None,
         }
     }
 }
@@ -1134,6 +1164,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         extensions: Vec::new(),
         off: own.off.clone(),
         unshown_ttl: own.unshown_ttl,
+        mesh_proxy: None,
         warnings: Vec::new(),
     };
     settings
@@ -1207,6 +1238,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         settings.off = own.off;
         settings.scrollback = own.scrollback;
         settings.unshown_ttl = own.unshown_ttl;
+        settings.mesh_proxy = own.mesh_proxy;
     }
     if let Some(dir) = config_dir() {
         let (manifests, errors) = ext::load(&ext::folder(&dir));
@@ -2599,6 +2631,7 @@ fn serve(
                     off: settings.off,
                     scrollback: settings.scrollback,
                     unshown_ttl: settings.unshown_ttl,
+                    mesh_proxy: settings.mesh_proxy,
                     warnings: settings.warnings,
                 })
             })
@@ -2606,6 +2639,7 @@ fn serve(
         extensions: settings.extensions,
         off: settings.off,
         unshown_ttl: settings.unshown_ttl,
+        mesh_proxy: settings.mesh_proxy,
         warnings: settings.warnings,
         // A view's name as attach --view takes one: else main.
         view: std::env::var("USER")
@@ -3335,6 +3369,24 @@ mod tests {
             Some(std::time::Duration::from_hours(2)),
             "unquoted"
         );
+        for (value, proxy) in [
+            ("1080", Ok(Some("127.0.0.1:1080"))),
+            ("box:81", Ok(Some("box:81"))),
+            ("[::1]:81", Ok(Some("[::1]:81"))),
+            ("off", Ok(None)),
+            ("0", Err(())),
+            ("", Err(())),
+            ("box", Err(())),
+            ("a b:1", Err(())),
+            ("http://box:81", Err(())),
+        ] {
+            let read = mesh_proxy(value).map_err(|_| ());
+            assert_eq!(
+                read.as_ref().map(Option::as_deref),
+                proxy.as_ref().copied(),
+                "{value}"
+            );
+        }
         let mut bad = Config {
             host_words: OWN_WORDS.map(str::to_owned).to_vec(),
             ..Config::default()

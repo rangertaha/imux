@@ -43,6 +43,9 @@ fn own() -> String {
 # How long a pane no view shows is kept: 30m, 24h, 7d; 0 keeps it
 # for ever.
 # set $unshown_ttl 24h
+# An imux mesh proxy (its port, or HOST:PORT) that programs in new panes
+# use for everything but this machine (ALL_PROXY).
+# set $mesh_proxy off
 #
 # The built-in services, each on unless switched off:
 {built_ins}# and those off unless switched on (dag runs a plan's commands):
@@ -132,6 +135,7 @@ mod tests {
         for word in [
             "set $scrollback 2000",
             "set $unshown_ttl 24h",
+            "set $mesh_proxy off",
             "service dag on",
         ] {
             assert!(example.contains(word), "{word}");

@@ -460,6 +460,7 @@ itself (`own_lines` in `main.rs`):
 ```text
 set $scrollback 5000            # lines a terminal keeps (2000 by default)
 set $unshown_ttl 7d             # how long a pane no view shows is kept (24h; 0: for ever)
+set $mesh_proxy 1080            # ALL_PROXY in new panes, an imux mesh proxy's port (off)
 service finder off              # a built-in off: finder, panes, sessions, shell-integration
 service dag on                  # one of imux's own on; dag is off unless said
 exec-service builds /usr/local/bin/builds-watch --serve   # a program kept running as a service
