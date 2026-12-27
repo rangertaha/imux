@@ -466,7 +466,7 @@ To its session, as `imux call METHOD PARAMS` or from a service:
 
 | method | role | parameters | what it does |
 |---|---|---|---|
-| `mesh.peers` | viewer | | this node's ID, where it listens, each peer (name, ID, role, tags, addresses, connected); `off` when off |
+| `mesh.peers` | viewer | | this node's ID, where it listens, each peer (name, ID, role, tags, addresses, connected), and each hub (`hubs`: ID, connected, whether it `relays`, or `why` it is not joined); `off` when off |
 | `mesh.call` | viewer | `node, method, params?, role?` | a method of another node, with at most the caller's role |
 | `mesh.publish` | operator | `topic, data` | an event on the mesh, signed by this node; not `revoke` or `revocations` |
 | `mesh.say` | operator | `text` | a message every node's bar shows (topic `message`) |

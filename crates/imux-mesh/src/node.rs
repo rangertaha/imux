@@ -1080,6 +1080,8 @@ pub struct Node {
     guard: Guard,
     local: mpsc::Sender<Local>,
     audit: Audit,
+    /// The hubs said not to be joined, until they are.
+    apart: std::collections::HashSet<PeerId>,
     waiting: HashMap<u64, oneshot::Sender<Answer>>,
     answering: FuturesUnordered<Answering>,
     /// The handovers peers gave, checked, as taken: [`handed_over`].
@@ -1225,6 +1227,7 @@ impl Node {
             config,
             local,
             audit,
+            apart: std::collections::HashSet::new(),
             waiting: HashMap::new(),
             answering: FuturesUnordered::new(),
             handed: Vec::new(),
@@ -1357,6 +1360,11 @@ impl Node {
             } => {
                 if let Some(links) = self.remotes.get_mut(&peer) {
                     links.insert(connection, way(at));
+                }
+            }
+            Event::Hub { hub, how } => {
+                if let Some(said) = self.hub_said(&hub, &how) {
+                    eprintln!("imux mesh: {said}");
                 }
             }
             Event::Closed {
@@ -2913,6 +2921,50 @@ impl Node {
         })
     }
 
+    /// What is said of `hub`, as it goes with it: what keeps nodes that
+    /// meet through it apart, or that it is over.
+    fn hub_said(&mut self, hub: &PeerId, how: &crate::wg::net::HubState) -> Option<String> {
+        let relay = self.config.relays.iter().any(|(id, _)| id == hub);
+        let what = if relay { "relay" } else { "bootstrap node" };
+        match how {
+            Ok(relays) => {
+                let was = self.apart.remove(hub);
+                if relay && !relays {
+                    Some(format!(
+                        "relay {hub} does not relay: `relay = true` goes in its mesh.toml"
+                    ))
+                } else {
+                    was.then(|| format!("{what} {hub} joined"))
+                }
+            }
+            Err(why) => {
+                self.apart.insert(*hub);
+                Some(format!(
+                    "{what} {hub} not joined: {why}. It must be running, and list this node \
+                     ({}) as a peer (role = \"none\" is enough); tried again until it answers",
+                    self.id()
+                ))
+            }
+        }
+    }
+
+    /// This node's hubs, as [`Node::peers_said`] says them.
+    fn hubs_said(&self) -> Vec<Value> {
+        let mut hubs = self.net.wg.hubs();
+        hubs.sort_by_key(|(id, _)| id.to_string());
+        hubs.into_iter()
+            .map(|(id, how)| match how {
+                Some(Ok(relays)) => {
+                    json!({ "id": id.to_string(), "connected": true, "relays": relays })
+                }
+                Some(Err(why)) => {
+                    json!({ "id": id.to_string(), "connected": false, "why": why })
+                }
+                None => json!({ "id": id.to_string(), "connected": false }),
+            })
+            .collect()
+    }
+
     /// The peers, which are connected, and where this node listens
     /// ([`Ask::Peers`]).
     fn peers_said(&self) -> Value {
@@ -2937,6 +2989,7 @@ impl Node {
             "listening": self.net.listening(),
             "over": "wireguard",
             "peers": peers,
+            "hubs": self.hubs_said(),
         })
     }
 

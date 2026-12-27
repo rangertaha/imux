@@ -731,3 +731,45 @@ async fn next_told(peers: &mut mpsc::UnboundedReceiver<Value>) -> Option<Value> 
         .ok()
         .flatten()
 }
+
+/// `node`'s hubs in `mesh.peers`, once the first is as `wanted`.
+async fn hubs(node: &Started, wanted: impl Fn(&Value) -> bool) -> Value {
+    let mut said = Value::Null;
+    for _ in 0..100 {
+        let (reply, answer) = oneshot::channel();
+        node.asks.send(Ask::Peers { reply }).await.unwrap();
+        said = answer.await.unwrap()["hubs"].clone();
+        if wanted(&said[0]) {
+            return said;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("never as wanted: {said}");
+}
+
+/// Why a node is not reached through its relay is said: the relay does
+/// not know the node, or does not relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_is_of_no_use_is_said_to_be() {
+    let (a_key, b_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let a = a_key.public().to_peer_id();
+    let hub = node(
+        &format!(
+            "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n\
+             [peer.a]\nid = \"{a}\"\nrole = \"none\"\n"
+        ),
+        Keypair::generate_ed25519(),
+        "hub",
+    )
+    .await;
+    let config = format!("relays = [\"{}/p2p/{}\"]\n", hub.listening[0], hub.id);
+    let known = node(&config, a_key, "a").await;
+    let stranger = node(&config, b_key, "b").await;
+    let (known, stranger) = tokio::join!(
+        hubs(&known, |hub| hub["connected"] == true),
+        hubs(&stranger, |hub| hub["why"].is_string()),
+    );
+    assert_eq!(known[0]["relays"], false, "{known}");
+    assert_eq!(known[0]["id"], hub.id.to_string());
+    assert_eq!(stranger[0]["connected"], false, "{stranger}");
+}

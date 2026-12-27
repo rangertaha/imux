@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Event, HUB, Inner, Way, opened};
+use super::{Event, HUB, HubState, Inner, Way, opened};
 use crate::identity::PeerId;
 use crate::stream::Stream;
 use crate::wg::held;
@@ -28,6 +28,9 @@ use crate::wire::{self, Request, Response};
 const HUB_WAIT: Duration = Duration::from_secs(5);
 /// The longest wait before a hub that went is called again.
 const AGAIN: Duration = Duration::from_secs(30);
+/// The tries that fail before it is said: a hub may start a moment after
+/// this node, or be restarted.
+const UNSAID: u32 = 2;
 /// How often a node says again where it is.
 const HERE: Duration = Duration::from_secs(60);
 /// The straight way's head start on the one through a hub.
@@ -49,6 +52,8 @@ const WATCH: Duration = Duration::from_secs(1);
 pub(super) struct Hubs {
     /// Its hubs, and the tunnel to each that is connected.
     mine: HashMap<PeerId, Option<TunnelId>>,
+    /// How it goes with each of its hubs, once tried.
+    how: HashMap<PeerId, HubState>,
     /// Where the peers that told this node so are.
     told: HashMap<PeerId, Told>,
     /// Where the straight way to a peer is being tried, and how many times
@@ -99,10 +104,28 @@ impl Inner {
     /// Keeps a connection to `hub`, which is told where this node is.
     async fn stay_with(self: Arc<Self>, hub: PeerId) {
         let mut tries = 0_u32;
+        let mut said = None;
         loop {
-            if let Ok(link) = self.reach_straight(hub).await
-                && self.say_here(&link).await.is_ok()
-            {
+            let joined = async {
+                let link = self.reach_straight(hub).await?;
+                let relays = self.say_here(&link).await?;
+                Ok::<_, String>((link, relays))
+            };
+            let joined = joined.await;
+            let how = joined.as_ref().map(|(_, relays)| *relays);
+            let how = how.map_err(Clone::clone);
+            held(&self.hubs).how.insert(hub, how.clone());
+            // Once for each way it goes, not at each try.
+            let news = match (&how, &said) {
+                (Err(_), Some(Err(_))) => false,
+                (Err(_), _) => tries + 1 >= UNSAID,
+                (Ok(_), _) => said.as_ref() != Some(&how),
+            };
+            if news {
+                said = Some(how.clone());
+                let _ = self.events.send(Event::Hub { hub, how }).await;
+            }
+            if let Ok((link, _)) = joined {
                 tries = 0;
                 let was = held(&self.hubs)
                     .mine
@@ -118,6 +141,8 @@ impl Inner {
                         break;
                     }
                 }
+                let went = Err("its connection was lost".to_owned());
+                held(&self.hubs).how.insert(hub, went);
             }
             // Its tunnel stays known until there is another: those through
             // it move over then.
@@ -126,8 +151,9 @@ impl Inner {
         }
     }
 
-    /// Tells the hub at the far end of `link` where this node is.
-    async fn say_here(&self, link: &Link) -> Result<(), String> {
+    /// Tells the hub at the far end of `link` where this node is: whether
+    /// it relays.
+    async fn say_here(&self, link: &Link) -> Result<bool, String> {
         let mut addresses = Vec::new();
         // The machine's own address on the way there, for those on its
         // network; the hub sees the one others do.
@@ -143,7 +169,16 @@ impl Inner {
         }
         ask(link, "here", &json!({ "addresses": addresses }))
             .await
-            .map(drop)
+            .map(|answer| answer["relays"] == true)
+    }
+
+    /// This node's hubs, and how it goes with each: none, not tried yet.
+    pub(super) fn hubs(&self) -> Vec<(PeerId, Option<HubState>)> {
+        let hubs = held(&self.hubs);
+        hubs.mine
+            .keys()
+            .map(|hub| (*hub, hubs.how.get(hub).cloned()))
+            .collect()
     }
 
     /// `peer` called through a hub that knows it, the straight way tried

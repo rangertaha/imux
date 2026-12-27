@@ -31,6 +31,8 @@ version may break things).
 - An FDC3 app built on i3tui's client joins the session's own agent when
   it is started in a pane, with no `i3tui-fdc3` daemon needed. It is on
   its pane's channel, and takes and raises intents as a pane does.
+- A node that cannot join its relay or bootstrap node says why in its log
+  and in `mesh.peers`, and so does one whose relay does not relay.
 - `imux mesh admit NAME` prints a code that lets one new machine into the
   mesh, and `imux mesh join CODE` there does the rest: its certificate, the
   CA's root, the bootstrap nodes and the relays. `ca enroll` and `enroll`

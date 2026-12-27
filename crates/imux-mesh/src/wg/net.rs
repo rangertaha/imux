@@ -107,6 +107,10 @@ pub enum Way {
     Hub(PeerId),
 }
 
+/// How it goes with a hub of this node's: joined, and whether it relays,
+/// or why it is not joined.
+pub type HubState = Result<bool, String>;
+
 /// Something a peer did, or a call's answer.
 #[derive(Debug)]
 pub enum Event {
@@ -127,6 +131,14 @@ pub enum Event {
         connection: u64,
         /// The way to it now.
         at: Way,
+    },
+    /// A hub of this node's was joined, or tried and not joined: once
+    /// each time that changes.
+    Hub {
+        /// The hub.
+        hub: PeerId,
+        /// How it goes.
+        how: HubState,
     },
     /// A connection is gone.
     Closed {
@@ -380,6 +392,12 @@ impl Net {
     /// this node's from now on.
     pub fn add_hub(&self, hub: PeerId) {
         self.inner.add_hub(hub);
+    }
+
+    /// This node's hubs, and how it goes with each: none, not tried yet.
+    #[must_use]
+    pub fn hubs(&self) -> Vec<(PeerId, Option<HubState>)> {
+        self.inner.hubs()
     }
 
     /// Says on the local network that this node is there, and takes the
@@ -983,7 +1001,10 @@ mod tests {
     async fn next_said(net: &mut Net) -> Event {
         loop {
             match next(net).await {
-                Event::Connected { .. } | Event::Closed { .. } | Event::Moved { .. } => {}
+                Event::Connected { .. }
+                | Event::Closed { .. }
+                | Event::Moved { .. }
+                | Event::Hub { .. } => {}
                 event => return event,
             }
         }

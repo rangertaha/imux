@@ -121,9 +121,13 @@ A peer with an `id` and no `addr` is looked up through the bootstrap
 nodes (they hold peer IDs and addresses, nothing else). A node behind NAT
 names a relay and is reached through it by those that name the same one,
 by its `id` alone, and the connection is made direct when it can be.
-A bootstrap node or relay must be allowed by the nodes using it, but
-needs no rights there: `role = "none"` lets a peer connect and call
-nothing. With `pnet`, a stranger cannot finish even a handshake.
+A bootstrap node or relay lists the nodes that use it as its peers, with
+no rights needed there: `role = "none"` lets a peer connect and call
+nothing. The nodes need not list it: naming it in `bootstrap` or
+`relays` lets it in. A node that cannot join one says so in its log, and
+in `mesh.peers` under `hubs`: the hub is not running or does not list the
+node, or it was named in `relays` and has no `relay = true`. With
+`pnet`, a stranger cannot finish even a handshake.
 
 Events across the fleet travel by gossip, each signed by its author; a
 node takes one only from a peer it lets publish that topic, and only
