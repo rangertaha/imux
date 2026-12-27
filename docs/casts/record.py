@@ -143,8 +143,9 @@ def tour():
     # A floating pane over the tiling, and back.
     keys("M-Enter", pause=1.2)
     command("floating toggle", 0.8)
-    type_line("ls -l examples/dag", 2.0)
-    command("kill", 1.0)
+    type_line("ls -sh examples/dag", 2.0)   # no -l: it names the user
+    command("kill", 0.6)
+    keys("y", pause=1.0)          # it asks first
     # A plan of tasks on a workspace of its own: a pane a task.
     command("workspace 2", 0.8)
     type_line("imux dag examples/dag/demo.toml", 8.0)
@@ -222,7 +223,8 @@ def mesh_setup(env, work):
     """A second node, b, in a session of its own (no client); a mesh.toml
     each, b allowing this one (a) as an operator."""
     b_env = dict(env, IMUX_DIR=f"{work}/b/run", XDG_STATE_HOME=f"{work}/b/state",
-                 XDG_CONFIG_HOME=f"{work}/b/cfg")
+                 XDG_CONFIG_HOME=f"{work}/b/cfg", IMUX_KEYCHAIN_DIR=f"{work}/b/keychain")
+    configure(b_env)
     ident = lambda e: subprocess.run([f"{BIN}/imux", "mesh", "id"], env=e, capture_output=True,
                                      text=True, check=True).stdout.strip()
     a_id, b_id = ident(env), ident(b_env)
@@ -536,6 +538,14 @@ SETUPS = {"cluster": cluster_setup, "mesh": mesh_setup, "fleet": fleet_setup, "a
           "actions": actions_setup}
 
 
+def configure(env):
+    """The config the scenarios are written for: i3's keys (COMMAND first,
+    not imux's simple ones), the dag on, terminals narrower than 40 cells."""
+    os.makedirs(f"{env['XDG_CONFIG_HOME']}/imux", exist_ok=True)
+    with open(f"{env['XDG_CONFIG_HOME']}/imux/config", "w") as config:
+        config.write('keys i3\nservice dag on\npane "terminal" {\n    min_width 5\n}\n')
+
+
 def record(name):
     global BIN
     work = tempfile.mkdtemp(prefix="imux-cast-")
@@ -553,7 +563,8 @@ def record(name):
     env = dict(os.environ, IMUX_DIR=f"{work}/run", XDG_STATE_HOME=f"{work}/state",
                XDG_CONFIG_HOME=f"{work}/cfg", PATH=f"{BIN}:{os.environ['PATH']}",
                PS1="$ ", HOME=work, TERM="xterm-256color",
-               SHELL=shell, USER="demo", LOGNAME="demo")
+               IMUX_KEYCHAIN_DIR=f"{work}/keychain", SHELL=shell, USER="demo", LOGNAME="demo")
+    configure(env)
     # The sessions start in a copy of the examples under the throwaway
     # home: the status line shows `~/imux`, never the real checkout's path.
     project = os.path.join(work, "imux")
