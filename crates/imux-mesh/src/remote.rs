@@ -31,9 +31,13 @@ pub(crate) struct Reach {
     pub(crate) key: Keypair,
     /// The mesh's configuration.
     pub(crate) path: PathBuf,
-    /// Whether a session's node may be used: not when another key or
-    /// configuration is named than the one the sessions' nodes use.
+    /// Whether a session's node of this key may be used.
     pub(crate) door: bool,
+    /// Whether the configuration was named: a session's node of another is
+    /// not used, nor what the store keeps.
+    pub(crate) named: bool,
+    /// Whether the key was named: its own node reads the file at `path`.
+    pub(crate) keyed: bool,
     /// The session whose node to use (none: any of this key's).
     pub(crate) session: Option<String>,
     /// The imux program: the store asked through it (the configuration,
@@ -146,7 +150,7 @@ where
     } else {
         Vec::new()
     };
-    let config = if reach.door {
+    let config = if reach.door && !reach.named && !reach.keyed {
         crate::stored::command_config(&reach.imux, reach.session.as_deref(), &reach.path)
     } else {
         Config::load(&reach.path)
@@ -157,7 +161,13 @@ where
     let done = runtime.block_on(async {
         #[cfg(unix)]
         if reach.door
-            && let Some(knock) = crate::door::find(reach.session.as_deref(), &id, known).await
+            && let Some(knock) = crate::door::find(
+                reach.session.as_deref(),
+                &id,
+                known,
+                reach.named.then_some(reach.path.as_path()),
+            )
+            .await
         {
             return work(Link::Door(knock)).await;
         }

@@ -8,7 +8,8 @@
 //! A knock is one JSON line, `{"as": PEER-ID, …}` (the key the command
 //! would use: a node of another key turns it away), one of
 //!
-//! * `"ping": null`: is this the node;
+//! * `"ping": null`: is this the node, and of which configuration's file
+//!   (`{"config": PATH}`);
 //! * `"call": {"node", "method", "params", "role"?}`: a method of a
 //!   peer, as `role` (a viewer's calls are reads there);
 //! * `"open": {"node", "kind", "params"}`: a stream there ([`Ask::Open`]),
@@ -92,7 +93,18 @@ impl Knock {
 /// The door of a session's node of key `id`: those the store knows of
 /// (`known`) first, then session `session`'s, else any session's in the
 /// sockets' folder; the first to answer. None: the command does without.
-pub(crate) async fn find(session: Option<&str>, id: &str, known: Vec<PathBuf>) -> Option<Knock> {
+///
+/// With `config`, only a node of that file will do: one of the same key and
+/// another file is said to be there, as a relay tells the two apart no more
+/// than their peers do.
+pub(crate) async fn find(
+    session: Option<&str>,
+    id: &str,
+    known: Vec<PathBuf>,
+    config: Option<&Path>,
+) -> Option<Knock> {
+    let wanted = config.map(whole);
+    let mut twin = None;
     let dir = imux_kernel::dirs::socket_dir().ok()?;
     let found: Vec<PathBuf> = if let Some(session) = session {
         vec![path(&dir, session)]
@@ -121,11 +133,29 @@ pub(crate) async fn find(session: Option<&str>, id: &str, known: Vec<PathBuf>) -
             id: id.to_owned(),
         };
         let pinged = tokio::time::timeout(PING_WAIT, knock.ask(&json!({ "ping": null }))).await;
-        if matches!(pinged, Ok(Ok(_))) {
-            return Some(knock);
+        let Ok(Ok((node, _))) = pinged else {
+            continue;
+        };
+        match &wanted {
+            Some(wanted) if node["config"].as_str().map(Path::new) != Some(wanted) => {
+                twin = Some(knock.path);
+            }
+            _ => return Some(knock),
         }
     }
+    if let Some(at) = twin {
+        eprintln!(
+            "imux mesh: a session's node has this key too, and another configuration ({}): \
+             through a relay only one of the two is reached. --key another",
+            at.display()
+        );
+    }
     None
+}
+
+/// `path` as the two ends compare it: from the root, its links followed.
+fn whole(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
 /// A session's node's door, open while this is kept: its socket taken
@@ -144,13 +174,15 @@ impl Door {
     }
 
     /// Opens session `session`'s door, on `runtime`, for the node `asks`
-    /// reaches, of key `id`.
+    /// reaches, of key `id` and the configuration in `config`.
     pub(crate) fn open(
         runtime: &tokio::runtime::Runtime,
         session: &str,
         asks: mpsc::Sender<Ask>,
         id: String,
+        config: &Path,
     ) -> Result<Self, String> {
+        let config = whole(config);
         let dir =
             imux_kernel::dirs::socket_dir().map_err(|err| format!("the sockets' folder: {err}"))?;
         let path = path(&dir, session);
@@ -164,7 +196,7 @@ impl Door {
         };
         let accepting = runtime.spawn(async move {
             while let Ok((conn, _)) = listener.accept().await {
-                tokio::spawn(answer(conn, asks.clone(), id.clone()));
+                tokio::spawn(answer(conn, asks.clone(), id.clone(), config.clone()));
             }
         });
         Ok(Self { path, accepting })
@@ -178,8 +210,9 @@ impl Drop for Door {
     }
 }
 
-/// Answers one knock on `conn`, for the node `asks` reaches, of key `id`.
-async fn answer(mut conn: UnixStream, asks: mpsc::Sender<Ask>, id: String) {
+/// Answers one knock on `conn`, for the node `asks` reaches, of key `id`
+/// and the configuration in `config`.
+async fn answer(mut conn: UnixStream, asks: mpsc::Sender<Ask>, id: String, config: PathBuf) {
     let Ok(knock) = line(&mut conn).await else {
         return;
     };
@@ -197,7 +230,8 @@ async fn answer(mut conn: UnixStream, asks: mpsc::Sender<Ask>, id: String) {
     }
     let text = |value: &Value, name: &str| value[name].as_str().unwrap_or_default().to_owned();
     if knock.get("ping").is_some() {
-        let _ = send(&mut conn, &told(Ok(Value::Null))).await;
+        let node = json!({ "config": config });
+        let _ = send(&mut conn, &told(Ok(node))).await;
     } else if let Some(call) = knock.get("call") {
         let params = call.get("params").cloned().unwrap_or_else(|| json!({}));
         let role = match call.get("role").and_then(Value::as_str) {

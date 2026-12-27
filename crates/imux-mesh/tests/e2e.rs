@@ -415,20 +415,36 @@ fn two_sessions_call_each_other_within_their_roles() {
         ran(second, 11 + 2 * pair);
     }
 
-    // Those went through a's own node, at its door; named another
-    // configuration (the same file), a run is a node of its own's.
-    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
-    command
-        .arg("--config")
-        .arg(a.dir.join("config/imux/mesh.toml"))
-        .args(["run", "b", "--", "echo", "own-node"]);
-    a.env(&mut command);
-    let own = command.output().unwrap();
-    assert!(
-        own.status.success() && String::from_utf8_lossy(&own.stdout).contains("own-node"),
-        "{own:?}"
-    );
+    // Those went through a's own node, at its door. So does one that names
+    // that node's configuration or key itself: a second node of one key
+    // would take the first's place at a relay. Another file is a node of
+    // its own's, which says there are two.
     assert!(a.dir.join("run/mesha.mesh").exists(), "a's door");
+    let (file, key) = (a.dir.join("config/imux/mesh.toml"), a.dir.join("a.key"));
+    let other = a.dir.join("other.toml");
+    std::fs::copy(&file, &other).unwrap();
+    let exported = a.mesh(&["key", "export", key.to_str().unwrap()]);
+    assert!(exported.status.success(), "{exported:?}");
+    let nodes = |log: &str| log.matches("own-node").count();
+    for (flag, named, twin) in [
+        ("--config", &file, false),
+        ("--key", &key, false),
+        ("--config", &other, true),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command
+            .arg(flag)
+            .arg(named)
+            .args(["run", "b", "--", "echo", "own-node"]);
+        a.env(&mut command);
+        let ran = command.output().unwrap();
+        assert!(
+            ran.status.success() && nodes(&String::from_utf8_lossy(&ran.stdout)) == 1,
+            "{flag}: {ran:?}"
+        );
+        let said = String::from_utf8_lossy(&ran.stderr).contains("has this key too");
+        assert_eq!(said, twin, "{flag} {}: {ran:?}", named.display());
+    }
 
     // A run whose command goes (killed here) has its pane there closed.
     let count = |answer: &Result<Value, String>| {

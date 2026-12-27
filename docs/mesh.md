@@ -268,8 +268,8 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    handshake of its own, and a peer sees one connection from a machine
    however many commands run there. The session the command runs in is
    used, or the one `-t` names, else any of the machine's; only when no
-   session's node of the machine's key answers (or `--key` or `--config`
-   names another) is the command a node of its own for the while,
+   session's node of its key answers (or `--config` names another file than
+   that node's) is the command a node of its own for the while,
    listening on nothing, which closes its connections as it ends.
 3. Hubs: finding peers, relaying, NAT; the LAN; `pnet`. **Built**: a node
    stays connected to its hubs (`bootstrap` and `relays`) and tells them

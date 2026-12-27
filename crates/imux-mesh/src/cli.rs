@@ -454,6 +454,8 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
         key: throwaway,
         path: path.clone(),
         door: false,
+        named: false,
+        keyed: false,
         session: session.clone(),
         imux: imux.clone(),
     };
@@ -533,6 +535,8 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
         key: throwaway,
         path: path.clone(),
         door: false,
+        named: false,
+        keyed: false,
         session: session.clone(),
         imux: imux.clone(),
     };
@@ -1573,6 +1577,7 @@ impl Extension {
             &self.session.name,
             started.asks.clone(),
             self.id.clone(),
+            &self.path,
         ) {
             Ok(door) => self.door = Some(door),
             Err(err) => eprintln!("imux mesh: no door: {err}"),
@@ -2505,13 +2510,15 @@ fn run(cli: &Cli) -> Result<(), String> {
 
 /// How a shell command of `cli` reaches the mesh: through its session's
 /// node (the one it runs in, or the one named, else any), unless another
-/// key or configuration is named than the sessions' nodes use.
+/// key or configuration is named than that node's.
 fn reach(cli: &Cli, key: crate::identity::Keypair, path: PathBuf) -> remote::Reach {
     remote::Reach {
         key,
         path,
         imux: imux_program(cli.imux.clone()),
-        door: cli.key.is_none() && cli.config.is_none(),
+        door: true,
+        named: cli.config.is_some(),
+        keyed: cli.key.is_some(),
         session: cli.session.clone(),
     }
 }
