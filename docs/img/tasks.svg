@@ -7,201 +7,242 @@
 <circle cx="66" cy="21" r="6" fill="#28c840"/>
 <text x="534" y="26" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8b949e">imux · a Rune script&#x27;s pane, drawn from widgets: a list, a table, a gauge, buttons</text>
 <g font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.2" xml:space="preserve">
-<rect x="35.2" y="52" width="26.4" height="18" fill="#39ff14"/>
-<rect x="929.6" y="52" width="35.0" height="18" fill="#ff4d5e"/>
-<rect x="1024.2" y="52" width="17.8" height="18" fill="#39ff14"/>
-<text x="18.0" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
-<text x="43.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
-<text x="938.2" y="65" fill="#11161c" textLength="17.2" lengthAdjust="spacing" font-weight="bold">⚑2</text>
-<text x="972.6" y="65" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">00:16</text>
-<text x="1032.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">C</text>
-<rect x="525.4" y="70" width="9.2" height="18" fill="#39ff14"/>
-<rect x="534.0" y="70" width="198.4" height="18" fill="#05070a"/>
-<text x="18.0" y="83" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" font-weight="bold">C</text>
-<text x="26.6" y="83" fill="#39c5cf" textLength="43.0" lengthAdjust="spacing" font-weight="bold">/imux</text>
-<text x="78.2" y="83" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
-<text x="525.4" y="83" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold" opacity="0.6">C</text>
-<text x="534.0" y="83" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing" font-weight="bold">Tasks:</text>
-<text x="594.2" y="83" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">0</text>
-<text x="611.4" y="83" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing" font-weight="bold">running,</text>
-<text x="688.8" y="83" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">2</text>
-<text x="706.0" y="83" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing" font-weight="bold">run</text>
-<rect x="534.0" y="88" width="516.6" height="18" fill="#05070a"/>
+<rect x="61.0" y="52" width="26.4" height="18" fill="#39ff14"/>
+<rect x="946.8" y="52" width="35.0" height="18" fill="#ff4d5e"/>
+<text x="26.6" y="65" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">≡</text>
+<text x="69.6" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="955.4" y="65" fill="#11161c" textLength="17.2" lengthAdjust="spacing" font-weight="bold">⚑2</text>
+<text x="989.8" y="65" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">14:29</text>
+<text x="18.0" y="83" fill="#97c4cc" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┌</text>
+<text x="26.6" y="83" fill="#2f8a99" textLength="498.8" lengthAdjust="spacing" opacity="0.6">──────────────────────────────────────────────────────────</text>
+<text x="525.4" y="83" fill="#39ff14" textLength="516.0" lengthAdjust="spacing" opacity="0.6">┬━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="1041.4" y="83" fill="#9cff89" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┐</text>
+<text x="18.0" y="101" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="26.6" y="101" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
+<text x="86.8" y="101" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
 <text x="525.4" y="101" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="101" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">┌</text>
-<text x="551.2" y="101" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">Tasks</text>
-<text x="602.8" y="101" fill="#7a9aa8" textLength="94.6" lengthAdjust="spacing">─────────┐┌</text>
-<text x="706.0" y="101" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">Runs</text>
-<text x="749.0" y="101" fill="#7a9aa8" textLength="301.0" lengthAdjust="spacing">──────────────────────────────────┐</text>
-<rect x="534.0" y="106" width="9.2" height="18" fill="#05070a"/>
-<rect x="542.6" y="106" width="138.2" height="18" fill="#39ff14"/>
-<rect x="680.2" y="106" width="370.4" height="18" fill="#05070a"/>
+<text x="534.0" y="101" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing" font-weight="bold">Tasks:</text>
+<text x="594.2" y="101" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">0</text>
+<text x="611.4" y="101" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing" font-weight="bold">running,</text>
+<text x="688.8" y="101" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">2</text>
+<text x="706.0" y="101" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing" font-weight="bold">run</text>
+<text x="1041.4" y="101" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="119" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="119" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="119" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="542.6" y="119" fill="#11161c" textLength="43.0" lengthAdjust="spacing" font-weight="bold">build</text>
-<text x="680.2" y="119" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="697.4" y="119" fill="#101c24" textLength="34.4" lengthAdjust="spacing" font-weight="bold">TASK</text>
-<text x="766.2" y="119" fill="#101c24" textLength="51.6" lengthAdjust="spacing" font-weight="bold">RESULT</text>
-<text x="852.2" y="119" fill="#101c24" textLength="34.4" lengthAdjust="spacing" font-weight="bold">EXIT</text>
-<text x="921.0" y="119" fill="#101c24" textLength="34.4" lengthAdjust="spacing" font-weight="bold">SAID</text>
-<text x="1041.4" y="119" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="124" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="119" fill="#8a9da1" textLength="8.6" lengthAdjust="spacing">┌</text>
+<text x="542.6" y="119" fill="#153b43" textLength="8.6" lengthAdjust="spacing">─</text>
+<text x="559.8" y="119" fill="#7df9ff" textLength="43.0" lengthAdjust="spacing" font-weight="bold">Tasks</text>
+<text x="611.4" y="119" fill="#153b43" textLength="68.8" lengthAdjust="spacing">────────</text>
+<text x="680.2" y="119" fill="#8a9da1" textLength="17.2" lengthAdjust="spacing">┐┌</text>
+<text x="697.4" y="119" fill="#153b43" textLength="8.6" lengthAdjust="spacing">─</text>
+<text x="714.6" y="119" fill="#7df9ff" textLength="34.4" lengthAdjust="spacing" font-weight="bold">Runs</text>
+<text x="757.6" y="119" fill="#153b43" textLength="275.2" lengthAdjust="spacing">────────────────────────────────</text>
+<text x="1032.8" y="119" fill="#8a9da1" textLength="8.6" lengthAdjust="spacing">┐</text>
+<text x="1041.4" y="119" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<rect x="542.6" y="124" width="138.2" height="18" fill="#0d1f27"/>
+<rect x="697.4" y="124" width="336.0" height="18" fill="#101c24"/>
+<text x="18.0" y="137" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="137" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="137" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="542.6" y="137" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">test</text>
-<text x="680.2" y="137" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="697.4" y="137" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">test</text>
-<text x="766.2" y="137" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">failed</text>
-<text x="852.2" y="137" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">1</text>
-<text x="921.0" y="137" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">1</text>
-<text x="938.2" y="137" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">failed</text>
-<text x="1041.4" y="137" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="142" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="137" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="542.6" y="137" fill="#7df9ff" textLength="51.6" lengthAdjust="spacing" font-weight="bold">▌build</text>
+<text x="680.2" y="137" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="706.0" y="137" fill="#7df9ff" textLength="34.4" lengthAdjust="spacing" font-weight="bold">TASK</text>
+<text x="757.6" y="137" fill="#7df9ff" textLength="51.6" lengthAdjust="spacing" font-weight="bold">RESULT</text>
+<text x="817.8" y="137" fill="#7df9ff" textLength="34.4" lengthAdjust="spacing" font-weight="bold">EXIT</text>
+<text x="860.8" y="137" fill="#7df9ff" textLength="34.4" lengthAdjust="spacing" font-weight="bold">SAID</text>
+<text x="1024.2" y="137" fill="#7df9ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">≡</text>
+<text x="1032.8" y="137" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="137" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<rect x="697.4" y="142" width="336.0" height="18" fill="#0d1f27"/>
+<text x="18.0" y="155" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="155" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="155" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="542.6" y="155" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">disk</text>
-<text x="680.2" y="155" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="697.4" y="155" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">build</text>
-<text x="766.2" y="155" fill="#d8f6ff" textLength="17.2" lengthAdjust="spacing">ok</text>
-<text x="852.2" y="155" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">0</text>
-<text x="921.0" y="155" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">built</text>
-<text x="1041.4" y="155" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="160" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="155" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="551.2" y="155" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">test</text>
+<text x="680.2" y="155" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="697.4" y="155" fill="#7df9ff" textLength="43.0" lengthAdjust="spacing" font-weight="bold">▌test</text>
+<text x="757.6" y="155" fill="#7df9ff" textLength="51.6" lengthAdjust="spacing" font-weight="bold">failed</text>
+<text x="817.8" y="155" fill="#7df9ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="860.8" y="155" fill="#7df9ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="878.0" y="155" fill="#7df9ff" textLength="51.6" lengthAdjust="spacing" font-weight="bold">failed</text>
+<text x="1032.8" y="155" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="155" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="173" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="173" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="173" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="173" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="173" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="178" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="173" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="551.2" y="173" fill="#d8f6ff" textLength="34.4" lengthAdjust="spacing">disk</text>
+<text x="680.2" y="173" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="706.0" y="173" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">build</text>
+<text x="757.6" y="173" fill="#d8f6ff" textLength="17.2" lengthAdjust="spacing">ok</text>
+<text x="817.8" y="173" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing">0</text>
+<text x="860.8" y="173" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">built</text>
+<text x="1032.8" y="173" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="173" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="191" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="191" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="191" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="191" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="191" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="196" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="191" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="191" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="191" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="191" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="209" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="209" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="209" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="209" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="209" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="214" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="209" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="209" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="209" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="209" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="227" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="227" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="227" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="227" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="227" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="232" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="227" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="227" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="227" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="227" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="245" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="245" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="245" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="245" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="245" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="250" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="245" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="245" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="245" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="245" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="263" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="263" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="263" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="263" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="263" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="268" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="263" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="263" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="263" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="263" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="281" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="281" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="281" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="281" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="281" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="286" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="281" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="281" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="281" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="281" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="299" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="299" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="299" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="299" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="299" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="304" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="299" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="299" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="299" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="299" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="317" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="317" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="317" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="317" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="317" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="322" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="317" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="317" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="317" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="317" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="335" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="335" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="335" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="335" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="335" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="340" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="335" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="335" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="335" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="335" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="353" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="353" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="353" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="353" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="353" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="358" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="353" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="353" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="353" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="353" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="371" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="371" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="371" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="371" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="371" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="376" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="371" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="371" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="371" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="371" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="389" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="389" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="389" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="389" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="389" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="394" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="389" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="389" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="389" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="389" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="407" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="407" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="407" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="407" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="407" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="412" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="407" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="407" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="407" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="407" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="425" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="425" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="425" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="425" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="425" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="430" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="425" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="425" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="425" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="425" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="443" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="443" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="443" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="443" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="443" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="448" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="443" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="443" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="443" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="443" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="461" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="461" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="461" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="461" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="461" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="466" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="461" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="461" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="461" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="461" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="479" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="479" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="479" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="479" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="479" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="484" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="479" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="479" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="479" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="479" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="497" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="497" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="497" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="497" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="497" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="502" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="497" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="497" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="497" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="497" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="515" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="515" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="515" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="515" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="515" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="520" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="515" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="515" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="515" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="515" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="533" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="533" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="533" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="533" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="533" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="538" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="533" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="533" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="533" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="533" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="551" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="551" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="551" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="551" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="551" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="556" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="551" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="551" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="551" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="551" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="569" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="569" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="569" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="569" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="569" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="574" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="569" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="680.2" y="569" fill="#153b43" textLength="17.2" lengthAdjust="spacing">││</text>
+<text x="1032.8" y="569" fill="#153b43" textLength="8.6" lengthAdjust="spacing">│</text>
+<text x="1041.4" y="569" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="587" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="587" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="587" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="587" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="587" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="592" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="587" fill="#8a9da1" textLength="8.6" lengthAdjust="spacing">└</text>
+<text x="542.6" y="587" fill="#153b43" textLength="137.6" lengthAdjust="spacing">────────────────</text>
+<text x="680.2" y="587" fill="#8a9da1" textLength="17.2" lengthAdjust="spacing">┘└</text>
+<text x="697.4" y="587" fill="#153b43" textLength="335.4" lengthAdjust="spacing">───────────────────────────────────────</text>
+<text x="1032.8" y="587" fill="#8a9da1" textLength="8.6" lengthAdjust="spacing">┘</text>
+<text x="1041.4" y="587" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="605" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="605" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="605" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<text x="680.2" y="605" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">││</text>
-<text x="1041.4" y="605" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">│</text>
-<rect x="534.0" y="610" width="516.6" height="18" fill="#05070a"/>
+<text x="534.0" y="605" fill="#7a9aa8" textLength="51.6" lengthAdjust="spacing">passed</text>
+<text x="594.2" y="605" fill="#ff4d5e" textLength="206.4" lengthAdjust="spacing">████████████████████████</text>
+<text x="800.6" y="605" fill="#7a9aa8" textLength="206.4" lengthAdjust="spacing">░░░░░░░░░░░░░░░░░░░░░░░░</text>
+<text x="1015.6" y="605" fill="#ff4d5e" textLength="25.8" lengthAdjust="spacing">50%</text>
+<text x="1041.4" y="605" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<rect x="534.0" y="610" width="43.6" height="18" fill="#0b2a33"/>
+<rect x="585.6" y="610" width="95.2" height="18" fill="#0b2a33"/>
+<rect x="688.8" y="610" width="60.8" height="18" fill="#0b2a33"/>
+<text x="18.0" y="623" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="525.4" y="623" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="623" fill="#7a9aa8" textLength="516.0" lengthAdjust="spacing">└────────────────┘└────────────────────────────────────────┘</text>
-<rect x="534.0" y="628" width="516.6" height="18" fill="#05070a"/>
-<text x="525.4" y="641" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
-<text x="534.0" y="641" fill="#7a9aa8" textLength="51.6" lengthAdjust="spacing">passed</text>
-<text x="594.2" y="641" fill="#ff4d5e" textLength="215.0" lengthAdjust="spacing">████████████████████████▌</text>
-<text x="809.2" y="641" fill="#7a9aa8" textLength="206.4" lengthAdjust="spacing">░░░░░░░░░░░░░░░░░░░░░░░░</text>
-<text x="1024.2" y="641" fill="#ff4d5e" textLength="25.8" lengthAdjust="spacing">50%</text>
-<rect x="18.0" y="646" width="129.6" height="18" fill="#05070a"/>
+<text x="534.0" y="623" fill="#ffffff" textLength="43.0" lengthAdjust="spacing">[Run]</text>
+<text x="585.6" y="623" fill="#ffffff" textLength="25.8" lengthAdjust="spacing">[In</text>
+<text x="620.0" y="623" fill="#ffffff" textLength="8.6" lengthAdjust="spacing">a</text>
+<text x="637.2" y="623" fill="#ffffff" textLength="43.0" lengthAdjust="spacing">pane]</text>
+<text x="688.8" y="623" fill="#ffffff" textLength="60.2" lengthAdjust="spacing">[Clear]</text>
+<text x="1041.4" y="623" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="18.0" y="641" fill="#97c4cc" textLength="8.6" lengthAdjust="spacing" opacity="0.6">└</text>
+<text x="26.6" y="641" fill="#2f8a99" textLength="498.8" lengthAdjust="spacing" opacity="0.6">──────────────────────────────────────────────────────────</text>
+<text x="525.4" y="641" fill="#39ff14" textLength="516.0" lengthAdjust="spacing" opacity="0.6">┴━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="1041.4" y="641" fill="#9cff89" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┘</text>
+<rect x="972.6" y="646" width="69.4" height="18" fill="#39ff14"/>
 <text x="18.0" y="659" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">New</text>
 <text x="52.4" y="659" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">pane:</text>
 <text x="104.0" y="659" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">Tasks</text>
+<text x="921.0" y="659" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">Tasks</text>
+<text x="981.2" y="659" fill="#11161c" textLength="60.2" lengthAdjust="spacing" font-weight="bold">Command</text>
 </g></svg>

@@ -19,6 +19,8 @@ workspace 1 code            # a workspace's name on the bar
 include themes/ocean        # a colour theme
 ```
 
+![The config open in an editor, a theme included on its last line and the session drawn in it](../img/config.svg)
+
 ## Changing a setting as you work
 
 `:set` changes a setting at once and writes it to the file, so it

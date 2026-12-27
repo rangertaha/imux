@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1068 682" width="1068" height="682" role="img" aria-label="imux · the mesh&#x27;s proxy in a pane: web1&#x27;s port by its name, and nothing else">
+<defs><filter id="shadow" x="-5%" y="-5%" width="110%" height="115%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-opacity="0.45"/></filter></defs>
+<rect x="4" y="4" width="1060" height="670" rx="12" fill="#0b0f14" filter="url(#shadow)"/>
+<path d="M4 16 a12 12 0 0 1 12 -12 h1036 a12 12 0 0 1 12 12 v22 h-1060 z" fill="#161b22"/>
+<circle cx="26" cy="21" r="6" fill="#ff5f57"/>
+<circle cx="46" cy="21" r="6" fill="#febc2e"/>
+<circle cx="66" cy="21" r="6" fill="#28c840"/>
+<text x="534" y="26" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8b949e">imux · the mesh&#x27;s proxy in a pane: web1&#x27;s port by its name, and nothing else</text>
+<g font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.2" xml:space="preserve">
+<rect x="61.0" y="52" width="43.6" height="18" fill="#ff4d5e"/>
+<text x="26.6" y="65" fill="#d8f6ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold">≡</text>
+<text x="69.6" y="65" fill="#11161c" textLength="25.8" lengthAdjust="spacing" font-weight="bold">1✗1</text>
+<text x="989.8" y="65" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">14:21</text>
+<rect x="18.0" y="70" width="95.2" height="18" fill="#39ff14"/>
+<text x="26.6" y="83" fill="#11161c" textLength="51.6" lengthAdjust="spacing" font-weight="bold" opacity="0.6">laptop</text>
+<text x="86.8" y="83" fill="#11161c" textLength="17.2" lengthAdjust="spacing" font-weight="bold" opacity="0.6">✗1</text>
+<text x="112.6" y="83" fill="#39ff14" textLength="412.8" lengthAdjust="spacing" opacity="0.6">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="525.4" y="83" fill="#9cff89" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┐</text>
+<text x="542.6" y="83" fill="#55a2b0" textLength="43.0" lengthAdjust="spacing" opacity="0.6">proxy</text>
+<text x="594.2" y="83" fill="#2f8a99" textLength="447.2" lengthAdjust="spacing" opacity="0.6">────────────────────────────────────────────────────</text>
+<text x="1041.4" y="83" fill="#97c4cc" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┐</text>
+<text x="18.0" y="101" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="101" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
+<text x="86.8" y="101" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
+<text x="104.0" y="101" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">curl</text>
+<text x="147.0" y="101" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">-x</text>
+<text x="172.8" y="101" fill="#c9d1d9" textLength="206.4" lengthAdjust="spacing">socks5h://127.0.0.1:1080</text>
+<text x="387.8" y="101" fill="#c9d1d9" textLength="137.6" lengthAdjust="spacing">http://web1.mesh</text>
+<text x="525.4" y="101" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="101" fill="#c9d1d9" textLength="51.6" lengthAdjust="spacing">SOCKS5</text>
+<text x="594.2" y="101" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">at</text>
+<text x="620.0" y="101" fill="#c9d1d9" textLength="120.4" lengthAdjust="spacing">127.0.0.1:1080</text>
+<text x="749.0" y="101" fill="#c9d1d9" textLength="60.2" lengthAdjust="spacing">reaches</text>
+<text x="817.8" y="101" fill="#c9d1d9" textLength="120.4" lengthAdjust="spacing">NODE.mesh:PORT</text>
+<text x="946.8" y="101" fill="#c9d1d9" textLength="60.2" lengthAdjust="spacing">(Ctrl+C</text>
+<text x="1015.6" y="101" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">to</text>
+<text x="1041.4" y="101" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="119" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="119" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">:8080</text>
+<text x="525.4" y="119" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="119" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">stop)</text>
+<text x="1041.4" y="119" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="137" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="137" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">hello</text>
+<text x="78.2" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">from</text>
+<text x="121.2" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">web1</text>
+<text x="525.4" y="137" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">imux</text>
+<text x="577.0" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">mesh</text>
+<text x="620.0" y="137" fill="#c9d1d9" textLength="51.6" lengthAdjust="spacing">proxy:</text>
+<text x="680.2" y="137" fill="#c9d1d9" textLength="129.0" lengthAdjust="spacing">example.com:80:</text>
+<text x="817.8" y="137" fill="#c9d1d9" textLength="25.8" lengthAdjust="spacing">not</text>
+<text x="852.2" y="137" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">a</text>
+<text x="869.4" y="137" fill="#c9d1d9" textLength="86.0" lengthAdjust="spacing">NODE.mesh,</text>
+<text x="964.0" y="137" fill="#c9d1d9" textLength="25.8" lengthAdjust="spacing">and</text>
+<text x="998.4" y="137" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">no</text>
+<text x="1024.2" y="137" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">--</text>
+<text x="1041.4" y="137" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="155" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="155" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
+<text x="86.8" y="155" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
+<text x="104.0" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">curl</text>
+<text x="147.0" y="155" fill="#c9d1d9" textLength="25.8" lengthAdjust="spacing">-sS</text>
+<text x="181.4" y="155" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">-x</text>
+<text x="207.2" y="155" fill="#c9d1d9" textLength="206.4" lengthAdjust="spacing">socks5h://127.0.0.1:1080</text>
+<text x="422.2" y="155" fill="#c9d1d9" textLength="103.2" lengthAdjust="spacing">http://examp</text>
+<text x="525.4" y="155" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="534.0" y="155" fill="#c9d1d9" textLength="25.8" lengthAdjust="spacing">via</text>
+<text x="1041.4" y="155" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="173" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="173" fill="#c9d1d9" textLength="51.6" lengthAdjust="spacing">le.com</text>
+<text x="525.4" y="173" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="173" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="191" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="191" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">curl:</text>
+<text x="78.2" y="191" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">(97)</text>
+<text x="121.2" y="191" fill="#c9d1d9" textLength="51.6" lengthAdjust="spacing">cannot</text>
+<text x="181.4" y="191" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">complete</text>
+<text x="258.8" y="191" fill="#c9d1d9" textLength="51.6" lengthAdjust="spacing">SOCKS5</text>
+<text x="319.0" y="191" fill="#c9d1d9" textLength="86.0" lengthAdjust="spacing">connection</text>
+<text x="413.6" y="191" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">to</text>
+<text x="439.4" y="191" fill="#c9d1d9" textLength="86.0" lengthAdjust="spacing">example.co</text>
+<text x="525.4" y="191" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="191" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="209" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="209" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">m.</text>
+<text x="52.4" y="209" fill="#c9d1d9" textLength="25.8" lengthAdjust="spacing">(2)</text>
+<text x="525.4" y="209" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="209" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="227" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="26.6" y="227" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
+<text x="86.8" y="227" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
+<text x="525.4" y="227" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="227" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="245" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="245" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="245" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="263" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="263" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="263" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="281" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="281" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="281" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="299" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="299" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="299" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="317" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="317" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="317" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="335" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="335" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="335" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="353" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="353" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="353" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="371" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="371" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="371" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="389" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="389" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="389" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="407" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="407" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="407" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="425" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="425" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="425" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="443" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="443" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="443" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="461" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="461" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="461" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="479" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="479" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="479" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="497" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="497" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="497" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="515" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="515" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="515" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="533" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="533" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="533" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="551" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="551" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="551" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="569" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="569" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="569" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="587" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="587" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="587" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="605" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="605" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="605" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="623" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="525.4" y="623" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┃</text>
+<text x="1041.4" y="623" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="641" fill="#9cff89" textLength="8.6" lengthAdjust="spacing" opacity="0.6">└</text>
+<text x="26.6" y="641" fill="#39ff14" textLength="507.4" lengthAdjust="spacing" opacity="0.6">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┴</text>
+<text x="534.0" y="641" fill="#2f8a99" textLength="507.4" lengthAdjust="spacing" opacity="0.6">───────────────────────────────────────────────────────────</text>
+<text x="1041.4" y="641" fill="#97c4cc" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┘</text>
+<rect x="886.6" y="646" width="155.4" height="18" fill="#39ff14"/>
+<text x="18.0" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">&gt;</text>
+<text x="843.6" y="659" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">bash</text>
+<text x="895.2" y="659" fill="#11161c" textLength="25.8" lengthAdjust="spacing">26%</text>
+<text x="929.6" y="659" fill="#11161c" textLength="34.4" lengthAdjust="spacing">8:10</text>
+<text x="981.2" y="659" fill="#11161c" textLength="60.2" lengthAdjust="spacing" font-weight="bold">Command</text>
+</g></svg>

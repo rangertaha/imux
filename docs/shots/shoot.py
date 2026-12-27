@@ -14,6 +14,7 @@ import html
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -147,7 +148,7 @@ def carousel():
     keys("M-Enter", pause=0.8)
     type_line("clear; ls --color=always -R examples | head -24", 0.6)
     keys("M-j", pause=0.4)
-    keys("`", pause=1.2)          # the carousel, COMMAND's
+    command_line("layout carousel", 1.2)
     # Printed again at the open card's width: a terminal keeps lines
     # wrapped at the width they were printed at.
     type_line("clear; git log --color=always --format='%C(yellow)%h%Creset %<(58,trunc)%s' | head -30", 1.0)
@@ -192,13 +193,14 @@ JOBS = ["fetch", "unpack", "lint", "test", "build", "docs", "bench", "pack", "si
 
 
 def jobs(split):
-    """A pane a job, each named, described and in progress; `split`:
-    the next one below (else beside)."""
+    """A pane a job, each named, described and in progress (its command
+    runs on: progress goes as it ends); `split`: the next one below (else
+    beside)."""
     for n, job in enumerate(JOBS):
         if n:
             keys("M-Enter", pause=0.6)
         done = (n * 37 + 20) % 100
-        type_line(f"clear; printf '\\e]9;4;1;{done}\\a'; echo {job}: {done}% of {job} done", 0.4)
+        type_line(f"clear; printf '\\e]9;4;1;{done}\\a'; echo {job}: {done}% of {job} done; sleep 600", 0.4)
         command_line(f"label {job}", 0.3)
         command_line(f"describe {job} step, {done}% done", 0.3)
         if split and not n:
@@ -408,13 +410,90 @@ def help_keys():
     return "imux · ? shows every key as bound, a row for each thing it does"
 
 
+def config():
+    """The config open in an editor, a theme included on its last line,
+    the session drawn in it."""
+    dashboard()
+    keys("M-h", "M-h", pause=0.5)
+    type_line(":q!", 0.8)
+    type_line("printf '%s\\n' '# ~/.config/imux/config' '' 'keys i3' 'set $mod Alt' 'hints on' "
+              "'set $scrollback 5000' 'workspace 1 code' 'bindsym $mod+t open' '' "
+              "'include themes/ocean' > $XDG_CONFIG_HOME/imux/config; imux reload; "
+              "nvim -u NONE -n -c 'syntax on' -c 'set number ft=conf' $XDG_CONFIG_HOME/imux/config", 2.5)
+    return "imux · a theme included in the config, the session drawn in it as it is saved"
+
+
+def free_port(wanted):
+    """`wanted` when nothing here listens on it, else any that is free."""
+    for port in (wanted, 0):
+        with socket.socket() as probe:
+            # As a server does: one just closed is free.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", port))
+                return probe.getsockname()[1]
+            except OSError:
+                pass
+    raise SystemExit("no port is free")
+
+
+def proxy():
+    """The mesh's proxy in a pane, and curl reaching a node by its name: a
+    second session, its folders its own, is the node."""
+    here, work = ENV, ENV["HOME"]
+    there = dict(here, **{name: f"{work}/web1/{folder}" for name, folder in
+                          (("IMUX_DIR", "run"), ("XDG_STATE_HOME", "state"),
+                           ("XDG_CONFIG_HOME", "cfg"), ("IMUX_KEYCHAIN_DIR", "keychain"))})
+    os.makedirs(f"{there['XDG_CONFIG_HOME']}/imux")
+    os.makedirs(f"{work}/site")
+    with open(f"{work}/site/index.html", "w") as page:
+        page.write("hello from web1\n")
+
+    def imux(env, *words):
+        return subprocess.run([f"{BIN}/imux", *words], env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    port, ours, theirs = free_port(8080), free_port(0), free_port(0)
+    ids = [imux(env, "mesh", "id") for env in (here, there)]
+    at = "/ip4/127.0.0.1/udp/{}/quic-v1"
+    with open(f"{here['XDG_CONFIG_HOME']}/imux/mesh.toml", "w") as file:
+        file.write(f'listen = ["{at.format(ours)}"]\n[peer.web1]\nid = "{ids[1]}"\n'
+                   f'role = "operator"\naddr = ["{at.format(theirs)}"]\n')
+    with open(f"{there['XDG_CONFIG_HOME']}/imux/mesh.toml", "w") as file:
+        file.write(f'listen = ["{at.format(theirs)}"]\n[forward]\nallow = ["localhost:{port}"]\n'
+                   f'role = "operator"\n[peer.laptop]\nid = "{ids[0]}"\nrole = "operator"\n'
+                   f'addr = ["{at.format(ours)}"]\n')
+    site = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "-b", "127.0.0.1",
+                             "-d", f"{work}/site"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    AFTER.append(lambda: (site.kill(), site.wait()))
+    AFTER.append(lambda: imux(there, "kill", "-t", "web1"))
+    imux(there, "new", "-s", "web1", "-d")
+    imux(there, "mesh", "start")
+    imux(here, "mesh", "start")
+    local = free_port(1080)
+    command_line(f"proxy {local}", 2.5)
+    command_line("label proxy", 0.3)
+    keys("M-h", pause=0.5)
+    command_line("label laptop", 0.3)
+    type_line("clear", 0.5)
+    type_line(f"curl -x socks5h://127.0.0.1:{local} http://web1.mesh:{port}", 3.0)
+    type_line(f"curl -sS -x socks5h://127.0.0.1:{local} http://example.com", 1.5)
+    return "imux · the mesh's proxy in a pane: web1's port by its name, and nothing else"
+
+
+# What a scene that starts more than a client needs: the session's
+# environment, and what to stop after it.
+ENV = {}
+AFTER = []
+
 SCENES = {"hero": hero, "scrollback": scrollback, "tabbed": tabbed, "stacked": stacked, "floating": floating,
           "explode": explode, "menu": menu, "carousel": carousel, "command": command, "dag": dag,
           "places": places, "compact": compact,
           "monitor": monitor, "errors": errors, "iterm": iterm, "sessions": sessions,
           "history": history, "chat": chat, "notes": notes, "tables": tables,
           "charts": charts, "channels": channels, "stats": stats, "settings": settings,
-          "help": help_keys, "tasks": tasks, "nushell": nushell, "find": find}
+          "help": help_keys, "tasks": tasks, "nushell": nushell, "find": find,
+          "config": config, "proxy": proxy}
 
 
 def shoot(name):
@@ -426,11 +505,18 @@ def shoot(name):
         script.write("#!/bin/bash\nPS1='\\[\\033[1;36m\\]~/imux\\[\\033[0m\\] $ ' exec bash --norc --noprofile -i\n")
     os.chmod(shell, 0o755)
     env = dict(os.environ, IMUX_DIR=f"{work}/run", XDG_STATE_HOME=f"{work}/state",
-               XDG_CONFIG_HOME=f"{work}/cfg", PATH=f"{BIN}:{os.environ['PATH']}",
+               XDG_CONFIG_HOME=f"{work}/cfg", IMUX_KEYCHAIN_DIR=f"{work}/keychain", PATH=f"{BIN}:{os.environ['PATH']}",
                HOME=work, TERM="xterm-256color", COLORTERM="truecolor",
                SHELL=shell, USER="demo", LOGNAME="demo", GIT_PAGER="cat")
     for var in ("IMUX", "IMUX_SESSION"):
         env.pop(var, None)
+    # The scenes press i3's keys (COMMAND first, not imux's simple ones),
+    # tile four and more terminals on a small screen, and run a dag.
+    os.makedirs(f"{work}/cfg/imux")
+    with open(f"{work}/cfg/imux/config", "w") as settings:
+        settings.write('keys i3\nservice dag on\npane "terminal" {\n    min_width 5\n}\n')
+    ENV.clear()
+    ENV.update(env)
     project = os.path.join(work, "imux")
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(project, "examples"),
                     ignore=shutil.ignore_patterns("__pycache__"))
@@ -450,6 +536,11 @@ def shoot(name):
         time.sleep(0.5)
         screen_svg(name, title, screen())
     finally:
+        while AFTER:
+            try:
+                AFTER.pop()()
+            except (OSError, subprocess.SubprocessError) as why:
+                print(f"{name}: {why}", file=sys.stderr)
         subprocess.run([f"{BIN}/imux", "kill", "-t", "demo"], env=env, capture_output=True)
         subprocess.run([*TMUX, "kill-server"], stderr=subprocess.DEVNULL)
         shutil.rmtree(work, ignore_errors=True)

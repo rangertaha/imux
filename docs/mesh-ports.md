@@ -50,6 +50,8 @@ imux mesh proxy                       # on 127.0.0.1:1080
 curl -x socks5h://127.0.0.1:1080 http://web1.mesh:8080
 ```
 
+![The proxy in a pane, curl beside it: web1's page by its name, example.com refused](img/proxy.svg)
+
 `web1.mesh:8080` is port 8080 on the node `web1`, its own `localhost`: list
 it there as `localhost:8080`. Nothing else is reached unless you name a node
 to go through, for the hosts only it can see:
