@@ -6,13 +6,15 @@ Each release on [GitHub](https://github.com/rangertaha/imux/releases)
 carries imux built for Linux (x86_64, aarch64; glibc 2.35 or
 later), macOS (Apple silicon, Intel) and Windows (x86_64), for FreeBSD
 without the mesh and the store, and `SHA256SUMS`. Each archive but
-FreeBSD's holds the [Nushell plugin](nushell.md) too (`nu_plugin_imux`):
+FreeBSD's holds the [Nushell plugin](nushell.md) too (`nu_plugin_imux`).
+0.0.5 is for Linux only, and adds nothing but a notice about the mesh:
+elsewhere, take 0.0.4.
 
 ```console
-$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.4/imux-0.0.4-x86_64-unknown-linux-gnu.tar.gz
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.5/imux-0.0.5-x86_64-unknown-linux-gnu.tar.gz
 $ grep x86_64-unknown-linux-gnu SHA256SUMS | sha256sum -c   # SHA256SUMS from the same release
-$ tar xzf imux-0.0.4-x86_64-unknown-linux-gnu.tar.gz
-$ install -m755 imux-0.0.4-x86_64-unknown-linux-gnu/imux ~/.local/bin/
+$ tar xzf imux-0.0.5-x86_64-unknown-linux-gnu.tar.gz
+$ install -m755 imux-0.0.5-x86_64-unknown-linux-gnu/imux ~/.local/bin/
 ```
 
 On Debian, Ubuntu, Fedora and the like, the release's `.deb` and `.rpm`
@@ -21,11 +23,11 @@ install the same programs in `/usr/bin`, the systemd user unit in
 for its use), and upgrade and remove as any package does:
 
 ```console
-$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.4/imux_0.0.4_amd64.deb
-$ sudo apt install ./imux_0.0.4_amd64.deb          # arm64: imux_0.0.4_arm64.deb
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.5/imux_0.0.5_amd64.deb
+$ sudo apt install ./imux_0.0.5_amd64.deb          # arm64: imux_0.0.5_arm64.deb
 
-$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.4/imux-0.0.4.x86_64.rpm
-$ sudo dnf install ./imux-0.0.4.x86_64.rpm         # aarch64: imux-0.0.4.aarch64.rpm
+$ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.5/imux-0.0.5.x86_64.rpm
+$ sudo dnf install ./imux-0.0.5.x86_64.rpm         # aarch64: imux-0.0.5.aarch64.rpm
 ```
 
 `SHA256SUMS` covers them as it covers the archives.
