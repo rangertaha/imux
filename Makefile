@@ -153,6 +153,9 @@ cluster: ## NODES containers (default 3), mesh nodes of session `cluster`
 cluster-test: ## Channels both ways and commands across the running cluster
 	examples/cluster/cluster.sh test
 
+cluster-hub-test: ## Two networks joined by a hub: commands, proxy, recovery
+	examples/cluster/hub-test.sh
+
 cluster-measure: ## Memory, CPU, traffic and timings of the running cluster
 	examples/cluster/cluster.sh measure
 

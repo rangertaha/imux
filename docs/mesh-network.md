@@ -76,7 +76,10 @@ machine, each keeping a channel of `crew.*` open to it. Its keys and
 configuration are its own (`target/cluster`). `make cluster-test` checks
 it: each node's `crew.hello` heard here, the host's `crew.back` heard in
 each node, a command run in each node over the mesh. `make
-cluster-down` stops it. The crew runs across it too
+cluster-down` stops it. `make cluster-hub-test` is a test of its own: two
+nodes on networks that cannot reach each other, joined through a hub,
+with commands and `imux mesh proxy` across it, also after the hub
+restarts and after a node loses its network. The crew runs across it too
 ([crews](agent-crews.md#across-a-cluster)).
 
 ![Three nodes in containers joined to the session here: the mesh's tree, crew.hello from each, a command in each, a node stopped and back](casts/cluster.svg)
