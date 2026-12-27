@@ -147,3 +147,31 @@ impl Records {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test fails by it")]
+
+    use super::*;
+
+    /// The state no longer served, nothing has the database still: closed
+    /// then as the program ends, by no thread it does not wait for.
+    #[test]
+    fn the_database_is_let_go_of_with_the_state_served() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/imux-cloud-scratch")
+            .join(format!("served-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chain = Keychain::Folder(dir.join("keychain"));
+        let wait = std::time::Duration::from_secs(5);
+        let records = Records(Arc::new(
+            State::open(&dir.join("kept"), &chain, wait).unwrap(),
+        ));
+        for _ in 0..200 {
+            drop(crate::backend::Served::start(records.clone()).unwrap());
+            assert_eq!(Arc::strong_count(&records.0), 1);
+        }
+        drop(records);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

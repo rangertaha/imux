@@ -32,6 +32,7 @@ pub struct Served {
     address: String,
     password: Zeroizing<String>,
     done: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Served {
@@ -50,7 +51,7 @@ impl Served {
                 .encode(format!("{USER}:{}", password.as_str()))
         ));
         let ended = Arc::clone(&done);
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("imux-cloud-state".to_owned())
             .spawn(move || {
                 for stream in listener.incoming() {
@@ -69,6 +70,7 @@ impl Served {
             address,
             password,
             done,
+            thread: Some(thread),
         })
     }
 
@@ -84,10 +86,16 @@ impl Served {
 }
 
 impl Drop for Served {
+    /// Its thread waited for: it has the database, and one closed as the
+    /// program ends uses what `SQLCipher` frees then, and crashes.
     fn drop(&mut self) {
         self.done.store(true, Ordering::Relaxed);
-        // Woken, it sees that it is done.
-        let _ = TcpStream::connect(&self.address);
+        // Woken, it sees that it is done. Not woken, it is not waited for.
+        if TcpStream::connect(&self.address).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
+            let _ = thread.join();
+        }
     }
 }
 

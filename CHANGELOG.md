@@ -215,6 +215,8 @@ version may break things).
 
 ### Fixed
 
+- `imux cloud` could crash as it ended, its work done and kept, and be
+  taken for failed.
 - A node behind a relay asks for its place again when the relay restarts or
   was not up yet, where it stayed out of reach until its own restart.
 - A node with a certificate shows it to its relays and bootstrap nodes as it
