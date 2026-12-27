@@ -8012,6 +8012,7 @@ fn let_go_id(id: &str) {
 
 mod fdc3_cross;
 mod fdc3_host;
+mod fdc3_joined;
 mod saver;
 
 /// Whether a write of the layout is waited for.
@@ -8150,6 +8151,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(("IMUX_SESSION_ID".to_owned(), session_id().to_owned()));
+    let mut apps = crate::fdc3_apps::Apps::default();
+    fdc3_joined::serve(&mut apps, &options.socket, &shell);
     // The scripts run before i3tui is made: their config lines are its.
     let mut config = options.config;
     let script_config = script::start(&options.name, &options.scripts, restoring.restores());
@@ -8177,7 +8180,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let kernel = kernel_of(&options.name, &shell, &plugins);
     let mut session = Session {
         name: options.name,
-        fdc3: crate::fdc3::Desk::new(config.starting_channels(), &config.intents),
+        fdc3: crate::fdc3::Desk::new(config.starting_channels(), &config.intents).joined_by(apps),
         manager: Manager::new(config, Box::new(parts)),
         clients: BTreeMap::new(),
         focused: None,

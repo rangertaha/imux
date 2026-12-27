@@ -15,6 +15,7 @@
 
 use std::time::Instant;
 
+use i3tui_fdc3::protocol::{Body, Message};
 use i3tui_fdc3::{Context, Effect, InstanceId, Start};
 use serde_json::{Value, json};
 
@@ -28,8 +29,23 @@ const CHOSEN: &str = "chooser.fdc3";
 /// Never a method a caller may name.
 const HEARD: &str = "daemon.fdc3";
 
+/// An app joined over the session's socket did something, its reading
+/// thread says. Never a method a caller may name.
+pub(super) const APPS: &str = "apps.fdc3";
+
 /// What the session's agent says to a raise nothing takes.
 const NO_APPS: &str = "NoAppsFound";
+
+/// The app joined over the session's socket whose doing `message` tells.
+fn joined_sender(message: &Message) -> Option<InstanceId> {
+    let app = match &message.body {
+        Body::BroadcastEvent(event) => event.originating_app.as_ref(),
+        Body::IntentEvent(event) => event.originating_app.as_ref(),
+        _ => None,
+    };
+    app.and_then(|app| app.instance_id.as_deref()?.parse().ok())
+        .filter(|id| *id > crate::fdc3_apps::JOINED_BASE)
+}
 
 /// The chooser of the handler of a raise several take.
 struct HandlerChooser {
@@ -176,7 +192,7 @@ impl super::Session {
             if let Some(pane) = pane_of(id).and_then(|pane| self.pane(Some(pane)).ok()) {
                 self.fdc3_connect(pane, now);
             }
-            return Ok(pane_of(id));
+            return Ok(self.fdc3_pane_of(id));
         }
         let named = ["pane", "terminal"]
             .iter()
@@ -208,10 +224,15 @@ impl super::Session {
             params["channel"] = json!(found.id);
         }
         if let Some(target) = imux_kernel::params::pane(params.get("target_pane"))? {
+            let mut instance = InstanceId::from(target);
             if let Ok(pane) = self.pane(Some(target)) {
                 self.fdc3_connect(pane, now);
+                // The app running in it, when that is what handles it.
+                if let Some(app) = self.fdc3_app_handling(pane, params["intent"].as_str()) {
+                    instance = app;
+                }
             }
-            params["target_instance"] = json!(target);
+            params["target_instance"] = json!(instance);
         }
         Ok(())
     }
@@ -311,7 +332,7 @@ impl super::Session {
     /// channels: whether it is.
     pub(super) fn fdc3_daemon_connect(&mut self, now: Instant) -> bool {
         let shell = std::sync::Arc::clone(&self.shell);
-        let path = i3tui_fdc3::socket_path();
+        let path = crate::fdc3_apps::desktop_socket();
         let connected = self.fdc3.daemon.connect(path.as_deref(), now, move || {
             shell.push(crate::shell::TermEvent::Fdc3 {
                 pane: 0,
@@ -391,12 +412,22 @@ impl super::Session {
                     .as_str()
                     .and_then(|id| id.parse::<InstanceId>().ok());
                 let app = choice["appId"].as_str().unwrap_or_default().to_owned();
-                let (label, note, chip) = match instance.and_then(pane_of) {
+                let behind = instance.and_then(|id| self.fdc3_pane_of(id));
+                let (label, note, chip) = match behind {
                     Some(number) => {
                         let pane = self.pane(Some(number)).ok();
+                        // An app joined from a pane goes by its own name.
+                        let joined = instance.and_then(pane_of).is_none();
                         let title = pane
+                            .filter(|_| !joined)
                             .and_then(|pane| self.manager.pane_title(pane))
-                            .unwrap_or_else(|| format!("pane {number}"));
+                            .unwrap_or_else(|| {
+                                if joined {
+                                    app
+                                } else {
+                                    format!("pane {number}")
+                                }
+                            });
                         let channel = pane
                             .and_then(|pane| self.manager.pane_channel(pane))
                             .and_then(|id| self.fdc3.agent.user_channel(id))
@@ -426,10 +457,28 @@ impl super::Session {
         let mut effects = std::collections::VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
+                Effect::Send { to, message } if to > crate::fdc3_apps::JOINED_BASE => {
+                    // How its raises go is told from where they stand
+                    // (`fdc3_answer_apps`), the desktop's as well.
+                    if !matches!(
+                        message.body,
+                        Body::RaiseIntentResponse(_) | Body::RaiseIntentResultResponse(_)
+                    ) {
+                        self.fdc3.joined.send(to, &message);
+                    }
+                }
                 Effect::Send { to, message } => {
-                    let Some(event) = told(&message) else {
+                    let Some(mut event) = told(&message) else {
                         continue;
                     };
+                    if let Some(pane) = joined_sender(&message).and_then(|id| self.fdc3_pane_of(id))
+                    {
+                        // A pane is not told what an app in it broadcast.
+                        if event["kind"] == "context" && pane_of(to) == Some(pane) {
+                            continue;
+                        }
+                        event["from"] = json!(pane);
+                    }
                     if let Some(pane) = pane_of(to) {
                         self.fdc3_tell(pane, &event);
                     } else if let Some(app) = self.fdc3.app_name(to).map(str::to_owned) {
@@ -463,6 +512,7 @@ impl super::Session {
             }
         }
         self.fdc3.answer_came();
+        self.fdc3_answer_apps();
     }
 
     /// The config's `intent` block that runs `run`, for `intent`, started
@@ -563,7 +613,16 @@ impl super::Session {
         if views.is_empty() {
             return;
         }
-        let handlers = self.fdc3.agent.intents_json(None, None);
+        let mut handlers = self.fdc3.agent.intents_json(None, None);
+        for handler in handlers["handlers"].as_array_mut().into_iter().flatten() {
+            if let Some(id) = handler["instance"]
+                .as_u64()
+                .filter(|id| pane_of(*id).is_none())
+                && let Some(pane) = self.fdc3_pane_of(id)
+            {
+                handler["pane"] = json!(pane);
+            }
+        }
         let view = crate::fdc3_pane::view(
             &self.fdc3.agent.channels_json(),
             &handlers["handlers"],
@@ -580,6 +639,13 @@ impl super::Session {
     /// number, an app by its name.
     fn fdc3_instance_label(&self, id: InstanceId) -> String {
         let Some(number) = pane_of(id) else {
+            if id > crate::fdc3_apps::JOINED_BASE {
+                let app = self.fdc3.agent.identity(id).app_id;
+                return match self.fdc3_pane_of(id) {
+                    Some(pane) => format!("{app} (pane {pane})"),
+                    None => format!("{app} (app)"),
+                };
+            }
             let app = self.fdc3.app_name(id).unwrap_or("?");
             return format!("{app} (app)");
         };
@@ -681,6 +747,7 @@ impl super::Session {
             return;
         }
         for (pane, channel) in changes {
+            self.fdc3_apps_follow(pane, channel.as_deref(), now);
             let id = InstanceId::from(pane.get());
             if !self.fdc3.has(id) {
                 if channel.is_some() {
@@ -711,6 +778,7 @@ impl super::Session {
         match method {
             crate::fdc3_pane::VIEWED => return self.fdc3_viewed(pane, &params),
             HEARD => return self.fdc3_from_daemon(),
+            APPS => return self.fdc3_from_apps(),
             CHOSEN => {
                 if let Some(id) = params["id"].as_str() {
                     let pick = params["pick"]

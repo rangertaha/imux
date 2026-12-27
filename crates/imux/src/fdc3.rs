@@ -28,6 +28,8 @@ pub(crate) struct Desk {
     pub(crate) agent: Agent,
     /// The desktop-wide agent, when one answers.
     pub(crate) daemon: crate::fdc3_daemon::Daemon,
+    /// The apps connected to the session's own socket.
+    pub(crate) joined: crate::fdc3_apps::Apps,
     /// The apps that handle intents, by name, and their instances.
     apps: HashMap<String, InstanceId>,
     /// The directory's apps the config's `intent` blocks made, in order.
@@ -132,6 +134,7 @@ impl Desk {
         let mut desk = Self {
             agent: Agent::new(directory).channels(channels).resolver(resolve),
             daemon: crate::fdc3_daemon::Daemon::default(),
+            joined: crate::fdc3_apps::Apps::default(),
             apps: HashMap::new(),
             launchers: names,
             waiting: Vec::new(),
@@ -140,6 +143,12 @@ impl Desk {
         };
         desk.intents_changed();
         desk
+    }
+
+    /// Joined by `apps` on the session's socket.
+    pub(crate) fn joined_by(mut self, apps: crate::fdc3_apps::Apps) -> Self {
+        self.joined = apps;
+        self
     }
 
     /// The config's `intent` blocks again, after a reload.
@@ -293,10 +302,13 @@ impl Desk {
         self.agent.expire(now)
     }
 
-    /// Whether anything waits on time passing: a raise from a pane, an
-    /// app starting, or a raise the desktop-wide agent gave.
+    /// Whether anything waits on time passing: a raise from a pane or an
+    /// app, an app starting, or a raise the desktop-wide agent gave.
     pub(crate) fn waits(&self) -> bool {
-        !self.waiting.is_empty() || !self.started.is_empty() || self.daemon.busy()
+        !self.waiting.is_empty()
+            || !self.started.is_empty()
+            || !self.joined.raises.is_empty()
+            || self.daemon.busy()
     }
 
     /// The raises the desktop-wide agent gave that are done here,

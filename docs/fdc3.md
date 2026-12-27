@@ -11,12 +11,14 @@ listen.
 Each session has a desktop agent: i3tui's, embedded in the server. Its
 panes are the apps. A table, a chart, a script's pane or any program in
 a terminal can take part, and so can programs outside the session
-through `imux fdc3` and the `fdc3.*` methods. Nothing runs until
-something uses it: a session that never touches FDC3 does no work for
-it.
+through `imux fdc3` and the `fdc3.*` methods. An app built on i3tui's
+FDC3 client finds the agent by itself when it is started in a pane
+([apps in a pane](fdc3-panes.md#apps-in-a-pane)). A session that never
+touches FDC3 does no work for it.
 
-When i3tui's desktop-wide agent runs (the `i3tui-fdc3` daemon, on
-`$I3TUI_FDC3_SOCKET` or `$XDG_RUNTIME_DIR/i3tui/fdc3.sock`), the session
+When i3tui's desktop-wide agent runs (the `i3tui-fdc3` daemon, on the
+`$I3TUI_FDC3_SOCKET` the session was started with, or
+`$XDG_RUNTIME_DIR/i3tui/fdc3.sock`), the session
 joins it as one app, `imux`, the first time a pane joins a channel, a
 context is broadcast or an intent is declared (or as it starts, when
 the config has `intent` blocks). Contexts then pass both ways on the

@@ -28,6 +28,9 @@ version may break things).
 - `imux mesh proxy` (`:proxy`, `mesh_proxy`) is a SOCKS5 proxy into the
   mesh: a browser or curl reaches `web1.mesh:8080` with no forward set up
   for it, and with `--via NODE` the hosts that node can see.
+- An FDC3 app built on i3tui's client joins the session's own agent when
+  it is started in a pane, with no `i3tui-fdc3` daemon needed. It is on
+  its pane's channel, and takes and raises intents as a pane does.
 - `imux mesh admit NAME` prints a code that lets one new machine into the
   mesh, and `imux mesh join CODE` there does the rest: its certificate, the
   CA's root, the bootstrap nodes and the relays. `ca enroll` and `enroll`

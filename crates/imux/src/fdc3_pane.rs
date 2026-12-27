@@ -164,9 +164,13 @@ pub(crate) fn wanted(told: &Value) -> Wanted {
         let pane = if told["tab"] == TABS[0] {
             cells["pane_ids"][0].as_u64()
         } else {
-            cells["handler_json"]["instance"]
-                .as_u64()
-                .filter(|id| *id < crate::fdc3::APP_BASE)
+            // An app's is the pane it runs in.
+            let handler = &cells["handler_json"];
+            handler["pane"].as_u64().or_else(|| {
+                handler["instance"]
+                    .as_u64()
+                    .filter(|id| *id < crate::fdc3::APP_BASE)
+            })
         };
         pane.and_then(|pane| u32::try_from(pane).ok()).map_or_else(
             || Wanted::Nothing("no pane to go to".to_owned()),
@@ -249,11 +253,15 @@ pub(crate) fn view(channels: &Value, handlers: &Value, label: &dyn Fn(u64) -> St
                 .iter()
                 .filter_map(|kind| kind.as_str().map(str::to_owned))
                 .collect();
+            let mut handler_json = json!({ "instance": instance });
+            if let Some(pane) = handler.get("pane") {
+                handler_json["pane"] = pane.clone();
+            }
             json!({
                 "key": json!([instance, handler["intent"]]).to_string(),
                 "intent": handler["intent"],
                 "handler": label(instance),
-                "handler_json": { "instance": instance },
+                "handler_json": handler_json,
                 "contexts": if contexts.is_empty() {
                     "any".to_owned()
                 } else {

@@ -112,7 +112,7 @@ fn parent_of(pid: u32) -> Option<u32> {
 }
 
 /// Variable `name` in process `pid`'s environment.
-fn environ_of(pid: u32, name: &str) -> Option<String> {
+pub(crate) fn environ_of(pid: u32, name: &str) -> Option<String> {
     let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
     raw.split(|byte| *byte == 0).find_map(|pair| {
         let pair = String::from_utf8_lossy(pair);

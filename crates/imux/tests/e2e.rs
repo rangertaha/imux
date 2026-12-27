@@ -6037,3 +6037,363 @@ fn a_session_keeps_no_layout_and_no_note_in_a_file() {
     let note = std::fs::read_dir(&to).unwrap().flatten().next().unwrap();
     assert!(read(&note.path()).contains("zebra crossing"));
 }
+
+/// Variable `name` as the program in pane `pane` was started with it.
+#[cfg(target_os = "linux")]
+fn pane_variable(session: &Session, pane: u64, name: &str) -> String {
+    let panes = session.call("pane.list", "{}");
+    let pid = panes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["pane"] == pane)
+        .and_then(|row| row["status"]["pid"].as_u64())
+        .unwrap_or_else(|| panic!("pane {pane}'s pid: {panes}"));
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    environ
+        .split(|byte| *byte == 0)
+        .filter_map(|pair| std::str::from_utf8(pair).ok())
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Runs in a pane, never as a test of its own: an app that joins the
+/// agent it finds, handles `ViewNote`, passes on what it is told as
+/// lines, and does what the lines of the file `IMUX_E2E_APP` say.
+#[test]
+#[ignore = "the app the FDC3 socket's tests run in a pane"]
+fn an_fdc3_app() {
+    use i3tui_fdc3::protocol::{Body, IntentResultInfo};
+    use i3tui_fdc3::{Client, Context, RaiseAnswer};
+    use std::io::Write as _;
+    let Some(base) = std::env::var_os("IMUX_E2E_APP").map(PathBuf::from) else {
+        return;
+    };
+    let mut log = std::fs::File::create(base.with_extension("log")).unwrap();
+    let mut client = Client::connect("notes")
+        .unwrap()
+        .unwrap_or_else(|| panic!("no agent"));
+    client.set_wait(Some(Duration::from_secs(10)));
+    client.add_context_listener(None, None).unwrap();
+    client.add_intent_listener("ViewNote", &[]).unwrap();
+    writeln!(log, "ready").unwrap();
+    let mut done = 0;
+    loop {
+        client.set_wait(Some(Duration::from_millis(50)));
+        match client.next_message().unwrap() {
+            None => {}
+            Some(message) => match &message.body {
+                Body::BroadcastEvent(event) => {
+                    writeln!(log, "context {}", event.context.as_json()).unwrap();
+                }
+                Body::ChannelChangedEvent(event) => {
+                    writeln!(log, "channel {:?}", event.new_channel_id).unwrap();
+                }
+                Body::IntentEvent(event) => {
+                    writeln!(log, "intent {}", event.context.as_json()).unwrap();
+                    let result = IntentResultInfo {
+                        context: Some(event.context.clone()),
+                        channel: None,
+                    };
+                    let id = message.meta.event_uuid.clone().unwrap_or_default();
+                    client.set_wait(Some(Duration::from_secs(10)));
+                    client.result(event, &id, result).unwrap();
+                }
+                _ => {}
+            },
+        }
+        client.set_wait(Some(Duration::from_secs(10)));
+        let asked = std::fs::read_to_string(&base).unwrap_or_default();
+        // Whole lines only: one may be half written.
+        let whole = asked.rsplit_once('\n').map_or("", |(whole, _)| whole);
+        for line in whole.lines().skip(done) {
+            done += 1;
+            let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let context =
+                |json: &str| Context::from_json(serde_json::from_str(json).unwrap()).unwrap();
+            match verb {
+                "join" => client.join(rest).unwrap(),
+                "broadcast" => {
+                    let (channel, json) = rest.split_once(' ').unwrap();
+                    client.broadcast(channel, &context(json)).unwrap();
+                }
+                "raise" => {
+                    let (intent, json) = rest.split_once(' ').unwrap();
+                    match client.raise(intent, &context(json), None) {
+                        Ok(RaiseAnswer::Resolved {
+                            resolution,
+                            request,
+                        }) => {
+                            writeln!(log, "taken {}", resolution.source.app_id).unwrap();
+                            let result = client.raise_result(&request).unwrap();
+                            let result = serde_json::to_string(&result).unwrap();
+                            writeln!(log, "result {result}").unwrap();
+                        }
+                        Ok(other) => panic!("{other:?}"),
+                        Err(why) => writeln!(log, "refused {why}").unwrap(),
+                    }
+                }
+                other => panic!("no verb {other}"),
+            }
+        }
+    }
+}
+
+/// [`an_fdc3_app`] running in a pane.
+struct App {
+    pane: u64,
+    base: PathBuf,
+}
+
+impl App {
+    fn open(session: &Session, name: &str) -> Self {
+        let base = session.dir.join(name);
+        std::fs::write(&base, "").unwrap();
+        let this = std::env::current_exe().unwrap();
+        let params = serde_json::json!({
+            "command": [
+                "env", format!("IMUX_E2E_APP={}", base.display()), this,
+                "--ignored", "--exact", "an_fdc3_app", "--nocapture",
+            ],
+            "hold": true,
+        });
+        let pane = session.call("pane.open", &params.to_string())["pane"]
+            .as_u64()
+            .unwrap();
+        let app = Self { pane, base };
+        app.said("ready");
+        app
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.base.with_extension("log")).unwrap_or_default()
+    }
+
+    /// Waits until the app has said something with `words` in a line.
+    fn said(&self, words: &str) {
+        wait_for(words, || {
+            self.log().lines().any(|line| line.contains(words))
+        });
+    }
+
+    fn does(&self, line: &str) {
+        use std::io::Write as _;
+        let mut file = std::fs::File::options()
+            .append(true)
+            .open(&self.base)
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+/// An app on i3tui-fdc3's client in a pane finds the session's agent with
+/// no change of its own, and is on its pane's channel both ways.
+#[test]
+#[cfg(target_os = "linux")]
+fn contract_fdc3_an_app_in_a_pane_is_on_its_panes_channel() {
+    let mut session = Session::start("fdc3-app");
+    let table = table_of_aapl(&session, "quotes");
+    let app = App::open(&session, "app");
+    let (red, blue) = ("fdc3.channel.1", "fdc3.channel.6");
+    let join = |pane: u64, channel: &str| {
+        let params = serde_json::json!({ "pane": pane, "channel": channel });
+        session.call("fdc3.join", &params.to_string());
+    };
+    let on = |pane: u64| {
+        session.call(
+            "fdc3.current",
+            &serde_json::json!({ "pane": pane }).to_string(),
+        )["channel"]
+            .clone()
+    };
+    join(table, red);
+    // Its pane moved: the app hears it, and what is broadcast there.
+    join(app.pane, red);
+    app.said(&format!("channel Some({red:?})"));
+    let (mut told, events) = follow_events(&session, table);
+    let (mut own, own_events) = follow_events(&session, app.pane);
+    let contexts = [
+        r#"{"type":"fdc3.timeRange","startTime":"2026-12-01T00:00:00Z","endTime":"2026-12-02T00:00:00Z"}"#,
+        r#"{"type":"fdc3.instrument","id":{"ticker":"MSFT","ISIN":"US5949181045"},"name":"Microsoft é"}"#,
+        r#"{"type":"fdc3.organization","id":{"LEI":"INR2EJN1ERAN0W5ZP974"},"name":"Microsoft"}"#,
+        r#"{"type":"fdc3.contact","id":{"email":"jane@example.com"},"name":"Jane"}"#,
+    ];
+    let whole = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    for context in contexts {
+        session.call(
+            "fdc3.broadcast",
+            &format!(r#"{{"pane":{table},"context":{context}}}"#),
+        );
+        app.does(&format!("broadcast {red} {context}"));
+    }
+    wait_for("each context, whole, both ways", || {
+        let log = app.log();
+        let heard: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("context "))
+            .map(whole)
+            .collect();
+        let events = events_told(&events);
+        contexts
+            .iter()
+            .map(|context| whole(context))
+            .all(|context| {
+                heard.contains(&context)
+                    && events
+                        .iter()
+                        .any(|event| event["context"] == context && event["from"] == app.pane)
+            })
+    });
+    // Its pane is not told what it broadcast itself.
+    assert!(
+        events_told(&own_events)
+            .iter()
+            .all(|event| event["kind"] != "context" || event["from"] == table),
+        "{:?}",
+        events_told(&own_events)
+    );
+    // The app moved: its pane follows.
+    app.does(&format!("join {blue}"));
+    wait_for("the pane on the app's channel", || on(app.pane) == blue);
+    assert_eq!(on(table), red);
+    // The session renamed, a program in a pane opened before finds it.
+    let socket = pane_variable(&session, app.pane, "I3TUI_FDC3_SOCKET");
+    let out = session.imux(&["rename", "-t", "fdc3-app", "fdc3-moved"]);
+    assert!(out.status.success(), "{out:?}");
+    "fdc3-moved".clone_into(&mut session.name);
+    assert!(i3tui_fdc3::Client::connect_to(Path::new(&socket), "late").is_ok());
+    let out = session.imux(&["kill", "-t", &session.name]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the socket gone with the session", || {
+        !Path::new(&socket).exists()
+    });
+    for child in [&mut told, &mut own] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Raises both ways between a pane and an app in another, their results
+/// coming back; one nothing takes is refused; an app gone handles no more.
+#[test]
+#[cfg(target_os = "linux")]
+fn contract_fdc3_an_app_in_a_pane_takes_and_raises_intents() {
+    let session = Session::start("fdc3-app-intents");
+    let pane = table_of_aapl(&session, "quotes");
+    let app = App::open(&session, "app");
+    let msft = r#"{"type":"fdc3.instrument","id":{"ticker":"MSFT"}}"#;
+    let raise = |more: &str| {
+        session.call(
+            "fdc3.raise",
+            &format!(r#"{{"pane":{pane},"intent":"ViewNote","context":{msft}{more}}}"#),
+        )
+    };
+    // To whoever takes it, then to the app's pane by its number.
+    for more in [String::new(), format!(r#","target_pane":{}"#, app.pane)] {
+        let raised = raise(&more);
+        assert_eq!(raised["handler"]["appId"], "notes", "{raised}");
+        wait_for("the app's result", || {
+            session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raised["id"]))["result"]["context"]
+                ["id"]["ticker"]
+                == "MSFT"
+        });
+    }
+    app.said("intent");
+    // Nothing takes this one, here or on a desktop there is none of.
+    app.does(&format!("raise ViewNews {msft}"));
+    app.said("refused NoAppsFound");
+    // A pane takes the next.
+    let (mut told, events) = follow_events(&session, pane);
+    session.call(
+        "fdc3.intent.add",
+        &format!(r#"{{"pane":{pane},"intent":"ViewChart"}}"#),
+    );
+    app.does(&format!("raise ViewChart {msft}"));
+    app.said("taken table");
+    let id = events_told(&events)
+        .iter()
+        .find(|event| event["kind"] == "intent")
+        .map(|event| {
+            assert_eq!(event["from"], app.pane);
+            event["id"].clone()
+        });
+    let id = id.unwrap_or_else(|| panic!("told the intent: {:?}", events_told(&events)));
+    session.call(
+        "fdc3.result",
+        &format!(r#"{{"pane":{pane},"id":{id},"result":{msft}}}"#),
+    );
+    app.said(r#"result {"context":"#);
+    session.call(
+        "pane.close",
+        &format!(r#"{{"pane":{},"force":true}}"#, app.pane),
+    );
+    wait_for("its intent gone with it", || {
+        let left = session.call("fdc3.intents", r#"{"intent":"ViewNote"}"#);
+        left["handlers"] == serde_json::json!([])
+    });
+    let _ = told.kill();
+    let _ = told.wait();
+}
+
+/// With the desktop's agent running too, an app in a pane joins the
+/// session alone, and what crosses is told once.
+#[test]
+#[cfg(target_os = "linux")]
+fn contract_fdc3_an_app_in_a_pane_reaches_the_desktop_through_the_session() {
+    let (session, desktop, _, mut events, _) = desk_session("fdc3-app-desk");
+    let app = App::open(&session, "app");
+    let red = "fdc3.channel.1";
+    let mut news = desktop.client("news");
+    news.add_context_listener(Some(red), None).unwrap();
+    news.add_intent_listener("ShowNews", &[]).unwrap();
+    wait_for("the app's intent told the desktop", || {
+        desktop.handlers("ViewNote") == ["imux"]
+    });
+    app.does(&format!("join {red}"));
+    app.said("channel Some");
+    // A context each way, then a raise each way.
+    news.broadcast(red, &instrument("IBM")).unwrap();
+    app.said("IBM");
+    app.does(&format!(
+        r#"broadcast {red} {{"type":"fdc3.instrument","id":{{"ticker":"MSFT"}}}}"#
+    ));
+    app.does(r#"raise ShowNews {"type":"fdc3.instrument","id":{"ticker":"AAPL"}}"#);
+    let mut contexts = Vec::new();
+    let (event, id) = loop {
+        let message = news.next_message().unwrap().unwrap();
+        match message.body {
+            i3tui_fdc3::protocol::Body::BroadcastEvent(event) => contexts.push(event.context),
+            i3tui_fdc3::protocol::Body::IntentEvent(event) => {
+                break (event, message.meta.event_uuid.unwrap_or_default());
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(contexts, [instrument("MSFT")]);
+    let result = i3tui_fdc3::protocol::IntentResultInfo {
+        context: Some(event.context.clone()),
+        channel: None,
+    };
+    news.result(&event, &id, result).unwrap();
+    app.said("taken news");
+    app.said(r#"result {"context":"#);
+    let raised = news.raise("ViewNote", &instrument("TSLA"), None).unwrap();
+    let i3tui_fdc3::RaiseAnswer::Resolved { request, .. } = raised else {
+        panic!("{raised:?}");
+    };
+    let result = news.raise_result(&request).unwrap();
+    assert_eq!(result.context, Some(instrument("TSLA")));
+    let heard = app.log();
+    assert_eq!(heard.matches("IBM").count(), 1, "{heard}");
+    let joined: Vec<_> = desktop
+        .agent
+        .lock()
+        .unwrap()
+        .instances()
+        .map(|(_, app)| app.to_owned())
+        .collect();
+    assert!(!joined.contains(&"notes".to_owned()), "{joined:?}");
+    let _ = events.kill();
+    let _ = events.wait();
+}

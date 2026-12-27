@@ -23,6 +23,33 @@ An app is told its intents on `fdc3.app.NAME`. Each channel's contexts
 also go out on `fdc3.context.CHANNEL`, and each result on
 `fdc3.result.ID`. Only the session publishes `fdc3.*` topics.
 
+## Apps in a pane
+
+An app that speaks FDC3 through i3tui's client (`i3tui_fdc3::Client`)
+joins the session's agent when it is started in a pane, with no change
+of its own. The session answers on a socket with the desktop-wide
+agent's protocol, and its panes are started with the path in
+`$I3TUI_FDC3_SOCKET`, where the client looks.
+
+The app is on its pane's channel. Moving the pane moves the app, and an
+app that joins a channel takes its pane there, border and all. Other
+panes see what it broadcasts and raises as `from` its pane, which is not
+told its own app's contexts. An intent the app handles can be raised to
+the pane's number (`--to-pane`). Two apps in one pane hear each other.
+
+With the desktop-wide agent running too, an app in a pane still joins
+only the session, and its contexts and intents cross to the desktop as
+a pane's do. `findIntent` answers with the session's handlers alone; a
+raise nothing in the session takes goes on to the desktop all the same.
+
+* The pane is found by the app's process, on Linux. Elsewhere, and for
+  a program whose environment was cleared (`sudo`, `env -i`), the app
+  joins with no pane, on no channel until it joins one.
+* A program over ssh or in a container does not reach the socket.
+* `i3tui-fdc3` run in a pane speaks to the session, not the desktop. To
+  start the daemon itself from a pane, name its socket:
+  `i3tui-fdc3 -socket "$XDG_RUNTIME_DIR/i3tui/fdc3.sock"`.
+
 ## Tables
 
 A [table pane](table.md) takes part with no setup:

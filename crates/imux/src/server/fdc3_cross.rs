@@ -135,6 +135,7 @@ impl super::Session {
                 }
             }
         }
+        self.fdc3_answer_apps();
     }
 
     /// `event` told on the `events` stream of pane `from`, when it is one
