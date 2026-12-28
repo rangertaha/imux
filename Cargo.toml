@@ -6,7 +6,7 @@ members = ["crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -27,15 +27,15 @@ i3tui-script = { path = "../i3tui/crates/i3tui-script" }
 # The very crate i3tui-script builds against (i3tui's vendor/README.md).
 rune = { package = "i3tui-rune", version = "0.14.2", path = "../i3tui/vendor/rune" }
 i3tui-fdc3 = { path = "../i3tui/crates/i3tui-fdc3", default-features = false }
-imux-kernel = { path = "crates/imux-kernel", version = "0.0.4" }
-imux-fleet = { path = "crates/imux-fleet", version = "0.0.4" }
-imux-mesh = { path = "crates/imux-mesh", version = "0.0.4" }
-imux-cloud = { path = "crates/imux-cloud", version = "0.0.4" }
-imux-state = { path = "crates/imux-state", version = "0.0.4" }
-imux-store = { path = "crates/imux-store", version = "0.0.4" }
-imux-dag = { path = "crates/imux-dag", version = "0.0.4" }
-imux-agents = { path = "crates/imux-agents", version = "0.0.4" }
-imux-search = { path = "crates/imux-search", version = "0.0.4", default-features = false }
+imux-kernel = { path = "crates/imux-kernel", version = "0.0.5" }
+imux-fleet = { path = "crates/imux-fleet", version = "0.0.5" }
+imux-mesh = { path = "crates/imux-mesh", version = "0.0.5" }
+imux-cloud = { path = "crates/imux-cloud", version = "0.0.5" }
+imux-state = { path = "crates/imux-state", version = "0.0.5" }
+imux-store = { path = "crates/imux-store", version = "0.0.5" }
+imux-dag = { path = "crates/imux-dag", version = "0.0.5" }
+imux-agents = { path = "crates/imux-agents", version = "0.0.5" }
+imux-search = { path = "crates/imux-search", version = "0.0.5", default-features = false }
 # The clock at the right end of the bar, and the time a record is shown at.
 chrono = "0.4"
 # OSC 52: copied text to the terminal's clipboard, base64.
