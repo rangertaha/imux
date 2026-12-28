@@ -58,8 +58,9 @@ program takes it by declaring the intent like any handler
 it, and the raising pane hears `raised`. A raise made while the handler
 is still starting waits on the same pane: a block starts one program at
 a time. Once it has declared the intent, raises go straight to it. A
-handler that does not declare the intent within 30 seconds ends the
-raise with `IntentDeliveryFailed`; the next raise starts the block
+handler that ends (its pane closed) before it declares the intent, or
+does not declare it within 30 seconds, ends the raise with
+`IntentDeliveryFailed`; the next raise starts the block
 again, whether or not the first pane is still open. A raise that names
 its handler (`--to-pane`, `--to-app`) never starts one. When several
 blocks take the intent and context's type, the first written is used.

@@ -5065,6 +5065,99 @@ fn contract_the_channels_pane_shows_and_edits_the_channels_and_intents() {
     });
 }
 
+/// The program an `intent` block runs ends before it takes the intent:
+/// the raise fails then, not when the wait for it runs out, and the next
+/// starts it again.
+#[test]
+fn contract_an_intents_handler_that_ends_early_fails_the_raise_at_once() {
+    let session = Session::start("launch-ends");
+    std::fs::write(
+        session.dir.join("config/imux/config"),
+        "intent ViewChart {\n    run \"sleep 1; exit 1\"\n}\n",
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "launch-ends"]);
+    assert!(done.status.success(), "{done:?}");
+    let raiser = session.call("pane.list", "{}")[0]["pane"].as_u64().unwrap();
+    let raise = || {
+        session.call(
+            "fdc3.raise",
+            &format!(
+                r#"{{"pane":{raiser},"intent":"ViewChart","context":{{"type":"fdc3.instrument"}}}}"#
+            ),
+        )
+    };
+    let mut panes = Vec::new();
+    for _ in 0..2 {
+        let since = Instant::now();
+        let answer = raise();
+        assert_eq!(answer["launching"], "ViewChart", "{answer}");
+        panes.push(answer["pane"].as_u64().unwrap());
+        wait_for("the raise failed", || {
+            session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, answer["id"]))["error"]
+                == "IntentDeliveryFailed"
+        });
+        assert!(since.elapsed() < Duration::from_secs(20), "waited it out");
+    }
+    assert_ne!(panes[0], panes[1], "started again");
+}
+
+/// What the desktop's agent says last, a raise's result, counts though it
+/// hangs up right after.
+#[test]
+fn contract_fdc3_a_result_sent_as_the_desktop_goes_is_heard() {
+    use i3tui_fdc3::protocol::{Body, Message, RaiseIntentResponse, RaiseIntentResult};
+    use std::io::{BufRead as _, Write as _};
+    let session = Session::start("fdc3-last");
+    let listener = std::os::unix::net::UnixListener::bind(session.dir.join("fdc3.sock")).unwrap();
+    let desk = std::thread::spawn(move || {
+        let (mut end, _) = listener.accept().unwrap();
+        end.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        for line in std::io::BufReader::new(end.try_clone().unwrap()).lines() {
+            let asked = Message::parse(&line.unwrap()).unwrap();
+            if !matches!(asked.body, Body::RaiseIntentRequest(_)) {
+                continue;
+            }
+            let taken = RaiseIntentResponse {
+                intent_resolution: Some(i3tui_fdc3::protocol::IntentResolutionInfo {
+                    source: i3tui_fdc3::protocol::AppIdentifier {
+                        app_id: "chart".to_owned(),
+                        instance_id: None,
+                    },
+                    intent: "ViewChart".to_owned(),
+                }),
+                ..RaiseIntentResponse::default()
+            };
+            let said: String = [
+                Body::RaiseIntentResponse(taken),
+                Body::RaiseIntentResultResponse(RaiseIntentResult::default()),
+            ]
+            .into_iter()
+            .map(|body| {
+                let request = asked.meta.request_uuid.clone();
+                Message::response(body, request, "r".to_owned()).to_line() + "\n"
+            })
+            .collect();
+            // Enough before it that the hang-up comes while they are heard.
+            let news = r#"{"type":"broadcastEvent","payload":{"channelId":"fdc3.channel.1","context":{"type":"fdc3.instrument"}},"meta":{"eventUuid":"e","timestamp":""}}"#;
+            let said = format!("{news}\n").repeat(200) + &said;
+            end.write_all(said.as_bytes()).unwrap();
+            return;
+        }
+    });
+    let raised = session.call(
+        "fdc3.raise",
+        r#"{"intent":"ViewChart","context":{"type":"fdc3.instrument"}}"#,
+    );
+    assert_eq!(raised["desktop"], true, "{raised}");
+    desk.join().unwrap();
+    let stands = || session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raised["id"]));
+    wait_for("the raise is over", || stands()["done"] == true);
+    let stands = stands();
+    assert_eq!(stands["error"], serde_json::Value::Null, "{stands}");
+    assert_eq!(stands["handler"]["appId"], "chart", "{stands}");
+}
+
 #[test]
 fn contract_fdc3_the_intents_of_a_pane_closed_go_with_it() {
     let session = Session::start("intents-gone");

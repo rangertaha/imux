@@ -149,6 +149,8 @@ pub(crate) enum Went {
 /// The connection to the daemon, when there is one.
 #[derive(Default)]
 pub(crate) struct Daemon {
+    /// None once it takes nothing more, though what it said may still wait
+    /// in `inbox`.
     stream: Option<UnixStream>,
     inbox: Option<Arc<Inbox>>,
     tried: Option<Instant>,
@@ -199,7 +201,8 @@ impl Daemon {
         if self.stream.is_some() {
             return true;
         }
-        if self.tried.is_some_and(|at| now.duration_since(at) < RETRY) {
+        // What the last one said comes first.
+        if self.inbox.is_some() || self.tried.is_some_and(|at| now.duration_since(at) < RETRY) {
             return false;
         }
         self.tried = Some(now);
@@ -230,22 +233,33 @@ impl Daemon {
         self.connected()
     }
 
-    /// What the daemon sent since. One that hung up is dropped here,
-    /// what was sent out failed.
+    /// What the daemon sent since. Once it is seen to:
+    /// [`Daemon::hung_up`].
     pub(crate) fn heard(&mut self) -> Vec<Message> {
-        let Some(inbox) = &self.inbox else {
-            return Vec::new();
-        };
-        let messages: Vec<Message> = inbox
-            .messages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect();
-        if inbox.gone.load(Ordering::Acquire) {
+        self.inbox.as_ref().map_or_else(Vec::new, |inbox| {
+            let mut messages = inbox
+                .messages
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            messages.drain(..).collect()
+        })
+    }
+
+    /// A daemon that hung up let go of, once all it said was heard: what
+    /// was sent out and is still not answered fails.
+    pub(crate) fn hung_up(&mut self) {
+        let over = self.inbox.as_ref().is_some_and(|inbox| {
+            // In this order: nothing comes in after it is gone.
+            inbox.gone.load(Ordering::Acquire)
+                && inbox
+                    .messages
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty()
+        });
+        if over {
             self.drop_connection();
         }
-        messages
     }
 
     /// Listens on each of `channels` not listened on yet.
@@ -391,7 +405,7 @@ impl Daemon {
     /// desktop's apps but the session itself: none when it knows of none,
     /// said nothing in time, or is gone.
     pub(crate) fn found(&mut self, now: Instant) -> Vec<(String, Vec<AppMetadata>)> {
-        let gone = !self.connected();
+        let gone = self.inbox.is_none();
         self.asked
             .extract_if(.., |asked| {
                 asked.apps.is_some() || gone || asked.until <= now
@@ -443,7 +457,7 @@ impl Daemon {
                 instance_id: app.instance_id.clone(),
             }),
         });
-        // Not sent: the connection dropped, and it failed with the rest.
+        // Not sent: the daemon hung up, and it fails with the rest.
         if let Some(request) = self.send(body) {
             self.sent[at].request = request;
         }
@@ -676,8 +690,9 @@ impl Daemon {
     }
 
     /// Sends `body` as a request: its id. Its answer comes to
-    /// [`Daemon::answered`]. A connection that will not take it is
-    /// dropped, tried again later.
+    /// [`Daemon::answered`]. A connection that will not take it is sent
+    /// nothing more, and let go in [`Daemon::hung_up`]: what the daemon
+    /// said before may answer what was sent.
     fn send(&mut self, body: Body) -> Option<String> {
         let stream = self.stream.as_mut()?;
         self.next += 1;
@@ -685,7 +700,9 @@ impl Daemon {
         let mut line = Message::request(body, request.clone()).to_line();
         line.push('\n');
         if stream.write_all(line.as_bytes()).is_err() {
-            self.drop_connection();
+            // Ends the reading too, after what has come already.
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            self.stream = None;
             return None;
         }
         Some(request)
@@ -749,7 +766,7 @@ const fn wanted(body: &Body) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Daemon, FIND_WAIT, Went};
+    use super::{Arc, Daemon, FIND_WAIT, Ordering, Went};
     use i3tui_fdc3::Context;
     use i3tui_fdc3::protocol::{
         AppIdentifier, AppIntent, AppMetadata, Body, BroadcastEvent, FindIntentResponse,
@@ -832,6 +849,7 @@ mod tests {
                 daemon.answered(message.meta.request_uuid.as_deref(), message.body.clone());
             }
         }
+        daemon.hung_up();
         messages
     }
 
@@ -1052,9 +1070,73 @@ mod tests {
         while daemon.connected() {
             let _ = woke.recv_timeout(Duration::from_millis(100));
             daemon.heard();
+            daemon.hung_up();
         }
         assert_eq!(daemon.found(now), [(request, vec![])]);
         assert!(!daemon.busy());
+    }
+
+    /// A raise answered with its result, then the daemon gone: `before`
+    /// what it said is heard, the session does something more.
+    fn answered_as_it_goes(name: &str, before: impl Fn(&mut Daemon)) {
+        let fake = Fake::new(name);
+        let mut daemon = Daemon::default();
+        let (mut end, mut lines, woke) = hello(&fake, &mut daemon);
+        let mut raise = || {
+            let id = daemon.forward("ViewChart", msft(), None, None, Instant::now());
+            (id.unwrap_or_else(|| panic!("not sent")), next(&mut lines))
+        };
+        let ((id, raised), (left, _)) = (raise(), raise());
+        let source = AppIdentifier {
+            app_id: "chart".to_owned(),
+            instance_id: None,
+        };
+        let taken = RaiseIntentResponse {
+            intent_resolution: Some(IntentResolutionInfo {
+                source,
+                intent: "ViewChart".to_owned(),
+            }),
+            ..RaiseIntentResponse::default()
+        };
+        answer(&mut end, Body::RaiseIntentResponse(taken), &raised);
+        let result = RaiseIntentResult::default();
+        answer(&mut end, Body::RaiseIntentResultResponse(result), &raised);
+        drop((end, lines));
+        let inbox = Arc::clone(daemon.inbox.as_ref().unwrap_or_else(|| panic!("no inbox")));
+        let since = Instant::now();
+        while !inbox.gone.load(Ordering::Acquire) {
+            assert!(since.elapsed() < Duration::from_secs(5), "never gone");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        before(&mut daemon);
+        heard(&mut daemon, &woke);
+        let news = daemon.news();
+        assert!(
+            matches!(&news[..], [
+                Went::Taken { id: a, .. },
+                Went::Result { id: b, .. },
+                Went::Failed { id: c, .. },
+            ] if *a == id && *b == id && *c == left),
+            "{news:?}"
+        );
+        assert!(!daemon.connected() && daemon.inbox.is_none());
+    }
+
+    #[test]
+    fn what_the_daemon_says_as_it_hangs_up_is_heard() {
+        answered_as_it_goes("last-words", |_| {});
+    }
+
+    #[test]
+    fn what_the_daemon_said_is_heard_though_it_takes_no_more() {
+        answered_as_it_goes("takes-no-more", |daemon| {
+            daemon.broadcast("fdc3.channel.1", &msft());
+            assert!(!daemon.connected());
+            daemon.tried = None;
+            let nowhere = std::path::Path::new("/nowhere");
+            assert!(!daemon.connect(Some(nowhere), Instant::now(), || {}));
+            assert!(daemon.tried.is_none(), "tried before the last was heard");
+        });
     }
 
     #[test]
@@ -1112,6 +1194,7 @@ mod tests {
         while daemon.connected() && since.elapsed() < Duration::from_secs(5) {
             let _ = woke.recv_timeout(Duration::from_millis(100));
             let _ = daemon.heard();
+            daemon.hung_up();
         }
         assert!(!daemon.connected());
         let Some(Went::Failed { why, .. }) = daemon.news().pop() else {

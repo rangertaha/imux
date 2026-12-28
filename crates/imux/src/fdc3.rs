@@ -296,7 +296,8 @@ impl Desk {
     }
 
     /// The pane instances whose panes are no longer `open`, gone: what
-    /// that sends (the raises they were handling failed).
+    /// that sends (the raises they were handling failed, and those that
+    /// waited on an app started in one).
     pub(crate) fn forget_closed(&mut self, open: &HashSet<u32>) -> Vec<Effect> {
         let closed: Vec<InstanceId> = self
             .agent
@@ -308,6 +309,13 @@ impl Desk {
         let any = !closed.is_empty();
         for id in closed {
             effects.extend(self.agent.disconnect(id));
+        }
+        let ended = self
+            .started
+            .extract_if(|_, (pane, _)| !open.contains(pane))
+            .map(|(app, _)| app);
+        for app in ended {
+            effects.extend(self.agent.launch_failed(&app));
         }
         self.waiting.retain(|(_, pane)| open.contains(pane));
         if any {
