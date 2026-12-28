@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 COLS, ROWS = 100, 28
 # A scenario that needs more room than that: its own size.
-SIZES = {"markets": (130, 34), "cluster": (130, 34)}
+SIZES = {"markets": (130, 34), "cluster": (134, 34)}
 TMUX = ["tmux", "-L", "imux-cast"]
 
 
@@ -517,6 +517,10 @@ def cluster_setup(env, work):
     if up.returncode != 0:
         subprocess.run([script, "down"], env=env, capture_output=True)
         sys.exit(f"cluster.sh up: {up.stdout}{up.stderr}")
+    # The host's session has a config folder of the cluster's own.
+    host = os.path.join(cluster, "host/config")
+    configure(dict(env, XDG_CONFIG_HOME=host))
+    subprocess.run([f"{BIN}/imux", "reload", "-t", "cluster"], env=dict(env, XDG_CONFIG_HOME=host), check=True)
     return lambda: subprocess.run([script, "down"], env=env, capture_output=True)
 
 
