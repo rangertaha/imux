@@ -12,7 +12,7 @@ line per message (`imux stream -p N events`):
 | `context` | a context was broadcast on its channel, or it joined one | `channel`, `context`, `from` (the pane that broadcast it, or null) |
 | `intent` | an intent was raised to it | `id`, `intent`, `context`, `from` |
 | `raised` | an intent its table row raised was taken | `id` (a UUID), `handler` (`{appId, instanceId}`), `choosing` (true: no handler until the person picks one; a second `raised` names it), `launching` (the `intent` block's app started for it: likewise), `desktop` (true: sent to the desktop-wide agent, nothing in the session taking it; likewise) |
-| `unraised` | an intent its table row raised was not taken | `intent`, `why`, and `id` for one the desktop did not take |
+| `unraised` | an intent it raised was not taken: at once, or after a `raised` that named no handler yet (the person picked none, the app started for it ended or took too long, the desktop had none) | `intent`, `why`, and `id` when it had waited |
 
 Each line is `{"event": "fdc3", "kind": …, "pane": N, …}`. The same line
 is published on `fdc3.pane.N` when something subscribes to that topic.

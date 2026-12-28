@@ -222,6 +222,8 @@ version may break things).
   raise's result sent then was dropped, and the raise failed.
 - A program an `intent` block starts that ends before it takes the intent
   fails the raise then, not 30 seconds after.
+- A pane whose raise waited, for the person's pick or for a program started
+  for it, is told `unraised` and why when nothing takes it in the end.
 - An FDC3 app in a pane that asks which apps take an intent (`findIntent`)
   hears of the desktop's as well as the session's.
 - A pane's program that ignores the hang-up is killed when its session ends.

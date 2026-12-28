@@ -488,7 +488,7 @@ impl super::Session {
     /// What the agent gave back, done: a line sent to an instance told to
     /// its pane or app, an app started in a pane beside `raiser` for a
     /// raise none running takes. Then the panes whose raises waited told
-    /// who took them.
+    /// who took them, or why none did.
     pub(super) fn fdc3_deliver(&mut self, effects: Vec<Effect>, raiser: Option<u32>, now: Instant) {
         let mut effects = std::collections::VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
@@ -541,7 +541,7 @@ impl super::Session {
                 }
             }
         }
-        for (pane, event) in self.fdc3.taken() {
+        for (pane, event) in self.fdc3.settled() {
             if let Some(terminal) = self
                 .pane(Some(pane))
                 .ok()

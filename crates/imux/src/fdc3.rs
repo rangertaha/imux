@@ -40,7 +40,8 @@ pub(crate) struct Desk {
     /// The directory's apps the config's `intent` blocks made, in order.
     launchers: Vec<String>,
     /// Raises from a pane still waiting for a handler (chosen, or one
-    /// started for them): their id and the pane, told when one takes it.
+    /// started for them): their id and the pane, told when one takes it or
+    /// none will.
     pub(crate) waiting: Vec<(String, u32)>,
     /// The panes started for an app, and until when they are waited on.
     started: HashMap<String, (u32, Instant)>,
@@ -376,9 +377,9 @@ impl Desk {
         });
     }
 
-    /// The raises from panes that a handler took since: their pane and
-    /// the event it is told. Those that came to nothing are dropped.
-    pub(crate) fn taken(&mut self) -> Vec<(u32, Value)> {
+    /// The raises from panes that a handler took since, or that came to
+    /// nothing: their pane and the event it is told.
+    pub(crate) fn settled(&mut self) -> Vec<(u32, Value)> {
         let mut told = Vec::new();
         let agent = &self.agent;
         self.waiting.retain(|(id, pane)| {
@@ -392,7 +393,14 @@ impl Desk {
                 ));
                 return false;
             }
-            raised["done"] != true
+            if raised["done"] != true {
+                return true;
+            }
+            told.push((
+                *pane,
+                json!({ "event": "fdc3", "kind": "unraised", "id": id, "intent": raised["intent"], "why": raised["error"] }),
+            ));
+            false
         });
         told
     }

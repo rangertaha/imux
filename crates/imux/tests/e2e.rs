@@ -5087,6 +5087,7 @@ fn contract_an_intents_handler_that_ends_early_fails_the_raise_at_once() {
             ),
         )
     };
+    let (mut told, events) = follow_events(&session, raiser);
     let mut panes = Vec::new();
     for _ in 0..2 {
         let since = Instant::now();
@@ -5098,8 +5099,19 @@ fn contract_an_intents_handler_that_ends_early_fails_the_raise_at_once() {
                 == "IntentDeliveryFailed"
         });
         assert!(since.elapsed() < Duration::from_secs(20), "waited it out");
+        // Its pane is told, too.
+        wait_for("the pane told", || {
+            events_told(&events).iter().any(|event| {
+                event["kind"] == "unraised"
+                    && event["id"] == answer["id"]
+                    && event["intent"] == "ViewChart"
+                    && event["why"] == "IntentDeliveryFailed"
+            })
+        });
     }
     assert_ne!(panes[0], panes[1], "started again");
+    let _ = told.kill();
+    let _ = told.wait();
 }
 
 /// What the desktop's agent says last, a raise's result, counts though it
