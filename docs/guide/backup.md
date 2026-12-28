@@ -57,7 +57,9 @@ age -d ~/imux.age | tar -tv
 End every session first (`imux kill --keep -t NAME`); a running one would
 write over what is restored, so imux refuses. The whole file is read and
 checked before anything changes: with a wrong passphrase or a damaged file,
-all stays as it was.
+all stays as it was. One cut short while it changes things (a kill, a
+power cut) is undone by the next `imux` command you run, which says so:
+restore again then.
 
 - Where imux keeps something already, it stops and says what. `--replace`
   sets those files aside in a folder `.before-restore-TIME` inside each of

@@ -286,6 +286,89 @@ fn a_restore_that_fails_part_way_puts_back_what_was_here() {
     assert_eq!(new.read("config/config/odd").unwrap(), "in the way");
 }
 
+/// Killed at each step of the way, then undone by the next imux.
+#[cfg(unix)]
+#[test]
+fn a_restore_cut_short_anywhere_is_undone() {
+    let old = kept("cut-old");
+    old.put("config/plugins/deploy.sh", "#!/bin/sh");
+    let file = old.write();
+    let how = Restore {
+        replace: true,
+        ..PLAIN
+    };
+    let new = Machine::new("cut-new");
+    new.put("state/work.json", "newer layout");
+    new.put("config/config", "my own");
+    // Not UTF-8, as a file's name may be.
+    let odd = {
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"odd-\xff");
+        new.dir.join("config/imux").join(odd)
+    };
+    std::fs::write(odd, "odd").unwrap();
+    let dotfiles = new.dir.join("dotfiles");
+    dirs::private_dir(&dotfiles).unwrap();
+    std::fs::write(dotfiles.join("mine.rn"), "mine").unwrap();
+    let link = new.dir.join("config/imux/plugins");
+    std::os::unix::fs::symlink(&dotfiles, &link).unwrap();
+    new.keychain
+        .set("mesh/network/network-1", b"another", WAIT)
+        .unwrap();
+    // The database's lock is made by the first.
+    #[cfg(feature = "store")]
+    drop(unused(new.folders.state()).unwrap());
+    let before = new.all();
+    let undone = || journal::recover(new.folders.state(), &new.keychain);
+    assert_eq!(undone(), Ok(false));
+
+    let cut = |secrets: bool, moves: usize| {
+        let ready = ready(&new.folders, &file, &how, &words()).unwrap();
+        if secrets {
+            put_secrets(&new.keychain, &ready.read.secrets, &ready.stamp).unwrap();
+        }
+        ready.journal.go(moves).unwrap();
+        let all = ready.journal.len();
+        // A kill cleans nothing up, and lets the locks go.
+        let Ready {
+            journal,
+            _staged: staged,
+            ..
+        } = ready;
+        std::mem::forget(staged);
+        assert!(undone().unwrap_err().contains("running"));
+        drop(journal);
+        all
+    };
+    let all = cut(false, 0);
+    assert!(all > 8, "{all}");
+    assert_eq!(undone(), Ok(true));
+    assert_eq!(new.all(), before);
+    for moves in 0..=all {
+        cut(true, moves);
+        assert_ne!(new.all(), before);
+        assert_eq!(undone(), Ok(true), "after {moves}");
+        assert_eq!(new.all(), before, "after {moves}");
+        assert!(link.is_symlink(), "after {moves}");
+        assert_eq!(undone(), Ok(false));
+    }
+    // One that cannot be undone yet is tried again.
+    #[cfg(feature = "mesh")]
+    {
+        cut(true, all);
+        let locked = new.dir.join("keychain/LOCKED");
+        std::fs::write(&locked, "").unwrap();
+        assert!(undone().unwrap_err().contains("cut short"));
+        std::fs::remove_file(&locked).unwrap();
+        assert_eq!(undone(), Ok(true));
+        assert_eq!(new.all(), before);
+    }
+    // And then it restores.
+    new.restore(&file, &how).unwrap();
+    assert_eq!(new.read("state/work.json").unwrap(), "layout");
+    assert_eq!(undone(), Ok(false));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_script_still_runs_and_a_linked_folder_is_not_emptied() {

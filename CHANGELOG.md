@@ -81,7 +81,9 @@ version may break things).
   with a passphrase: layouts, notes, settings, the history's database and
   the keys the system keychain holds. `imux restore FILE` puts it back,
   here or on another machine; `--list` says what is in one, `--replace`
-  sets aside what is there. It is an `age` file, which `age -d` opens too.
+  sets aside what is there. A restore cut short by a kill or a power cut
+  is undone the next time imux runs. It is an `age` file, which `age -d`
+  opens too.
 - A script pane's `render` may build its widgets with the `ui` module
   (`ui::rows([ui::text("hi")])`), as i3tui's own scripts do, besides
   giving them as an object.

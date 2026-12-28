@@ -48,6 +48,8 @@ const ASIDE: &str = ".before-restore-";
 /// The mode of a file its owner may run, in a backup and restored.
 const RUNS: u32 = 0o700;
 
+mod journal;
+
 type Passphrase = age::secrecy::SecretString;
 
 /// What a backup says of itself.
@@ -150,6 +152,7 @@ fn left_out(name: &str, path: &Path) -> bool {
     }
     name == "state"
         && (path == Path::new("ids")
+            || path == Path::new(journal::FILE)
             || path == Path::new("worktrees")
             || DATABASES
                 .iter()
@@ -666,26 +669,6 @@ fn refuse_over(folders: &Folders, how: &Restore) -> Result<(), String> {
     ))
 }
 
-/// What a restore has moved, to be moved back should it fail.
-#[derive(Default)]
-struct Moves(Vec<(PathBuf, PathBuf)>);
-
-impl Moves {
-    fn go(&mut self, from: PathBuf, to: PathBuf) -> Result<(), String> {
-        dirs::folders_above(&to).map_err(at(&to))?;
-        std::fs::rename(&from, &to).map_err(at(&to))?;
-        self.0.push((from, to));
-        Ok(())
-    }
-
-    fn back(self) -> Result<(), String> {
-        for (from, to) in self.0.into_iter().rev() {
-            std::fs::rename(&to, &from).map_err(at(&from))?;
-        }
-        Ok(())
-    }
-}
-
 /// The folders a restore unpacks into, gone once dropped.
 struct Staged(Vec<PathBuf>);
 
@@ -728,34 +711,63 @@ fn unlinked(root: &Path, paths: Vec<PathBuf>) -> std::collections::BTreeSet<Path
         .collect()
 }
 
-fn restore_to(
+/// Puts back what was here before a restore that was cut short, if one
+/// was: called before anything reads imux's folders.
+pub(crate) fn recover() -> Result<(), String> {
+    let Some(state) = dirs::state_home().map(|home| home.join("imux")) else {
+        return Ok(());
+    };
+    if journal::recover(&state, &Keychain::here())? {
+        eprintln!("imux: a restore was cut short: what was here before it is back");
+    }
+    Ok(())
+}
+
+/// No session may open the database in `state` while this is held; an
+/// error when one has it.
+#[cfg(feature = "store")]
+fn unused(state: &Path) -> Result<imux_state::state::Unused, String> {
+    imux_state::state::Unused::hold(&state.join(imux_state::kept::FOLDER))?.ok_or_else(|| {
+        "a session has imux's database open: end it first (imux kill --keep -t NAME)".to_owned()
+    })
+}
+
+/// A backup unpacked beside what it is to replace, and that written down.
+struct Ready {
+    read: Contents,
+    stamp: String,
+    /// The folders what was here goes to.
+    aside: Vec<PathBuf>,
+    journal: journal::Journal,
+    _staged: Staged,
+    #[cfg(feature = "store")]
+    _unused: imux_state::state::Unused,
+}
+
+fn ready(
     folders: &Folders,
-    keychain: &Keychain,
     file: &Path,
     how: &Restore,
     passphrase: &Passphrase,
-) -> Result<String, String> {
-    use std::fmt::Write as _;
+) -> Result<Ready, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     // Unpacked whole, inside each folder (so on its disk), before
     // anything here is touched.
+    let staging = format!("{STAGED}{}", std::process::id());
     let staged = Staged(
         folders
             .0
             .iter()
-            .map(|(_, root)| root.join(format!("{STAGED}{}", std::process::id())))
+            .map(|(_, root)| root.join(&staging))
             .collect(),
     );
-    let stage = |name: &str| {
-        let at = folders.0.iter().position(|(root, _)| *root == name)?;
-        staged.0.get(at)
-    };
-    let mut unpacked: Vec<(String, PathBuf)> = Vec::new();
+    let mut placed = Vec::new();
     let read = open(file, passphrase, |(name, path), runs, bytes| {
         if how.keep_config && name == "config" {
             return Ok(());
         }
-        let to = stage(name).ok_or("no such folder")?.join(path);
+        let root = folders.named(name).ok_or("no such folder")?;
+        let to = root.join(&staging).join(path);
         let mut out = dirs::private_file(&to, dirs::Private::New).map_err(at(&to))?;
         std::io::copy(bytes, &mut out).map_err(at(&to))?;
         #[cfg(unix)]
@@ -767,46 +779,73 @@ fn restore_to(
         #[cfg(not(unix))]
         let _ = runs;
         out.flush().and_then(|()| out.sync_all()).map_err(at(&to))?;
-        unpacked.push((name.to_owned(), path.to_owned()));
+        placed.push((to.into(), root.join(path).into()));
         Ok(())
     })?;
-    // No session may open the database from here on, wherever its socket
-    // is; one that has it is not written under.
+    // From here on, wherever a session's socket is; one that has the
+    // database is not written under.
     #[cfg(feature = "store")]
-    let _unused = imux_state::state::Unused::hold(&folders.state().join(imux_state::kept::FOLDER))?
-        .ok_or("a session has imux's database open: end it first (imux kill --keep -t NAME)")?;
+    let unused = unused(folders.state())?;
     sweep(folders, &staged);
-    put_secrets(keychain, &read.secrets, &stamp)?;
-    let mut moves = Moves::default();
-    let aside = format!("{ASIDE}{stamp}");
-    let mut set_aside = Vec::new();
-    let mut in_place = || -> Result<(), String> {
-        for (name, found) in there(folders, how)? {
-            let root = folders.named(name).ok_or("no such folder")?;
-            if !found.is_empty() {
-                set_aside.push(root.join(&aside));
-            }
-            for path in unlinked(root, found) {
-                moves.go(root.join(&path), root.join(&aside).join(&path))?;
-            }
+    let mut aside = Vec::new();
+    let mut moved = Vec::new();
+    for (name, found) in there(folders, how)? {
+        let root = folders.named(name).ok_or("no such folder")?;
+        if found.is_empty() {
+            continue;
         }
-        for (name, path) in &unpacked {
-            let root = folders.named(name).ok_or("no such folder")?;
-            let from = stage(name).ok_or("no such folder")?.join(path);
-            moves.go(from, root.join(path))?;
+        let to = root.join(format!("{ASIDE}{stamp}"));
+        for path in unlinked(root, found) {
+            moved.push((root.join(&path).into(), to.join(&path).into()));
         }
-        Ok(())
-    };
-    if let Err(why) = in_place() {
-        return Err(match moves.back() {
+        aside.push(to);
+    }
+    let journal = journal::Journal::begin(
+        folders.state().join(journal::FILE),
+        &folders.state().join(&staging).join(journal::FILE),
+        journal::Plan {
+            stamp: stamp.clone(),
+            roots: folders.0.iter().map(|(_, root)| root.into()).collect(),
+            staged: staging,
+            secrets: read.secrets.keys().cloned().collect(),
+            aside: moved,
+            placed,
+        },
+    )?;
+    Ok(Ready {
+        read,
+        stamp,
+        aside,
+        journal,
+        _staged: staged,
+        #[cfg(feature = "store")]
+        _unused: unused,
+    })
+}
+
+fn restore_to(
+    folders: &Folders,
+    keychain: &Keychain,
+    file: &Path,
+    how: &Restore,
+    passphrase: &Passphrase,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let ready = ready(folders, file, how, passphrase)?;
+    let (read, journal) = (&ready.read, ready.journal);
+    let done =
+        put_secrets(keychain, &read.secrets, &ready.stamp).and_then(|()| journal.go(usize::MAX));
+    if let Err(why) = done {
+        return Err(match journal.undo(keychain).and_then(|()| journal.over()) {
             Ok(()) => format!("{why}: nothing restored, what was here is as it was"),
             Err(err) => format!(
-                "{why}; and putting back what was here failed: {err}: it is in the folders {aside} beside it"
+                "{why}; and putting back what was here failed: {err}: tried again the next time imux runs"
             ),
         });
     }
+    journal.over()?;
     let mut said = format!("Restored {}", read.said());
-    for folder in set_aside {
+    for folder in &ready.aside {
         let _ = writeln!(said, "What was here is in {}", folder.display());
     }
     if read
@@ -821,6 +860,11 @@ fn restore_to(
     Ok(said)
 }
 
+/// The keychain's name for the `name` a restore at `stamp` replaced.
+fn replaced(stamp: &str, name: &str) -> String {
+    format!("replaced/{stamp}/{name}")
+}
+
 /// The backup's secrets put in the keychain; another one there by the
 /// same name is kept as `replaced/STAMP/NAME`.
 fn put_secrets(keychain: &Keychain, secrets: &Secrets, stamp: &str) -> Result<(), String> {
@@ -831,7 +875,7 @@ fn put_secrets(keychain: &Keychain, secrets: &Secrets, stamp: &str) -> Result<()
             .map_err(|err| format!("{name}: {err}"))?;
         match keychain.get(name, WAIT)? {
             Some(kept) if *kept == *secret => continue,
-            Some(other) => keychain.set(&format!("replaced/{stamp}/{name}"), &other, WAIT)?,
+            Some(other) => keychain.set(&replaced(stamp, name), &other, WAIT)?,
             None => {}
         }
         keychain.set(name, &secret, WAIT)?;

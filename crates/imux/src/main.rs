@@ -2947,6 +2947,10 @@ fn main() -> ExitCode {
     // Found now, before a rebuild can replace the binary under a server.
     let _ = imux_kernel::process::program_path();
     quiet_on_a_closed_pipe();
+    if let Err(why) = backup::recover() {
+        eprintln!("imux: {why}");
+        return ExitCode::FAILURE;
+    }
     // imux's own extensions: their words are theirs (`imux mesh run …`).
     let mut args = std::env::args_os().skip(1);
     if let Some(own) = args
