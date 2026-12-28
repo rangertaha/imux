@@ -10,7 +10,7 @@
 //! has `intent` blocks handles intents from the start, and looks for the
 //! desktop-wide agent to declare them to.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use i3tui_fdc3::protocol::{AddContextListenerRequest, Body, Message};
@@ -32,6 +32,11 @@ pub(crate) struct Desk {
     pub(crate) joined: crate::fdc3_apps::Apps,
     /// The apps that handle intents, by name, and their instances.
     apps: HashMap<String, InstanceId>,
+    /// Whose each is, when a service of the session's made it: gone with it.
+    owners: HashMap<String, imux_kernel::ServiceId>,
+    /// The choosers of a raise's handler still to be shown: the raise, the
+    /// question and what it offers.
+    pub(crate) choosers: VecDeque<(String, String, Vec<i3tui_tiles::Choice>)>,
     /// The directory's apps the config's `intent` blocks made, in order.
     launchers: Vec<String>,
     /// Raises from a pane still waiting for a handler (chosen, or one
@@ -136,6 +141,8 @@ impl Desk {
             daemon: crate::fdc3_daemon::Daemon::default(),
             joined: crate::fdc3_apps::Apps::default(),
             apps: HashMap::new(),
+            owners: HashMap::new(),
+            choosers: VecDeque::new(),
             launchers: names,
             waiting: Vec::new(),
             started: HashMap::new(),
@@ -246,6 +253,38 @@ impl Desk {
         self.agent.connect(id, name)?;
         self.apps.insert(name.to_owned(), id);
         Ok(Some(id))
+    }
+
+    /// Whether app `name` is there.
+    pub(crate) fn has_app(&self, name: &str) -> bool {
+        self.apps.contains_key(name)
+    }
+
+    /// App `name`, if it was made, is `service`'s.
+    pub(crate) fn owned(&mut self, name: &str, service: imux_kernel::ServiceId) {
+        if self.has_app(name) {
+            self.owners.insert(name.to_owned(), service);
+        }
+    }
+
+    /// The apps of `service`, which left, gone: what that sends.
+    pub(crate) fn forget_apps(&mut self, service: imux_kernel::ServiceId) -> Vec<Effect> {
+        let (its, others) = std::mem::take(&mut self.owners)
+            .into_iter()
+            .partition::<HashMap<_, _>, _>(|(_, of)| *of == service);
+        self.owners = others;
+        let gone: Vec<InstanceId> = its
+            .keys()
+            .filter_map(|name| self.apps.remove(name))
+            .collect();
+        let mut effects = Vec::new();
+        for id in &gone {
+            effects.extend(self.agent.disconnect(*id));
+        }
+        if !gone.is_empty() {
+            self.intents_changed();
+        }
+        effects
     }
 
     /// The name of app instance `id`, when it is one.

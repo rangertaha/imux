@@ -4897,11 +4897,20 @@ fn contract_fdc3_intents_reach_their_handler_and_its_result_the_raiser() {
         "{raised}"
     );
     assert_eq!(raised["handler"], serde_json::Value::Null);
-    let waiting = session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raised["id"]));
-    assert_eq!(
-        (&waiting["choosing"], &waiting["done"]),
-        (&serde_json::json!(true), &serde_json::json!(false))
+    // Another meanwhile is asked after it, not in its place.
+    let next = session.call(
+        "fdc3.raise",
+        r#"{"intent":"ViewChart","context":{"type":"fdc3.instrument","id":{"ticker":"AMD"}}}"#,
     );
+    session.call("pane.list", "{}");
+    for raise in [&raised, &next] {
+        let waiting = session.call("fdc3.raised", &format!(r#"{{"id":{}}}"#, raise["id"]));
+        assert_eq!(
+            (&waiting["choosing"], &waiting["done"]),
+            (&serde_json::json!(true), &serde_json::json!(false)),
+            "{waiting}"
+        );
+    }
     for child in [&mut chart_events, &mut quotes_events] {
         let _ = child.kill();
         let _ = child.wait();
@@ -5894,6 +5903,89 @@ fn contract_fdc3_a_reload_brings_the_configs_channels_in() {
     let done = session.imux(&["reload", "-t", "fdc3-reload-channels"]);
     assert!(done.status.success(), "{done:?}");
     assert_eq!(ids(&session), ["desk.a", "desk.b"]);
+    // A pane on one taken away leaves it, and is not on it again when it
+    // comes back.
+    let pane = session.call("pane.list", "{}")[0]["pane"].clone();
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{pane},"channel":"desk.b"}}"#),
+    );
+    let both = std::fs::read_to_string(&config).unwrap();
+    let (one, _) = both.split_once("channel \"desk.b\"").unwrap();
+    for text in [one, &both] {
+        std::fs::write(&config, text).unwrap();
+        let done = session.imux(&["reload", "-t", "fdc3-reload-channels"]);
+        assert!(done.status.success(), "{done:?}");
+        let on = session.call("fdc3.current", &format!(r#"{{"pane":{pane}}}"#));
+        assert_eq!(on["channel"], serde_json::Value::Null, "{on}");
+    }
+    // Put on it again, it is: the pane had left it too.
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{pane},"channel":"desk.b"}}"#),
+    );
+    let on = session.call("fdc3.current", &format!(r#"{{"pane":{pane}}}"#));
+    assert_eq!(on["channel"], "desk.b");
+}
+
+#[test]
+fn a_call_with_a_list_for_its_params_is_refused_and_the_session_goes_on() {
+    let session = Session::start("fdc3-list");
+    for params in ["[]", "1", r#""x""#] {
+        let out = session.imux(&["call", "-t", "fdc3-list", "fdc3.current", params]);
+        assert!(!out.status.success(), "{params}: {out:?}");
+    }
+    session.call("fdc3.current", "{}");
+}
+
+#[test]
+fn the_intents_of_a_service_go_with_it() {
+    let session = Session::start("fdc3-service");
+    let intents = || session.call("fdc3.intents", "{}")["handlers"].clone();
+    let mut service = session
+        .command(&["service", "-t", "fdc3-service", "charts"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut says = service.stdin.as_ref().unwrap();
+        writeln!(
+            says,
+            r#"{{"call":{{"id":1,"method":"fdc3.intent.add","params":{{"app":"charts","intent":"ViewChart"}}}}}}"#
+        )
+        .unwrap();
+    }
+    wait_for("the service's intent", || {
+        intents().as_array().is_some_and(|all| all.len() == 1)
+    });
+    // One made by `imux call` is no service's: it stays.
+    session.call("fdc3.intent.add", r#"{"app":"mine","intent":"ViewNews"}"#);
+    let _ = service.kill();
+    let _ = service.wait();
+    wait_for("its intent gone with it", || {
+        intents()
+            .as_array()
+            .is_some_and(|all| all.len() == 1 && all[0]["intent"] == "ViewNews")
+    });
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_deaf_to_a_hang_up_does_not_outlive_its_session() {
+    let session = Session::start("deaf");
+    let file = session.dir.join("pid");
+    let line = format!("trap '' HUP; echo $$ > {}; exec sleep 300", file.display());
+    let params = serde_json::json!({ "command": ["sh", "-c", line] });
+    session.call("pane.open", &params.to_string());
+    let pid = || read(&file).trim().to_owned();
+    wait_for("the program", || !pid().is_empty());
+    let there = Path::new("/proc").join(pid());
+    assert!(there.exists());
+    let out = session.imux(&["kill", "-t", "deaf"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the program's end", || !there.exists());
 }
 
 /// Sends `lines` to pane `pane`'s `feed` stream.
@@ -6095,6 +6187,27 @@ fn pane_variable(session: &Session, pane: u64, name: &str) -> String {
         .to_owned()
 }
 
+/// A raise by an app that never said hello: what it is answered.
+fn raise_unannounced(context: i3tui_fdc3::Context) -> String {
+    use i3tui_fdc3::protocol::{Body, Message, RaiseIntentRequest};
+    use std::io::{BufRead as _, Write as _};
+    let socket = std::env::var_os("I3TUI_FDC3_SOCKET").unwrap();
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let raise = Body::RaiseIntentRequest(RaiseIntentRequest {
+        intent: "ViewNote".to_owned(),
+        context,
+        app: None,
+    });
+    let raise = Message::request(raise, "rude-1".to_owned());
+    writeln!(stream, "{}", raise.to_line()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut answer = String::new();
+    let _ = std::io::BufReader::new(stream).read_line(&mut answer);
+    answer.trim().to_owned()
+}
+
 /// Runs in a pane, never as a test of its own: an app that joins the
 /// agent it finds, handles `ViewNote`, passes on what it is told as
 /// lines, and does what the lines of the file `IMUX_E2E_APP` say.
@@ -6171,6 +6284,19 @@ fn an_fdc3_app() {
                         Err(why) => writeln!(log, "refused {why}").unwrap(),
                     }
                 }
+                // To the instance of an app, whatever it is.
+                "raiseto" => {
+                    let words: Vec<&str> = rest.splitn(4, ' ').collect();
+                    let app = i3tui_fdc3::protocol::AppIdentifier {
+                        app_id: words[0].to_owned(),
+                        instance_id: Some(words[1].to_owned()),
+                    };
+                    match client.raise(words[2], &context(words[3]), Some(app)) {
+                        Ok(_) => writeln!(log, "sent {}", words[1]).unwrap(),
+                        Err(why) => writeln!(log, "refused {} {why}", words[1]).unwrap(),
+                    }
+                }
+                "rude" => writeln!(log, "rude {}", raise_unannounced(context(rest))).unwrap(),
                 other => panic!("no verb {other}"),
             }
         }
@@ -6371,6 +6497,51 @@ fn contract_fdc3_an_app_in_a_pane_takes_and_raises_intents() {
     });
     let _ = told.kill();
     let _ = told.wait();
+}
+
+/// An app's raise that names an app of the desktop's goes to that one,
+/// never to a pane its instance number happens to be; and one refused as
+/// it came is answered.
+#[test]
+#[cfg(target_os = "linux")]
+fn contract_fdc3_an_app_in_a_pane_raises_to_the_desktops_app_it_names() {
+    let (session, desktop, chart, mut events, said) = desk_session("fdc3-app-to");
+    let app = App::open(&session, "app");
+    let mut news = desktop.client("news");
+    news.add_intent_listener("ViewChart", &[]).unwrap();
+    let its = desktop
+        .agent
+        .lock()
+        .unwrap()
+        .instances()
+        .find(|(_, app)| *app == "news")
+        .map(|(id, _)| id)
+        .unwrap();
+    let context = r#"{"type":"fdc3.instrument","id":{"ticker":"IBM"}}"#;
+    // No instance of news has the chart pane's number (unless it does).
+    if its != chart {
+        app.does(&format!("raiseto news {chart} ViewChart {context}"));
+        app.said(&format!("refused {chart} "));
+    }
+    app.does(&format!("raiseto news {its} ViewChart {context}"));
+    loop {
+        let message = news.next_message().unwrap().unwrap();
+        if matches!(message.body, i3tui_fdc3::protocol::Body::IntentEvent(_)) {
+            break;
+        }
+    }
+    app.said(&format!("sent {its}"));
+    // By its name alone, from anywhere in the session.
+    let raised = session.call(
+        "fdc3.raise",
+        &format!(r#"{{"target_app":"news","intent":"ViewChart","context":{context}}}"#),
+    );
+    assert_eq!(raised["desktop"], true, "{raised}");
+    assert_eq!(intents_told(&said), Vec::<serde_json::Value>::new());
+    app.does(&format!("rude {context}"));
+    app.said(r#""type":"raiseIntentResponse""#);
+    let _ = events.kill();
+    let _ = events.wait();
 }
 
 /// With the desktop's agent running too, an app in a pane joins the

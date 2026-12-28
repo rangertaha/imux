@@ -216,6 +216,19 @@ version may break things).
 
 ### Fixed
 
+- A pane's program that ignores the hang-up is killed when its session ends.
+  It went on running.
+- With the node's key on a YubiKey, `imux mesh run`, `cp`, `forward` and the
+  like go through the session's unlocked node. They went out with a key no
+  peer knows, and were refused.
+- `imux call fdc3.current '[]'`, or any FDC3 method given a list, ended the
+  session.
+- A second FDC3 intent that asks which handler takes it no longer cancels
+  the first, nor closes what you have open: it is asked next.
+- An FDC3 intent raised to an app of the desktop's by name reaches it, and
+  not a pane that has the same number.
+- A pane on an FDC3 channel the config no longer has leaves it at the
+  reload, and an extension's intents go when it does.
 - `imux mesh` commands given `--key` or `--config` go through the session's
   node when it has that key and configuration. A second node of one key
   could be cut off behind a relay, or cut the session's off.

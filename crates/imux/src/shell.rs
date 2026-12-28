@@ -185,12 +185,40 @@ pub(crate) struct Shell {
     /// The commands extensions registered: name, the service, the
     /// method its calls go to, and its help.
     pub(crate) commands: RwLock<Vec<Registered>>,
+    /// The threads that end closed panes' programs
+    /// ([`crate::term::Terminal`]'s drop).
+    hanging_up: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// Files the session made for a pane to come (copy mode's `E`: the
     /// scrollback for `$EDITOR`), by a token the pane is opened with: it
     /// takes its file and owns it, removed when it goes. A token comes
     /// only from here, never from what a pane saved, so nothing else can
     /// name a file to be removed; one never taken goes with the session.
     scratch: Mutex<HashMap<u64, Scratch>>,
+}
+
+impl Shell {
+    /// `thread` ends a closed pane's program.
+    pub(crate) fn hangs_up(&self, thread: std::thread::JoinHandle<()>) {
+        let mut all = self
+            .hanging_up
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.retain(|thread| !thread.is_finished());
+        all.push(thread);
+    }
+
+    /// Waits for the closed panes' programs to have ended, or been killed.
+    pub(crate) fn hung_up(&self) {
+        let all = std::mem::take(
+            &mut *self
+                .hanging_up
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for thread in all {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// A file a pane owns: removed when it is dropped, however its pane

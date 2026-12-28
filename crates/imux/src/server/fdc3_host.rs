@@ -15,7 +15,7 @@
 
 use std::time::Instant;
 
-use i3tui_fdc3::protocol::{Body, Message};
+use i3tui_fdc3::protocol::{AppIdentifier, Body, Message};
 use i3tui_fdc3::{Context, Effect, InstanceId, Start};
 use serde_json::{Value, json};
 
@@ -35,6 +35,9 @@ pub(super) const APPS: &str = "apps.fdc3";
 
 /// What the session's agent says to a raise nothing takes.
 const NO_APPS: &str = "NoAppsFound";
+
+/// And to one for an app it does not know.
+const NO_APP: &str = "TargetAppUnavailable";
 
 /// The app joined over the session's socket whose doing `message` tells.
 fn joined_sender(message: &Message) -> Option<InstanceId> {
@@ -105,6 +108,9 @@ impl super::Session {
     /// An `fdc3.*` method, `params` its call's: the pane it is about
     /// made the agent's `instance`, then the agent's answer.
     pub(super) fn control_fdc3(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        if !params.is_object() && !params.is_null() {
+            return Err(format!("{method} takes an object, by name"));
+        }
         let now = Instant::now();
         self.fdc3_settle(now);
         if method == "fdc3.raised"
@@ -130,7 +136,20 @@ impl super::Session {
         let mut answer = match answer {
             // Nothing in the session takes it: the desktop may.
             Err(why) if method == "fdc3.raise" && why == NO_APPS => {
-                self.fdc3_forward(&params, pane, now).ok_or(why)?
+                self.fdc3_forward(&params, None, pane, now).ok_or(why)?
+            }
+            // Nor is the app it names one of the session's.
+            Err(why) if method == "fdc3.raise" && why == NO_APP => {
+                let app = params["target_app"].as_str().map(|app| AppIdentifier {
+                    app_id: app.to_owned(),
+                    instance_id: None,
+                });
+                match app {
+                    Some(app) => self
+                        .fdc3_forward(&params, Some(app), pane, now)
+                        .ok_or(why)?,
+                    None => return Err(why),
+                }
             }
             answer => answer?,
         };
@@ -391,13 +410,30 @@ impl super::Session {
         kind: &str,
         rows: Vec<i3tui_tiles::Choice>,
     ) {
-        self.manager.choose(Box::new(HandlerChooser {
-            id,
-            title: format!("{intent} with {kind}: which handler?"),
-            rows,
-            shell: std::sync::Arc::clone(&self.shell),
-            picked: false,
-        }));
+        let title = format!("{intent} with {kind}: which handler?");
+        self.fdc3.choosers.push_back((id, title, rows));
+        self.fdc3_ask_next();
+    }
+
+    /// The next question that waits asked, once nothing the person has
+    /// open would close for it: another's chooser closed is a raise
+    /// cancelled.
+    fn fdc3_ask_next(&mut self) {
+        while !self.fdc3.choosers.is_empty() && !self.manager.overlay_open() {
+            let Some((id, title, rows)) = self.fdc3.choosers.pop_front() else {
+                return;
+            };
+            let raised = self.fdc3.agent.raised(&id);
+            if self.fdc3.daemon.is_sent(&id) || raised.is_some_and(|raise| raise["done"] != true) {
+                self.manager.choose(Box::new(HandlerChooser {
+                    id,
+                    title,
+                    rows,
+                    shell: std::sync::Arc::clone(&self.shell),
+                    picked: false,
+                }));
+            }
+        }
     }
 
     /// The rows a chooser offers `choices` (apps as the agent gives
@@ -459,11 +495,14 @@ impl super::Session {
             match effect {
                 Effect::Send { to, message } if to > crate::fdc3_apps::JOINED_BASE => {
                     // How its raises go is told from where they stand
-                    // (`fdc3_answer_apps`), the desktop's as well.
-                    if !matches!(
-                        message.body,
-                        Body::RaiseIntentResponse(_) | Body::RaiseIntentResultResponse(_)
-                    ) {
+                    // (`fdc3_answer_apps`), the desktop's as well. One
+                    // refused as it came is its request's only answer.
+                    if message.meta.request_uuid.is_some()
+                        || !matches!(
+                            message.body,
+                            Body::RaiseIntentResponse(_) | Body::RaiseIntentResultResponse(_)
+                        )
+                    {
                         self.fdc3.joined.send(to, &message);
                     }
                 }
@@ -544,7 +583,7 @@ impl super::Session {
     /// defined (deleted, or gone with a reset or a load) off it, the
     /// channels panes filled, and (`save`) the list said on
     /// `fdc3.channels.saved` for the store to keep (empty: the config's).
-    fn fdc3_channels_changed(&mut self, save: bool) {
+    pub(super) fn fdc3_channels_changed(&mut self, save: bool) {
         let channels = self.fdc3.agent.user_channels().to_vec();
         let defined: std::collections::HashSet<&str> =
             channels.iter().map(|channel| channel.id.as_str()).collect();
@@ -742,6 +781,7 @@ impl super::Session {
         if self.fdc3.daemon.wants() {
             self.fdc3_handlers_kept(now);
         }
+        self.fdc3_ask_next();
         let changes = self.manager.take_channel_changes();
         if changes.is_empty() {
             return;

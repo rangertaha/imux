@@ -210,17 +210,30 @@ impl super::Session {
     ) {
         let mut params =
             json!({ "instance": id, "intent": raise.intent, "context": raise.context });
+        let mut desktops = None;
         if let Some(app) = raise.app {
-            match app.instance_id.map(|instance| instance.parse::<u64>()) {
-                Some(Ok(instance)) => params["target_instance"] = json!(instance),
-                Some(Err(_)) => {
-                    let answer = unraised("TargetInstanceUnavailable".to_owned());
-                    return self.fdc3.joined.answer(id, request, answer);
+            match app.instance_id.as_deref().map(str::parse::<u64>) {
+                // The desktop numbers its instances as the session does:
+                // one of another app's is not the session's.
+                Some(Ok(instance))
+                    if app.app_id.is_empty()
+                        || self.fdc3.agent.identity(instance).app_id == app.app_id =>
+                {
+                    params["target_instance"] = json!(instance);
                 }
+                Some(_) => desktops = Some(app),
                 None => params["target_app"] = json!(app.app_id),
             }
         }
-        match self.control_fdc3("fdc3.raise", &params) {
+        let answer = match desktops {
+            Some(app) => {
+                let (pane, now) = (self.fdc3_pane_of(id), Instant::now());
+                self.fdc3_forward(&params, Some(app), pane, now)
+                    .ok_or_else(|| "TargetInstanceUnavailable".to_owned())
+            }
+            None => self.control_fdc3("fdc3.raise", &params),
+        };
+        match answer {
             Ok(answer) => {
                 self.fdc3.joined.raises.push(Raised {
                     id: answer["id"].as_str().unwrap_or_default().to_owned(),

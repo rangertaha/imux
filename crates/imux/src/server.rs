@@ -3463,7 +3463,8 @@ impl Session {
         self.manager.set_config(config);
         // Its keys said again, as they are now.
         self.tutor = None;
-        self.fdc3_looks();
+        // The panes on a channel no longer there leave it.
+        self.fdc3_channels_changed(false);
         for view in self.views.values_mut() {
             self.manager.reconfigure_view(view);
         }
@@ -5600,7 +5601,16 @@ impl Session {
             )));
         }
         if call.method.starts_with("fdc3.") {
-            return Some(self.control_fdc3(&call.method, &call.params));
+            let app = call.params.get("app").and_then(serde_json::Value::as_str);
+            let new = app.filter(|app| !self.fdc3.has_app(app));
+            let answer = self.control_fdc3(&call.method, &call.params);
+            // A service's own, not one `imux call` or MCP made.
+            if let Some(app) = new
+                && call.from != imux_kernel::HOST
+            {
+                self.fdc3.owned(app, call.from);
+            }
+            return Some(answer);
         }
         Some(match call.method.as_str() {
             "command.register" => needs("name").and_then(|name| {
@@ -5732,6 +5742,10 @@ impl Session {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|registered| registered.service != id);
+        let effects = self.fdc3.forget_apps(id);
+        if !effects.is_empty() {
+            self.fdc3_deliver(effects, None, Instant::now());
+        }
         let before = self.segments.len();
         self.segments.retain(|_, (of, _)| *of != id);
         if self.segments.len() != before {
@@ -8498,6 +8512,8 @@ fn forget_records_once_ended(session: Session, shell: Arc<Shell>) {
     std::thread::sleep(Duration::from_millis(100));
     let forgets = !session.keep;
     drop(session);
+    // What would not end at a hang-up is killed before this program ends.
+    shell.hung_up();
     drop(shell);
     if !forgets {
         return;

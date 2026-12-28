@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use i3tui_fdc3::Context;
-use i3tui_fdc3::protocol::{Body, IntentEvent};
+use i3tui_fdc3::protocol::{AppIdentifier, Body, IntentEvent};
 use serde_json::{Value, json};
 
 use crate::fdc3_daemon::Went;
@@ -67,10 +67,11 @@ impl super::Session {
     /// Raise `params` (from pane `from`), which nothing in the session
     /// takes, sent to the desktop-wide agent when one runs: answered as
     /// the session's agent answers a raise, with `desktop` and no
-    /// handler yet. None with no daemon.
+    /// handler yet. To `app` alone when it names one. None with no daemon.
     pub(super) fn fdc3_forward(
         &mut self,
         params: &Value,
+        app: Option<AppIdentifier>,
         from: Option<u32>,
         now: Instant,
     ) -> Option<Value> {
@@ -79,7 +80,7 @@ impl super::Session {
         if !self.fdc3_daemon_connect(now) {
             return None;
         }
-        let id = self.fdc3.daemon.forward(&intent, context, from, now)?;
+        let id = self.fdc3.daemon.forward(&intent, context, app, from, now)?;
         Some(json!({ "id": id, "intent": intent, "handler": Value::Null, "desktop": true }))
     }
 

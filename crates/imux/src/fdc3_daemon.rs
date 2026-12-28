@@ -319,11 +319,12 @@ impl Daemon {
     }
 
     /// Sends a raise nothing in the session takes to the daemon, from
-    /// pane `from`: the session's id for it, none when it could not go.
+    /// pane `from`, for `app` when it names one: the session's id for it, none when it could not go.
     pub(crate) fn forward(
         &mut self,
         intent: &str,
         context: Context,
+        app: Option<AppIdentifier>,
         from: Option<u32>,
         now: Instant,
     ) -> Option<String> {
@@ -331,7 +332,7 @@ impl Daemon {
         let request = self.send(Body::RaiseIntentRequest(RaiseIntentRequest {
             intent: intent.to_owned(),
             context: context.clone(),
-            app: None,
+            app,
         }))?;
         let id = self.uuids.next_uuid();
         self.sent.push(Sent {
@@ -897,7 +898,7 @@ mod tests {
         let mut daemon = Daemon::default();
         let (mut end, mut lines, woke) = hello(&fake, &mut daemon);
         let id = daemon
-            .forward("ShowNews", msft(), Some(4), Instant::now())
+            .forward("ShowNews", msft(), None, Some(4), Instant::now())
             .unwrap_or_else(|| panic!("not sent"));
         let raise = next(&mut lines);
         let Body::RaiseIntentRequest(asked) = &raise.body else {
@@ -957,7 +958,7 @@ mod tests {
         let (mut end, mut lines, woke) = hello(&fake, &mut daemon);
         assert_eq!(next(&mut lines).kind(), "addIntentListenerRequest");
         let id = daemon
-            .forward("ViewChart", msft(), None, Instant::now())
+            .forward("ViewChart", msft(), None, None, Instant::now())
             .unwrap_or_else(|| panic!("not sent"));
         let raise = next(&mut lines);
         // The desktop offers the session and one other app: the other is

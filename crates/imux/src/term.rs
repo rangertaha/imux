@@ -1992,7 +1992,7 @@ impl Drop for Terminal {
             }
             if !reap(&self.shared, &mut **child) {
                 drop(child);
-                end_hung_up(&self.shared);
+                end_hung_up(&self.shared, &self.shell);
             }
         }
         self.shell.streams.remove_terminal(self.id);
@@ -2019,7 +2019,7 @@ fn reap(shared: &Shared, child: &mut (dyn Child + Send + Sync)) -> bool {
 /// [`HANG_UP_GRACE`] to end, then killed and waited for, on a thread of
 /// its own, so closing panes never waits on their programs (portable-pty's
 /// own kill sleeps up to 200 ms). No thread to be had: killed now.
-fn end_hung_up(shared: &Arc<Shared>) {
+fn end_hung_up(shared: &Arc<Shared>, shell: &Shell) {
     let kill = |shared: &Shared| {
         let mut child = lock(&shared.child);
         if !reap(shared, &mut **child) {
@@ -2047,8 +2047,9 @@ fn end_hung_up(shared: &Arc<Shared>) {
             }
             kill(&ending);
         });
-    if made.is_err() {
-        kill(shared);
+    match made {
+        Ok(thread) => shell.hangs_up(thread),
+        Err(_) => kill(shared),
     }
 }
 
