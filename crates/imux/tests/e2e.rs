@@ -5689,13 +5689,16 @@ struct Desktop {
 
 impl Desktop {
     fn serve(path: &Path) -> Self {
+        Self::serve_apps(path, i3tui_fdc3::Directory::default())
+    }
+
+    /// With an app directory. It starts none of them.
+    fn serve_apps(path: &Path, apps: i3tui_fdc3::Directory) -> Self {
         use std::io::BufRead;
         let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
         let desktop = Self {
             path: path.to_owned(),
-            agent: std::sync::Arc::new(std::sync::Mutex::new(i3tui_fdc3::Agent::new(
-                i3tui_fdc3::Directory::default(),
-            ))),
+            agent: std::sync::Arc::new(std::sync::Mutex::new(i3tui_fdc3::Agent::new(apps))),
             clients: std::sync::Arc::default(),
             said: std::sync::Arc::default(),
         };
@@ -6391,8 +6394,10 @@ fn an_fdc3_app() {
                 }
                 "open" => {
                     let (app, json) = rest.split_once(' ').unwrap();
-                    let opened = client.open(app, Some(&context(json))).unwrap();
-                    writeln!(log, "opened {}", opened.app_id).unwrap();
+                    match client.open(app, Some(&context(json))) {
+                        Ok(opened) => writeln!(log, "opened {}", opened.app_id).unwrap(),
+                        Err(why) => writeln!(log, "not opened {app} {why}").unwrap(),
+                    }
                 }
                 "find" => match client.find_intent(rest, None) {
                     Ok(found) => {
@@ -6644,6 +6649,59 @@ fn contract_fdc3_an_app_opened_with_a_context_is_given_it() {
     opened.said("ready");
     opened.said("MSFT");
     assert!(!app.log().contains("context"), "{}", app.log());
+}
+
+/// An app only the desktop has is opened by the desktop's agent, its
+/// context with it. One the session has too is the session's.
+#[test]
+#[cfg(target_os = "linux")]
+fn contract_fdc3_an_app_in_a_pane_opens_the_desktops_apps_too() {
+    let session = Session::start("fdc3-app-opens");
+    let apps = i3tui_fdc3::Directory::from_toml(
+        r#"
+        [[app]]
+        name = "radio"
+        start = { command = "radio" }
+
+        [[app]]
+        name = "ViewMemo"
+        start = { command = "memo" }
+        "#,
+    )
+    .unwrap();
+    let desktop = Desktop::serve_apps(&session.dir.join("fdc3.sock"), apps);
+    std::fs::write(
+        session.dir.join("config/imux/config"),
+        "intent ViewMemo {\n    run \"sleep 60\"\n}\n",
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "fdc3-app-opens"]);
+    assert!(done.status.success(), "{done:?}");
+    let app = App::open(&session, "app");
+    let msft = r#"{"type":"fdc3.instrument","id":{"ticker":"MSFT"}}"#;
+    app.does(&format!("open radio {msft}"));
+    app.said("opened radio");
+    let mut radio = desktop.client("radio");
+    radio.set_wait(Some(Duration::from_secs(10)));
+    radio.add_context_listener(None, None).unwrap();
+    let told = radio.next_message().unwrap().unwrap();
+    let i3tui_fdc3::protocol::Body::BroadcastEvent(event) = &told.body else {
+        panic!("{told:?}");
+    };
+    assert_eq!(event.context.id("ticker").as_deref(), Some("MSFT"));
+    app.does(&format!("open ViewMemo {msft}"));
+    app.said("opened ViewMemo");
+    // Had by neither, then with no desktop to ask.
+    app.does(&format!("open nobody {msft}"));
+    app.said("not opened nobody");
+    let asked = desktop.said_by(desktop.imux().unwrap());
+    let opens = asked.iter().filter(|line| line.contains("openRequest"));
+    let opens: Vec<_> = opens.map(|line| line.contains("ViewMemo")).collect();
+    assert_eq!(opens, [false, false], "radio and nobody only");
+    desktop.stop();
+    app.does(&format!("open radio {msft}"));
+    app.said("not opened radio");
+    assert_eq!(app.log().matches("AppNotFound").count(), 2, "{}", app.log());
 }
 
 /// An app's raise that names an app of the desktop's goes to that one,

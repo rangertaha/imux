@@ -228,6 +228,8 @@ version may break things).
   for it, is told `unraised` and why when nothing takes it in the end.
 - An FDC3 app in a pane that asks which apps take an intent (`findIntent`)
   hears of the desktop's as well as the session's.
+- An FDC3 app in a pane can open an app only the desktop knows. It was told
+  `AppNotFound`.
 - A pane's program that ignores the hang-up is killed when its session ends.
   It went on running.
 - With the node's key on a YubiKey, `imux mesh run`, `cp`, `forward` and the

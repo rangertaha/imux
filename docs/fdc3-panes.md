@@ -47,7 +47,8 @@ and to the desktop's when it has none.
 An app can start an `intent` block's program with `open`, by the block's
 name (`ViewChart`), and give it a context: the program gets it with its
 first context listener for that type, within 30 seconds, whatever name
-it joins by.
+it joins by. A name no `intent` block has goes to the desktop-wide agent,
+which opens the app from its own directory, outside the session.
 
 * The pane is found by the app's process, on Linux. Elsewhere, and for
   a program whose environment was cleared (`sudo`, `env -i`), the app

@@ -34,7 +34,7 @@ impl super::Session {
         }
         // After its last words: they may answer what would fail.
         self.fdc3.daemon.hung_up();
-        self.fdc3_answer_finds(Instant::now());
+        self.fdc3_answer_held(Instant::now());
         self.fdc3_daemon_news();
     }
 

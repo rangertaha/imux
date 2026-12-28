@@ -10,13 +10,13 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use i3tui_fdc3::protocol::{
-    AppIdentifier, AppIntent, AppMetadata, Body, Done, IntentMetadata, IntentResolutionInfo,
-    Message, RaiseIntentRequest, RaiseIntentResponse, RaiseIntentResult,
+    AppIdentifier, Body, Done, IntentResolutionInfo, Message, RaiseIntentRequest,
+    RaiseIntentResponse, RaiseIntentResult,
 };
-use i3tui_fdc3::{Context, Effect, InstanceId};
+use i3tui_fdc3::{Effect, InstanceId};
 use serde_json::{Value, json};
 
-use crate::fdc3_apps::{Apps, Finding, Raised, What};
+use crate::fdc3_apps::{Apps, Held, Raised, What};
 use crate::shell::Shell;
 
 /// An app that lost its raise: the agent keeps so many, for so long.
@@ -76,28 +76,41 @@ fn news(raised: Option<&Value>, told: bool) -> (Vec<Body>, bool) {
     (says, done)
 }
 
-/// `answer`, the session's to an app that asked who takes `intent`, with
-/// the desktop's `apps` after its own.
-fn with_desktops(answer: &mut Body, intent: &str, apps: Vec<AppMetadata>) {
-    let Body::FindIntentResponse(answer) = answer else {
-        return;
-    };
-    if apps.is_empty() {
-        return;
-    }
-    answer.error = None;
-    let all = answer.app_intent.get_or_insert_with(|| AppIntent {
-        intent: IntentMetadata {
-            name: intent.to_owned(),
-            display_name: Some(intent.to_owned()),
-        },
-        apps: Vec::new(),
-    });
-    for app in apps {
-        if !all.apps.contains(&app) {
-            all.apps.push(app);
+/// `answer`, the session's to an app, with what the desktop `said` to
+/// the same: its apps after the session's own that take an intent, and
+/// its word on an app the session does not have.
+fn with_desktops(answer: &mut Body, said: Option<Body>) {
+    match (answer, said) {
+        (Body::FindIntentResponse(answer), Some(Body::FindIntentResponse(said))) => {
+            let Some(theirs) = said.app_intent.filter(|theirs| !theirs.apps.is_empty()) else {
+                return;
+            };
+            answer.error = None;
+            let Some(all) = &mut answer.app_intent else {
+                answer.app_intent = Some(theirs);
+                return;
+            };
+            for app in theirs.apps {
+                if !all.apps.contains(&app) {
+                    all.apps.push(app);
+                }
+            }
         }
+        (Body::OpenResponse(answer), Some(Body::OpenResponse(said))) => *answer = said,
+        // It may be opening it yet: not that there is no such app.
+        (Body::OpenResponse(answer), None) => answer.error = Some("AppTimeout".to_owned()),
+        _ => {}
     }
+}
+
+/// Whether `effects` tell app `id` that the session has no app it asked
+/// to open.
+fn no_such_app(effects: &[Effect], id: InstanceId) -> bool {
+    effects.iter().any(|effect| {
+        matches!(effect, Effect::Send { to, message } if *to == id
+            && matches!(&message.body, Body::OpenResponse(answer)
+                if answer.error.as_deref() == Some("AppNotFound")))
+    })
 }
 
 /// Listens for `apps` beside the session's socket `socket`, and has the
@@ -165,7 +178,23 @@ impl super::Session {
         if known && let Body::FindIntentRequest(asked) = &message.body {
             let (intent, context) = (asked.intent.clone(), asked.context.clone());
             let effects = self.fdc3.agent.handle(id, message, now);
-            return self.fdc3_app_finds(id, &intent, context, effects, now);
+            let asked = if self.fdc3_daemon_connect(now) {
+                self.fdc3.daemon.find(&intent, context, now)
+            } else {
+                None
+            };
+            return self.fdc3_hold(id, asked, effects, now);
+        }
+        if known && let Body::OpenRequest(open) = &message.body {
+            let open = open.clone();
+            let raiser = self.fdc3_pane_of(id);
+            let effects = self.fdc3.agent.handle(id, message, now);
+            // The session's own apps first, as a raise does.
+            if no_such_app(&effects, id) && self.fdc3_daemon_connect(now) {
+                let asked = self.fdc3.daemon.open(open, now);
+                return self.fdc3_hold(id, asked, effects, now);
+            }
+            return self.fdc3_deliver(effects, raiser, now);
         }
         match message.body {
             Body::RaiseIntentRequest(raise) if known => self.fdc3_app_raised(id, request, raise),
@@ -234,31 +263,24 @@ impl super::Session {
         }
     }
 
-    /// App `id` asked who takes `intent`, the session's agent answering
-    /// with `effects`: held until the desktop's has said, if one runs.
-    fn fdc3_app_finds(
+    /// The session's answer to app `id`, among `effects`, held until the
+    /// desktop has answered `asked`; given now when it was not asked.
+    fn fdc3_hold(
         &mut self,
         id: InstanceId,
-        intent: &str,
-        context: Option<Context>,
+        asked: Option<String>,
         effects: Vec<Effect>,
         now: Instant,
     ) {
-        let asked = if self.fdc3_daemon_connect(now) {
-            self.fdc3.daemon.find(intent, context, now)
-        } else {
-            None
-        };
         let Some(request) = asked else {
             return self.fdc3_deliver(effects, None, now);
         };
         for effect in effects {
             match effect {
                 Effect::Send { to, message } if to == id => {
-                    self.fdc3.joined.finding.push(Finding {
+                    self.fdc3.joined.held.push(Held {
                         request: request.clone(),
                         app: id,
-                        intent: intent.to_owned(),
                         answer: message,
                     });
                 }
@@ -267,16 +289,16 @@ impl super::Session {
         }
     }
 
-    /// The apps that asked who takes an intent answered, once the
-    /// desktop's agent has said or had its time.
-    pub(super) fn fdc3_answer_finds(&mut self, now: Instant) {
-        for (request, apps) in self.fdc3.daemon.found(now) {
-            let finding = &mut self.fdc3.joined.finding;
-            let Some(at) = finding.iter().position(|one| one.request == request) else {
+    /// The apps whose answers were held for the desktop's told, once its
+    /// agent has said or had its time.
+    pub(super) fn fdc3_answer_held(&mut self, now: Instant) {
+        for (request, said) in self.fdc3.daemon.said(now) {
+            let held = &mut self.fdc3.joined.held;
+            let Some(at) = held.iter().position(|one| one.request == request) else {
                 continue;
             };
-            let mut one = finding.swap_remove(at);
-            with_desktops(&mut one.answer.body, &one.intent, apps);
+            let mut one = held.swap_remove(at);
+            with_desktops(&mut one.answer.body, said);
             self.fdc3.joined.send(one.app, &one.answer);
         }
     }

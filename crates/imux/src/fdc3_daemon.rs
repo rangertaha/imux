@@ -27,9 +27,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use i3tui_fdc3::protocol::{
-    AddContextListenerRequest, AddIntentListenerRequest, AppIdentifier, AppIntent, AppMetadata,
-    Body, BroadcastRequest, FindIntentRequest, Hello, IntentResultInfo, IntentResultRequest,
-    Message, RaiseIntentRequest, RaiseIntentResponse, RaiseIntentResult, Unsubscribe, Uuids,
+    AddContextListenerRequest, AddIntentListenerRequest, AppIdentifier, AppMetadata, Body,
+    BroadcastRequest, FindIntentRequest, Hello, IntentResultInfo, IntentResultRequest, Message,
+    OpenRequest, RaiseIntentRequest, RaiseIntentResponse, RaiseIntentResult, Unsubscribe, Uuids,
 };
 use i3tui_fdc3::{Context, ResolveError};
 use serde_json::{Value, json};
@@ -53,8 +53,9 @@ const MOST_HEARD: usize = 4096;
 /// How long a raise sent out is kept, its result with it.
 const KEPT: Duration = Duration::from_secs(600);
 
-/// How long the daemon has to say which of its apps take an intent.
-const FIND_WAIT: Duration = Duration::from_secs(2);
+/// How long the daemon has to say which of its apps take an intent, or
+/// that it opened one.
+const ASK_WAIT: Duration = Duration::from_secs(2);
 
 /// The most raises sent out kept, and the most come in waiting.
 const MOST_KEPT: usize = 256;
@@ -99,12 +100,13 @@ impl Sent {
     }
 }
 
-/// The daemon asked which apps take an intent.
+/// The daemon asked something for an app: which apps take an intent, or
+/// to open one.
 struct Asked {
     request: String,
     until: Instant,
-    /// Its apps, once it said.
-    apps: Option<Vec<AppMetadata>>,
+    /// Its answer, once it said.
+    said: Option<Body>,
 }
 
 /// A raise the daemon gave the session, raised in it as `id`.
@@ -378,45 +380,55 @@ impl Daemon {
     }
 
     /// Asks which of the desktop's apps take `intent` with `context`: the
-    /// request, answered in [`Daemon::found`]; none when it could not go.
+    /// request, answered in [`Daemon::said`]; none when it could not go.
     pub(crate) fn find(
         &mut self,
         intent: &str,
         context: Option<Context>,
         now: Instant,
     ) -> Option<String> {
-        if self.asked.len() >= MOST_KEPT {
-            return None;
-        }
-        let request = self.send(Body::FindIntentRequest(FindIntentRequest {
+        let find = FindIntentRequest {
             intent: intent.to_owned(),
             context,
             result_type: None,
-        }))?;
+        };
+        self.ask(Body::FindIntentRequest(find), now)
+    }
+
+    /// Asks for one of the desktop's apps to be opened: the request, as
+    /// [`Daemon::find`]'s.
+    pub(crate) fn open(&mut self, open: OpenRequest, now: Instant) -> Option<String> {
+        self.ask(Body::OpenRequest(open), now)
+    }
+
+    fn ask(&mut self, body: Body, now: Instant) -> Option<String> {
+        if self.asked.len() >= MOST_KEPT {
+            return None;
+        }
+        let request = self.send(body)?;
         self.asked.push(Asked {
             request: request.clone(),
-            until: now + FIND_WAIT,
-            apps: None,
+            until: now + ASK_WAIT,
+            said: None,
         });
         Some(request)
     }
 
-    /// The requests of [`Daemon::find`] over by `now`, each with the
-    /// desktop's apps but the session itself: none when it knows of none,
-    /// said nothing in time, or is gone.
-    pub(crate) fn found(&mut self, now: Instant) -> Vec<(String, Vec<AppMetadata>)> {
+    /// The requests of [`Daemon::find`] and [`Daemon::open`] over by
+    /// `now`, each with the answer, the session itself never among the
+    /// apps found: none when the daemon said nothing in time, or is gone.
+    pub(crate) fn said(&mut self, now: Instant) -> Vec<(String, Option<Body>)> {
         let gone = self.inbox.is_none();
         self.asked
             .extract_if(.., |asked| {
-                asked.apps.is_some() || gone || asked.until <= now
+                asked.said.is_some() || gone || asked.until <= now
             })
-            .map(|asked| (asked.request, asked.apps.unwrap_or_default()))
+            .map(|asked| (asked.request, asked.said))
             .collect()
     }
 
-    /// `offered` by the daemon, without the session itself.
-    fn others(&self, offered: Option<AppIntent>) -> Vec<AppMetadata> {
-        let mut apps = offered.map(|offered| offered.apps).unwrap_or_default();
+    /// The `apps` offered by the daemon, without the session itself.
+    fn others(&self, mut apps: Vec<AppMetadata>) -> Vec<AppMetadata> {
         apps.retain(|app| {
             let identity = AppIdentifier {
                 app_id: app.app_id.clone(),
@@ -504,22 +516,27 @@ impl Daemon {
                     self.raise_answered(at, answer);
                 }
             }
-            Body::FindIntentResponse(answer) => {
-                let apps = self.others(answer.app_intent);
-                if let Some(asked) = self
-                    .asked
-                    .iter_mut()
-                    .find(|asked| Some(asked.request.as_str()) == request)
-                {
-                    asked.apps = Some(apps);
+            Body::FindIntentResponse(mut answer) => {
+                if let Some(offered) = &mut answer.app_intent {
+                    offered.apps = self.others(std::mem::take(&mut offered.apps));
                 }
+                self.told(request, Body::FindIntentResponse(answer));
             }
+            Body::OpenResponse(_) => self.told(request, body),
             Body::RaiseIntentResultResponse(answer) => {
                 if let Some(at) = self.sent_as(request) {
                     self.result_came(at, answer);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The daemon answered `request`, one of [`Daemon::ask`]'s.
+    fn told(&mut self, request: Option<&str>, body: Body) {
+        let mut asked = self.asked.iter_mut();
+        if let Some(asked) = asked.find(|asked| Some(asked.request.as_str()) == request) {
+            asked.said = Some(body);
         }
     }
 
@@ -546,7 +563,8 @@ impl Daemon {
             });
             return;
         }
-        let apps = self.others(answer.app_intent);
+        let offered = answer.app_intent.map(|offered| offered.apps);
+        let apps = self.others(offered.unwrap_or_default());
         match apps.as_slice() {
             [] => self.fail(at, &ResolveError::NoAppsFound.to_string()),
             [one] => self.raise_to(at, one),
@@ -757,6 +775,7 @@ const fn wanted(body: &Body) -> bool {
         Body::BroadcastEvent(_)
             | Body::IntentEvent(_)
             | Body::FindIntentResponse(_)
+            | Body::OpenResponse(_)
             | Body::HelloResponse(_)
             | Body::AddIntentListenerResponse(_)
             | Body::RaiseIntentResponse(_)
@@ -766,12 +785,12 @@ const fn wanted(body: &Body) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Daemon, FIND_WAIT, Ordering, Went};
+    use super::{ASK_WAIT, Arc, Daemon, Ordering, Went};
     use i3tui_fdc3::Context;
     use i3tui_fdc3::protocol::{
         AppIdentifier, AppIntent, AppMetadata, Body, BroadcastEvent, FindIntentResponse,
         HelloResponse, IntentMetadata, IntentResolutionInfo, IntentResultInfo, ListenerAdded,
-        Message, RaiseIntentResponse, RaiseIntentResult,
+        Message, OpenRequest, OpenResponse, RaiseIntentResponse, RaiseIntentResult,
     };
     use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader, Lines, Write};
@@ -1041,7 +1060,7 @@ mod tests {
             (request.unwrap_or_default(), next(&mut lines))
         };
         let (request, asked) = find(&mut daemon);
-        assert_eq!(daemon.found(now), [], "nothing said yet");
+        assert_eq!(daemon.said(now), [], "nothing said yet");
         assert!(daemon.busy());
         let app = |of: AppIdentifier| AppMetadata {
             app_id: of.app_id,
@@ -1052,19 +1071,22 @@ mod tests {
             app_id: "chart".to_owned(),
             ..AppMetadata::default()
         };
-        let offered = FindIntentResponse {
-            app_intent: Some(AppIntent {
-                apps: vec![app(me()), chart.clone()],
-                ..AppIntent::default()
-            }),
-            error: None,
+        let offered = |apps| {
+            Body::FindIntentResponse(FindIntentResponse {
+                app_intent: Some(AppIntent {
+                    apps,
+                    ..AppIntent::default()
+                }),
+                error: None,
+            })
         };
-        answer(&mut end, Body::FindIntentResponse(offered), &asked);
+        answer(&mut end, offered(vec![app(me()), chart.clone()]), &asked);
         heard(&mut daemon, &woke);
-        assert_eq!(daemon.found(now), [(request, vec![chart])], "never itself");
+        let others = Some(offered(vec![chart]));
+        assert_eq!(daemon.said(now), [(request, others)], "never itself");
         // Nothing said in time, then the daemon gone.
         let (request, _) = find(&mut daemon);
-        assert_eq!(daemon.found(now + FIND_WAIT), [(request, vec![])]);
+        assert_eq!(daemon.said(now + ASK_WAIT), [(request, None)]);
         let (request, _) = find(&mut daemon);
         drop((end, lines));
         while daemon.connected() {
@@ -1072,8 +1094,31 @@ mod tests {
             daemon.heard();
             daemon.hung_up();
         }
-        assert_eq!(daemon.found(now), [(request, vec![])]);
+        assert_eq!(daemon.said(now), [(request, None)]);
         assert!(!daemon.busy());
+    }
+
+    #[test]
+    fn an_app_opened_by_the_desktop_is_told_or_given_up_on() {
+        let fake = Fake::new("open");
+        let mut daemon = Daemon::default();
+        let (mut end, mut lines, woke) = hello(&fake, &mut daemon);
+        let now = Instant::now();
+        let mut open = |daemon: &mut Daemon| {
+            let request = daemon.open(OpenRequest::default(), now);
+            (request.unwrap_or_default(), next(&mut lines))
+        };
+        let (request, asked) = open(&mut daemon);
+        let opened = Body::OpenResponse(OpenResponse {
+            app_identifier: Some(me()),
+            error: None,
+        });
+        answer(&mut end, opened.clone(), &asked);
+        heard(&mut daemon, &woke);
+        assert_eq!(daemon.said(now), [(request, Some(opened))]);
+        let (request, _) = open(&mut daemon);
+        assert_eq!(daemon.said(now), [], "still opening");
+        assert_eq!(daemon.said(now + ASK_WAIT), [(request, None)]);
     }
 
     /// A raise answered with its result, then the daemon gone: `before`
