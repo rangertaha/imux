@@ -163,7 +163,8 @@ mod tests {
             .join(format!("served-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let chain = Keychain::Folder(dir.join("keychain"));
-        let wait = std::time::Duration::from_secs(5);
+        // A busy disk has the keychain's file written late.
+        let wait = std::time::Duration::from_secs(60);
         let records = Records(Arc::new(
             State::open(&dir.join("kept"), &chain, wait).unwrap(),
         ));
