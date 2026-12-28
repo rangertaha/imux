@@ -25,10 +25,37 @@ pub(crate) use crate::files::Duplex;
 /// A stream opened on another node, however it was reached.
 pub(crate) type Pipe = Box<dyn Duplex>;
 
+/// The key a command runs with.
+pub(crate) enum RunKey {
+    /// The node's.
+    Node(Keypair),
+    /// One made for this command, the node's on a token: no peer knows it,
+    /// so only the session's node will do.
+    StandIn(Keypair),
+}
+
+impl RunKey {
+    pub(crate) fn key(self) -> Keypair {
+        match self {
+            Self::Node(key) | Self::StandIn(key) => key,
+        }
+    }
+
+    pub(crate) fn id(&self) -> String {
+        match self {
+            Self::Node(key) | Self::StandIn(key) => key.public().to_peer_id().to_string(),
+        }
+    }
+
+    const fn stands_in(&self) -> bool {
+        matches!(self, Self::StandIn(_))
+    }
+}
+
 /// How a shell command reaches the mesh.
 pub(crate) struct Reach {
     /// This machine's key.
-    pub(crate) key: Keypair,
+    pub(crate) key: RunKey,
     /// The mesh's configuration.
     pub(crate) path: PathBuf,
     /// Whether a session's node of this key may be used.
@@ -143,9 +170,9 @@ where
     // This key's node and the store's word on its doors, asked before
     // the runtime (a call through imux): doors only Unix has.
     #[cfg(unix)]
-    let id = reach.key.public().to_peer_id().to_string();
+    let id = reach.key.id();
     #[cfg(unix)]
-    let known = if reach.door {
+    let known = if reach.door && !reach.key.stands_in() {
         crate::stored::doors(&reach.imux, reach.session.as_deref(), &id)
     } else {
         Vec::new()
@@ -163,13 +190,19 @@ where
         if reach.door
             && let Some(knock) = crate::door::find(
                 reach.session.as_deref(),
-                &id,
+                (!reach.key.stands_in()).then_some(id.as_str()),
                 known,
                 reach.named.then_some(reach.path.as_path()),
             )
             .await
         {
             return work(Link::Door(knock)).await;
+        }
+        if reach.key.stands_in() {
+            return Err(format!(
+                "{}, and no session's node runs with it: imux mesh unlock",
+                crate::tokenkey::ON_TOKEN
+            ));
         }
         let config = config?.ok_or_else(|| {
             format!(
@@ -178,7 +211,7 @@ where
             )
         })?;
         let trust = trust.map_err(|err| format!("the revocations: {err}"))?;
-        let asks = own(reach.key, config, trust, joins).await?;
+        let asks = own(reach.key.key(), config, trust, joins).await?;
         let done = work(Link::Own(asks.clone())).await;
         let (reply, left) = oneshot::channel();
         if asks.send(Ask::Leave { reply }).await.is_ok() {

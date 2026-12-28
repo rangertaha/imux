@@ -23,6 +23,7 @@ use clap::{Parser, Subcommand};
 #[cfg(unix)]
 use crate::door;
 use crate::records::Records;
+use crate::remote::RunKey;
 use crate::trust::Trust;
 use crate::{Ask, Audit, Config, Here, Local, Node, config, stored};
 use crate::{edit, pki, remote, tree, vault};
@@ -451,7 +452,7 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
     config::write_private(&path, file.to_string().as_bytes())
         .map_err(|err| format!("{}: {err}", path.display()))?;
     let reach = remote::Reach {
-        key: throwaway,
+        key: RunKey::Node(throwaway),
         path: path.clone(),
         door: false,
         named: false,
@@ -532,7 +533,7 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
     config::write_private(&path, file.to_string().as_bytes())
         .map_err(|err| format!("{}: {err}", path.display()))?;
     let reach = remote::Reach {
-        key: throwaway,
+        key: RunKey::Node(throwaway),
         path: path.clone(),
         door: false,
         named: false,
@@ -1577,6 +1578,7 @@ impl Extension {
             &self.session.name,
             started.asks.clone(),
             self.id.clone(),
+            self.token.is_some(),
             &self.path,
         ) {
             Ok(door) => self.door = Some(door),
@@ -2384,9 +2386,9 @@ impl Extension {
 /// The key a command runs with: the node's; none for the session's node
 /// while locked; on a token, one of its own for a command that reaches
 /// the mesh through the session's node.
-fn run_key(cli: &Cli) -> Result<Option<crate::identity::Keypair>, String> {
+fn run_key(cli: &Cli) -> Result<Option<RunKey>, String> {
     Ok(match node_key(cli) {
-        Ok(key) => Some(key),
+        Ok(key) => Some(RunKey::Node(key)),
         // The session's node, its key sealed to a YubiKey and no PIN to
         // open it with, or its keychain locked: it starts locked, for
         // imux mesh unlock.
@@ -2411,7 +2413,7 @@ fn run_key(cli: &Cli) -> Result<Option<crate::identity::Keypair>, String> {
                     )
                 ) =>
         {
-            Some(crate::identity::Keypair::generate_ed25519())
+            Some(RunKey::StandIn(crate::identity::Keypair::generate_ed25519()))
         }
         Err(err) => return Err(err),
     })
@@ -2487,10 +2489,10 @@ fn run(cli: &Cli) -> Result<(), String> {
     let key = run_key(cli)?;
     if cli.command.is_none() {
         let path = config_path(cli.config.clone())?;
-        return extension(cli, key, path);
+        return extension(cli, key.map(RunKey::key), path);
     }
     let key = key.ok_or("the node's key: locked")?;
-    let id = key.public().to_peer_id().to_string();
+    let id = key.id();
     if matches!(cli.command, Some(Command::Id)) {
         println!("{id}");
         return Ok(());
@@ -2505,13 +2507,13 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         _ => {}
     }
-    extension(cli, Some(key), path)
+    extension(cli, Some(key.key()), path)
 }
 
 /// How a shell command of `cli` reaches the mesh: through its session's
 /// node (the one it runs in, or the one named, else any), unless another
 /// key or configuration is named than that node's.
-fn reach(cli: &Cli, key: crate::identity::Keypair, path: PathBuf) -> remote::Reach {
+fn reach(cli: &Cli, key: RunKey, path: PathBuf) -> remote::Reach {
     remote::Reach {
         key,
         path,

@@ -9,7 +9,8 @@
 //! would use: a node of another key turns it away), one of
 //!
 //! * `"ping": null`: is this the node, and of which configuration's file
-//!   (`{"config": PATH}`);
+//!   (`{"config": PATH, "id": PEER-ID}`); with no `as`, is this the node
+//!   that stands in for a key on a token;
 //! * `"call": {"node", "method", "params", "role"?}`: a method of a
 //!   peer, as `role` (a viewer's calls are reads there);
 //! * `"open": {"node", "kind", "params"}`: a stream there ([`Ask::Open`]),
@@ -68,7 +69,8 @@ async fn send(conn: &mut UnixStream, value: &Value) -> Result<(), String> {
 /// A door that answered as this key's node.
 pub(crate) struct Knock {
     path: PathBuf,
-    id: String,
+    /// None until a node standing in for a key on a token said its own.
+    id: Option<String>,
 }
 
 impl Knock {
@@ -90,7 +92,8 @@ impl Knock {
     }
 }
 
-/// The door of a session's node of key `id`: those the store knows of
+/// The door of a session's node of key `id` (none: the one standing in for
+/// a key on a token, whose own no command can know): those the store knows of
 /// (`known`) first, then session `session`'s, else any session's in the
 /// sockets' folder; the first to answer. None: the command does without.
 ///
@@ -99,7 +102,7 @@ impl Knock {
 /// than their peers do.
 pub(crate) async fn find(
     session: Option<&str>,
-    id: &str,
+    id: Option<&str>,
     known: Vec<PathBuf>,
     config: Option<&Path>,
 ) -> Option<Knock> {
@@ -128,14 +131,20 @@ pub(crate) async fn find(
         }
     }
     for path in doors {
-        let knock = Knock {
+        let mut knock = Knock {
             path,
-            id: id.to_owned(),
+            id: id.map(str::to_owned),
         };
         let pinged = tokio::time::timeout(PING_WAIT, knock.ask(&json!({ "ping": null }))).await;
         let Ok(Ok((node, _))) = pinged else {
             continue;
         };
+        if id.is_none() {
+            let Some(id) = node["id"].as_str() else {
+                continue;
+            };
+            knock.id = Some(id.to_owned());
+        }
         match &wanted {
             Some(wanted) if node["config"].as_str().map(Path::new) != Some(wanted) => {
                 twin = Some(knock.path);
@@ -174,12 +183,14 @@ impl Door {
     }
 
     /// Opens session `session`'s door, on `runtime`, for the node `asks`
-    /// reaches, of key `id` and the configuration in `config`.
+    /// reaches, of key `id` and the configuration in `config`; `stands_in`
+    /// when `id` is one of this run's, for a key on a token.
     pub(crate) fn open(
         runtime: &tokio::runtime::Runtime,
         session: &str,
         asks: mpsc::Sender<Ask>,
         id: String,
+        stands_in: bool,
         config: &Path,
     ) -> Result<Self, String> {
         let config = whole(config);
@@ -196,7 +207,13 @@ impl Door {
         };
         let accepting = runtime.spawn(async move {
             while let Ok((conn, _)) = listener.accept().await {
-                tokio::spawn(answer(conn, asks.clone(), id.clone(), config.clone()));
+                tokio::spawn(answer(
+                    conn,
+                    asks.clone(),
+                    id.clone(),
+                    stands_in,
+                    config.clone(),
+                ));
             }
         });
         Ok(Self { path, accepting })
@@ -211,8 +228,15 @@ impl Drop for Door {
 }
 
 /// Answers one knock on `conn`, for the node `asks` reaches, of key `id`
-/// and the configuration in `config`.
-async fn answer(mut conn: UnixStream, asks: mpsc::Sender<Ask>, id: String, config: PathBuf) {
+/// (standing in for one on a token when `stands_in`) and the configuration
+/// in `config`.
+async fn answer(
+    mut conn: UnixStream,
+    asks: mpsc::Sender<Ask>,
+    id: String,
+    stands_in: bool,
+    config: PathBuf,
+) {
     let Ok(knock) = line(&mut conn).await else {
         return;
     };
@@ -220,7 +244,8 @@ async fn answer(mut conn: UnixStream, asks: mpsc::Sender<Ask>, id: String, confi
         Ok(value) => json!({ "Ok": value }),
         Err(why) => json!({ "Err": why }),
     };
-    if knock["as"].as_str() != Some(id.as_str()) {
+    let who = stands_in && knock["as"].is_null() && knock.get("ping").is_some();
+    if !who && knock["as"].as_str() != Some(id.as_str()) {
         let _ = send(
             &mut conn,
             &told(Err("this door is another key's node".to_owned())),
@@ -230,7 +255,7 @@ async fn answer(mut conn: UnixStream, asks: mpsc::Sender<Ask>, id: String, confi
     }
     let text = |value: &Value, name: &str| value[name].as_str().unwrap_or_default().to_owned();
     if knock.get("ping").is_some() {
-        let node = json!({ "config": config });
+        let node = json!({ "config": config, "id": id });
         let _ = send(&mut conn, &told(Ok(node))).await;
     } else if let Some(call) = knock.get("call") {
         let params = call.get("params").cloned().unwrap_or_else(|| json!({}));

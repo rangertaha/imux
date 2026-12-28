@@ -640,6 +640,10 @@ fn a_node_whose_key_is_on_a_token_starts_locked_and_runs_with_a_key_of_its_own_o
             .is_some_and(|off| off.contains("locked: its key is on a YubiKey"))
     });
     assert_eq!(locked["id"], "", "{locked}");
+    // Nor does a command go out with a key no peer knows.
+    let asked = mesh(&["run", "nowhere", "--", "true"]);
+    let said = String::from_utf8_lossy(&asked.stderr);
+    assert!(said.contains("imux mesh unlock"), "{said}");
 
     // Unlocked: a key of its own for this run, never the token's.
     let unlocked = mesh(&["unlock"]);
@@ -655,5 +659,6 @@ fn a_node_whose_key_is_on_a_token_starts_locked_and_runs_with_a_key_of_its_own_o
     let asked = mesh(&["run", "nowhere", "--", "true"]);
     let said = String::from_utf8_lossy(&asked.stderr);
     assert!(!said.contains("on a token"), "{said}");
+    assert!(!said.contains("imux mesh unlock"), "{said}");
     assert!(said.contains("nowhere"), "{said}");
 }
