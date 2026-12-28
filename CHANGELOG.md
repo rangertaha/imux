@@ -216,6 +216,8 @@ version may break things).
 
 ### Fixed
 
+- An FDC3 app in a pane that asks which apps take an intent (`findIntent`)
+  hears of the desktop's as well as the session's.
 - A pane's program that ignores the hang-up is killed when its session ends.
   It went on running.
 - With the node's key on a YubiKey, `imux mesh run`, `cp`, `forward` and the

@@ -9,14 +9,14 @@ use std::path::Path;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
-use i3tui_fdc3::InstanceId;
 use i3tui_fdc3::protocol::{
-    AppIdentifier, Body, Done, IntentResolutionInfo, Message, RaiseIntentRequest,
-    RaiseIntentResponse, RaiseIntentResult,
+    AppIdentifier, AppIntent, AppMetadata, Body, Done, IntentMetadata, IntentResolutionInfo,
+    Message, RaiseIntentRequest, RaiseIntentResponse, RaiseIntentResult,
 };
+use i3tui_fdc3::{Context, Effect, InstanceId};
 use serde_json::{Value, json};
 
-use crate::fdc3_apps::{Apps, Raised, What};
+use crate::fdc3_apps::{Apps, Finding, Raised, What};
 use crate::shell::Shell;
 
 /// An app that lost its raise: the agent keeps so many, for so long.
@@ -74,6 +74,30 @@ fn news(raised: Option<&Value>, told: bool) -> (Vec<Body>, bool) {
         });
     }
     (says, done)
+}
+
+/// `answer`, the session's to an app that asked who takes `intent`, with
+/// the desktop's `apps` after its own.
+fn with_desktops(answer: &mut Body, intent: &str, apps: Vec<AppMetadata>) {
+    let Body::FindIntentResponse(answer) = answer else {
+        return;
+    };
+    if apps.is_empty() {
+        return;
+    }
+    answer.error = None;
+    let all = answer.app_intent.get_or_insert_with(|| AppIntent {
+        intent: IntentMetadata {
+            name: intent.to_owned(),
+            display_name: Some(intent.to_owned()),
+        },
+        apps: Vec::new(),
+    });
+    for app in apps {
+        if !all.apps.contains(&app) {
+            all.apps.push(app);
+        }
+    }
 }
 
 /// Listens for `apps` beside the session's socket `socket`, and has the
@@ -138,6 +162,11 @@ impl super::Session {
         };
         let request = message.meta.request_uuid.clone();
         let known = self.fdc3.has(id);
+        if known && let Body::FindIntentRequest(asked) = &message.body {
+            let (intent, context) = (asked.intent.clone(), asked.context.clone());
+            let effects = self.fdc3.agent.handle(id, message, now);
+            return self.fdc3_app_finds(id, &intent, context, effects, now);
+        }
         match message.body {
             Body::RaiseIntentRequest(raise) if known => self.fdc3_app_raised(id, request, raise),
             Body::BroadcastRequest(sent) if known => {
@@ -197,6 +226,53 @@ impl super::Session {
             self.fdc3.intents_changed();
             self.fdc3_daemon_connect(now);
             self.fdc3_view();
+        }
+    }
+
+    /// App `id` asked who takes `intent`, the session's agent answering
+    /// with `effects`: held until the desktop's has said, if one runs.
+    fn fdc3_app_finds(
+        &mut self,
+        id: InstanceId,
+        intent: &str,
+        context: Option<Context>,
+        effects: Vec<Effect>,
+        now: Instant,
+    ) {
+        let asked = if self.fdc3_daemon_connect(now) {
+            self.fdc3.daemon.find(intent, context, now)
+        } else {
+            None
+        };
+        let Some(request) = asked else {
+            return self.fdc3_deliver(effects, None, now);
+        };
+        for effect in effects {
+            match effect {
+                Effect::Send { to, message } if to == id => {
+                    self.fdc3.joined.finding.push(Finding {
+                        request: request.clone(),
+                        app: id,
+                        intent: intent.to_owned(),
+                        answer: message,
+                    });
+                }
+                other => self.fdc3_deliver(vec![other], None, now),
+            }
+        }
+    }
+
+    /// The apps that asked who takes an intent answered, once the
+    /// desktop's agent has said or had its time.
+    pub(super) fn fdc3_answer_finds(&mut self, now: Instant) {
+        for (request, apps) in self.fdc3.daemon.found(now) {
+            let finding = &mut self.fdc3.joined.finding;
+            let Some(at) = finding.iter().position(|one| one.request == request) else {
+                continue;
+            };
+            let mut one = finding.swap_remove(at);
+            with_desktops(&mut one.answer.body, &one.intent, apps);
+            self.fdc3.joined.send(one.app, &one.answer);
         }
     }
 

@@ -168,6 +168,16 @@ impl App {
     }
 }
 
+/// An app asked which apps take an intent: the session's answer, held
+/// until the desktop's comes.
+pub(crate) struct Finding {
+    /// The request to the desktop-wide agent.
+    pub(crate) request: String,
+    pub(crate) app: InstanceId,
+    pub(crate) intent: String,
+    pub(crate) answer: Message,
+}
+
 /// A raise an app made, to be answered as it goes.
 pub(crate) struct Raised {
     /// The session's id for it.
@@ -186,6 +196,7 @@ pub(crate) struct Apps {
     joined: HashMap<InstanceId, App>,
     /// Raises yet to be answered whole: as many as the agent keeps.
     pub(crate) raises: Vec<Raised>,
+    pub(crate) finding: Vec<Finding>,
     /// Taken away with the session.
     file: Option<SocketFile>,
     uuids: Uuids,
@@ -229,6 +240,7 @@ impl Apps {
     pub(crate) fn remove(&mut self, id: InstanceId) {
         self.joined.remove(&id);
         self.raises.retain(|raised| raised.app != id);
+        self.finding.retain(|finding| finding.app != id);
     }
 
     pub(crate) fn is_empty(&self) -> bool {

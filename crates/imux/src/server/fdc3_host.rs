@@ -777,6 +777,7 @@ impl super::Session {
         if self.fdc3.waits() {
             let effects = self.fdc3.expire(now, false);
             self.fdc3_deliver(effects, None, now);
+            self.fdc3_answer_finds(now);
         }
         if self.fdc3.daemon.wants() {
             self.fdc3_handlers_kept(now);

@@ -39,8 +39,10 @@ the pane's number (`--to-pane`). Two apps in one pane hear each other.
 
 With the desktop-wide agent running too, an app in a pane still joins
 only the session, and its contexts and intents cross to the desktop as
-a pane's do. `findIntent` answers with the session's handlers alone; a
-raise nothing in the session takes goes on to the desktop all the same.
+a pane's do. `findIntent` answers with the session's handlers, then the
+desktop's; a desktop that has not said within two seconds is left out. A
+raise that names no app goes to the session's handlers when it has any,
+and to the desktop's when it has none.
 
 * The pane is found by the app's process, on Linux. Elsewhere, and for
   a program whose environment was cleared (`sudo`, `env -i`), the app

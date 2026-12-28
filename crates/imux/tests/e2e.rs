@@ -6284,6 +6284,14 @@ fn an_fdc3_app() {
                         Err(why) => writeln!(log, "refused {why}").unwrap(),
                     }
                 }
+                "find" => match client.find_intent(rest, None) {
+                    Ok(found) => {
+                        let mut apps: Vec<_> = found.apps.into_iter().map(|a| a.app_id).collect();
+                        apps.sort_unstable();
+                        writeln!(log, "found {rest} {}", apps.join(",")).unwrap();
+                    }
+                    Err(why) => writeln!(log, "found {rest} {why}").unwrap(),
+                },
                 // To the instance of an app, whatever it is.
                 "raiseto" => {
                     let words: Vec<&str> = rest.splitn(4, ' ').collect();
@@ -6540,6 +6548,39 @@ fn contract_fdc3_an_app_in_a_pane_raises_to_the_desktops_app_it_names() {
     assert_eq!(intents_told(&said), Vec::<serde_json::Value>::new());
     app.does(&format!("rude {context}"));
     app.said(r#""type":"raiseIntentResponse""#);
+    let _ = events.kill();
+    let _ = events.wait();
+}
+
+/// An app that asks who takes an intent hears of the session's apps and
+/// the desktop's, and never of the session as an app of the desktop's.
+#[test]
+#[cfg(target_os = "linux")]
+fn contract_fdc3_an_app_in_a_pane_finds_the_desktops_handlers_too() {
+    let (session, desktop, _, mut events, _) = desk_session("fdc3-app-find");
+    let app = App::open(&session, "app");
+    let mut news = desktop.client("news");
+    news.add_intent_listener("ViewNote", &[]).unwrap();
+    news.add_intent_listener("ShowNews", &[]).unwrap();
+    wait_for("the app's intent told the desktop", || {
+        let mut at = desktop.handlers("ViewNote");
+        at.sort_unstable();
+        at == ["imux", "news"]
+    });
+    app.does("find ViewNote");
+    app.said("found ViewNote news,notes");
+    // Taken by the desktop's alone, and by none.
+    app.does("find ShowNews");
+    app.said("found ShowNews news");
+    app.does("find Nobody");
+    app.said("found Nobody");
+    assert!(app.log().contains("NoAppsFound"), "{}", app.log());
+    // The desktop's agent gone: the session's alone.
+    desktop.stop();
+    app.does("find ViewNote");
+    wait_for("the session's own", || {
+        app.log().lines().any(|line| line == "found ViewNote notes")
+    });
     let _ = events.kill();
     let _ = events.wait();
 }

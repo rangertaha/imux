@@ -32,6 +32,7 @@ impl super::Session {
                 body => self.fdc3.daemon.answered(request.as_deref(), body),
             }
         }
+        self.fdc3_answer_finds(Instant::now());
         self.fdc3_daemon_news();
     }
 
