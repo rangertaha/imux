@@ -59,7 +59,7 @@ bs58 = "0.5"
 zeroize = "1.8"
 blake3 = "1.8"
 # A file sent opened as walked: not through a link, nor held by a pipe.
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "net"] }
 fastcdc = "5"
 
 # The mesh over WireGuard (src/wg): the protocol alone, in this process. Pinned: young, split from an audited GotaTun.
@@ -72,6 +72,10 @@ quinn-udp = { version = "0.5", default-features = false }
 socket2 = { version = "0.6" }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# What rustix has no name for: IPv6 packets cut to fit a small way.
+nix = { version = "0.31", default-features = false, features = ["socket"] }
 
 [dev-dependencies]
 # Time paused in a test: a minute's idle waited for at once.

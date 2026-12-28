@@ -96,10 +96,12 @@ impl Links {
         let said = |err: io::Error| format!("listen {at}: {err}");
         let socket = UdpSocket::bind(at).await.map_err(said)?;
         let state = UdpSocketState::new(UdpSockRef::from(&socket)).map_err(said)?;
+        may_be_cut(&socket);
         // As much as the system gives: it may be less.
         let _ = state.set_send_buffer_size(UdpSockRef::from(&socket), BUFFER);
         let _ = state.set_recv_buffer_size(UdpSockRef::from(&socket), BUFFER);
         let socket = Arc::new(Socket {
+            six: at.is_ipv6(),
             udp: socket,
             tcp: Tcp::default(),
             state,
@@ -338,6 +340,22 @@ fn joined(send: quinn::SendStream, receive: quinn::RecvStream) -> Stream {
     Stream::new(tokio::io::join(receive, send).compat())
 }
 
+/// Has `socket`'s packets cut to fit a way that carries less (a VPN's 1280
+/// bytes), undoing what quinn-udp asked for: QUIC's first packets are of
+/// 1200 bytes at least, more once sealed, and would never get there.
+#[cfg(target_os = "linux")]
+fn may_be_cut(socket: &UdpSocket) {
+    use rustix::net::sockopt::{self, Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery};
+    // An IPv6 socket carries IPv4 too, with that one's own setting.
+    let _ = sockopt::set_ip_mtu_discover(socket, Ipv4PathMtuDiscovery::DONT);
+    let _ = sockopt::set_ipv6_mtu_discover(socket, Ipv6PathMtuDiscovery::DONT);
+    let _ = nix::sys::socket::setsockopt(socket, nix::sys::socket::sockopt::Ipv6DontFrag, &false);
+}
+
+/// Elsewhere quinn-udp's own.
+#[cfg(not(target_os = "linux"))]
+fn may_be_cut(_: &UdpSocket) {}
+
 /// The address QUIC knows `tunnel` by: this node's own name for it, never
 /// sent anywhere.
 fn inner(tunnel: TunnelId) -> SocketAddr {
@@ -373,6 +391,9 @@ impl Incoming {
 /// receives was opened.
 struct Socket {
     udp: UdpSocket,
+    /// Whether it is an IPv6 socket, to which an IPv4 address is a mapped
+    /// one (`::ffff:10.0.0.1`).
+    six: bool,
     tcp: Tcp,
     state: UdpSocketState,
     tunnels: Mutex<Tunnels>,
@@ -449,7 +470,7 @@ impl Socket {
     /// Sends packets, those of one size to one address in one go where the
     /// system can.
     fn flush(&self, packets: &[(SocketAddr, gotatun_packet::Packet)]) -> io::Result<()> {
-        let most = self.state.max_gso_segments();
+        let mut most = self.state.max_gso_segments();
         let mut rest = packets;
         let mut batch = Vec::new();
         while let Some((destination, first)) = rest.first() {
@@ -481,7 +502,12 @@ impl Socket {
                 self.state.try_send(
                     UdpSockRef::from(&self.udp),
                     &Transmit {
-                        destination: *destination,
+                        destination: match destination.ip() {
+                            IpAddr::V4(ip) if self.six => {
+                                SocketAddr::from((ip.to_ipv6_mapped(), destination.port()))
+                            }
+                            _ => *destination,
+                        },
                         ecn: None,
                         contents: &batch,
                         segment_size: (count > 1).then_some(size),
@@ -489,10 +515,16 @@ impl Socket {
                     },
                 )
             });
-            if let Err(err) = sent
-                && err.kind() == io::ErrorKind::WouldBlock
-            {
-                return Err(err);
+            if let Err(err) = sent {
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    return Err(err);
+                }
+                // Larger than the way there carries: the system cuts one
+                // packet to fit, never those of a batch.
+                if count > 1 {
+                    most = 1;
+                    continue;
+                }
             }
             // Any other is one address's: unreachable, say. Its peer's
             // silence tells.
@@ -543,9 +575,14 @@ impl Socket {
                 if made_up(&meta.addr) {
                     continue;
                 }
+                // By the address it was called at, not as this socket says it.
+                let from = match meta.addr.ip().to_canonical() {
+                    ip @ IpAddr::V4(_) => SocketAddr::from((ip, meta.addr.port())),
+                    IpAddr::V6(_) => meta.addr,
+                };
                 let came = buffer.get(..meta.len).unwrap_or_default();
                 for packet in came.chunks(meta.stride.max(1)) {
-                    tunnels.heard(meta.addr, packet, now, now_s, &mut out);
+                    tunnels.heard(from, packet, now, now_s, &mut out);
                 }
             }
         }
@@ -554,18 +591,39 @@ impl Socket {
     }
 }
 
-#[derive(Debug)]
-struct Writable(Arc<Socket>);
+/// One connection's wait for room in the socket: a wait of its own, as the
+/// socket's `poll_send_ready` wakes only who asked last.
+struct Writable {
+    socket: Arc<Socket>,
+    waits: Option<Pin<Box<dyn Future<Output = io::Result<()>> + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for Writable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Writable")
+    }
+}
 
 impl UdpPoller for Writable {
     fn poll_writable(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.0.udp.poll_send_ready(cx)
+        let this = self.get_mut();
+        let socket = &this.socket;
+        let waits = this.waits.get_or_insert_with(|| {
+            let socket = Arc::clone(socket);
+            Box::pin(async move { socket.udp.writable().await })
+        });
+        let done = ready!(waits.as_mut().poll(cx));
+        this.waits = None;
+        Poll::Ready(done)
     }
 }
 
 impl AsyncUdpSocket for Socket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        Box::pin(Writable(self))
+        Box::pin(Writable {
+            socket: self,
+            waits: None,
+        })
     }
 
     fn try_send(&self, transmit: &Transmit<'_>) -> io::Result<()> {
@@ -739,13 +797,16 @@ mod tests {
     use crate::netkey::NetworkKey;
 
     async fn node(network: Option<&NetworkKey>) -> (PeerId, [u8; 32], Links) {
+        node_at(SocketAddr::from(([127, 0, 0, 1], 0)), network).await
+    }
+
+    async fn node_at(at: SocketAddr, network: Option<&NetworkKey>) -> (PeerId, [u8; 32], Links) {
         let identity = Keypair::generate_ed25519();
         let id = identity.public().to_peer_id();
         let run = RunKey::generate();
         let public = run.public();
         let vouch = Vouch::sign(&run, &identity, crate::node::now_ms() / 1000).unwrap();
         let tunnels = Tunnels::new(id, run, vouch, network);
-        let at = SocketAddr::from(([127, 0, 0, 1], 0));
         (id, public, Links::listen(at, tunnels).await.unwrap())
     }
 
@@ -776,6 +837,49 @@ mod tests {
             ours.read_to_end(&mut said).await.unwrap();
             assert_eq!(said, b"files");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_on_ipv6s_any_calls_and_is_called_over_ipv4() {
+        let any: SocketAddr = "[::]:0".parse().unwrap();
+        // No IPv6 here: nothing to see.
+        if std::net::UdpSocket::bind(any).is_err() {
+            return;
+        }
+        let ((a_id, _, a), (b_id, _, b)) = (node_at(any, None).await, node(None).await);
+        let of = |links: &Links| links.socket.udp.local_addr().unwrap().port();
+        let here = |port| SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        let link = a.call(b_id, here(of(&b))).await.unwrap();
+        assert_eq!(link.at, Path::Direct(here(of(&b))));
+        b.call(a_id, here(of(&a))).await.unwrap();
+    }
+
+    /// On a machine whose loopback carries packets of 1280 bytes at most
+    /// (`unshare -rn`, `ip link set lo mtu 1280 up`) this shows they are
+    /// cut to fit; elsewhere, that IPv6 works.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_is_called_over_ipv6() {
+        let here: SocketAddr = "[::1]:0".parse().unwrap();
+        if std::net::UdpSocket::bind(here).is_err() {
+            return;
+        }
+        let ((_, _, a), (id, _, b)) = (node_at(here, None).await, node_at(here, None).await);
+        let link = a
+            .call(id, b.socket.udp.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut stream = link.open().await.unwrap();
+        stream.write_all(&vec![7; 100_000]).await.unwrap();
+        stream.close().await.unwrap();
+        let mut came = Vec::new();
+        let far = b.accept().await.unwrap();
+        far.accept()
+            .await
+            .unwrap()
+            .read_to_end(&mut came)
+            .await
+            .unwrap();
+        assert_eq!(came.len(), 100_000);
     }
 
     #[tokio::test(flavor = "multi_thread")]

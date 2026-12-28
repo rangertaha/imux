@@ -780,6 +780,19 @@ impl Tunnels {
                 out.events.push(Event::Unreached { peer, at, why });
                 return;
             }
+            // The way it goes by is dead (a TCP connection gone, another
+            // network): one begun anew goes by the way that answered.
+            if open.up
+                && open.links == 0
+                && open.at != at
+                && now.saturating_duration_since(open.heard) >= QUIET
+            {
+                self.close(tunnel);
+            }
+        }
+        if let Some(&tunnel) = self.by_run.get(&vouched.run)
+            && let Some(open) = self.open.get_mut(&tunnel)
+        {
             // It called first, or was called at another of its addresses.
             if !open.called.contains(&peer) {
                 open.called.push(peer);
@@ -1542,6 +1555,38 @@ mod tests {
         let mut out = Out::default();
         a.tunnels.send(ours, b"hello", &mut out);
         assert_eq!(got(&carry(&mut a, &mut b, out).1), [b"hello"]);
+    }
+
+    /// A TCP connection gone without a word, a laptop on another network:
+    /// called again where it answers, it is not sent to where it was.
+    #[test]
+    fn one_called_again_elsewhere_goes_there_and_not_the_dead_way() {
+        let (mut a, mut b) = (end(1, None), end(2, None));
+        let (ours, _, _) = called(&mut a, &mut b);
+        let moved = SocketAddr::from(([10, 0, 9, 2], 4001));
+        let sent_to = |a: &mut End, b: &mut End, now: Instant| {
+            let mut asked = Out::default();
+            a.tunnels.call(b.id, moved, now, &mut asked);
+            let mut answers = Out::default();
+            for (_, packet) in asked.send {
+                b.tunnels.heard(a.at, &packet, now, NOW, &mut answers);
+            }
+            let mut out = Out::default();
+            for (_, packet) in answers.send {
+                a.tunnels.heard(moved, &packet, now, NOW, &mut out);
+            }
+            out
+        };
+        // Heard a moment ago: the way it has is good.
+        let out = sent_to(&mut a, &mut b, Instant::now());
+        assert!(matches!(out.events[..], [Event::Up { tunnel, .. }] if tunnel == ours));
+        a.tunnels.hold(ours);
+        let later = Instant::now() + QUIET;
+        a.tunnels.let_go(ours, later);
+        let out = sent_to(&mut a, &mut b, later);
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        assert!(!out.send.is_empty());
+        assert!(out.send.iter().all(|(to, _)| *to == moved));
     }
 
     #[test]

@@ -253,6 +253,8 @@ struct Inner {
     said: Mutex<events::Events>,
     /// Where it listens over TCP.
     tcp: Mutex<Vec<SocketAddr>>,
+    /// The node ended: the calls under way with it, and what they hold.
+    ended: tokio_util::sync::CancellationToken,
     /// Ended with the node.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     events: mpsc::Sender<Event>,
@@ -271,6 +273,16 @@ struct Peer {
     links: Vec<(u64, Link)>,
     /// Held while it is called, so two calls to it make one connection.
     calling: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Peer {
+    /// Whether nothing is known of it, and no one is calling it.
+    fn is_nothing(&self) -> bool {
+        self.links.is_empty()
+            && self.addresses.is_empty()
+            && self.lan.is_empty()
+            && Arc::strong_count(&self.calling) == 1
+    }
 }
 
 impl Net {
@@ -301,6 +313,7 @@ impl Net {
             hubs: Mutex::default(),
             said: Mutex::default(),
             tcp: Mutex::default(),
+            ended: tokio_util::sync::CancellationToken::new(),
             tasks: Mutex::default(),
             events: told,
             next: AtomicU64::new(1),
@@ -464,9 +477,12 @@ impl Net {
                     .await
                     .map_err(|err| err.to_string())
             };
-            let answer = tokio::time::timeout(ANSWER_WAIT, asked)
-                .await
-                .unwrap_or_else(|_| Err("no answer in time".to_owned()));
+            let answer = tokio::select! {
+                answer = tokio::time::timeout(ANSWER_WAIT, asked) => {
+                    answer.unwrap_or_else(|_| Err("no answer in time".to_owned()))
+                }
+                () = inner.ended.cancelled() => return,
+            };
             let _ = inner.events.send(Event::Answered { call, answer }).await;
         });
         call
@@ -506,6 +522,7 @@ impl Net {
 impl Net {
     fn stop(&self) {
         self.accepting.abort();
+        self.inner.ended.cancel();
         for task in held(&self.inner.tasks).drain(..) {
             task.abort();
         }
@@ -529,7 +546,10 @@ impl Opener {
     ///
     /// When the peer cannot be reached.
     pub async fn open(&self, peer: PeerId, protocol: &str) -> Result<Stream, String> {
-        let link = self.0.reach(peer).await?;
+        let link = tokio::select! {
+            link = self.0.reach(peer) => link?,
+            () = self.0.ended.cancelled() => return Err("the node ended".to_owned()),
+        };
         opened(&link, protocol).await
     }
 }
@@ -651,7 +671,8 @@ impl Inner {
         } else {
             self.reach_through(peer).await?
         };
-        self.keep(peer, &link, false).await?;
+        // It may have been taken off the list while it was called.
+        self.keep(peer, &link, true).await?;
         Ok(link)
     }
 
@@ -826,15 +847,15 @@ impl Inner {
     }
 
     /// `link` is `peer`'s from now on: told, its streams served, until it
-    /// closes. One that `came` was let in by the allow list: it may have
-    /// been taken off it since.
-    async fn keep(self: &Arc<Self>, peer: PeerId, link: &Link, came: bool) -> Result<(), String> {
+    /// closes. One `listed` was let in by the allow list: it may have been
+    /// taken off it since.
+    async fn keep(self: &Arc<Self>, peer: PeerId, link: &Link, listed: bool) -> Result<(), String> {
         let connection = self.number();
         {
             // Under this lock whoever takes a peer off the list closes its
             // connections: this one is there to be closed, or never is.
             let mut peers = held(&self.peers);
-            if self.gate.bars(&peer) || (came && !self.allows(&peer)) {
+            if self.gate.bars(&peer) || (listed && !self.allows(&peer)) {
                 link.close("");
                 return Err("not allowed".to_owned());
             }
@@ -852,16 +873,19 @@ impl Inner {
         if self.gate.lets_in(&peer) {
             self.admit(link);
         }
-        if let Some(at) = self.way(link.at) {
-            let up = Event::Connected {
-                peer,
-                connection,
-                at,
-            };
-            let _ = self.events.send(up).await;
-        }
+        let up = self.way(link.at).map(|at| Event::Connected {
+            peer,
+            connection,
+            at,
+        });
         let (inner, link) = (Arc::clone(self), link.clone());
+        let (say, said) = tokio::sync::oneshot::channel();
+        // From here on it is this task's, whoever called gives up or not.
         tokio::spawn(async move {
+            if let Some(up) = up {
+                let _ = inner.events.send(up).await;
+            }
+            let _ = say.send(());
             let keyed = inner.links.tunnels(|all| all.is_keyed(link.tunnel));
             let mut asks = 0;
             while let Ok(stream) = link.accept().await {
@@ -878,10 +902,18 @@ impl Inner {
             inner.links.tunnels(|all| all.let_go(link.tunnel, now));
             let left = {
                 let mut peers = held(&inner.peers);
-                peers.get_mut(&peer).map_or(0, |peer| {
+                let left = peers.get_mut(&peer).map_or(0, |peer| {
                     peer.links.retain(|(id, _)| *id != connection);
                     peer.links.len()
-                })
+                });
+                // A stranger leaves nothing: there is no end of them.
+                if left == 0
+                    && !inner.gate.lets_in(&peer)
+                    && peers.get(&peer).is_some_and(Peer::is_nothing)
+                {
+                    peers.remove(&peer);
+                }
+                left
             };
             inner.hub_left(&peer, &link);
             if left == 0 {
@@ -894,6 +926,7 @@ impl Inner {
             };
             let _ = inner.events.send(down).await;
         });
+        let _ = said.await;
         Ok(())
     }
 
@@ -1183,6 +1216,47 @@ mod tests {
     }
 
     /// Until the node lets a peer in, it may show who it is and no more.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stranger_gone_is_forgotten() {
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let mut b = node_of(&two, None, Gate::new(true)).await;
+        let a = node(&one, None).await;
+        a.add_address(id(&two), b.at().unwrap());
+        let _ = a.call(id(&two), asking("mesh.cert"));
+        while !matches!(next(&mut b).await, Event::Asked { .. }) {}
+        assert!(held(&b.inner.peers).contains_key(&id(&one)));
+        a.close().await;
+        while !matches!(next(&mut b).await, Event::Closed { left: 0, .. }) {}
+        assert!(held(&b.inner.peers).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_ended_while_it_calls_lets_its_address_go() {
+        // Takes connections, and never says a word.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let place = Place {
+            tcp: true,
+            ..Place::from(silent.local_addr().unwrap())
+        };
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let net = node(&one, Some(&[id(&two)])).await;
+        let at = net.at().unwrap();
+        net.add_address(id(&two), place);
+        let _ = net.call(id(&two), asking("x"));
+        let opener = net.opener();
+        let opening = tokio::spawn(async move { opener.open(id(&two), wire::FILE).await.is_err() });
+        tokio::time::sleep(TCP_WAIT + Duration::from_millis(500)).await;
+        drop(net);
+        assert!(opening.await.unwrap());
+        let free = async {
+            while std::net::UdpSocket::bind(at).is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let freed = tokio::time::timeout(Duration::from_secs(3), free).await;
+        assert!(freed.is_ok(), "its address is still taken");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn one_not_let_in_yet_may_ask_only_so_much() {
         let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
