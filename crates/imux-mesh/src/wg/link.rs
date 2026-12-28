@@ -882,6 +882,38 @@ mod tests {
         assert_eq!(came.len(), 100_000);
     }
 
+    #[tokio::test]
+    async fn every_connection_waiting_to_send_is_woken() {
+        let (_, _, links) = node(None).await;
+        let socket = &links.socket;
+        socket.udp.writable().await.unwrap();
+        // As a full socket says it: no room, until the system says there is.
+        let full = socket.udp.try_io(Interest::WRITABLE, || {
+            Err::<(), _>(io::ErrorKind::WouldBlock.into())
+        });
+        assert_eq!(full.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let mut waiting = tokio::task::JoinSet::new();
+        for _ in 0..3 {
+            let mut wait = Arc::clone(socket).create_io_poller();
+            waiting.spawn(async move {
+                std::future::poll_fn(|cx| wait.as_mut().poll_writable(cx)).await
+            });
+        }
+        // One thread: each has its turn, and waits.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(waiting.try_join_next().is_none());
+        // A packet gone is room made.
+        socket2::SockRef::from(&socket.udp)
+            .send_to(b"x", &links.at().unwrap().into())
+            .unwrap();
+        for _ in 0..3 {
+            let woken = tokio::time::timeout(Duration::from_secs(5), waiting.join_next()).await;
+            assert!(woken.is_ok(), "one was left waiting");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn much_goes_through_whole() {
         let (_, _, a) = node(None).await;

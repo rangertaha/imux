@@ -1215,7 +1215,6 @@ mod tests {
         assert!(matches!(called, Ok(Ok(_))), "{called:?}");
     }
 
-    /// Until the node lets a peer in, it may show who it is and no more.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stranger_gone_is_forgotten() {
         let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
@@ -1257,6 +1256,60 @@ mod tests {
         assert!(freed.is_ok(), "its address is still taken");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_taken_off_the_list_while_called_is_not_kept() {
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let far = id(&two);
+        let a = node(&one, Some(&[far])).await;
+        let b = node(&two, None).await;
+        let at = b.listen_tcp(SocketAddr::from(([127, 0, 0, 1], 0))).await;
+        // Over TCP it is called only after a wait: time to change one's mind.
+        let place = Place {
+            tcp: true,
+            ..Place::from(at.unwrap())
+        };
+        a.add_address(far, place);
+        let opener = a.opener();
+        let opening = tokio::spawn(async move { opener.open(far, wire::FILE).await });
+        tokio::time::sleep(TCP_WAIT / 2).await;
+        a.disallow(&far);
+        a.disconnect(&far);
+        // Not "not a peer allowed here": the call had begun.
+        assert_eq!(opening.await.unwrap().err().unwrap(), "not allowed");
+        assert!(!a.is_connected(&far));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_whose_caller_gave_up_is_let_go_once_dead() {
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let far = id(&two);
+        let mut a = node(&one, None).await;
+        let b = node(&two, None).await;
+        a.add_address(far, b.at().unwrap());
+        // No room to say it is connected: who called waits, and gives up.
+        let filler = || Event::Answered {
+            call: 0,
+            answer: Err(String::new()),
+        };
+        while a.inner.events.try_send(filler()).is_ok() {}
+        let opener = a.opener();
+        let opening = tokio::spawn(async move { opener.open(far, wire::FILE).await.is_ok() });
+        let connected = async {
+            while !a.is_connected(&far) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), connected)
+            .await
+            .unwrap();
+        opening.abort();
+        assert!(opening.await.unwrap_err().is_cancelled());
+        b.close().await;
+        while !matches!(next(&mut a).await, Event::Closed { left: 0, .. }) {}
+        assert!(!a.is_connected(&far));
+    }
+
+    /// Until the node lets a peer in, it may show who it is and no more.
     #[tokio::test(flavor = "multi_thread")]
     async fn one_not_let_in_yet_may_ask_only_so_much() {
         let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
