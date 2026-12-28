@@ -21,6 +21,10 @@ pub const FILE: &str = "state.sqlite3";
 /// one makes it and its key, and the other finds both.
 const LOCK: &str = "open.lock";
 
+/// Held, shared, by whoever has the database open; alone, by a restore as
+/// it puts another in its place.
+const USED: &str = "used.lock";
+
 /// How long another session's write is waited for.
 const BUSY: Duration = Duration::from_secs(5);
 
@@ -67,6 +71,29 @@ pub struct Kept {
 pub struct State {
     /// Taken only to be closed, as it is dropped.
     open: Mutex<Option<Open>>,
+    /// Let go once it is closed.
+    _used: std::fs::File,
+}
+
+/// The database in a folder, kept from being opened while this is.
+#[derive(Debug)]
+pub struct Unused {
+    _held: std::fs::File,
+}
+
+impl Unused {
+    /// The one in `folder`; none when a program has it open.
+    pub fn hold(folder: &Path) -> Result<Option<Self>, String> {
+        let path = folder.join(USED);
+        let said = |err: std::io::Error| format!("{}: {err}", path.display());
+        let held = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
+            .map_err(said)?;
+        match held.try_lock() {
+            Ok(()) => Ok(Some(Self { _held: held })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(err)) => Err(said(err)),
+        }
+    }
 }
 
 /// The connection, and what waits on it.
@@ -92,6 +119,11 @@ impl State {
     fn opened(folder: &Path, keychain: &Keychain, wait: Duration) -> Result<Self, String> {
         imux_kernel::dirs::private_dir(folder)
             .map_err(|err| format!("{}: {err}", folder.display()))?;
+        // Waits for a restore under way, and opens what it put here.
+        let path = folder.join(USED);
+        let used = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
+            .and_then(|used| used.lock_shared().map(|()| used))
+            .map_err(|err| format!("{}: {err}", path.display()))?;
         let path = folder.join(LOCK);
         let lock = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
             .and_then(|lock| lock.lock().map(|()| lock))
@@ -136,6 +168,7 @@ impl State {
         drop(lock);
         Ok(Self {
             open: Mutex::new(Some(Open { db, runtime })),
+            _used: used,
         })
     }
 
@@ -393,6 +426,18 @@ mod tests {
         drop(opened);
         let again = State::open(&folder, &chain, WAIT).unwrap();
         assert_eq!(again.names("layout").unwrap(), [("work".to_owned(), 2)]);
+    }
+
+    #[test]
+    fn a_database_open_is_known_to_be_until_it_is_closed() {
+        let dir = crate::scratch::Scratch::new("state-used");
+        let folder = dir.path().join("state");
+        let chain = Keychain::Folder(dir.path().join("keychain"));
+        let state = State::open(&folder, &chain, WAIT).unwrap();
+        assert!(Unused::hold(&folder).unwrap().is_none());
+        drop(state);
+        assert!(Unused::hold(&folder).unwrap().is_some());
+        State::open(&folder, &chain, WAIT).unwrap();
     }
 
     #[test]

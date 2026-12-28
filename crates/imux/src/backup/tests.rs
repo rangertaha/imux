@@ -190,7 +190,7 @@ fn a_restore_over_something_is_refused_or_sets_it_aside() {
         );
     }
     // What was set aside is not in the next backup.
-    let said = open(&new.write(), &words(), |(_, path), _| {
+    let said = open(&new.write(), &words(), |(_, path), _, _| {
         assert!(!path.display().to_string().contains(ASIDE), "{path:?}");
         Ok(())
     });
@@ -284,6 +284,60 @@ fn a_restore_that_fails_part_way_puts_back_what_was_here() {
     assert!(said.contains("as it was"), "{said}");
     assert_eq!(new.read("state/work.json").unwrap(), "newer layout");
     assert_eq!(new.read("config/config/odd").unwrap(), "in the way");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_still_runs_and_a_linked_folder_is_not_emptied() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let old = kept("runs-old");
+    old.put("config/plugins/deploy.sh", "#!/bin/sh");
+    let script = old.dir.join("config/imux/plugins/deploy.sh");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = old.write();
+
+    let new = Machine::new("runs-new");
+    let dotfiles = new.dir.join("dotfiles");
+    dirs::private_dir(&dotfiles).unwrap();
+    std::fs::write(dotfiles.join("mine.rn"), "mine").unwrap();
+    new.put("config/config", "my own");
+    let config = new.dir.join("config/imux");
+    std::os::unix::fs::symlink(&dotfiles, config.join("plugins")).unwrap();
+    // Left by a restore cut short.
+    new.put(&format!("state/{STAGED}1/work.json"), "half");
+    let how = Restore {
+        replace: true,
+        ..PLAIN
+    };
+    new.restore(&file, &how).unwrap();
+    assert_eq!(mode(&config.join("plugins/deploy.sh")), 0o700);
+    assert_eq!(mode(&config.join("config")), 0o600);
+    assert!(!config.join("plugins").is_symlink());
+    let mine = std::fs::read_to_string(dotfiles.join("mine.rn")).unwrap();
+    assert_eq!(mine, "mine");
+    assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+    assert!(!new.dir.join(format!("state/imux/{STAGED}1")).exists());
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn a_restore_under_an_open_database_is_refused() {
+    let old = kept("open-old");
+    let file = old.write();
+    let new = Machine::new("open-new");
+    let folder = new.folders.state().join(imux_state::kept::FOLDER);
+    let state = imux_state::state::State::open(&folder, &new.keychain, WAIT).unwrap();
+    let how = Restore {
+        replace: true,
+        ..PLAIN
+    };
+    let said = new.restore(&file, &how).unwrap_err();
+    assert!(said.contains("database open"), "{said}");
+    assert_eq!(new.read("state/work.json"), None);
+    drop(state);
+    new.restore(&file, &how).unwrap();
+    assert_eq!(new.read("state/work.json").unwrap(), "layout");
 }
 
 #[test]

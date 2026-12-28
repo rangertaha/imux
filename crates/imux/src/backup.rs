@@ -45,6 +45,9 @@ const DATABASES: [&str; 2] = ["store/store.sqlite3", "kept/state.sqlite3"];
 const STAGED: &str = ".restoring-";
 const ASIDE: &str = ".before-restore-";
 
+/// The mode of a file its owner may run, in a backup and restored.
+const RUNS: u32 = 0o700;
+
 type Passphrase = age::secrecy::SecretString;
 
 /// What a backup says of itself.
@@ -189,7 +192,7 @@ fn write_to(
         missing,
     };
     let wrote = seal(folders, &snapshot, &secrets, &manifest, &part.0, passphrase)?;
-    let read = open(&part.0, passphrase, |_, _| Ok(()))
+    let read = open(&part.0, passphrase, |_, _, _| Ok(()))
         .map_err(|err| format!("the backup does not read back: {err}"))?;
     if read.files != wrote || read.secrets.len() != secrets.len() {
         return Err("the backup does not read back as it was written".to_owned());
@@ -333,14 +336,18 @@ fn seal(
     let out = dirs::private_file(to, dirs::Private::New).map_err(at(to))?;
     let out = sealer.wrap_output(BufWriter::new(out)).map_err(at(to))?;
     let mut tar = tar::Builder::new(out);
-    let mut add = |name: &str, bytes: &[u8]| {
+    let mut add = |name: &str, bytes: &[u8], runs: bool| {
         let mut header = header(bytes.len() as u64);
+        if runs {
+            header.set_mode(RUNS);
+        }
         tar.append_data(&mut header, name, bytes).map_err(at(to))
     };
     let json = |err: serde_json::Error| err.to_string();
     add(
         MANIFEST,
         &serde_json::to_vec_pretty(manifest).map_err(json)?,
+        false,
     )?;
     let plain: BTreeMap<&str, &str> = secrets
         .iter()
@@ -349,6 +356,7 @@ fn seal(
     add(
         SECRETS,
         &Zeroizing::new(serde_json::to_vec(&plain).map_err(json)?),
+        false,
     )?;
     let mut count = 0;
     for (name, root) in &folders.0 {
@@ -360,7 +368,7 @@ fn seal(
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 bytes => bytes.map_err(at(&full))?,
             };
-            add(&in_tar(name, &path)?, &bytes)?;
+            add(&in_tar(name, &path)?, &bytes, runs(&full))?;
             count += 1;
         }
     }
@@ -376,6 +384,18 @@ fn seal(
     let out = out.into_inner().map_err(|err| at(to)(err.into_error()))?;
     out.sync_all().map_err(at(to))?;
     Ok(count)
+}
+
+/// Whether its owner may run file `path` (a script beside a plugin).
+#[cfg(unix)]
+fn runs(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o100 != 0)
+}
+
+#[cfg(not(unix))]
+fn runs(_: &Path) -> bool {
+    false
 }
 
 /// A private file of `size` bytes, as a tar says it.
@@ -461,7 +481,7 @@ impl Contents {
 fn open(
     file: &Path,
     passphrase: &Passphrase,
-    mut take: impl FnMut((&str, &Path), &mut dyn Read) -> Result<(), String>,
+    mut take: impl FnMut((&str, &Path), bool, &mut dyn Read) -> Result<(), String>,
 ) -> Result<Contents, String> {
     let input = BufReader::new(std::fs::File::open(file).map_err(at(file))?);
     let sealed = age::Decryptor::new_buffered(input)
@@ -547,7 +567,8 @@ fn open(
         } else {
             *read.folders.entry(folder.clone()).or_default() += 1;
         }
-        take((&folder, inner), &mut entry)?;
+        let runs = entry.header().mode().map_err(at(file))? & 0o100 != 0;
+        take((&folder, inner), runs, &mut entry)?;
     }
     if read.manifest.format == 0 {
         return Err(format!("{}: not a backup of imux's", file.display()));
@@ -572,7 +593,7 @@ pub(crate) fn restore(
     stdin: bool,
 ) -> Result<(), String> {
     if how.list {
-        print!("{}", open(file, &asked(stdin)?, |_, _| Ok(()))?.said());
+        print!("{}", open(file, &asked(stdin)?, |_, _, _| Ok(()))?.said());
         return Ok(());
     }
     let running: Vec<String> = crate::paths::sessions(sockets)
@@ -676,6 +697,37 @@ impl Drop for Staged {
     }
 }
 
+/// What restores cut short left unpacked, taken away: all but `staged`.
+fn sweep(folders: &Folders, staged: &Staged) {
+    for (_, root) in &folders.0 {
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with(STAGED) && !staged.0.contains(&path)
+            {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
+    }
+}
+
+/// `paths` in `root` as they are set aside: those in a linked folder by
+/// the link, so what it leads to (dotfiles kept elsewhere) stays whole.
+fn unlinked(root: &Path, paths: Vec<PathBuf>) -> std::collections::BTreeSet<PathBuf> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let mut above = PathBuf::new();
+            for part in &path {
+                above.push(part);
+                if root.join(&above).is_symlink() {
+                    return above;
+                }
+            }
+            path
+        })
+        .collect()
+}
+
 fn restore_to(
     folders: &Folders,
     keychain: &Keychain,
@@ -699,17 +751,31 @@ fn restore_to(
         staged.0.get(at)
     };
     let mut unpacked: Vec<(String, PathBuf)> = Vec::new();
-    let read = open(file, passphrase, |(name, path), bytes| {
+    let read = open(file, passphrase, |(name, path), runs, bytes| {
         if how.keep_config && name == "config" {
             return Ok(());
         }
         let to = stage(name).ok_or("no such folder")?.join(path);
         let mut out = dirs::private_file(&to, dirs::Private::New).map_err(at(&to))?;
         std::io::copy(bytes, &mut out).map_err(at(&to))?;
+        #[cfg(unix)]
+        if runs {
+            use std::os::unix::fs::PermissionsExt as _;
+            out.set_permissions(std::fs::Permissions::from_mode(RUNS))
+                .map_err(at(&to))?;
+        }
+        #[cfg(not(unix))]
+        let _ = runs;
         out.flush().and_then(|()| out.sync_all()).map_err(at(&to))?;
         unpacked.push((name.to_owned(), path.to_owned()));
         Ok(())
     })?;
+    // No session may open the database from here on, wherever its socket
+    // is; one that has it is not written under.
+    #[cfg(feature = "store")]
+    let _unused = imux_state::state::Unused::hold(&folders.state().join(imux_state::kept::FOLDER))?
+        .ok_or("a session has imux's database open: end it first (imux kill --keep -t NAME)")?;
+    sweep(folders, &staged);
     put_secrets(keychain, &read.secrets, &stamp)?;
     let mut moves = Moves::default();
     let aside = format!("{ASIDE}{stamp}");
@@ -720,7 +786,7 @@ fn restore_to(
             if !found.is_empty() {
                 set_aside.push(root.join(&aside));
             }
-            for path in found {
+            for path in unlinked(root, found) {
                 moves.go(root.join(&path), root.join(&aside).join(&path))?;
             }
         }
