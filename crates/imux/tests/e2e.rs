@@ -6389,6 +6389,11 @@ fn an_fdc3_app() {
                         Err(why) => writeln!(log, "refused {why}").unwrap(),
                     }
                 }
+                "open" => {
+                    let (app, json) = rest.split_once(' ').unwrap();
+                    let opened = client.open(app, Some(&context(json))).unwrap();
+                    writeln!(log, "opened {}", opened.app_id).unwrap();
+                }
                 "find" => match client.find_intent(rest, None) {
                     Ok(found) => {
                         let mut apps: Vec<_> = found.apps.into_iter().map(|a| a.app_id).collect();
@@ -6610,6 +6615,35 @@ fn contract_fdc3_an_app_in_a_pane_takes_and_raises_intents() {
     });
     let _ = told.kill();
     let _ = told.wait();
+}
+
+/// An app opened with a context is given it once it listens, whatever
+/// name it joins by: its pane, there before it, does not take it.
+#[test]
+#[cfg(target_os = "linux")]
+fn contract_fdc3_an_app_opened_with_a_context_is_given_it() {
+    let session = Session::start("fdc3-app-open");
+    let base = session.dir.join("opened");
+    std::fs::write(&base, "").unwrap();
+    std::fs::write(
+        session.dir.join("config/imux/config"),
+        format!(
+            "intent ViewMemo {{\n    run \"env IMUX_E2E_APP={} {} --ignored --exact an_fdc3_app --nocapture\"\n}}\n",
+            base.display(),
+            std::env::current_exe().unwrap().display()
+        ),
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "fdc3-app-open"]);
+    assert!(done.status.success(), "{done:?}");
+    let app = App::open(&session, "app");
+    app.does(r#"open ViewMemo {"type":"fdc3.instrument","id":{"ticker":"MSFT"}}"#);
+    app.said("opened ViewMemo");
+    let pane = app.pane;
+    let opened = App { pane, base };
+    opened.said("ready");
+    opened.said("MSFT");
+    assert!(!app.log().contains("context"), "{}", app.log());
 }
 
 /// An app's raise that names an app of the desktop's goes to that one,

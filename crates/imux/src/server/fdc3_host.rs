@@ -264,7 +264,7 @@ impl super::Session {
             .pane_component(pane)
             .unwrap_or("pane")
             .to_owned();
-        if !self.fdc3.connect_pane(pane.get(), &app, now) {
+        if !self.fdc3.connect_pane(pane.get(), &app) {
             return;
         }
         let channel = self.manager.pane_channel(pane).map(str::to_owned);
@@ -534,7 +534,7 @@ impl super::Session {
                     match opened {
                         Ok(pane) => {
                             self.fdc3.started(&app.name, pane.get(), now);
-                            let _ = self.fdc3.connect_pane(pane.get(), &app.name, now);
+                            let _ = self.fdc3.connect_pane(pane.get(), &app.name);
                         }
                         Err(_) => effects.extend(self.fdc3.agent.launch_failed(&app.name)),
                     }

@@ -205,6 +205,11 @@ impl super::Session {
         self.fdc3_deliver(effects, raiser, now);
         let pane = raiser.and_then(|pane| self.pane(Some(pane)).ok());
         if !known && self.fdc3.has(id) {
+            if let Some(pane) = raiser {
+                // Started for the app its pane is an instance of.
+                let app = self.fdc3.agent.identity(InstanceId::from(pane)).app_id;
+                self.fdc3.agent.started_for(id, &app);
+            }
             let channel = pane.and_then(|pane| self.manager.pane_channel(pane));
             if let Some(channel) = channel.map(str::to_owned)
                 && let Ok(effects) = self.fdc3.agent.set_channel(id, Some(&channel))

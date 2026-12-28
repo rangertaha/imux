@@ -222,6 +222,8 @@ version may break things).
   raise's result sent then was dropped, and the raise failed.
 - A program an `intent` block starts that ends before it takes the intent
   fails the raise then, not 30 seconds after.
+- The context an FDC3 app opens another with (`open`) reaches the app
+  opened: its pane took it before the app was up.
 - A pane whose raise waited, for the person's pick or for a program started
   for it, is told `unraised` and why when nothing takes it in the end.
 - An FDC3 app in a pane that asks which apps take an intent (`findIntent`)

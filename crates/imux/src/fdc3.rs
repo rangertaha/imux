@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use i3tui_fdc3::protocol::{AddContextListenerRequest, Body, Message};
+use i3tui_fdc3::protocol::{Body, Message};
 use i3tui_fdc3::{
     Agent, AppRecord, Choice, Directory, Effect, InstanceId, IntentDecl, LAUNCH_WAIT, Pick, Start,
 };
@@ -220,19 +220,13 @@ impl Desk {
 
     /// Pane `pane` as an instance of app `app`, connected if it was not,
     /// listening for every context on its channel: whether it was new.
-    pub(crate) fn connect_pane(&mut self, pane: u32, app: &str, now: Instant) -> bool {
+    pub(crate) fn connect_pane(&mut self, pane: u32, app: &str) -> bool {
         let id = InstanceId::from(pane);
         if self.has(id) || self.agent.connect(id, app).is_err() {
             return false;
         }
-        let listen = Body::AddContextListenerRequest(AddContextListenerRequest {
-            channel_id: None,
-            context_type: None,
-        });
-        // Its answer, the listener's id, is nothing a pane is told.
-        let _ = self
-            .agent
-            .handle(id, Message::request(listen, "listen".to_owned()), now);
+        // A context an open gave the app is for the app, not its pane.
+        let _ = self.agent.overhear(id);
         true
     }
 
@@ -411,7 +405,6 @@ mod tests {
     use super::{APP_BASE, Desk, launchers_directory, pane_of, told};
     use i3tui_fdc3::{Context, Effect, Start};
     use std::collections::HashSet;
-    use std::time::Instant;
 
     fn launcher(intent: &str, contexts: &[&str], run: &str) -> i3tui_tiles::IntentLauncher {
         i3tui_tiles::IntentLauncher {
@@ -468,10 +461,9 @@ mod tests {
     #[test]
     fn a_pane_on_a_channel_is_told_its_contexts_and_a_closed_one_goes() {
         let mut desk = Desk::new(channels(), &[]);
-        let now = Instant::now();
-        assert!(desk.connect_pane(3, "table", now));
-        assert!(desk.connect_pane(5, "table", now));
-        assert!(!desk.connect_pane(5, "table", now), "once");
+        assert!(desk.connect_pane(3, "table"));
+        assert!(desk.connect_pane(5, "table"));
+        assert!(!desk.connect_pane(5, "table"), "once");
         for pane in [3_u64, 5] {
             assert!(desk.agent.set_channel(pane, Some("Red")).is_ok());
         }

@@ -44,6 +44,11 @@ desktop's; a desktop that has not said within two seconds is left out. A
 raise that names no app goes to the session's handlers when it has any,
 and to the desktop's when it has none.
 
+An app can start an `intent` block's program with `open`, by the block's
+name (`ViewChart`), and give it a context: the program gets it with its
+first context listener for that type, within 30 seconds, whatever name
+it joins by.
+
 * The pane is found by the app's process, on Linux. Elsewhere, and for
   a program whose environment was cleared (`sudo`, `env -i`), the app
   joins with no pane, on no channel until it joins one.
