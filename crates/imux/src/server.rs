@@ -2991,9 +2991,8 @@ impl Session {
     fn tutor_command(&mut self, rest: &str) -> Result<String, String> {
         let pane = self.tutor_pane();
         match (rest, pane) {
-            ("", Some(pane)) => {
-                self.manager.focus_pane(pane);
-            }
+            // Hidden, or in another view alone: shown here again.
+            ("", Some(pane)) => self.manager.bring_into_view(pane)?,
             ("", None) => {
                 // A session just started is all for it; else a workspace
                 // of its own, what is open left as it is.
@@ -3009,7 +3008,11 @@ impl Session {
             ("next" | "back" | "stop", None) => return Err("no tutor is open: tutor".to_owned()),
             ("stop", Some(pane)) => self.manager.close_pane(pane),
             (step @ ("next" | "back"), Some(pane)) => {
-                self.tutor_turn();
+                // Not judged first: the line this was typed at would pass
+                // for the menu opened and closed, and two lessons go by.
+                if self.tutor.as_ref().is_none_or(|(of, _)| *of != pane) {
+                    self.tutor_turn();
+                }
                 let now = crate::tutor::Now::of(&self.manager);
                 let on = step == "next";
                 let moved = self

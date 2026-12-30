@@ -2201,6 +2201,9 @@ fn history_entry(entry: &serde_json::Value) -> String {
 /// `imux progress`'s escape, OSC 9;4 as Windows Terminal and `ConEmu`
 /// read it: `42` going at 42%, `busy`, `error [N]`, `paused [N]`, `done`.
 fn progress_escape(state: &str, percent: Option<u8>) -> Result<String, String> {
+    if let Some(at) = percent.filter(|at| *at > 100) {
+        return Err(format!("a percent is 0 to 100, not {at}"));
+    }
     let (code, at) = match state {
         "done" | "clear" => (0, 0),
         "busy" => (3, 0),
@@ -2450,11 +2453,17 @@ fn told(socket: &Path, control: proto::Control) -> Result<(), String> {
 fn config_read_here(cli: &Cli) -> Result<(), String> {
     let starts = matches!(
         cli.command,
-        None | Some(Command::New { .. } | Command::Tutor | Command::Mcp | Command::Server { .. })
+        None | Some(
+            Command::New { .. }
+                | Command::Tutor
+                | Command::Mcp
+                | Command::Server { .. }
+                | Command::Keys { .. }
+        )
     );
     if cli.config.is_some() && !starts {
         return Err(
-            "--config is read where a session starts (imux, new, mcp, server); a reload reads the file the session started with"
+            "--config is read where a session starts (imux, new, tutor, mcp, server) and by keys; a reload reads the file the session started with"
                 .to_owned(),
         );
     }
@@ -3184,6 +3193,7 @@ mod tests {
         assert_eq!(said("paused", Some(5)), Ok("\x1b]9;4;4;5\x07".to_owned()));
         assert_eq!(said("done", None), Ok("\x1b]9;4;0;0\x07".to_owned()));
         assert!(said("101", None).is_err());
+        assert!(said("error", Some(150)).is_err());
         assert!(said("soon", None).is_err());
     }
 

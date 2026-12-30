@@ -1166,6 +1166,48 @@ fn a_fed_pane_taken_in_unseen_leaves_what_the_bar_says() {
     client.shows("it still", |shown| shown.contains("no-such-thing"));
 }
 
+/// A program killed with the mouse on leaves it on: its pane, held, is
+/// scrolled all the same.
+#[cfg(unix)]
+#[test]
+fn the_wheel_scrolls_a_held_pane_whose_program_left_the_mouse_on() {
+    let session = Session::start("held-wheel");
+    session.call(
+        "pane.open",
+        r#"{"command": ["sh", "-c", "seq 1 200; printf '\\033[?1000h\\033[?1006h'"], "hold": true}"#,
+    );
+    let mut client = Attached::to(&session, 30, 100);
+    client.shows("its end", |shown| shown.contains("200"));
+    wait_for("it exited", || {
+        let listed = session.imux(&["panes", "-t", &session.name]).stdout;
+        String::from_utf8_lossy(&listed).contains("exited")
+    });
+    let (x, y) = {
+        let shown = client.shown();
+        let y = shown.lines().position(|line| line.contains("200")).unwrap();
+        let line = shown.lines().nth(y).unwrap();
+        let x = line[..line.find("200").unwrap()].chars().count();
+        (x + 2, y + 1)
+    };
+    for _ in 0..5 {
+        client.type_in(&format!("\x1b[<64;{x};{y}M"));
+    }
+    client.shows("lines above", |shown| !shown.contains("200"));
+}
+
+#[test]
+fn the_keys_of_a_config_not_run_yet_are_listed() {
+    let session = Session::start("keys-config");
+    let at = session.dir.join("other.conf");
+    std::fs::write(&at, "bindsym $mod+F9 kill\n").unwrap();
+    let keys = session.imux(&["keys", "--config", &at.display().to_string()]);
+    assert!(keys.status.success(), "{keys:?}");
+    assert!(
+        String::from_utf8_lossy(&keys.stdout).contains("F9"),
+        "{keys:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_search_typed_in_a_held_pane_that_ended_leaves_it_open() {
@@ -4361,6 +4403,23 @@ fn the_tutor_goes_on_as_each_lesson_is_done_and_leaves_what_was_open() {
     shows("Another workspace");
     run("tutor back");
     shows("The menu");
+    // Typed at the `:` line, as a person does: one lesson on, not two.
+    let mut client = Attached::to(&session, 50, 160);
+    client.shows("the lesson", |shown| shown.contains("The menu, when"));
+    client.type_in("\x1b ");
+    std::thread::sleep(Duration::from_millis(300));
+    client.type_in(":");
+    std::thread::sleep(Duration::from_millis(300));
+    client.type_in("tutor next\r");
+    shows("Another workspace");
+    // Hidden, `tutor` shows it again.
+    session.call("pane.focus", &format!(r#"{{"pane":{tutor}}}"#));
+    run("hide");
+    client.shows("it hidden", |shown| !shown.contains("Another workspace"));
+    run("tutor");
+    client.shows("it shown again", |shown| {
+        shown.contains("Another workspace")
+    });
     run("tutor stop");
     wait_for("the tutor closed", || {
         !session

@@ -234,6 +234,11 @@ version may break things).
 
 - `:cp`, `:forward` and `:proxy` take a word in double quotes whole: a path
   with a space was cut in two.
+- The wheel did nothing in a held pane whose program was killed with the mouse
+  on.
+- `imux keys --config FILE` was refused, and `imux progress error 150` was not.
+- `:tutor next` typed at the menu's lesson went over the next one too, and
+  `:tutor` did nothing for a tutor hidden.
 - Copy mode's `e` stayed on a word ending in a wide character.
 - With `mdns = true` a node started before there was a network stayed off.
 - Ctrl+\ in a plan task's or a mesh run's pane ended it, though its program

@@ -4111,7 +4111,9 @@ impl Component for Terminal {
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        if self.scrolling {
+        // One that ended (a pane held open) reads no mouse, whatever it
+        // left asked for: its lines are scrolled and chosen.
+        if self.scrolling || self.exited() {
             return false;
         }
         // The line numbers are i3tui's (Component::margin): the mouse
@@ -4188,7 +4190,7 @@ impl Component for Terminal {
             return Outcome::Handled;
         }
         let alternate = self.shared.parser().screen().alternate_screen();
-        if alternate && !self.scrolling {
+        if alternate && !self.scrolling && !self.exited() {
             // A full-screen program (a pager, an editor) has no lines
             // above: the wheel is its arrows.
             let modes = Modes {
