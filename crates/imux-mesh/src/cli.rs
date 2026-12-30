@@ -414,6 +414,12 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
             here["id"].as_str().unwrap_or("none")
         ));
     }
+    // Refused before the invitation is spent, and this node added there.
+    if let Some(records) = Records::here()
+        && records.trust()?.revoked.contains(&code.from)
+    {
+        return Err(crate::node::REVOKED_KEY.to_owned());
+    }
     // A name another peer has here is never taken over (its tags and
     // channels would go to the new node): --name another.
     let taken = here["peers"].as_array().into_iter().flatten().any(|peer| {
@@ -937,8 +943,9 @@ struct Extension {
     trust_seen: Option<crate::records::Seen>,
     trust_looked: Instant,
     /// The configuration's copy in this machine's records, as looked at
-    /// last ([`Self::watch_config`]).
-    config_seen: Option<Value>,
+    /// last ([`Self::watch_config`]), and how many looks at it are left
+    /// until it is what the node has.
+    config_seen: Option<(Value, u8)>,
     /// Where the machine's shell commands reach the node, while it runs.
     #[cfg(unix)]
     door: Option<door::Door>,
@@ -980,6 +987,9 @@ type Fetched = (String, Result<Value, String>);
 /// How long a peer types nothing into a pane before its typing there is
 /// told of again.
 const TYPED_QUIET: Duration = Duration::from_mins(5);
+/// How many looks a configuration kept on this machine is given to be the
+/// node's.
+const CONFIG_LOOKS: u8 = 30;
 /// Said when the node's queue has no room for what is asked of it.
 const BUSY: &str = "the node is busy or stopped";
 /// How often this machine's revocations and configuration are looked at
@@ -1501,7 +1511,11 @@ impl Extension {
                 return;
             }
         };
-        if self.config_seen.as_ref() == Some(&copy) {
+        let left = match &self.config_seen {
+            Some((seen, left)) if *seen == copy => *left,
+            _ => CONFIG_LOOKS,
+        };
+        if left == 0 {
             return;
         }
         let taken = self.configured().and_then(|now| {
@@ -1511,14 +1525,20 @@ impl Extension {
                 Ok(())
             }
         });
-        // One the node was too busy for is given it again at the next look;
-        // one it cannot take, when it changes.
-        if let Err(err) = &taken {
+        if let (Err(err), CONFIG_LOOKS) = (&taken, left) {
             eprintln!("imux mesh: the configuration read again: {err}");
         }
-        if taken.as_ref().err().is_none_or(|err| err != BUSY) {
-            self.config_seen = Some(copy);
-        }
+        // Looked at again until the node has it: the copy is written before
+        // the store, which may have answered with the one before. Not for
+        // ever: another folder's mesh.toml is never what the copy says.
+        let left = if self.configured.as_ref() == Some(&copy) {
+            0
+        } else if taken.is_err_and(|err| err == BUSY) {
+            left
+        } else {
+            left - 1
+        };
+        self.config_seen = Some((copy, left));
     }
 
     /// The store told of a change of the mesh's access
