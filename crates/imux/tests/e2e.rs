@@ -2617,6 +2617,23 @@ fn mcp_wait_for_fresh_finds_text_as_the_alternate_screen_ends_or_begins() {
 }
 
 #[test]
+fn mcp_wait_for_fresh_finds_text_drawn_above_the_cursor() {
+    let session = Session::start("s6above");
+    let pane = hooked_bash(&session);
+    // As a progress display draws: up, over a line, and back at once.
+    session.call(
+        "pane.type",
+        &format!(
+            r#"{{"pane":{pane},"text":"printf 'a\\nb\\nc\\n'; sleep 2; printf '\\e[3ADONE-%d\\e[3B\\r' $((6*7)); sleep 3\n"}}"#
+        ),
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    let wanted = serde_json::json!({"pane":pane,"text":"DONE-42","fresh":true,"timeout_ms":4000});
+    let (text, error) = mcp_tool(&session, "wait_for", &wanted);
+    assert!(!error, "the text above the cursor: {text}");
+}
+
+#[test]
 fn mcp_wait_for_leaves_out_lines_typed_long_ago() {
     let session = Session::start("s6old");
     let pane = hooked_bash(&session);
@@ -8725,4 +8742,202 @@ fn a_layout_with_an_unknown_kind_is_refused() {
     let out = session.imux(&["run", "-t", "misspelt", &format!("import-layout {path}")]);
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(!out.status.success() && said.contains("wrods"), "{out:?}");
+}
+
+/// How the node `at` of a saved layout's `tree` is laid out: its panes,
+/// each container's in its brackets.
+fn laid_out(tree: &serde_json::Value, at: &serde_json::Value) -> String {
+    let index = usize::try_from(at["idx"].as_u64().unwrap()).unwrap();
+    let kind = &tree["nodes"][index]["value"]["kind"];
+    if kind["container"].is_null() {
+        return kind["pane"].to_string();
+    }
+    let children = kind["container"]["children"].as_array().unwrap();
+    let inside: Vec<String> = children.iter().map(|at| laid_out(tree, at)).collect();
+    format!("{}[{}]", kind["container"]["layout"], inside.join(" "))
+}
+
+/// A line the finder found is shown floating, and its pane goes back to
+/// where it was when copy mode is left.
+#[test]
+fn a_pane_floated_for_a_found_line_goes_back_to_its_place() {
+    let session = Session::start("reveal-back");
+    let mut client = Attached::to(&session, 40, 160);
+    client.shows("the session", |shown| shown.contains("Input"));
+    session.call("pane.open", "{}");
+    session.call("pane.open", "{}");
+    let run = |line: &str| {
+        let out = session.imux(&["run", "-t", "reveal-back", line]);
+        assert!(out.status.success(), "{line}: {out:?}");
+    };
+    let file = session.dir.join("shape.json");
+    let shape = || {
+        run(&format!("export-layout {}", file.display()));
+        let layout: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+        laid_out(&layout["tree"], &layout["tree"]["workspaces"]["1"]["root"])
+    };
+    let to = session.call("pane.list", "{}")[0]["pane"].to_string();
+    run(&format!("reveal {to}"));
+    let typed = &[
+        "send-keys",
+        "-t",
+        "reveal-back",
+        "-p",
+        &to,
+        "echo needle-7",
+        "Enter",
+    ];
+    let typed = session.imux(typed);
+    assert!(typed.status.success(), "{typed:?}");
+    client.shows("the line", |shown| shown.contains("needle-7"));
+    let before = shape();
+    run(&format!("reveal {to} needle-7"));
+    wait_for("it floating", || shape() != before);
+    std::thread::sleep(Duration::from_millis(300));
+    client.type_in("y");
+    wait_for("copy mode left", || {
+        session.call("pane.list", "{}")[0]["status"]["copy_mode"] == false
+    });
+    wait_for("it back in its place", || shape() == before);
+}
+
+/// Session `name`, its config `config`.
+fn configured(name: &str, config: &str) -> Session {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(dir.join("config/imux/config"), config).unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let started = session.imux(&["new", "-s", name, "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    session
+}
+
+/// A key bound to `exit` that waited for a longer one detaches who typed
+/// it, nobody else.
+#[test]
+fn a_key_that_waited_to_exit_detaches_who_typed_it() {
+    let keys = "timeoutlen 600\nbindsym $mod+z exit\nbindsym $mod+z x split h\n";
+    let session = configured("exit-waits", keys);
+    let mut alice = Attached::seeing(&session, 30, 100, Some("alice"));
+    alice.shows("the session", |shown| shown.contains("Input"));
+    let bob = Attached::seeing(&session, 30, 100, Some("bob"));
+    bob.shows("the session", |shown| shown.contains("Input"));
+    alice.type_in("\x1bz");
+    alice.shows("alice gone", |shown| shown.contains("detached"));
+    // Nor who types on in the same view: it ends the wait, not its own.
+    let mut dave = Attached::seeing(&session, 30, 100, Some("shared"));
+    dave.shows("the session", |shown| shown.contains("Input"));
+    let mut erin = Attached::seeing(&session, 30, 100, Some("shared"));
+    erin.shows("the session", |shown| shown.contains("Input"));
+    dave.type_in("\x1bz");
+    std::thread::sleep(Duration::from_millis(100));
+    erin.type_in("k");
+    dave.shows("dave gone", |shown| shown.contains("detached"));
+    assert!(!erin.shown().contains("detached"), "{}", erin.shown());
+    // Nor when who typed it is gone by the time it runs.
+    let mut carol = Attached::seeing(&session, 30, 100, Some("carol"));
+    carol.shows("the session", |shown| shown.contains("Input"));
+    carol.type_in("\x1bz");
+    drop(carol);
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(!bob.shown().contains("detached"), "{}", bob.shown());
+}
+
+/// The lines on the screen keep their ends when their pane is narrower
+/// for a while.
+#[test]
+fn a_pane_made_narrower_and_wide_again_keeps_its_lines() {
+    let session = Session::start("narrowed");
+    let client = Attached::to(&session, 30, 140);
+    client.shows("the session", |shown| shown.contains("Input"));
+    let line = r#"for i in 1 2 3; do printf "%0110d|end$i\n" 0; done"#;
+    let typed = session.imux(&["send-keys", "-t", "narrowed", line, "Enter"]);
+    assert!(typed.status.success(), "{typed:?}");
+    client.shows("the lines", |shown| shown.contains("0|end3"));
+    let opened = session.call("pane.open", "{}")["pane"].clone();
+    client.shows("them cut", |shown| !shown.contains("0|end3"));
+    session.call("pane.close", &format!(r#"{{"pane":{opened}}}"#));
+    client.shows("them whole", |shown| {
+        ["0|end1", "0|end2", "0|end3"]
+            .iter()
+            .all(|end| shown.contains(end))
+    });
+}
+
+/// `pane edit` refused leaves no copy of the scrollback behind.
+#[test]
+fn an_editor_with_no_room_leaves_no_file() {
+    let name = "edit-refused";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let temp = dir.join("tmp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let new = &["new", "-s", name, "-d"];
+    let started = session.command(new).env("TMPDIR", &temp).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let client = Attached::to(&session, 8, 30);
+    client.shows("the session", |shown| shown.contains('1'));
+    let refused = session.imux(&["pane", "-t", name, "edit"]);
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    wait_for("no file", || {
+        let files = std::fs::read_dir(&temp).unwrap().flatten();
+        !files
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .any(|file| file.starts_with("imux-") && file.contains(".txt"))
+    });
+    assert!(said.contains("room"), "{refused:?}");
+}
+
+/// `:chat TEXT` says the text whole, a comma or `;` in it no other
+/// command.
+#[test]
+fn what_is_said_in_the_chat_runs_nothing() {
+    let session = Session::start("chat-text");
+    let _client = Attached::to(&session, 30, 100);
+    let panes = || session.call("pane.list", "{}").as_array().unwrap().len();
+    let was = panes();
+    let mut opened = 0;
+    for text in ["hi,kill", "bye; open", "hello, world"] {
+        let said = session.imux(&["cmd", "-t", "chat-text", &format!("chat {text}")]);
+        assert!(said.status.success(), "{said:?}");
+        let list = session.call("chat.read", "{}").to_string();
+        assert!(list.contains(text), "{list}");
+        opened = opened.max(panes());
+    }
+    // The chat's own pane at most.
+    assert!(opened >= was && opened <= was + 1, "{was} → {opened}");
+}
+
+/// The ends of lines a wider pane shows again are nothing new.
+#[test]
+fn mcp_wait_for_fresh_takes_no_line_shown_whole_again_as_new() {
+    let session = Session::start("s6wide");
+    let pane = hooked_bash(&session);
+    let client = Attached::to(&session, 30, 140);
+    session.call(
+        "pane.type",
+        &format!(r#"{{"pane":{pane},"text":"printf '%060dNEED%s\\n' 0 LE; sleep 6\n"}}"#),
+    );
+    client.shows("the line", |shown| shown.contains("NEEDLE"));
+    let beside = session.call("pane.open", "{}")["pane"].clone();
+    client.shows("it cut", |shown| !shown.contains("NEEDLE"));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(1000));
+            session.call("pane.close", &format!(r#"{{"pane":{beside}}}"#));
+        });
+        let wanted =
+            serde_json::json!({"pane":pane,"text":"NEEDLE","fresh":true,"timeout_ms":3000});
+        let (text, error) = mcp_tool(&session, "wait_for", &wanted);
+        assert!(error, "the old line taken as new: {text}");
+    });
+    client.shows("it whole", |shown| shown.contains("NEEDLE"));
 }

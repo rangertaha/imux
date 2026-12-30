@@ -1,5 +1,5 @@
 use crate::term::BufWrite as _;
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -9,6 +9,20 @@ pub struct Row {
     /// to clear, so that scrolling a short line clears its few cells, not
     /// the row's whole width (imux's patch).
     used: usize,
+    /// What a narrower screen hides of it, until it is written to (imux's
+    /// patch).
+    cut: Option<Box<Cut>>,
+}
+
+/// The end of a row a narrower screen hides: its cells from column `from`
+/// on, and whether it wrapped (imux's patch).
+#[derive(Clone, Debug)]
+struct Cut {
+    from: usize,
+    cells: Vec<crate::Cell>,
+    wrapped: bool,
+    /// The cursor's column, when it was hidden too.
+    cursor: Option<u16>,
 }
 
 impl Row {
@@ -17,6 +31,7 @@ impl Row {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
             used: 0,
+            cut: None,
         }
     }
 
@@ -29,6 +44,7 @@ impl Row {
     }
 
     pub fn clear(&mut self, attrs: crate::attrs::Attrs) {
+        self.cut = None;
         for cell in &mut self.cells {
             cell.clear(attrs);
         }
@@ -37,6 +53,7 @@ impl Row {
     }
 
     pub fn reset(&mut self) {
+        self.cut = None;
         let used = self.used.min(self.cells.len());
         self.cells[..used].fill(crate::Cell::new());
         self.used = 0;
@@ -60,6 +77,7 @@ impl Row {
         let col = usize::from(col);
         if col < self.cells.len() {
             self.used = self.used.max(col + 1);
+            self.cut = None;
         }
         self.cells.get_mut(col)
     }
@@ -80,6 +98,9 @@ impl Row {
             return false;
         }
         self.used = self.used.max(col + 1);
+        if self.cut.is_some() {
+            self.cut = None;
+        }
         self.cells[col].set_ascii(b, attrs);
         true
     }
@@ -88,6 +109,7 @@ impl Row {
     ///
     /// Cells at the end are dropped.
     pub fn insert(&mut self, i: u16, count: u16, blank: crate::attrs::Attrs) {
+        self.cut = None;
         let count = usize::from(count).min(self.cells.len() - usize::from(i));
         if count == 0 {
             // Always "truncate", even when `count` is 0. However, because we
@@ -121,6 +143,7 @@ impl Row {
     ///
     /// Empty cells are added to the end.
     pub fn remove(&mut self, range: core::ops::Range<u16>, blank: crate::attrs::Attrs) {
+        self.cut = None;
         self.wrapped = false;
         if range.start >= range.end {
             return;
@@ -150,6 +173,7 @@ impl Row {
     }
 
     pub fn erase(&mut self, i: u16, attrs: crate::attrs::Attrs) {
+        self.cut = None;
         let wide = self.cells[usize::from(i)].is_wide();
         self.clear_wide(i);
         self.used = self.used.max(usize::from(i) + 1);
@@ -203,6 +227,44 @@ impl Row {
             core::cmp::Ordering::Greater => {
                 self.grow_unchecked(len, cell);
             }
+        }
+    }
+
+    /// [`Self::resize`] to `len`, what a narrower screen hides kept for a
+    /// wider one (imux's patch).
+    ///
+    /// `cursor`: its column when it is on this row, moved to where it is
+    /// now, back past an edge that hid it.
+    pub fn resize_kept(&mut self, len: u16, mut cursor: Option<&mut u16>) {
+        if let (Some(col), Some(cut)) = (cursor.as_deref_mut(), &self.cut) {
+            if let Some(hidden) = cut.cursor.filter(|_| *col + 1 >= self.cols()) {
+                *col = hidden;
+            }
+        }
+        let hidden = cursor.map(|col| *col).filter(|col| *col >= len);
+        self.whole();
+        let len = usize::from(len);
+        let cut = (len > 0 && self.used > len).then(|| {
+            // A wide character the edge splits goes whole.
+            let from = len - usize::from(self.cells[len - 1].is_wide());
+            Box::new(Cut {
+                from,
+                cells: self.cells[from..self.used].to_vec(),
+                wrapped: self.wrapped,
+                cursor: hidden,
+            })
+        });
+        self.resize(len.try_into().unwrap_or(u16::MAX), crate::Cell::new());
+        self.cut = cut;
+    }
+
+    /// Puts back what a narrower screen hid of it (imux's patch).
+    pub fn whole(&mut self) {
+        if let Some(cut) = self.cut.take() {
+            self.cells.truncate(cut.from);
+            self.cells.extend(cut.cells);
+            self.used = self.cells.len();
+            self.wrapped = cut.wrapped;
         }
     }
 
@@ -608,6 +670,38 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_narrower_screen_hides_comes_back_until_written_to() {
+        let attrs = crate::attrs::Attrs::default();
+        let text = |row: &Row| {
+            let mut out = String::new();
+            row.write_contents(&mut out, 0, row.cols(), false);
+            out
+        };
+        let mut row = Row::new(10);
+        for (col, b) in (0..).zip(*b"abcdefgh") {
+            assert!(row.set_ascii(col, b, attrs));
+        }
+        row.resize_kept(5, None);
+        assert_eq!(text(&row), "abcde");
+        row.resize_kept(3, None);
+        row.resize_kept(6, None);
+        assert_eq!(text(&row), "abcdef");
+        row.resize_kept(12, None);
+        assert_eq!((text(&row).as_str(), row.cols()), ("abcdefgh", 12));
+        // The cursor after them goes back where it was.
+        let mut col = 8;
+        for (len, at) in [(5, 4), (3, 2), (6, 5), (12, 8)] {
+            row.resize_kept(len, Some(&mut col));
+            col = col.min(len - 1);
+            assert_eq!(col, at);
+        }
+        row.resize_kept(4, None);
+        assert!(row.set_ascii(0, b'x', attrs));
+        row.resize_kept(12, None);
+        assert_eq!(text(&row), "xbcd");
+    }
 
     // An orphaned wide cell (wide flag set, no continuation) in a
     // one-column row must not make Row::erase underflow when it derives the

@@ -1483,6 +1483,9 @@ struct Rows {
     /// text was from there up to the cursor's row, outside the prompt
     /// shown and in it. None once looked in from there.
     above: Option<(u64, (usize, usize))>,
+    /// The screen's width the last look: another shows the ends of lines
+    /// again, nothing new.
+    columns: Value,
     /// The numbering the rows were counted in the last look.
     numbering: Value,
     /// The last time it had been erased the last look.
@@ -1572,6 +1575,20 @@ impl Rows {
             Ok((out, prompt.map(count).transpose()?.unwrap_or(0)))
         };
         let (out, shown) = all((counted, prompt))?;
+        // Drawn above the cursor, which was back by the time it was seen.
+        if fresh
+            && !began
+            && !alternate
+            && let Some((from, (was_out, was_shown))) = self.above
+        {
+            let (whole, prompt) = all(segments(from, &lines, shell["prompt_row"].as_u64()))?;
+            let (now, now_shown) = (whole.saturating_sub(out), prompt.saturating_sub(shown));
+            if now > was_out && self.columns == shell["columns"] {
+                return Ok(Some(true));
+            }
+            self.above = Some((from, (now, was_shown.min(now_shown))));
+        }
+        self.columns = shell["columns"].clone();
         if fresh && began && top < first {
             let (whole, prompt) = all(segments(top, &lines, shell["prompt_row"].as_u64()))?;
             let there = (whole.saturating_sub(out), prompt.saturating_sub(shown));

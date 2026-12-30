@@ -323,6 +323,19 @@ fn a_restore_cut_short_anywhere_is_undone() {
     drop(unused(new.folders.state()).unwrap());
     let before = new.all();
     let undone = || journal::recover(new.folders.state(), &new.keychain);
+    // Let go of: a program another test starts holds the lock too, from
+    // its fork to its exec.
+    let let_go = || {
+        for _ in 0..200 {
+            match undone() {
+                Err(why) if why.contains("running") => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                done => return done,
+            }
+        }
+        undone()
+    };
     assert_eq!(undone(), Ok(false));
 
     let cut = |secrets: bool, moves: usize| {
@@ -343,12 +356,12 @@ fn a_restore_cut_short_anywhere_is_undone() {
     };
     let all = cut(false, 0);
     assert!(all > 8, "{all}");
-    assert_eq!(undone(), Ok(true));
+    assert_eq!(let_go(), Ok(true));
     assert_eq!(new.all(), before);
     for moves in 0..=all {
         cut(true, moves);
         assert_ne!(new.all(), before);
-        assert_eq!(undone(), Ok(true), "after {moves}");
+        assert_eq!(let_go(), Ok(true), "after {moves}");
         assert_eq!(new.all(), before, "after {moves}");
         assert!(link.is_symlink(), "after {moves}");
         assert_eq!(undone(), Ok(false));

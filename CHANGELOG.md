@@ -281,6 +281,23 @@ version may break things).
   as left out, and the call done on the focused pane. They're refused.
 - A character was lost now and then from output that isn't all ASCII (the space
   of `я да`), on the screen and in what is captured, copied and kept.
+- `:chat` with a comma or `;` in its text says it all. What came after ran as a
+  command: `chat hi,kill` closed the pane.
+- `imux trigger` takes a comma in a value as the value's, never as the start of
+  another command.
+- A pane made narrower for a while (a pane opened beside it, a smaller screen
+  typed in) keeps the ends of the lines on its screen.
+- Ctrl+Z is no failure: no `✗`, no "failed (148)".
+- `:pane edit` with no room for the editor leaves no copy of the scrollback in
+  the temporary folder.
+- `wait_for` with `fresh` finds text drawn above the cursor.
+- Leaving a line the finder found puts its pane back where it was. It
+  rearranged the workspace.
+- A key bound to `exit`, `host switch` or `host view follow` that waits for a
+  longer one acts for who pressed it, not everyone.
+- `bring` with a floating pane focused moves nothing.
+- `imux dag /dev/stdin` given a here-document in zsh takes its relative paths
+  from the current folder, not `/dev`.
 - `config issues` gives each line's own number and file when the config includes
   others, and lists the includes it couldn't read.
 - Output in a pane no one is shown no longer keeps a session drawing.

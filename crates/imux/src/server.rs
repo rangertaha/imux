@@ -684,6 +684,7 @@ impl Components for Parts {
     fn text_commands(&self) -> Vec<String> {
         [
             NOTE,
+            CHAT,
             UNAME,
             STATUS,
             ME,
@@ -1788,6 +1789,8 @@ struct Session {
     watched: usize,
     /// The config file watched, and when it last changed.
     watch: Option<(PathBuf, Option<FileSeen>)>,
+    /// The client that typed last in each view, gone since or not.
+    typists: HashMap<String, u64>,
     /// The kernel: the session's services and the messages between them.
     kernel: imux_kernel::Kernel,
     /// How the session was at the kernel's last look.
@@ -2339,6 +2342,8 @@ impl Session {
 
     fn event(&mut self, id: u64, event: Event) {
         self.metrics.input();
+        // Who typed a key that still waits here, when not who types now.
+        let mut waited = None;
         let handed = match event {
             Event::Resize(cols, rows) => {
                 if let Some(client) = self.clients.get_mut(&id) {
@@ -2360,6 +2365,9 @@ impl Session {
                     .map(|client| client.shown().to_owned())
                 {
                     self.enter(&view);
+                    let waits = !self.manager.pending_keys().is_empty();
+                    let before = self.typists.insert(view, id);
+                    waited = before.filter(|before| waits && *before != id);
                 }
                 let config = self.manager.config();
                 let os = self
@@ -2445,6 +2453,16 @@ impl Session {
         // The pane worked in takes this view's size.
         if let Some(focused) = self.focused_pane() {
             self.sizers.worked_in.insert(focused, self.active.clone());
+        }
+        self.typed_effects(id, waited, effects);
+    }
+
+    /// Does the `effects` of client `id`'s key. A key that waited runs as
+    /// another's ends the wait: the first is its own client's, `waited`.
+    fn typed_effects(&mut self, id: u64, waited: Option<u64>, mut effects: Vec<Effect>) {
+        if let Some(before) = waited.filter(|_| !effects.is_empty()) {
+            let first = effects.remove(0);
+            self.effects(Some(before), vec![first]);
         }
         self.effects(Some(id), effects);
     }
@@ -2646,6 +2664,7 @@ impl Session {
     /// something to do by now does it (a timer done runs its line).
     /// Whether anything changed.
     fn tick(&mut self) -> bool {
+        self.shell.drop_scratch();
         self.refresh_services();
         let started = self.started();
         // Every client's view keeps time, not only the last one used: a
@@ -2662,19 +2681,27 @@ impl Session {
             for name in waiting {
                 self.enter(&name);
                 let (ticked, effects) = self.manager.tick_view();
-                if !effects.is_empty() {
-                    self.effects(None, effects);
-                }
+                self.due_effects(effects);
                 changed |= ticked;
             }
             self.enter(&active);
         }
         let expired = self.manager.expire_mode() || changed;
         let (ticked, effects) = self.manager.tick();
-        if !effects.is_empty() {
-            self.effects(None, effects);
-        }
+        self.due_effects(effects);
         expired || ticked || started
+    }
+
+    /// Does what came due with time in the view in (a key that waited for
+    /// another, a timer's line): a key's is that of whoever typed there last
+    /// (gone since: nobody's), never everyone's.
+    fn due_effects(&mut self, effects: Vec<Effect>) {
+        let typist = self.typists.get(&self.active).copied();
+        for effect in effects {
+            // `exec` is what a timer runs: what it opens takes no focus.
+            let runs = matches!(&effect, Effect::Host(line) if line.starts_with("exec "));
+            self.effects(typist.filter(|_| !runs), vec![effect]);
+        }
     }
 
     /// `exec LINE`: `LINE` (its quotes taken off) run by the shell in a
@@ -3545,7 +3572,7 @@ impl Session {
             && Some(self.manager.shown_pane(focused)) == pane
             && self.manager.tree().float(focused).is_some()
         {
-            let _ = self.command("floating toggle");
+            let _ = self.command("floating back");
         }
     }
 
@@ -3585,8 +3612,15 @@ impl Session {
                 self.pane(Some(n))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let tree = self.manager.tree();
+        let focused = tree.focused();
+        let nowhere = "bring: nothing to bring here (focus a tiled pane)";
+        // Before any is shown: refused, nothing has moved.
+        let leaf = focused.and_then(|pane| tree.leaf(pane));
+        if leaf.is_none_or(|leaf| tree.lock_of(leaf).is_some()) {
+            return Err(nowhere.to_owned());
+        }
         // Panes from other views come into this one first.
-        let focused = self.manager.tree().focused();
         for &id in &panes {
             let here = self.manager.tree().leaf(id).is_some();
             if !here {
@@ -3599,7 +3633,7 @@ impl Session {
         if self.manager.bring(&panes) {
             Ok(String::new())
         } else {
-            Err("bring: nothing to bring here (focus a tiled pane)".to_owned())
+            Err(nowhere.to_owned())
         }
     }
 
@@ -4639,10 +4673,34 @@ impl Session {
         }
     }
 
+    /// Goes to a view a timer is up in, when none is in the one in.
+    fn enter_timed(&mut self) {
+        let was = self.active.clone();
+        let waits = |view| self.manager.view_waits(view);
+        let views = self.views.iter().filter(|(_, view)| waits(view));
+        let names: Vec<String> = views.map(|(name, _)| name.clone()).collect();
+        for name in std::iter::once(was.clone()).chain(names) {
+            self.enter(&name);
+            if self.manager.chip() == "TIMER" {
+                return;
+            }
+        }
+        self.enter(&was);
+    }
+
     /// Runs `line` on i3tui's command line for a script or a program.
     fn command(&mut self, line: &str) -> Result<(), String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let was = self.active.clone();
+        let timer = matches!(words[..], ["timer", "cancel" | "stop"]);
+        if timer {
+            self.enter_timed();
+        }
         let effects = self.manager.command(line).map_err(|err| err.to_string())?;
         self.effects(None, effects);
+        if timer {
+            self.enter(&was);
+        }
         Ok(())
     }
 
@@ -8882,8 +8940,6 @@ mod id_tests {
     }
 }
 
-/// Makes the session: its scripts run, i3tui made over their config, and
-/// its first panes opened.
 /// What every program of the session finds in its environment: the
 /// session's socket and name; its id (`IMUX_SESSION_ID`, which finds it
 /// again after a rename: [`crate::client::here`]) once it is chosen.
@@ -8894,6 +8950,14 @@ fn session_env(options: &Options) -> Vec<(String, String)> {
     ]
 }
 
+/// Now, in seconds since 1970.
+fn now_secs() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
+
+/// Makes the session: its scripts run, i3tui made over their config, and
+/// its first panes opened.
 fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let shell = Arc::new(Shell::new(waker, session_env(&options), options.scrollback));
     let named = !options.first.command.is_empty();
@@ -8950,9 +9014,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         notes: crate::notes::Notes::default(),
         notes_at: Instant::now(),
         find: crate::prefetch::Find::default(),
-        started: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs()),
+        started: now_secs(),
         ending: None,
         had_panes: false,
         before_ends: None,
@@ -8973,6 +9035,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         bound: BoundKeys::default(),
         watched: 0,
         watch,
+        typists: HashMap::new(),
         services_open: None,
         runs: Runs {
             plugins,

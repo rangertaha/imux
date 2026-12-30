@@ -774,7 +774,8 @@ impl Shared {
         // Its line's rows, when they are counted as its end's.
         let line = lock(&self.line_rows).filter(|(_, numbering, _)| *numbering == at.numbering);
         *lock(&self.prompt_row) = Some((at.row, at.numbering));
-        iterm_pane::said_ended(&mut lock(&self.said), code, took, output, at.numbering);
+        let shown = code.filter(|code| !is_stop(*code));
+        iterm_pane::said_ended(&mut lock(&self.said), shown, took, output, at.numbering);
         keep_ended(
             &mut lock(&self.recent),
             Ended {
@@ -3038,6 +3039,13 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
     }
 }
 
+/// Whether `code` is what a shell says of a command stopped, not ended:
+/// 128 and SIGTSTP's, SIGTTIN's or SIGTTOU's number.
+fn is_stop(code: u32) -> bool {
+    let tstp = if cfg!(target_os = "linux") { 20 } else { 18 };
+    cfg!(unix) && [tstp, 21, 22].contains(&code.wrapping_sub(128))
+}
+
 /// A command's end said (133;D), with `code` and `cmdline`, the mark at
 /// `at`: the command said running ended, recorded (once), its failure
 /// and a long one's notice told. An end with a code of a start said
@@ -3051,6 +3059,8 @@ fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: Ma
     // A shell that says its command line as it ends (bash): its block
     // named, when nothing named it as it started.
     iterm_pane::said_named(&mut lock(&shared.said), cmdline, at.numbering);
+    // Stopped (Ctrl+Z), it has not ended: it did not fail.
+    let stopped = code.is_some_and(is_stop);
     // The command's cause, read while it still runs: its entry is told
     // in it, not in what the terminal's is once it ended.
     let mut cause = shared.cause();
@@ -3095,10 +3105,10 @@ fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: Ma
     }
     shared.keep_ended(code, took_ms, at, false);
     shared.ended.fetch_add(1, Ordering::AcqRel);
-    if let Some(code) = code.filter(|code| *code != 0) {
+    if let Some(code) = code.filter(|code| *code != 0 && !stopped) {
         failed(reading, code, "shell");
     }
-    if let Some(took) = took.filter(|took| *took >= LONG_COMMAND) {
+    if let Some(took) = took.filter(|took| *took >= LONG_COMMAND && !stopped) {
         let level = if code.is_some_and(|code| code != 0) {
             i3tui_tiles::Level::Error
         } else {
@@ -4692,6 +4702,7 @@ impl Component for Terminal {
                 // `rows`.
                 "output_rows": self.output_rows(),
                 "top_row": top_row,
+                "columns": self.size.1,
                 "cursor_row": cursor_row,
                 "alternate": alternate,
                 // Another once the rows are counted anew (the scrollback

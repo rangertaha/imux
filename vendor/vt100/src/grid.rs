@@ -160,8 +160,23 @@ impl Grid {
             // The last row is maintained to always be a valid row
             row.wrap(false);
         }
-        for row in &mut self.rows {
-            row.resize(size.cols(), crate::Cell::new());
+        // The main screen's rows keep what a narrower one hides; a full
+        // screen program draws the alternate one again (imux's patch).
+        let keeps = self.scrollback.is_some();
+        let at = usize::from(self.pos.row);
+        // Rows pushed or pulled above moved the cursor's.
+        let at = if size.rows() < self.size.rows() {
+            at.saturating_sub(pos_diff.into())
+        } else {
+            at + usize::from(pos_diff)
+        };
+        for (n, row) in self.rows.iter_mut().enumerate() {
+            if keeps {
+                let cursor = (n == at).then_some(&mut self.pos.col);
+                row.resize_kept(size.cols(), cursor);
+            } else {
+                row.resize(size.cols(), crate::Cell::new());
+            }
         }
 
         // Maintain the cursor position relative to the bottom-left corner of
@@ -762,6 +777,11 @@ impl Grid {
             // Number of rows that will simply be reset rather than pushed to
             // the scrollback.
             let num_reset = num_removed - num_pushed;
+
+            for row in &mut between[..num_removed] {
+                // Whole again in the scrollback (imux's patch).
+                row.whole();
+            }
 
             for row in &mut between[..num_reset] {
                 on_row(row);

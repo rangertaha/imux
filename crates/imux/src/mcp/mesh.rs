@@ -112,6 +112,9 @@ pub(super) fn call(dir: &Path, args: &Value) -> Result<String, String> {
 pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     use imux_kernel::params;
     let node = params::text(args, "node")?.ok_or("node: a peer's name")?;
+    if node.starts_with('-') {
+        return Err(format!("{node:?} is no node's name"));
+    }
     let command = params::text(args, "command")?.ok_or("command: the shell command line")?;
     let timeout = Duration::from_millis(params::count(args, "timeout_ms")?.unwrap_or(120_000))
         .min(super::LONGEST);

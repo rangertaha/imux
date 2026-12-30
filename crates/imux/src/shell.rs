@@ -449,6 +449,15 @@ impl Shell {
         token
     }
 
+    /// Removes the files held for panes that never came (no room): one
+    /// that opens takes its own at once.
+    pub(crate) fn drop_scratch(&self) {
+        let mut held = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
+        let gone = std::mem::take(&mut *held);
+        drop(held);
+        drop(gone);
+    }
+
     /// The file held by `token`, once: its owner's from now on.
     pub(crate) fn take_scratch(&self, token: u64) -> Option<Scratch> {
         self.scratch

@@ -2001,6 +2001,12 @@ fn plan_folder(path: &Path) -> Result<PathBuf, String> {
         return here();
     }
     let path = std::path::absolute(path).map_err(|err| err.to_string())?;
+    // A here-document is a file with no name, read as `/dev/stdin`.
+    let named = path.to_string_lossy();
+    let open = named == "/dev/stdin" || named.starts_with("/dev/fd/");
+    if open || (named.starts_with("/proc/") && named.contains("/fd/")) {
+        return here();
+    }
     path.parent().map_or_else(here, |dir| Ok(dir.to_path_buf()))
 }
 

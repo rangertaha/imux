@@ -2471,7 +2471,11 @@ fn trigger_line(action: &str, params: &[String]) -> Result<String, String> {
         let (key, value) = param
             .split_once('=')
             .ok_or_else(|| format!("{param:?}: a parameter is key=value"))?;
-        if value.contains(char::is_whitespace) {
+        if key.contains(',') || key.contains(char::is_whitespace) {
+            return Err(format!("{param:?}: a parameter's name is one word"));
+        }
+        // A comma bare would end the command: what follows it is another.
+        if value.contains(',') || value.contains(char::is_whitespace) {
             let _ = write!(line, " {key}=\"{value}\"");
         } else {
             let _ = write!(line, " {key}={value}");
@@ -3716,6 +3720,11 @@ mod tests {
     fn imux_trigger_puts_no_name_in_the_line_that_is_no_action_s() {
         assert!(super::trigger_line("none; open", &[]).is_err());
         assert!(super::trigger_line("a b", &[]).is_err());
+        assert_eq!(
+            super::trigger_line("greet", &["name=hi,kill".to_owned()]),
+            Ok("trigger greet name=\"hi,kill\"".to_owned())
+        );
+        assert!(super::trigger_line("greet", &["a,kill=1".to_owned()]).is_err());
         assert_eq!(
             super::trigger_line("deploy", &["env=two words".to_owned()]),
             Ok("trigger deploy env=\"two words\"".to_owned())

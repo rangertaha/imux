@@ -55,6 +55,9 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
   each began on: what is there now is new.
 - **U+FFFD and a soft hyphen take a column** (`WrappedScreen::print`,
   `Screen::calculate_width`), as programs count them.
+- **What a narrower screen hides comes back** (`Row::resize_kept`): the
+  main screen's lines keep their ends when it is made wider again, and in
+  the scrollback, unless written to since.
 - **The cursor stops at the scroll region's far edge from outside it too**
   (`Grid::row_inc_clamp`, `Grid::row_dec_clamp`), and a backspace after the
   last column with wrapping off goes back from that column.
