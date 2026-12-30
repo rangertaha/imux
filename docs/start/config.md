@@ -47,11 +47,17 @@ commented out. Uncomment one `include` line to use it; a
 Neovim maps them:
 
 ```
-bindsym $mod+t open                  # one key
-bindsym bracketright e errors next   # ] then e
+bindsym $mod+p open                  # one key
 leader g exec lazygit                # Space g, under the leader
 bindsym $mod+q nop                   # take a default key away
+mode "command" {
+    bindsym bracketright e errors next   # ] then e, in COMMAND
+}
 ```
+
+A shell keeps Alt+`b f d t u l c y .` and Backspace while you type in
+it, bound or not. To take one back, bind it for terminals:
+`pane "terminal" { bindsym $mod+t open }`.
 
 The [full config reference](../guide/config.md#config) has every setting,
 `include`, variables and the rest.

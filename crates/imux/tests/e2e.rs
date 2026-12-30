@@ -7908,3 +7908,40 @@ fn a_paste_goes_into_a_forms_field_and_a_nushell_panes_box() {
         read_pane(&session, nu).contains("❯ 20 + 22\n42\n")
     });
 }
+
+/// A script's pane is drawn by the scripts run again with no key pressed,
+/// and as often as its `every` says in a session where nothing else moves.
+#[test]
+fn a_scripts_pane_is_drawn_again_by_a_reload_and_as_often_as_it_asks() {
+    let session = Session::start("redrawn");
+    let init = session.dir.join("config/imux/init.rn");
+    let reload = |text: &str| {
+        std::fs::write(&init, text).unwrap();
+        let done = session.imux(&["reload", "-t", "redrawn"]);
+        assert!(done.status.success(), "{done:?}");
+    };
+    reload(r#"pub fn main() { imux::pane(#{ name: "p", render: |w, h| "the first" }); }"#);
+    let client = Attached::to(&session, 20, 160);
+    client.shows("the session", |shown| shown.contains("Input"));
+    session.call("pane.open", r#"{"kind":"p"}"#);
+    client.shows("the pane", |shown| shown.contains("the first"));
+    reload(
+        r#"pub fn main() {
+            let state = #{ n: 0 };
+            imux::pane(#{ name: "p", every: 50, render: |w, h| {
+                state.n += 1;
+                `drawn ${state.n}.`
+            } });
+        }"#,
+    );
+    let drawn = || {
+        let shown = client.shown();
+        let at = shown.rsplit_once("drawn ")?.1.split_once('.')?.0;
+        at.parse::<u32>().ok()
+    };
+    wait_for("the second's", || drawn().is_some());
+    let was = drawn().unwrap_or_default();
+    std::thread::sleep(Duration::from_secs(3));
+    let is = drawn().unwrap_or_default();
+    assert!(is >= was + 24, "60 asked for, 12 before: {}", is - was);
+}

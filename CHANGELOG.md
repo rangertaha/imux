@@ -242,6 +242,11 @@ version may break things).
 - `imux attach --view NAME` made a view of that name in each session switched to.
 - Charts: `"clear": false` cleared, a candle whose high and low don't hold its
   open and close was drawn, and a ladder's side took any number of levels.
+- In the nushell plugin, `imux keys` and `imux read` with no `-p` meant the
+  pane nushell runs in, not the focused one as `imux send` does.
+- A script's pane open while the scripts ran again (`:reload`) kept what the
+  ones before drew until a key or a resize, and one with an `every` under
+  250 ms was drawn four times a second at the most.
 - A paste did nothing in a nushell, table or channels pane: it goes into the
   box or the form's field.
 - A nushell value with a `time` column was drawn newest first whatever order

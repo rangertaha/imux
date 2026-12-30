@@ -22,7 +22,7 @@ pub fn main() {
 
     // A key bound to a function: tabs, or splits again.
     let tabbed = #{ on: false };
-    imux::bind("$mod+t", || {
+    imux::bind("$mod+p", || {
         tabbed.on = !tabbed.on;
         imux::command(if tabbed.on { "layout tabbed" } else { "layout toggle split" });
     });

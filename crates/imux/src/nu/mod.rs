@@ -794,6 +794,17 @@ impl Component for NuPane {
     /// Into the box, to run when Enter says.
     fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
         self.pane = pane.id.get();
+        self.shared.dirty.store(true, Ordering::Release);
+        // The table picked, being searched: typed in its search.
+        if let Some(view) = self.picked.and_then(|id| self.views.tables.get_mut(&id))
+            && view.pane.key_mode() == i3tui_kernel::KeyMode::Input
+        {
+            for c in text.trim_end().chars() {
+                let c = if c.is_control() { ' ' } else { c };
+                let _: Outcome = Component::key(&mut view.pane, Chord::plain(Key::Char(c)), pane);
+            }
+            return;
+        }
         self.picked = None;
         self.edit.pasted(text);
         self.shared.dirty.store(true, Ordering::Release);

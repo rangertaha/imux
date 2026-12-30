@@ -515,27 +515,34 @@ fn keys(call: &EvaluatedCall, _: &Value) -> Result<Value, LabeledError> {
     if keys.is_empty() {
         return Ok(Value::nothing(call.head));
     }
+    // With no pane named the focused one, as `send`'s is: `imux
+    // send-keys` alone means the pane it runs in.
+    let pane = match call.get_flag::<i64>("pane")? {
+        Some(pane) => pane,
+        None => kernel(call, "pane.read", &serde_json::json!({}))?
+            .into_record()?
+            .get("pane")
+            .ok_or_else(|| failed(call, "imux said no pane".to_owned()))?
+            .as_int()?,
+    };
     let mut words = args(["send-keys"]);
     words.extend(session(call)?);
-    if let Some(pane) = call.get_flag::<i64>("pane")? {
-        words.extend(["-p".to_owned(), pane.to_string()]);
-    }
-    words.push("--".to_owned());
+    words.extend(["-p".to_owned(), pane.to_string(), "--".to_owned()]);
     words.extend(keys);
     imux(call, &words, None)?;
     Ok(Value::nothing(call.head))
 }
 
 fn read(call: &EvaluatedCall, _: &Value) -> Result<Value, LabeledError> {
-    let mut words = args(["capture"]);
-    words.extend(session(call)?);
-    if let Some(pane) = call.get_flag::<i64>("pane")? {
-        words.extend(["-p".to_owned(), pane.to_string()]);
-    }
+    let mut params = serde_json::Map::new();
+    pane_param(call, &mut params)?;
     if let Some(back) = call.get_flag::<i64>("scrollback")? {
-        words.extend(["-S".to_owned(), back.to_string()]);
+        params.insert("scrollback".to_owned(), serde_json::Value::from(back));
     }
-    Ok(Value::string(imux(call, &words, None)?, call.head))
+    let read = kernel(call, "pane.read", &serde_json::Value::Object(params))?;
+    read.into_record()?
+        .remove("text")
+        .ok_or_else(|| failed(call, "imux said no text".to_owned()))
 }
 
 fn focus(call: &EvaluatedCall, _: &Value) -> Result<Value, LabeledError> {

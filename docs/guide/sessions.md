@@ -28,7 +28,8 @@ ended is refused. The session's panes do not inherit the variable.
 Unix only.
 
 A shell script drives a session as tmux's commands do (`-t` names it:
-by default the one it runs in, else 0; `-p` a pane, else the focused):
+by default the one it runs in, else 0; `-p` a pane, by default the
+one it runs in, else the focused):
 
 ```console
 $ imux send-keys -t dev 'make test' Enter   # keys by name (C-c, Up, F5) or text

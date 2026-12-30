@@ -48,7 +48,7 @@ characters at most together: a word past them is matched as typed, as
 `'word` is, never left out. `'word`, `^word`, `word$` and `!word` read
 the whole line. So a huge line never slows a keystroke.
 
-`$mod+Space /` (`/` in COMMAND) pulls up the pane search over whatever is on screen, as
+`$mod+Space f p` (`/` in COMMAND) pulls up the pane search over whatever is on screen, as
 Telescope's find_files does for files: every pane of the session, on any
 workspace or view, in a Results box (the best at the bottom, by the
 prompt, matched letters coloured), the prompt below it titled Find Panes

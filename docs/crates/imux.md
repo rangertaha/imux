@@ -220,7 +220,7 @@ With no command, `imux` attaches to session 0, starting it when it is
 not running. `--config FILE` names a config in place of
 `$XDG_CONFIG_HOME/imux/config`. Most commands take `-t NAME` for the
 session (default: the one they run in, else 0) and, where a pane is
-meant, `-p N` (default: the focused one).
+meant, `-p N` (default: the one they run in, else the focused one).
 
 ### Sessions
 

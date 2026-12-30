@@ -63,12 +63,15 @@ runs it from a shell.
 ```rust
 pub fn main() {
     let tabbed = #{ on: false };
-    imux::bind("$mod+t", || {
+    imux::bind("$mod+p", || {
         tabbed.on = !tabbed.on;
         imux::command(if tabbed.on { "layout tabbed" } else { "layout toggle split" });
     });
 }
 ```
+
+Alt+`t`, and Alt+`b f d u l c y .` and Backspace, stay the shell's while
+you type in one, bound or not: pick another key.
 
 `imux::command` runs any of imux's commands: `split v`, `workspace 3`,
 `focus left`, `floating toggle`.
@@ -178,7 +181,7 @@ pub fn main() {
         ] },
         click: |id, value| {
             if id == "hosts" { state.picked = value; }
-            if value == "Refresh" { state.load.push(state.load[0]); state.load.remove(0); }
+            else if value == "Refresh" { state.load.push(state.load[0]); state.load.remove(0); }
         },
     });
 }

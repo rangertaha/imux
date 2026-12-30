@@ -105,7 +105,7 @@ Panes a script's `main` opens replace the default shell, so `init.rn`
 can lay a session out (guarded by `if !imux::restored()`, so a restored
 session keeps its own). A script pane's `render(width, height)` returns
 its text; `key(key)` gets each key pressed in it (`"j"`, `"Ctrl+c"`);
-`every` redraws it every so many milliseconds. Closures keep state in
+`every` redraws it every so many milliseconds (50 at the least). Closures keep state in
 objects they capture:
 
 ```rust
@@ -194,6 +194,8 @@ pub fn main() {
             #{ buttons: ["Deploy", "Clear"], id: "do" },
         ] },
         click: |id, value| {
+            // A list's click gives its line's number, not a label.
+            if id != "do" { return; }
             if value == "Deploy" {
                 state.runs += 1;
                 imux::task(#{ name: "deploy", command: "./deploy.sh",

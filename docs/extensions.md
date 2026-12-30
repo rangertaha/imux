@@ -19,7 +19,7 @@ lines, a layout, keys bound to functions, commands of your own.
 ```rust
 // ~/.config/imux/init.rn
 pub fn main() {
-    imux::bind("$mod+t", || imux::command("layout tabbed"));
+    imux::bind("$mod+p", || imux::command("layout tabbed"));
     imux::define("run", |args| imux::send(`${args}\n`));
 }
 ```

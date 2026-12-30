@@ -11,7 +11,7 @@
 //!   say something on the command line (`imux::notify`) and post a
 //!   notice, counted on the bar (`imux::notice("warn", "disk 90%")`);
 //! - add config lines (`imux::config`) and bind keys to its functions
-//!   (`imux::bind("$mod+t", || ...)`), while the session starts;
+//!   (`imux::bind("$mod+p", || ...)`), while the session starts;
 //! - add commands to the command line (`imux::define("name", |args| ...)`);
 //! - add segments to the panes' status line (`imux::segment("name",
 //!   |pane| ...)`), named in the config's `statusline`;
@@ -548,6 +548,12 @@ struct Registry {
     /// How many times a task was set: with how many there are, whether
     /// the tasks changed since the monitor was last given them.
     tasks_set: u64,
+    /// How many times the scripts ran: a pane drawn by an earlier run's
+    /// is drawn again.
+    started: u64,
+    /// When the panes drawn every so often are due again, by name: each
+    /// put here as it is drawn, so one out of sight wakes nothing.
+    panes_due: std::collections::HashMap<String, Instant>,
     /// The timer whose function runs now, if one does: an `imux::after`
     /// it makes waits [`SHORTEST_EVERY`] at least.
     in_timer: Option<u64>,
@@ -1128,7 +1134,7 @@ fn pane(def: &Object) {
             every: every
                 .and_then(|ms| u64::try_from(ms).ok())
                 .filter(|ms| *ms > 0)
-                .map(Duration::from_millis),
+                .map(|ms| Duration::from_millis(ms).max(SHORTEST_EVERY)),
         })
     };
     with(|r| match read() {
@@ -2437,14 +2443,20 @@ fn cancel(id: i64) {
 
 /// When the scripts want the session's loop next, if they do: now, with
 /// what they asked left for the next turn ([`take_some`]), else when the
-/// next timer is due.
+/// next timer is due, or a pane drawn every so often.
 pub(crate) fn next_due() -> Option<Instant> {
     with(|r| {
-        if r.actions.is_empty() {
-            r.timers.iter().map(|timer| timer.due).min()
-        } else {
-            Some(Instant::now())
+        if !r.actions.is_empty() {
+            return Some(Instant::now());
         }
+        let timers = r.timers.iter().map(|timer| timer.due);
+        let due = timers.chain(r.panes_due.values().copied()).min();
+        if !r.panes_due.is_empty() {
+            // Said once: drawn, it is due again.
+            let now = Instant::now();
+            r.panes_due.retain(|_, at| *at > now);
+        }
+        due
     })
 }
 
@@ -3226,6 +3238,7 @@ pub(crate) fn start(session: &str, files: &[PathBuf], restored: bool) -> Vec<Str
             // Counted on: the tasks the monitor was given are none of
             // these.
             tasks_set: r.tasks_set + 1,
+            started: r.started + 1,
             starting: true,
             restored,
             session: session.to_owned(),
@@ -3851,6 +3864,11 @@ pub(crate) struct ScriptPane {
     theme: i3tui_tiles::Theme,
     /// When it last asked its script what to draw, and how large.
     drawn: Option<(Instant, u16, u16)>,
+    /// Which run of the scripts drew it.
+    run: u64,
+    /// The last run it said it was stale for: once each, as one out of
+    /// sight is not drawn and would have the session draw on and on.
+    said: std::cell::Cell<u64>,
     /// A key came since: draw again.
     changed: bool,
 }
@@ -3866,8 +3884,16 @@ impl ScriptPane {
             widgets: None,
             theme: i3tui_tiles::Theme::default(),
             drawn: None,
+            run: 0,
+            said: std::cell::Cell::new(0),
             changed: true,
         })
+    }
+
+    /// The scripts' run now, when they ran again (`:reload`) since it was
+    /// drawn.
+    fn outrun(&self) -> Option<u64> {
+        Some(with(|r| r.started)).filter(|run| *run != self.run)
     }
 
     /// Shows `node`, in the tree there is when there is one.
@@ -3938,13 +3964,26 @@ impl Component for ScriptPane {
             None => true,
             Some((at, width, height)) => {
                 self.changed
+                    || self.outrun().is_some()
                     || (width, height) != (area.width, area.height)
                     || every.is_some_and(|every| at.elapsed() >= every)
             }
         };
         if due {
             self.changed = false;
-            self.drawn = Some((Instant::now(), area.width, area.height));
+            let now = Instant::now();
+            self.drawn = Some((now, area.width, area.height));
+            self.run = with(|r| {
+                if let Some(every) = every {
+                    r.panes_due.insert(self.name.clone(), now + every);
+                }
+                r.started
+            });
+            if let Some(def) = &def
+                && self.title != def.title
+            {
+                self.title.clone_from(&def.title);
+            }
             let given: Result<Value, String> = match &def {
                 Some(def) => {
                     let what = format!("pane {}", def.name);
@@ -4043,6 +4082,9 @@ impl Component for ScriptPane {
             .is_some_and(|widgets| Component::<i3tui_tiles::NoApp>::stale(&widgets.pane));
         moved
             || self.changed
+            || self
+                .outrun()
+                .is_some_and(|run| self.said.replace(run) != run)
             || match (self.drawn, self.def().and_then(|def| def.every)) {
                 (Some((at, ..)), Some(every)) => at.elapsed() >= every,
                 (None, _) => true,
@@ -5337,9 +5379,26 @@ mod tests {
             run(
                 r#"pub fn main() { imux::pane(#{ name: "p", title: "P", render: |w, h| "new" }); }"#,
             );
-            pane.changed = true;
+            assert!(Component::<i3tui_tiles::NoApp>::stale(&pane));
+            assert!(
+                !Component::<i3tui_tiles::NoApp>::stale(&pane),
+                "said once: out of sight, it is not drawn"
+            );
             pane.render(area, &mut buf, &view);
             assert_eq!(pane.lines, ["new"]);
+            assert_eq!(pane.title, "P");
+            assert!(!Component::<i3tui_tiles::NoApp>::stale(&pane));
+            // One every so often wakes the loop when it is due, once: it
+            // is due again when it is drawn.
+            assert_eq!(next_due(), None);
+            run(
+                r#"pub fn main() { imux::pane(#{ name: "p", title: "Q", every: 1, render: |w, h| "x" }); }"#,
+            );
+            pane.render(area, &mut buf, &view);
+            assert_eq!(pane.title, "Q");
+            std::thread::sleep(SHORTEST_EVERY);
+            assert!(next_due().is_some_and(|due| due <= Instant::now()));
+            assert_eq!(next_due(), None);
         });
     }
 
