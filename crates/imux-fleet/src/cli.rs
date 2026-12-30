@@ -391,6 +391,11 @@ impl Extension {
                 told: false,
             },
         );
+        // Renamed as the panes opened, and not heard of yet: the gates are
+        // this session's, by its name now.
+        if let Some(name) = self.session.name_now() {
+            self.streams = imux_kernel::stream::Streams::new(&self.imux, Some(&name));
+        }
         // Recorded first: whatever the gates come to, the run is kept.
         // A gate that cannot be opened closes its pane, and the node
         // ends as one closed does.

@@ -753,11 +753,15 @@ impl Agents {
                 let (name, agent) = self.agent(params)?;
                 let about = Self::about(&name, agent);
                 let changes = agent.worktree.as_ref().map(|(path, _, base)| {
-                    json!({
-                        "status": git(path, &["status", "--porcelain"]).unwrap_or_default(),
-                        "stat": git(path, &["diff", "--stat", base]).unwrap_or_default(),
-                        "diff": git(path, &["diff", base]).map(|diff| truncate(&diff, 200_000)).unwrap_or_default(),
-                    })
+                    let read = || -> Result<Value, String> {
+                        Ok(json!({
+                            "status": git(path, &["status", "--porcelain"])?,
+                            "stat": git(path, &["diff", "--stat", base])?,
+                            "diff": truncate(&git(path, &["diff", base])?, 200_000),
+                        }))
+                    };
+                    // Not known is said, never taken for none.
+                    read().unwrap_or_else(|why| json!({ "error": why }))
                 });
                 // All it wrote, not its screen: a narrow pane or a short
                 // scrollback cuts nothing from it.

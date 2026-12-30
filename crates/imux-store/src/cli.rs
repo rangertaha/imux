@@ -88,7 +88,7 @@ struct Cli {
     /// The database's folder [default: `$XDG_STATE_HOME/imux/store`]
     #[arg(long)]
     db: Option<PathBuf>,
-    /// The archive's size cap, in megabytes
+    /// The archive's size cap, in megabytes; 0 is none
     #[arg(long, default_value_t = 200)]
     archive_mb: usize,
     /// How many days of metrics samples are kept; 0 keeps them for ever
@@ -432,6 +432,10 @@ impl Store {
         }
         // One that is not there, or is no terminal, has no streams.
         self.session.call("pane.streams", json!({ "pane": pane }))?;
+        // Renamed, and not heard of yet: read by its name now.
+        if let Some(name) = self.session.name_now() {
+            self.target = Some(name);
+        }
         let (mut child, mut out) =
             imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref())
                 .read(pane, "output")?;
@@ -875,7 +879,10 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             watched: std::collections::BTreeMap::new(),
             imux,
             target,
-            cap: cli.archive_mb * 1024 * 1024 / CHUNK,
+            cap: match cli.archive_mb {
+                0 => usize::MAX,
+                most => most.saturating_mul(1024 * 1024) / CHUNK,
+            },
             archived: None,
             metrics: Retention::new(Kept::Metric, days(cli.metrics_days)),
             events: Retention::new(Kept::Event, days(cli.event_days)),

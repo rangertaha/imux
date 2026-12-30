@@ -225,6 +225,16 @@ impl Session {
         Err(format!("{method}: the session did not answer"))
     }
 
+    /// The session's name now, asked of it: a rename may not have been heard
+    /// of yet (it comes as an event). None from a build that does not say.
+    pub fn name_now(&mut self) -> Option<String> {
+        let metrics = self.call("session.metrics", Value::Null).ok()?;
+        metrics["session"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    }
+
     /// Publishes event `topic`.
     pub fn publish(&mut self, topic: &str, data: Value) -> Result<(), String> {
         self.send(&ToKernel::Publish {

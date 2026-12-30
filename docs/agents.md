@@ -32,7 +32,7 @@ for an answer, waiting for a person (only you answer those: an
 orchestrator's answer is refused), done or failed. `agent.result` gives
 its output (all it wrote, as text, from its first byte: the newest
 256 KiB, whatever its pane's size or scrollback) and its worktree's changes (status, stat, diff from where it
-began).
+began), or an `error` when they cannot be read.
 
 ```toml
 # ~/.config/imux/agents.toml (all optional)

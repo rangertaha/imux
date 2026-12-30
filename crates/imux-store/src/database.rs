@@ -1414,11 +1414,16 @@ impl Database {
         hashes: Vec<String>,
     ) -> Result<Vec<file_chunk::Model>, String> {
         self.run(None, |conn| async move {
-            let rows = file_chunk::Entity::find()
-                .filter(file_chunk::Column::Hash.is_in(hashes))
-                .order_by_desc(file_chunk::Column::AtMs)
-                .all(&conn.db)
-                .await?;
+            let mut rows = Vec::new();
+            // SQLite's most variables a statement: a batch at a time.
+            for batch in hashes.chunks(1000) {
+                let found = file_chunk::Entity::find()
+                    .filter(file_chunk::Column::Hash.is_in(batch))
+                    .order_by_desc(file_chunk::Column::AtMs)
+                    .all(&conn.db)
+                    .await?;
+                rows.extend(found);
+            }
             let mut seen = std::collections::HashSet::new();
             Ok(rows
                 .into_iter()
@@ -1626,29 +1631,24 @@ impl Database {
     }
 
     /// Everything kept of session `from` is session `to`'s: it was renamed.
+    /// Its nodes' doors are not: they are shut as it is.
     pub(crate) fn rename_session(&self, from: &str, to: &str) {
-        use sea_orm::sea_query::Expr;
+        use sea_orm::{ConnectionTrait as _, Statement};
         let (from, to) = (from.to_owned(), to.to_owned());
         self.write("renamed session", |conn| async move {
             let txn = conn.db.begin().await?;
-            archive::Entity::update_many()
-                .col_expr(archive::Column::Session, Expr::value(to.clone()))
-                .filter(archive::Column::Session.eq(from.clone()))
-                .exec(&txn)
+            for table in ["archive", "event", "metric", "typed", "span"] {
+                // An entry kept by both names (ended as the session was
+                // renamed) is one.
+                txn.execute_raw(Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Sqlite,
+                    format!("UPDATE OR REPLACE {table} SET session = ? WHERE session = ?"),
+                    [to.clone().into(), from.clone().into()],
+                ))
                 .await?;
-            event::Entity::update_many()
-                .col_expr(event::Column::Session, Expr::value(to.clone()))
-                .filter(event::Column::Session.eq(from.clone()))
-                .exec(&txn)
-                .await?;
-            metric::Entity::update_many()
-                .col_expr(metric::Column::Session, Expr::value(to.clone()))
-                .filter(metric::Column::Session.eq(from.clone()))
-                .exec(&txn)
-                .await?;
-            typed::Entity::update_many()
-                .col_expr(typed::Column::Session, Expr::value(to))
-                .filter(typed::Column::Session.eq(from))
+            }
+            mesh_door::Entity::delete_many()
+                .filter(mesh_door::Column::Session.eq(from))
                 .exec(&txn)
                 .await?;
             txn.commit().await
@@ -2093,6 +2093,26 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_session_s_rows_go_with_it_an_entry_kept_twice_too() {
+        with_database("renamed", |dir| {
+            let database = open(dir);
+            database.keep_event("a", "pane.opened", &json!({ "pane": 1 }));
+            let entry = json!({ "id": 1, "at_ms": 5, "kind": "command", "text": "make" });
+            for session in ["a", "b"] {
+                database.keep_typed(&json!(session), &entry);
+            }
+            database.rename_session("a", "b");
+            let rows = |found: Result<Value, String>| {
+                found.map(|found| found.as_array().map_or(0, Vec::len))
+            };
+            assert_eq!(rows(database.events("b", "", 10)), Ok(1));
+            assert_eq!(rows(database.events("a", "", 10)), Ok(0));
+            assert_eq!(rows(database.typed("make", None, Some("b"), 10)), Ok(1));
+            assert_eq!(rows(database.typed("make", None, Some("a"), 10)), Ok(0));
+        });
+    }
+
+    #[test]
     fn chunks_are_found_newest_first_and_the_oldest_let_go_past_the_most() {
         with_database("chunks", |dir| {
             let database = open(dir);
@@ -2124,6 +2144,11 @@ mod tests {
                 Some("/b"),
                 "the newest place"
             );
+            // More than one statement may ask for.
+            let mut many: Vec<String> = (0..40_000).map(|at| format!("{at:064x}")).collect();
+            many.push("a".repeat(64));
+            let found = database.find_chunks(many);
+            assert!(found.is_ok_and(|found| found.len() == 1));
             // A file kept again: its old places gone.
             let kept = database.keep_chunks("/a".to_owned(), vec![row('c', "/a", 3)], 10);
             assert!(kept.is_ok(), "{kept:?}");

@@ -1269,7 +1269,7 @@ fn by_name<T>(
     mut reach: impl FnMut(Option<&str>) -> Result<T, String>,
 ) -> Result<T, String> {
     match reach(target.as_deref()) {
-        Err(err) => match name_now(session) {
+        Err(err) => match session.name_now() {
             Some(name) if target.as_deref() != Some(name.as_str()) => {
                 *target = Some(name);
                 reach(target.as_deref())
@@ -1278,16 +1278,6 @@ fn by_name<T>(
         },
         done => done,
     }
-}
-
-/// The session's name now (`session` of `session.metrics`): none from a
-/// build that does not say.
-fn name_now(session: &mut Session) -> Option<String> {
-    let metrics = session.call("session.metrics", json!({})).ok()?;
-    metrics["session"]
-        .as_str()
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
 }
 
 /// How long a run that failed waits to see whether the session went: a
