@@ -439,6 +439,13 @@ impl Notes {
                 return Ok(path);
             }
         }
+        // Dated ahead of the clock (a file from another machine), what an
+        // editor saves would be older than it, and never taken in.
+        let now = crate::kept::millis(SystemTime::now());
+        let at_ms = kept.at_ms.min(now);
+        if at_ms < kept.at_ms {
+            state.put(KIND, id, &kept.text, at_ms)?;
+        }
         let told = |err: std::io::Error| format!("{}: {err}", path.display());
         imux_kernel::dirs::write_whole(&path, kept.text.as_bytes()).map_err(told)?;
         // As old as the note: only an editor's save is newer.
@@ -446,7 +453,7 @@ impl Notes {
             .append(true)
             .open(&path)
             .and_then(|file| {
-                file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(kept.at_ms))
+                file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(at_ms))
             })
             .map_err(told)?;
         Ok(path)

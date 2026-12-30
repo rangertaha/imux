@@ -254,6 +254,18 @@ version may break things).
   drawn, or the colour's numbers changed the text. Struck-out text is drawn.
 - A pane shown only in a second place (`y` then `p`, its own closed) was
   listed as on no workspace and in no view.
+- A session named `restoring`, its layout kept in a file, stopped every
+  command until that file was deleted.
+- `imux backup` left out sessions with `.new-` in their name.
+- What was written in a note dated ahead of the clock was lost.
+- A typed line too long for the input history was kept in part.
+- `:exec`, `:popup` and an FDC3 launch from a pane whose folder was deleted
+  ran in the home folder. They're refused.
+- Copying an iterm block with no output emptied the clipboard.
+- A pane the finder floated to show a line stayed floating once the line was
+  copied.
+- `view follow` asked someone following another view where they couldn't see
+  it, and `view leave` answered in the view left.
 - A client that left went on deciding the size of the panes it worked in.
 - Two views of different sizes showing a pane no one had typed in sized its
   program over and over: the first to show it sizes it.

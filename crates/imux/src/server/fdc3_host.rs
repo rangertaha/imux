@@ -589,7 +589,7 @@ impl super::Session {
         let raiser = raiser.and_then(|raiser| self.pane(Some(raiser)).ok());
         let spawn = crate::term::Spawn {
             command: crate::shell::script(run),
-            cwd: raiser.and_then(|raiser| self.manager.pane_cwd(raiser)),
+            cwd: self.folder_of(raiser)?,
             name: Some(intent.to_owned()),
             ..crate::term::Spawn::default()
         };

@@ -8189,6 +8189,89 @@ fn the_focus_on_a_second_place_is_its_panes() {
     assert_eq!(one["shown"], true, "{panes}");
     assert_eq!(one["workspace"], 1, "{panes}");
     assert_eq!(one["views"].as_array().map(Vec::len), Some(1), "{panes}");
+    let pane = one["pane"].as_u64().unwrap();
+    let laid = session.call(
+        "pane.layout",
+        &format!(r#"{{"pane": {pane}, "layout": "tabbed"}}"#),
+    );
+    assert_eq!(laid["pane"], pane, "{laid}");
+}
+
+/// A pane floated to show a line of it goes back in the tiling once the
+/// line is copied, and one tiled by hand meanwhile stays so.
+#[test]
+fn a_pane_copied_from_goes_back_where_it_was() {
+    let session = Session::start("copied");
+    let mut client = Attached::to(&session, 24, 80);
+    client.shows("the pane", |shown| !shown.trim().is_empty());
+    let run = |line: &str| {
+        let out = session.imux(&["run", "-t", "copied", line]);
+        assert!(out.status.success(), "{line}: {out:?}");
+    };
+    let file = session.dir.join("layout.json");
+    let floats = || {
+        run(&format!("export-layout {}", file.display()));
+        let layout: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+        let workspaces = layout["tree"]["workspaces"].as_object().unwrap();
+        let all = workspaces
+            .values()
+            .filter_map(|ws| ws["floating"].as_array());
+        all.flatten().count() > 0
+    };
+    let sent = session.imux(&["send-keys", "-t", "copied", "echo NEEDLE", "Enter"]);
+    assert!(sent.status.success(), "{sent:?}");
+    client.shows("its line", |shown| shown.contains("NEEDLE"));
+    for by_hand in [false, true] {
+        run("reveal 1 NEEDLE");
+        wait_for("the pane floating", floats);
+        if by_hand {
+            run("floating toggle");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        client.type_in("y");
+        wait_for("the line copied", || {
+            session.call("pane.list", "{}")[0]["status"]["copy_mode"] == false
+        });
+        wait_for("the pane tiled", || !floats());
+    }
+}
+
+/// A command from a pane whose folder was deleted is refused, never run in
+/// the home folder.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_command_from_a_deleted_folder_is_refused() {
+    let name = "nofolder";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let folder = work.to_str().unwrap();
+    let out = session
+        .command(&["new", "-s", name, "-d", "--", "sh", "-c"])
+        .arg(format!("cd '{folder}'; exec sleep 600"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let cwd = || session.call("pane.list", "{}")[0]["status"]["cwd"].clone();
+    wait_for("the pane in the folder", || cwd() == folder);
+    std::fs::remove_dir_all(&work).unwrap();
+    assert_eq!(cwd(), folder);
+    let ran = session.dir.join("ran");
+    for word in ["exec", "popup"] {
+        let line = format!("{word} touch '{}'", ran.display());
+        let out = session.imux(&["run", "-t", name, &line]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            !out.status.success() && said.contains("no such folder"),
+            "{out:?}"
+        );
+    }
+    assert!(!ran.exists());
 }
 
 /// A session `name` in a new folder, its first pane a program that writes

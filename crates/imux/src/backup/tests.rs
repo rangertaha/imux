@@ -455,3 +455,18 @@ fn a_hidden_line_is_edited_as_it_is_typed() {
     assert_eq!(line(b"words\x03"), None);
     assert_eq!(line(b"\r"), None);
 }
+
+/// Every session is backed up, whatever its name: only a file half written
+/// is left out.
+#[test]
+fn a_session_named_like_a_file_half_written_is_kept() {
+    let left = |file: &str| left_out("state", Path::new(file));
+    assert!(!left("api.new-ui.json"));
+    assert!(!left("api.new-ui.kept"));
+    assert!(!left("restoring.json"));
+    assert!(left("web.json.new-4711-0"));
+    assert!(left(journal::FILE));
+    assert!(!crate::paths::valid_name(
+        journal::FILE.trim_end_matches(".json")
+    ));
+}

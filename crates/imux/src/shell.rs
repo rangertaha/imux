@@ -174,6 +174,8 @@ pub(crate) struct Shell {
     pub(crate) tutors: AtomicU64,
     /// What copy mode copied, the newest first: the paste buffers.
     buffers: Mutex<Vec<String>>,
+    /// The line that puts the pane copied from back in the tiling.
+    tiles: Mutex<Option<String>>,
     /// The copy mode searches typed, the oldest first: one history for
     /// every pane, as vim's `/` keeps one.
     searches: Mutex<Vec<String>>,
@@ -277,13 +279,21 @@ pub(crate) fn script(line: &str) -> Vec<String> {
 /// `/proc` on Linux, `lsof` on macOS and the BSDs; none on Windows.
 pub(crate) fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
     if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
-        return Some(cwd);
+        // One deleted is told as ` (deleted)` after its path: its path
+        // still, which whoever starts something there finds is none.
+        let gone = cwd.to_str().and_then(|cwd| cwd.strip_suffix(" (deleted)"));
+        return Some(match gone {
+            Some(gone) if !cwd.exists() => gone.into(),
+            _ => cwd,
+        });
     }
     if cfg!(any(windows, target_os = "linux", target_os = "android")) {
         return None;
     }
     let out = std::process::Command::new("lsof")
         .args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
+        // Its paths as they are, not escaped as in the C locale.
+        .env("LC_ALL", "en_US.UTF-8")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -442,6 +452,20 @@ impl Shell {
         buffers.retain(|kept| *kept != text);
         buffers.insert(0, text);
         buffers.truncate(BUFFERS);
+    }
+
+    /// The pane copied from goes back in the tiling once what it copied
+    /// is on the clipboard, when `back` says so: an outcome is one thing.
+    pub(crate) fn tile_after_copy(&self, back: i3tui_tiles::Outcome) {
+        if let i3tui_tiles::Outcome::Host(line) = back {
+            *self.tiles.lock().unwrap_or_else(PoisonError::into_inner) = Some(line);
+        }
+    }
+
+    /// The line that puts the pane just copied from back in the tiling.
+    pub(crate) fn takes_tiling(&self) -> Option<String> {
+        let mut tiles = self.tiles.lock().unwrap_or_else(PoisonError::into_inner);
+        tiles.take()
     }
 
     /// The copy mode searches typed, the oldest first.

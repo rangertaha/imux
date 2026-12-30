@@ -81,6 +81,15 @@ const INSTRUMENT: &str = "instrument";
 /// `setting NAME VALUE`: what `:set` set, kept in the config file.
 const SETTING: &str = "setting";
 const REVEAL: &str = "reveal";
+
+/// `reveal back ID`: the pane of terminal ID, floated to show a line of
+/// it, put back in the tiling ([`tile_back`]).
+const BACK: &str = "back";
+
+/// The line that puts the pane of terminal `id` back in the tiling.
+pub(crate) fn tile_back(id: u64) -> String {
+    format!("{REVEAL} {BACK} {id}")
+}
 /// `input`: the input history found (as Telescope finds files), the one
 /// picked pasted into the focused terminal (`input paste N`).
 const TYPED: &str = "input";
@@ -1907,6 +1916,19 @@ impl Session {
         self.manager.shown_elsewhere(&views);
     }
 
+    /// `view leave`: client `by` back in its own view, where it is told.
+    fn view_leave(&mut self, by: Option<u64>) -> Result<String, String> {
+        let id = by.ok_or("view leave: from a client")?;
+        if let Some(client) = self.clients.get_mut(&id) {
+            client.following = None;
+            let own = client.view.clone();
+            self.enter(&own);
+        }
+        self.areas.clear();
+        self.fit();
+        Ok("back in your own view".to_owned())
+    }
+
     /// `view follow NAME [type]`, `view copy NAME`, `view leave`, `view
     /// answer CLIENT yes|no`: client `by` follows, copies or leaves another
     /// view, or a followed view's person answers.
@@ -1937,6 +1959,11 @@ impl Session {
                 // One who only looks on cannot answer.
                 let mut clients = self.clients.values();
                 let asked = clients.any(|client| client.view == name && !client.read_only);
+                let mut clients = self.clients.values();
+                let sees = |client: &Client| client.view == name && client.shown() == name;
+                if asked && !clients.any(|client| sees(client) && !client.read_only) {
+                    return Err(format!("{name} follows another view: ask again later"));
+                }
                 if asked {
                     // The followed view's people are asked first: never
                     // over what they have open (their `:` line, a y/n
@@ -2008,15 +2035,7 @@ impl Session {
                 self.manager.take_arrangement(theirs);
                 Ok(format!("your view is arranged as {name}'s"))
             }
-            "leave" => {
-                let id = by.ok_or("view leave: from a client")?;
-                if let Some(client) = self.clients.get_mut(&id) {
-                    client.following = None;
-                }
-                self.areas.clear();
-                self.fit();
-                Ok("back in your own view".to_owned())
-            }
+            "leave" => self.view_leave(by),
             _ => Err("view follow NAME [type] | copy NAME | leave".to_owned()),
         }
     }
@@ -2434,7 +2453,12 @@ impl Session {
                     }
                     self.host(by, DETACH);
                 }
-                Effect::Copy(text) => self.copy(&text),
+                Effect::Copy(text) => {
+                    self.copy(&text);
+                    if let Some(line) = self.shell.takes_tiling() {
+                        let _ = self.reveal(line.trim_start_matches(REVEAL).trim());
+                    }
+                }
                 Effect::Host(line) => {
                     // A person's key ran it: what it opens takes the focus.
                     self.manager.set_person(by.is_some());
@@ -2580,11 +2604,13 @@ impl Session {
                     EXPORT_LAYOUT | IMPORT_LAYOUT | APPEND_LAYOUT => self.layout_file(word, rest),
                     POPUP => {
                         let spawn = if rest.is_empty() {
-                            Spawn::default()
+                            Ok(Spawn::default())
                         } else {
                             self.spawn_here(rest)
                         };
-                        self.pop_up(&spawn).map(|_| String::new())
+                        spawn
+                            .and_then(|spawn| self.pop_up(&spawn))
+                            .map(|_| String::new())
                     }
                     // Claimed as the host's, never left unsaid.
                     FIND => Err(format!("{FIND} takes nothing, or {PANES}")),
@@ -2645,7 +2671,7 @@ impl Session {
         if line.trim().is_empty() {
             return Err("exec: what to run".to_owned());
         }
-        let spawn = self.spawn_here(line);
+        let spawn = self.spawn_here(line)?;
         self.manager
             .open_saved(term::NAME, &spawn.to_saved())
             .map(|_| String::new())
@@ -2654,10 +2680,10 @@ impl Session {
 
     /// `line` run by the shell where the focused pane runs: on its host
     /// over ssh, else in its directory.
-    fn spawn_here(&self, line: &str) -> Spawn {
+    fn spawn_here(&self, line: &str) -> Result<Spawn, String> {
         let focused = self.manager.tree().focused();
         let remote = focused.and_then(|id| self.manager.pane_remote(id));
-        match remote {
+        Ok(match remote {
             // ssh as the pane's was run, its user, port and options kept.
             Some(mut command) => Spawn {
                 command: {
@@ -2669,10 +2695,18 @@ impl Session {
             },
             None => Spawn {
                 command: crate::shell::script(line),
-                cwd: focused.and_then(|id| self.manager.pane_cwd(id)),
+                cwd: self.folder_of(focused)?,
                 ..Spawn::default()
             },
-        }
+        })
+    }
+
+    /// The folder pane `id` is in, for a command to run in: refused when
+    /// it was deleted, never run elsewhere (the terminal would start it
+    /// in the home folder).
+    fn folder_of(&self, id: Option<i3tui_tiles::PaneId>) -> Result<Option<PathBuf>, String> {
+        let cwd = id.and_then(|id| self.manager.pane_cwd(id));
+        folder(cwd)
     }
 
     /// The panes as the pane search lists them, in the tree's order:
@@ -3453,6 +3487,10 @@ impl Session {
     /// is left.
     fn reveal(&mut self, rest: &str) -> Result<(), String> {
         let (number, line) = rest.split_once(' ').unwrap_or((rest, ""));
+        if number == BACK {
+            self.tile(line);
+            return Ok(());
+        }
         // `terminal:ID`: the pane its terminal is (a table's source's).
         let id = if let Some(terminal) = number.strip_prefix("terminal:") {
             terminal
@@ -3475,13 +3513,27 @@ impl Session {
         // Floated for the line only when it floats now and did not: a
         // locked pane stays where it is, and copy mode's end then floats
         // nothing back.
-        let floated_before = self.manager.tree().float(id).is_some();
+        let place = self.placed(id).unwrap_or(id);
+        let floated_before = self.manager.tree().float(place).is_some();
         if !floated_before {
             let _ = self.command("floating toggle");
         }
-        let float = !floated_before && self.manager.tree().float(id).is_some();
+        let float = !floated_before && self.manager.tree().float(place).is_some();
         self.in_pane(id, &crate::term::reveal_command(float, line))
             .map(drop)
+    }
+
+    /// The pane of terminal `id`, floated to show a line of it, tiled
+    /// again: unless it was since, by hand.
+    fn tile(&mut self, id: &str) {
+        let pane = id.parse().ok().and_then(|id| self.pane_of_terminal(id));
+        let focused = self.manager.tree().focused();
+        if let Some(focused) = focused
+            && Some(self.manager.shown_pane(focused)) == pane
+            && self.manager.tree().float(focused).is_some()
+        {
+            let _ = self.command("floating toggle");
+        }
     }
 
     /// Whether pane `id` is a terminal, a program running in it.
@@ -3680,12 +3732,8 @@ impl Session {
     ) -> Result<i3tui_tiles::PaneId, String> {
         // Told no folder, a command runs in the focused pane's (a shell
         // alone does already, however it is opened).
-        let cwd = match folder(cwd)? {
-            None if !command.is_empty() => self
-                .manager
-                .tree()
-                .focused()
-                .and_then(|id| self.manager.pane_cwd(id)),
+        let cwd = match folder(cwd.map(PathBuf::from))? {
+            None if !command.is_empty() => self.folder_of(self.manager.tree().focused())?,
             told => told,
         };
         self.pop_up(&Spawn {
@@ -3756,6 +3804,7 @@ impl Session {
         number
             .map(|number| self.pane(Some(number)))
             .transpose()
+            .map(|id| id.map(|id| self.placed(id).unwrap_or(id)))
             .map_err(|why| format!("beside: {why}"))
     }
 
@@ -3773,6 +3822,7 @@ impl Session {
                 "no layout {layout:?}: cards, carousel, tabbed, stacking, splitv or splith"
             ));
         };
+        let id = self.placed(id).unwrap_or(id);
         self.manager.lay_out_pane(id, layout)?;
         Ok(serde_json::json!({ "pane": pane }))
     }
@@ -4687,7 +4737,7 @@ impl Session {
             } => {
                 let spawn = Spawn {
                     command,
-                    cwd: folder(cwd)?,
+                    cwd: folder(cwd.map(PathBuf::from))?,
                     env,
                     hold,
                     name,
@@ -7774,8 +7824,8 @@ fn connect_service(
 /// The folder a pane is asked to start in, when one is: refused when it
 /// is not one, rather than started elsewhere (the terminal would start
 /// it in the home folder) as if it were.
-fn folder(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
-    match cwd.map(PathBuf::from) {
+fn folder(cwd: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    match cwd {
         Some(cwd) if !cwd.is_dir() => Err(format!("no such folder: {}", cwd.display())),
         cwd => Ok(cwd),
     }
@@ -9397,13 +9447,13 @@ mod tests {
     #[test]
     fn a_folder_that_is_not_one_is_refused_not_the_home_folder() {
         assert_eq!(folder(None), Ok(None));
-        assert_eq!(folder(Some("/".to_owned())), Ok(Some(PathBuf::from("/"))));
+        assert_eq!(folder(Some("/".into())), Ok(Some(PathBuf::from("/"))));
         assert_eq!(
-            folder(Some("/no/such/folder".to_owned())),
+            folder(Some("/no/such/folder".into())),
             Err("no such folder: /no/such/folder".to_owned())
         );
         // A file is no folder either.
-        assert!(folder(Some("/dev/null".to_owned())).is_err());
+        assert!(folder(Some("/dev/null".into())).is_err());
     }
 
     #[test]

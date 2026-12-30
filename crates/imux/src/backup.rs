@@ -150,6 +150,15 @@ fn files(name: &str, root: &Path) -> Result<Vec<PathBuf>, String> {
 /// database: taken in by its next run, the only copy until then.
 const CLOUD_LEFT: &str = "cloud/errored.tfstate";
 
+/// Whether `file` is one being written ([`dirs::write_whole`]: its name,
+/// then `.new-PID-N`), never a session with `.new-` in its name.
+fn half_written(file: &str) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    file.rsplit_once(".new-")
+        .and_then(|(_, end)| end.split_once('-'))
+        .is_some_and(|(process, n)| number(process) && number(n))
+}
+
 fn left_out(name: &str, path: &Path) -> bool {
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     if file.starts_with(STAGED) || file.starts_with(ASIDE) {
@@ -165,7 +174,7 @@ fn left_out(name: &str, path: &Path) -> bool {
             || DATABASES
                 .iter()
                 .any(|database| path.to_string_lossy().starts_with(database))
-            || file.contains(".new-")
+            || half_written(&file)
             || [".lock", ".sock", ".socket", ".moved"]
                 .iter()
                 .any(|end| file.ends_with(end)))

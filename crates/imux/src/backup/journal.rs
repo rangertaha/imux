@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{ASIDE, WAIT, at};
 
-/// The journal, in the state folder.
-pub(super) const FILE: &str = "restoring.json";
+/// The journal, in the state folder: a name no session's layout has
+/// (none starts with a dot).
+pub(super) const FILE: &str = ".restoring.json";
 
 /// A file's way, from and to: as the system has them, UTF-8 or not.
 type Move = (OsString, OsString);

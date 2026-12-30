@@ -98,12 +98,29 @@ pub(crate) struct Entry {
 #[derive(Debug, Default)]
 struct Typing {
     line: String,
+    /// More came than is kept of a line: it is not one to keep in part.
+    over: bool,
     /// When its last key came.
     last_ms: Option<u64>,
     /// The entry its shell runs now (from OSC 133;C to 133;D): the line
     /// typed it was, or the command said at its start; its end and, from
     /// a shell that says its words only then (bash), its words go to it.
     running: Option<u64>,
+}
+
+impl Typing {
+    fn add(&mut self, text: &str) {
+        if self.line.len() + text.len() <= LONGEST {
+            self.line.push_str(text);
+        } else {
+            self.over = true;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.line.clear();
+        self.over = false;
+    }
 }
 
 /// How the person types.
@@ -258,9 +275,7 @@ impl History {
         match step(bytes) {
             Step::Text(text) => {
                 self.stats.chars += text.chars().count() as u64;
-                if typing.line.len() + text.len() <= LONGEST {
-                    typing.line.push_str(text);
-                }
+                typing.add(text);
             }
             Step::Erase => {
                 self.stats.backspaces += 1;
@@ -270,10 +285,10 @@ impl History {
                 let kept = typing.line.trim_end().rfind(' ').map_or(0, |at| at + 1);
                 typing.line.truncate(kept);
             }
-            Step::Clear | Step::Cancel => typing.line.clear(),
+            Step::Clear | Step::Cancel => typing.clear(),
             Step::Enter => {
                 let line = std::mem::take(&mut typing.line);
-                if !line.trim().is_empty() {
+                if !std::mem::take(&mut typing.over) && !line.trim().is_empty() {
                     self.stats.lines += 1;
                     let cause = crate::script::cause_now();
                     self.push(Some(terminal), Kind::Line, line, now, cause);
@@ -296,13 +311,10 @@ impl History {
         self.stats.pasted_chars += text.chars().count() as u64;
         let typing = self.typing.entry(terminal).or_default();
         if let Some(end) = text.rfind('\n') {
-            typing.line.clear();
-            let rest = &text[end + 1..];
-            if rest.len() <= LONGEST {
-                typing.line.push_str(rest);
-            }
-        } else if typing.line.len() + text.len() <= LONGEST {
-            typing.line.push_str(&text);
+            typing.clear();
+            typing.add(&text[end + 1..]);
+        } else {
+            typing.add(&text);
         }
         let cause = crate::script::cause_now();
         self.push(Some(terminal), Kind::Paste, text, now, cause);
@@ -558,6 +570,21 @@ mod tests {
             assert_eq!(Kind::named(&format!("{}s", kind.name())), Ok(kind));
         }
         assert_eq!(imux_kernel::typed::KINDS, Kind::ALL.map(Kind::name));
+    }
+
+    /// A line longer than is kept is left out, never kept in part.
+    #[test]
+    fn a_line_too_long_is_not_kept_in_part() {
+        let mut history = History {
+            on: true,
+            ..History::default()
+        };
+        let now = typed(&mut history, 1, "echo ", 0);
+        history.paste(1, &"x".repeat(LONGEST), now);
+        typed(&mut history, 1, "\necho b\n", now + 1);
+        let lines = history.entries.iter().filter(|it| it.kind == Kind::Line);
+        let lines: Vec<&str> = lines.map(|it| it.text.as_str()).collect();
+        assert_eq!(lines, ["echo b"]);
     }
 
     fn typed(history: &mut History, terminal: u64, text: &str, mut now: u64) -> u64 {

@@ -1104,12 +1104,22 @@ impl Terminal {
                 }
             }
             Key::Char('y') => {
+                let output = self.block_output(said, blocks.get(n + 1));
+                // Copied, nothing would empty the clipboard.
+                if output.is_empty() {
+                    ctx.say("the block has no output to copy");
+                    return Outcome::Handled;
+                }
                 ctx.say("copied the block's output");
-                return Outcome::Copy(self.block_output(said, blocks.get(n + 1)));
+                return Outcome::Copy(output);
             }
             Key::Char('Y') => {
+                let Some(command) = said.command.clone().filter(|line| !line.is_empty()) else {
+                    ctx.say("its command was not said: nothing to copy");
+                    return Outcome::Handled;
+                };
                 ctx.say("copied the block's command");
-                return Outcome::Copy(said.command.clone().unwrap_or_default());
+                return Outcome::Copy(command);
             }
             Key::Char('r') => {
                 let Some(command) = said.command.clone() else {

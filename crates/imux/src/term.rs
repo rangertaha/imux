@@ -187,7 +187,11 @@ impl Spawn {
             .unwrap_or_default();
         let cwd = saved
             .get("cwd")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|cwd| match cwd.as_str() {
+                Some(cwd) => Some(cwd.into()),
+                // One not in UTF-8, as it is.
+                None => serde_json::from_value::<std::ffi::OsString>(cwd.clone()).ok(),
+            })
             .map(PathBuf::from);
         let env = saved
             .get("env")
@@ -243,7 +247,11 @@ impl Spawn {
             saved.insert("command".to_owned(), self.command.clone().into());
         }
         if let Some(cwd) = &self.cwd {
-            saved.insert("cwd".to_owned(), cwd.display().to_string().into());
+            let cwd = match cwd.to_str() {
+                Some(cwd) => Some(cwd.into()),
+                None => serde_json::to_value(cwd.as_os_str()).ok(),
+            };
+            saved.insert("cwd".to_owned(), cwd.unwrap_or_default());
         }
         if !self.env.is_empty() {
             let env: serde_json::Map<String, serde_json::Value> = self
@@ -1585,13 +1593,26 @@ impl Terminal {
             };
             shown.between(anchor, copy.cursor, lines)
         });
-        self.set_scrolling(false, pane);
+        let back = self.leave_copy(pane);
         if text.is_empty() {
-            return Outcome::Handled;
+            return back;
         }
         pane.say(format!("copied {} characters", text.chars().count()));
         self.shell.keep(text.clone());
+        self.shell.tile_after_copy(back);
         Outcome::Copy(text)
+    }
+
+    /// Copy mode left: a pane floated to show a line (`reveal`) is to go
+    /// back in the tiling, by what this gives.
+    fn leave_copy(&mut self, pane: &mut PaneCtx<'_>) -> Outcome {
+        let back = std::mem::take(&mut self.copy.float_back);
+        self.set_scrolling(false, pane);
+        if back {
+            Outcome::Host(crate::server::tile_back(self.id))
+        } else {
+            Outcome::Handled
+        }
     }
 
     /// The selection (the line, with none) copied, and kept in the input
@@ -1603,7 +1624,7 @@ impl Terminal {
                 .map_or((copy.cursor, true), |anchor| (anchor, copy.lines));
             shown.between(anchor, copy.cursor, lines)
         });
-        self.set_scrolling(false, pane);
+        let back = self.leave_copy(pane);
         let kept = self.shell.typed().snippet(Some(self.id), &text, now_ms());
         match kept {
             Some(_) => {
@@ -1614,12 +1635,13 @@ impl Terminal {
                     "kept a snippet: :input finds it".to_owned()
                 });
                 self.shell.keep(text.clone());
+                self.shell.tile_after_copy(back);
                 Outcome::Copy(text)
             }
-            None if text.trim().is_empty() => Outcome::Handled,
+            None if text.trim().is_empty() => back,
             None => {
                 pane.say("not kept: the input history is off (input-history on)");
-                Outcome::Handled
+                back
             }
         }
     }
@@ -4042,8 +4064,9 @@ impl Component for Terminal {
             "snippet" => return self.keep_snippet(pane),
             "copy-line" => return self.copy(true, pane),
             "paste" => {
-                self.set_scrolling(false, pane);
+                let back = self.leave_copy(pane);
                 self.paste_buffer(0, pane);
+                return back;
             }
             "edit" => {
                 self.set_scrolling(false, pane);
@@ -4053,13 +4076,7 @@ impl Component for Terminal {
                 self.copy.anchor = None;
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
-            "exit" | "escape" => {
-                let back = std::mem::take(&mut self.copy.float_back);
-                self.set_scrolling(false, pane);
-                if back {
-                    return Outcome::Run(i3tui_tiles::Command::FloatingToggle);
-                }
-            }
+            "exit" | "escape" => return self.leave_copy(pane),
             _ => return Outcome::Ignored,
         }
         Outcome::Handled
