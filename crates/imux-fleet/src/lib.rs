@@ -377,6 +377,19 @@ pub struct Sources {
     pub command: BTreeMap<String, CommandSource>,
 }
 
+impl Sources {
+    /// Whether source `name` (`kube.prod`, `docker`) is written here as in
+    /// `other`.
+    fn same(&self, other: &Self, name: &str) -> bool {
+        match name.split_once('.') {
+            Some(("kube", name)) => self.kube.get(name) == other.kube.get(name),
+            Some(("command", name)) => self.command.get(name) == other.command.get(name),
+            _ if name == "docker" => self.docker == other.docker,
+            _ => name == "ssh" && self.ssh == other.ssh,
+        }
+    }
+}
+
 /// The fleet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -393,6 +406,12 @@ pub struct Fleet {
     /// `imux`.
     #[serde(skip)]
     pub imux: Option<String>,
+    /// The source that found each node not in the inventory.
+    #[serde(skip)]
+    pub from: BTreeMap<String, String>,
+    /// The sources that did not answer: their nodes may be missing.
+    #[serde(skip)]
+    pub failed: Vec<String>,
 }
 
 /// A line typed after a verb (`:fleet run web1, db1 echo hi`) split into
@@ -532,7 +551,10 @@ impl Fleet {
                     pods.into_iter()
                         .map(|(pod, node)| (format!("kube.{name}"), pod, node)),
                 ),
-                Err(err) => said.push(format!("source kube.{name}: {err}")),
+                Err(err) => {
+                    said.push(format!("source kube.{name}: {err}"));
+                    self.failed.push(format!("kube.{name}"));
+                }
             }
         }
         if let (Some(source), Some(names)) = (&self.sources.docker, docker) {
@@ -546,7 +568,10 @@ impl Fleet {
                         found.push(("docker".to_owned(), format!("docker/{container}"), node));
                     }
                 }
-                Err(err) => said.push(format!("source docker: {err}")),
+                Err(err) => {
+                    said.push(format!("source docker: {err}"));
+                    self.failed.push("docker".to_owned());
+                }
             }
         }
         for ((name, source), printed) in self.sources.command.iter().zip(commands) {
@@ -567,7 +592,10 @@ impl Fleet {
                         }
                     }
                 }
-                Err(err) => said.push(format!("source command.{name}: {err}")),
+                Err(err) => {
+                    said.push(format!("source command.{name}: {err}"));
+                    self.failed.push(format!("command.{name}"));
+                }
             }
         }
         // A name the inventory has: the inventory's node, as the person
@@ -600,7 +628,25 @@ impl Fleet {
                 by.insert(name, source);
             }
         }
+        self.from = by;
         said
+    }
+
+    /// The nodes the sources that did not answer this time had found in
+    /// `before`, kept: a source down a moment has not lost its nodes. One
+    /// written anew since is another: never the nodes of the last under
+    /// its name.
+    pub fn keep_from(&mut self, before: Self) {
+        for (name, node) in before.nodes {
+            if let Some(source) = before.from.get(&name)
+                && self.failed.contains(source)
+                && self.sources.same(&before.sources, source)
+                && !self.nodes.contains_key(&name)
+            {
+                self.from.insert(name.clone(), source.clone());
+                self.nodes.insert(name, node);
+            }
+        }
     }
 
     /// The nodes `selector` names, in order, each once (a run is a pane
@@ -981,7 +1027,10 @@ fn from_text(text: &str, from: &str) -> Result<(Fleet, Vec<String>), String> {
     );
     let (config, mut said) = match ssh_config(&fleet) {
         Ok(config) => (config, Vec::new()),
-        Err(err) => (None, vec![err]),
+        Err(err) => {
+            fleet.failed.push("ssh".to_owned());
+            (None, vec![err])
+        }
     };
     said.extend(fleet.find(config.as_deref(), &run_program));
     Ok((fleet, said))
@@ -1192,6 +1241,34 @@ mod tests {
         docker = "dev-db"
         options = ["-u", "postgres"]
     "#;
+
+    #[test]
+    fn a_source_that_does_not_answer_keeps_the_nodes_it_had() {
+        let text = "[source.command.cloud]\ncommand = [\"list\"]\n";
+        let read = || Fleet::read(text).unwrap_or_else(|err| panic!("{err}"));
+        let mut before = read();
+        let said = before.find(None, &|_| {
+            Ok("{\"node\": \"a1\", \"ssh\": \"a1\"}\n".to_owned())
+        });
+        assert_eq!(said, Vec::<String>::new());
+        assert!(before.nodes.contains_key("a1") && before.failed.is_empty());
+        let mut after = read();
+        after.find(None, &|_| Err("no route".to_owned()));
+        assert_eq!(after.failed, ["command.cloud"]);
+        after.keep_from(before.clone());
+        assert!(after.nodes.contains_key("a1"), "kept while it is down");
+        // Written anew, and not answering: not the last one's nodes.
+        let text = text.replace("list", "list2");
+        let mut other = Fleet::read(&text).unwrap_or_else(|err| panic!("{err}"));
+        other.find(None, &|_| Err("no route".to_owned()));
+        other.keep_from(before.clone());
+        assert!(other.nodes.is_empty(), "another source");
+        // Answering with none, it has none.
+        let mut empty = read();
+        empty.find(None, &|_| Ok(String::new()));
+        empty.keep_from(after);
+        assert!(empty.nodes.is_empty());
+    }
 
     fn fleet() -> Fleet {
         Fleet::read(FLEET).unwrap_or_default()

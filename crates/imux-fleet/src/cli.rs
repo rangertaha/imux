@@ -290,7 +290,14 @@ struct Extension {
     streams: imux_kernel::stream::Streams,
     /// The imux program.
     imux: PathBuf,
+    /// When the inventory was last read, and how long after it one some
+    /// source did not answer is read again.
+    looked: Instant,
+    wait: Duration,
 }
+
+/// How long after a source did not answer it is first asked again.
+const SOURCES_AGAIN: Duration = Duration::from_secs(30);
 
 impl Extension {
     /// Opens a pane running `command`, named `name`, held when `hold`,
@@ -378,7 +385,19 @@ impl Extension {
             .iter()
             .map(|(name, (pane, _))| (name, *pane))
             .collect();
-        let answer = json!({ "run": run, "panes": shown });
+        let mut answer = json!({ "run": run, "panes": shown });
+        // Not every node there is, maybe: said, never taken for all.
+        let picked = nodes.trim();
+        if !self.fleet.failed.is_empty() && (picked == "all" || picked.starts_with("tag:")) {
+            let failed = self.fleet.failed.join(", ");
+            let text = format!(
+                "fleet: {failed} did not answer: {run} is on the {} nodes known, others may be missing",
+                shown.len()
+            );
+            answer["unanswered"] = json!(self.fleet.failed);
+            let about = json!({ "text": text, "level": "warn" });
+            let _ = self.session.call("notice.send", about);
+        }
         let gates: Vec<u32> = panes.values().map(|(pane, _)| *pane).collect();
         self.make_room();
         self.runs.insert(
@@ -476,7 +495,14 @@ impl Extension {
             (fleet, said)
         };
         fleet.imux = self.fleet.imux.take();
+        fleet.keep_from(std::mem::take(&mut self.fleet));
         self.fleet = fleet;
+        self.wait = if self.fleet.failed.is_empty() {
+            SOURCES_AGAIN / 2
+        } else {
+            (self.wait * 2).min(SOURCES_AGAIN * 16)
+        };
+        self.looked = Instant::now();
         Ok(said)
     }
 
@@ -646,6 +672,13 @@ impl Extension {
             json!({ "name": "fleet", "help": "the fleet: run SELECTOR COMMAND | open NODE | attach NODE | nodes" }),
         )?;
         loop {
+            if !self.fleet.failed.is_empty()
+                && self.looked.elapsed() >= self.wait
+                && let Err(err) = self.reload()
+            {
+                eprintln!("imux fleet: {err}");
+                self.looked = Instant::now();
+            }
             match self.session.next(Duration::from_secs(1)) {
                 Some(FromKernel::Call {
                     id, method, params, ..
@@ -728,6 +761,8 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             runs: BTreeMap::new(),
             streams,
             imux: imux_program(cli.imux.clone()),
+            looked: Instant::now(),
+            wait: SOURCES_AGAIN / 2,
         };
         extension.reload()?;
         extension.serve()
