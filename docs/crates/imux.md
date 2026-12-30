@@ -455,7 +455,7 @@ In depth: [keys](../keys.md), [panes and keys](../guide/panes.md#panes-and-keys)
 ## The config imux adds
 
 The config is i3's grammar, read by i3tui. imux keeps a few lines for
-itself (`own_lines` in `main.rs`):
+itself (`own_lines_over` in `main.rs`):
 
 ```text
 set $scrollback 5000            # lines a terminal keeps (2000 by default)

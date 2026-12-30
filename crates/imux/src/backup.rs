@@ -739,13 +739,14 @@ struct Ready {
     /// The folders what was here goes to.
     aside: Vec<PathBuf>,
     journal: journal::Journal,
-    _staged: Staged,
+    staged: Staged,
     #[cfg(feature = "store")]
     _unused: imux_state::state::Unused,
 }
 
 fn ready(
     folders: &Folders,
+    keychain: &Keychain,
     file: &Path,
     how: &Restore,
     passphrase: &Passphrase,
@@ -800,6 +801,10 @@ fn ready(
         }
         aside.push(to);
     }
+    // A keychain that is locked is told of now, with nothing to undo.
+    if let Some(name) = read.secrets.keys().next() {
+        keychain.get(name, WAIT)?;
+    }
     let journal = journal::Journal::begin(
         folders.state().join(journal::FILE),
         &folders.state().join(&staging).join(journal::FILE),
@@ -817,7 +822,7 @@ fn ready(
         stamp,
         aside,
         journal,
-        _staged: staged,
+        staged,
         #[cfg(feature = "store")]
         _unused: unused,
     })
@@ -831,16 +836,20 @@ fn restore_to(
     passphrase: &Passphrase,
 ) -> Result<String, String> {
     use std::fmt::Write as _;
-    let ready = ready(folders, file, how, passphrase)?;
+    let ready = ready(folders, keychain, file, how, passphrase)?;
     let (read, journal) = (&ready.read, ready.journal);
     let done =
         put_secrets(keychain, &read.secrets, &ready.stamp).and_then(|()| journal.go(usize::MAX));
     if let Err(why) = done {
         return Err(match journal.undo(keychain).and_then(|()| journal.over()) {
             Ok(()) => format!("{why}: nothing restored, what was here is as it was"),
-            Err(err) => format!(
-                "{why}; and putting back what was here failed: {err}: tried again the next time imux runs"
-            ),
+            Err(err) => {
+                // The next one needs what was unpacked.
+                std::mem::forget(ready.staged);
+                format!(
+                    "{why}; and putting back what was here failed: {err}: tried again the next time imux runs"
+                )
+            }
         });
     }
     journal.over()?;

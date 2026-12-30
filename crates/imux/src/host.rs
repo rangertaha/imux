@@ -172,7 +172,11 @@ impl Seen {
         {
             // Nothing kept from before: the next listener hears every
             // pane opened, never one closed it was not told of.
-            *self = Self::default();
+            // The use told is not theirs: it stays told.
+            *self = Self {
+                usage: self.usage.take(),
+                ..Self::default()
+            };
             return;
         }
         if retitled != self.retitled || !self.panes.keys().eq(panes().iter()) {

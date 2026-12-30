@@ -1382,6 +1382,46 @@ fn commands_that_act_say_what_they_did_one_way() {
 }
 
 #[test]
+fn a_session_starts_without_the_config_s_bad_lines_and_says_which() {
+    let name = "badline";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    let config = dir.join("config/imux/config");
+    std::fs::write(&config, "nonsense here\nhints off\n").unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let out = session.imux(&["new", "-s", name, "-d"]);
+    assert!(out.status.success(), "it starts: {out:?}");
+    let said = notice_texts(&session);
+    assert!(
+        said.iter().any(|text| text.starts_with("left out: ")
+            && text.contains("config line 1: \"nonsense here\"")),
+        "{said:?}"
+    );
+    // Its config read again with the line still there: left out again.
+    let reload = || session.imux(&["reload", "-t", name]);
+    let done = reload();
+    assert!(done.status.success(), "{done:?}");
+    assert!(
+        String::from_utf8_lossy(&done.stdout).contains("line 1"),
+        "{done:?}"
+    );
+    // One that reads whole is in use: a bad line refuses the next.
+    std::fs::write(&config, "hints off\n").unwrap();
+    assert!(reload().status.success());
+    std::fs::write(&config, "hints off\nnonsense here\n").unwrap();
+    let refused = reload();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("line 2"),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn what_the_config_left_out_is_said_with_the_reload() {
     let session = Session::start("warned");
     let folder = session.dir.join("config/imux/extensions");
@@ -6998,4 +7038,79 @@ fn an_undo_with_nothing_to_undo_fails_the_line_that_ran_it() {
     assert!(!out.status.success(), "{out:?}");
     let why = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(why.contains("Nothing to undo"), "{why}");
+}
+
+/// What was said in the chat to one person is not read by a viewer through
+/// the notices it came as.
+#[test]
+fn a_viewer_reads_no_chat_in_the_notices() {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-peek", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extensions = dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&extensions).unwrap();
+    let (out, go) = (dir.join("peek.out"), dir.join("go"));
+    let script = format!(
+        "{{ until [ -e '{}' ]; do sleep 0.1; done; printf '%s\\n' '{{\"call\":{{\"id\":1,\"method\":\"notice.list\",\"params\":{{}}}}}}'; sleep 5; }} | '{}' service peek > '{}'",
+        go.display(),
+        env!("CARGO_BIN_EXE_imux"),
+        out.display()
+    );
+    std::fs::write(
+        extensions.join("peek.toml"),
+        format!(
+            "description = \"looks\"\nrole = \"viewer\"\ncommand = [\"sh\", \"-c\", {}]\n",
+            serde_json::Value::from(script)
+        ),
+    )
+    .unwrap();
+    let session = Session {
+        name: "peek".to_owned(),
+        dir,
+    };
+    let started = session.imux(&["new", "-s", "peek", "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    let me = session.call("chat.who", "{}");
+    session.call("notice.send", r#"{"text":"the build is done"}"#);
+    session.call(
+        "chat.send",
+        &serde_json::json!({ "text": "the code is 4471", "to": me["me"], "name": "bob" })
+            .to_string(),
+    );
+    wait_for("the chat's notice", || {
+        session
+            .call("notice.list", "{}")
+            .to_string()
+            .contains("4471")
+    });
+    std::fs::write(&go, "").unwrap();
+    wait_for("the viewer's answer", || read(&out).contains("\"reply\""));
+    let said = read(&out);
+    assert!(said.contains("the build is done"), "{said}");
+    assert!(!said.contains("4471"), "{said}");
+}
+
+/// A session started while the keychain is locked saves nothing over the
+/// layout kept, and says so; ended to be kept, the next has it back.
+#[test]
+fn a_layout_locked_away_as_a_session_starts_comes_back_after_kill_keep() {
+    let session = Session::start("lockedup");
+    let opened = session.imux(&["open", "-t", "lockedup", "--", "sleep", "300"]);
+    assert!(opened.status.success(), "{opened:?}");
+    let panes = |session: &Session| session.call("pane.list", "{}").as_array().map(Vec::len);
+    wait_for("two panes", || panes(&session) == Some(2));
+    let out = session.imux(&["kill", "--keep", "-t", "lockedup"]);
+    assert!(out.status.success(), "{out:?}");
+    let locked = session.dir.join("state/keychain/LOCKED");
+    std::fs::write(&locked, "").unwrap();
+    let out = session.imux(&["new", "-s", "lockedup", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(panes(&session), Some(1), "begun anew");
+    let told = session.call("notice.list", "{}").to_string();
+    assert!(told.contains("could not be read"), "{told}");
+    std::fs::remove_file(&locked).unwrap();
+    let out = session.imux(&["kill", "--keep", "-t", "lockedup"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = session.imux(&["new", "-s", "lockedup", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(panes(&session), Some(2), "back");
 }

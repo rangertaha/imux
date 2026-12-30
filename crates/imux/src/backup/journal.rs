@@ -142,7 +142,10 @@ impl Journal {
         }
         for (staged, place) in plan.placed.iter().rev() {
             let (staged, place) = (Path::new(staged), Path::new(place));
-            if !there(staged) && there(place) {
+            // Moved from a folder that is there still: with that gone, no
+            // telling the backup's file from the one that was here.
+            let moved = !there(staged) && staged.parent().is_some_and(there);
+            if moved && there(place) {
                 std::fs::rename(place, staged).map_err(at(place))?;
             }
         }
@@ -156,12 +159,13 @@ impl Journal {
         }
         for root in plan.roots.iter().map(Path::new) {
             prune(&root.join(format!("{ASIDE}{}", plan.stamp)));
-            let _ = std::fs::remove_dir_all(root.join(&plan.staged));
         }
         Ok(())
     }
 
     /// Nothing left to undo: the files are on their disks as they are now.
+    /// Only then is what was unpacked taken away: an undo done again tells
+    /// by it which files were moved.
     pub(super) fn over(self) -> Result<(), String> {
         self.plan.folders().into_iter().for_each(on_disk);
         self.file
@@ -169,6 +173,9 @@ impl Journal {
             .and_then(|()| self.file.sync_all())
             .map_err(at(&self.path))?;
         let _ = std::fs::remove_file(&self.path);
+        for root in self.plan.roots.iter().map(Path::new) {
+            let _ = std::fs::remove_dir_all(root.join(&self.plan.staged));
+        }
         Ok(())
     }
 }

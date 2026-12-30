@@ -392,7 +392,8 @@ impl super::Session {
         let choices = answer["choosing"].as_array().cloned();
         let waits = choices.is_some() || !answer["launching"].is_null();
         if let (Some(from), true, false) = (from, waits, id.is_empty()) {
-            self.fdc3.waiting.push((id.clone(), from));
+            let intent = params["intent"].as_str().unwrap_or_default().to_owned();
+            self.fdc3.waiting.push((id.clone(), from, intent));
         }
         let Some(choices) = choices else { return };
         let rows = self.fdc3_choices(&choices);
@@ -410,7 +411,19 @@ impl super::Session {
         kind: &str,
         rows: Vec<i3tui_tiles::Choice>,
     ) {
-        let title = format!("{intent} with {kind}: which handler?");
+        // Those of raises over by now are not asked: however many come
+        // while something else is open, no more wait than raises do.
+        let fdc3 = &self.fdc3;
+        let live: Vec<bool> = (fdc3.choosers.iter())
+            .map(|(id, ..)| {
+                let raised = fdc3.agent.raised(id);
+                fdc3.daemon.is_sent(id) || raised.is_some_and(|raise| raise["done"] != true)
+            })
+            .collect();
+        let mut live = live.into_iter();
+        self.fdc3.choosers.retain(|_| live.next().unwrap_or(true));
+        let short = |text: &str| text.chars().take(80).collect::<String>();
+        let title = format!("{} with {}: which handler?", short(intent), short(kind));
         self.fdc3.choosers.push_back((id, title, rows));
         self.fdc3_ask_next();
     }
@@ -584,18 +597,52 @@ impl super::Session {
     /// channels panes filled, and (`save`) the list said on
     /// `fdc3.channels.saved` for the store to keep (empty: the config's).
     pub(super) fn fdc3_channels_changed(&mut self, save: bool) {
-        let channels = self.fdc3.agent.user_channels().to_vec();
-        let defined: std::collections::HashSet<&str> =
-            channels.iter().map(|channel| channel.id.as_str()).collect();
+        self.fdc3_off_channels(|_| true);
+        self.fdc3_channels_shown(save);
+    }
+
+    /// The channels defined now, by their ids.
+    pub(super) fn fdc3_defined(&self) -> std::collections::HashSet<String> {
+        let channels = self.fdc3.agent.user_channels().iter();
+        channels.map(|channel| channel.id.clone()).collect()
+    }
+
+    /// The panes on one of `were` that is defined no longer, off it.
+    pub(super) fn fdc3_left(&mut self, were: &std::collections::HashSet<String>) {
+        self.fdc3_off_channels(|on| were.contains(on));
+    }
+
+    /// The panes on a channel not defined, those `of` says, off it.
+    fn fdc3_off_channels(&mut self, of: impl Fn(&str) -> bool) {
+        let defined = self.fdc3_defined();
         for pane in self.manager.all_panes() {
             if self
                 .manager
                 .pane_channel(pane)
-                .is_some_and(|on| !defined.contains(on))
+                .is_some_and(|on| !defined.contains(on) && of(on))
             {
                 self.manager.set_pane_channel(pane, None);
             }
         }
+    }
+
+    /// The channels as they are now drawn, listened to and (`save`) kept:
+    /// [`Self::fdc3_channels_changed`].
+    pub(super) fn fdc3_channels_shown(&mut self, save: bool) {
+        // A pane brought back on one that came only now joins it.
+        let now = Instant::now();
+        for pane in self.manager.all_panes() {
+            let id = InstanceId::from(pane.get());
+            let on = self.manager.pane_channel(pane).map(str::to_owned);
+            if on.is_some()
+                && self.fdc3.has(id)
+                && self.fdc3.agent.channel_of(id) != on.as_deref()
+                && let Ok(effects) = self.fdc3.agent.set_channel(id, on.as_deref())
+            {
+                self.fdc3_deliver(effects, None, now);
+            }
+        }
+        let channels = self.fdc3.agent.user_channels().to_vec();
         self.fdc3_looks();
         self.fdc3_view();
         if self.fdc3.daemon.connected() {

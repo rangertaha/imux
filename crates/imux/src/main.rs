@@ -28,6 +28,7 @@ mod fdc3_pane;
 mod fed_widget;
 mod feed;
 mod find;
+mod guarded;
 mod hooks;
 mod host;
 mod iterm;
@@ -973,6 +974,29 @@ struct Settings {
     /// What did not read and was left out (a manifest, one shadowed): the
     /// session says them as it says every such thing.
     warnings: Vec<String>,
+    /// The config's lines that did not read and were left out, each with
+    /// its file, its number and why ([`BadLines::Skip`]).
+    skipped: Vec<String>,
+}
+
+/// What a config's line that does not read does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BadLines {
+    /// The config is refused: one that reads is in use, and stays so.
+    Refuse,
+    /// It is left out, and said: a session starts with the rest.
+    Skip,
+}
+
+impl BadLines {
+    /// What they do to the config read after one that left `skipped` out.
+    pub(crate) const fn after(skipped: &[String]) -> Self {
+        if skipped.is_empty() {
+            Self::Refuse
+        } else {
+            Self::Skip
+        }
+    }
 }
 
 /// imux's own keywords and variables: lines i3tui keeps for it, read as
@@ -988,6 +1012,7 @@ const OWN_WORDS: [&str; 5] = [
 /// What imux's own lines (`exec-service`, `service`, its variables), as
 /// i3tui read them ([`Config::host_lines`]), say, from imux's defaults;
 /// refused as i3tui refuses a line, by its number.
+#[cfg(test)]
 fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, i3tui_tiles::ConfigError> {
     let mut own = Own::default();
     own_lines_over(lines, &mut own)?;
@@ -1186,7 +1211,7 @@ impl Default for Own {
 
 /// i3tui's defaults, imux's, then the person's file; the extensions from
 /// the config and the manifests.
-fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
+fn config(named: Option<&PathBuf>, bad: BadLines) -> Result<Settings, String> {
     let own = Own::default();
     let mut settings = Settings {
         config: Config::default(),
@@ -1196,6 +1221,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         unshown_ttl: own.unshown_ttl,
         mesh_proxy: None,
         warnings: Vec::new(),
+        skipped: Vec::new(),
     };
     settings
         .config
@@ -1244,10 +1270,20 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         // imux's own lines read by i3tui as every line is (`$vars` put in,
         // a quoted word one word), at the top level only, then taken here.
         settings.config.host_words = OWN_WORDS.map(str::to_owned).to_vec();
-        settings
-            .config
-            .extend(&read.text)
-            .map_err(|err| format!("{}: {}", at(err.line), err.why))?;
+        let said = |line: usize, why: &str| format!("{}: {why}", at(line));
+        match bad {
+            BadLines::Refuse => settings
+                .config
+                .extend(&read.text)
+                .map_err(|err| said(err.line, &err.why))?,
+            BadLines::Skip => {
+                settings.config.extend_skipping(&read.text);
+                let skipped = settings.config.skipped.iter();
+                settings
+                    .skipped
+                    .extend(skipped.map(|(line, why)| said(*line, why)));
+            }
+        }
         // A key bound twice: the later line wins, said once at start.
         settings.warnings.extend(
             settings
@@ -1256,8 +1292,15 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
                 .iter()
                 .map(|said| format!("{}: {said}", path.display())),
         );
-        let own = own_lines(&settings.config.host_lines)
-            .map_err(|err| format!("{}: {}", at(err.line), err.why))?;
+        // A line at a time: one that does not read leaves the others.
+        let mut own = Own::default();
+        for line in &settings.config.host_lines {
+            match (own_lines_over(std::slice::from_ref(line), &mut own), bad) {
+                (Ok(()), _) => {}
+                (Err(err), BadLines::Refuse) => return Err(said(err.line, &err.why)),
+                (Err(err), BadLines::Skip) => settings.skipped.push(said(err.line, &err.why)),
+            }
+        }
         settings.config.host_words.clear();
         settings.config.host_lines.clear();
         settings.extensions = own
@@ -2487,7 +2530,7 @@ fn run(cli: Cli) -> Result<(), String> {
             write_to_terminal(&escape)
         }
         Some(Command::Keys { conflicts }) => {
-            let settings = config(cli.config.as_ref())?;
+            let settings = config(cli.config.as_ref(), BadLines::Refuse)?;
             print!("{}", keys_listed(&settings.config, conflicts));
             Ok(())
         }
@@ -2621,7 +2664,7 @@ fn serve(
     command: Vec<String>,
 ) -> Result<(), String> {
     let name = session_name(name)?.to_owned();
-    let settings = config(named)?;
+    let settings = config(named, BadLines::Skip)?;
     let socket = paths::socket(dir, &name);
     let saved = paths::state_dir()
         .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
@@ -2651,8 +2694,8 @@ fn serve(
         fresh,
         reload: {
             let named = named.cloned();
-            Box::new(move || {
-                config(named.as_ref()).map(|settings| server::Reloaded {
+            Box::new(move |bad| {
+                config(named.as_ref(), bad).map(|settings| server::Reloaded {
                     config: settings.config,
                     extensions: settings.extensions,
                     off: settings.off,
@@ -2660,6 +2703,7 @@ fn serve(
                     unshown_ttl: settings.unshown_ttl,
                     mesh_proxy: settings.mesh_proxy,
                     warnings: settings.warnings,
+                    skipped: settings.skipped,
                 })
             })
         },
@@ -2668,6 +2712,7 @@ fn serve(
         unshown_ttl: settings.unshown_ttl,
         mesh_proxy: settings.mesh_proxy,
         warnings: settings.warnings,
+        skipped: settings.skipped,
         // A view's name as attach --view takes one: else main.
         view: std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
@@ -2733,7 +2778,8 @@ const SESSION_STACK: usize = 1 << 30;
 
 /// `imux ls | head`: every command prints by `println!`, which panics
 /// when the reader has gone; a command whose output no one reads ends
-/// quietly, as a shell's tools do, any other panic told as ever.
+/// quietly, as a shell's tools do, any other panic told as ever (one a
+/// drawing repeats, once: [`guarded`]).
 fn quiet_on_a_closed_pipe() {
     let told = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -2746,7 +2792,9 @@ fn quiet_on_a_closed_pipe() {
         if said.starts_with("failed printing to stdout") && said.contains("Broken pipe") {
             std::process::exit(141);
         }
-        told(info);
+        if !guarded::told_already(info) {
+            told(info);
+        }
     }));
 }
 
@@ -2976,7 +3024,15 @@ fn main() -> ExitCode {
     quiet_on_a_closed_pipe();
     if let Err(why) = backup::recover() {
         eprintln!("imux: {why}");
-        return ExitCode::FAILURE;
+        // Nothing that reads the folders runs over them half restored: what
+        // reads none does, and what ends the session in the way.
+        let harmless = ["kill", "ls", "help", "--help", "-h", "--version", "-V"];
+        if !std::env::args()
+            .nth(1)
+            .is_some_and(|arg| harmless.contains(&&*arg))
+        {
+            return ExitCode::FAILURE;
+        }
     }
     // imux's own extensions: their words are theirs (`imux mesh run …`).
     let mut args = std::env::args_os().skip(1);
@@ -3217,7 +3273,7 @@ mod tests {
         // An empty file: the defaults alone (no /dev/null on Windows).
         let empty = std::env::temp_dir().join(format!("imux-empty-{}", std::process::id()));
         assert!(std::fs::write(&empty, "").is_ok());
-        let read = config(Some(&empty));
+        let read = config(Some(&empty), BadLines::Refuse);
         let _ = std::fs::remove_file(&empty);
         let Ok(settings) = read else {
             panic!("the defaults read");
@@ -3234,16 +3290,39 @@ mod tests {
         assert!(std::fs::write(&main, "set $lines 3000\ninclude parts/*\n").is_ok());
         // imux's own variable, set in the file that includes, known in it.
         assert!(std::fs::write(dir.join("parts/a"), "set $scrollback $lines\n").is_ok());
-        let Ok(settings) = config(Some(&main)) else {
+        let Ok(settings) = config(Some(&main), BadLines::Refuse) else {
             panic!("it reads");
         };
         assert_eq!(settings.scrollback, 3000);
         assert!(std::fs::write(dir.join("parts/b"), "\nnot a line\n").is_ok());
-        let Err(said) = config(Some(&main)) else {
+        let Err(said) = config(Some(&main), BadLines::Refuse) else {
             panic!("a line that does not read");
         };
         let named = Path::new("parts").join("b").display().to_string();
         assert!(said.contains(&format!("{named} line 2")), "{said}");
+        // Skipped, it and imux's own line that does not read are said, by
+        // the file each is in, and the lines after them read.
+        let text =
+            "set $scrollback many\ninclude parts/*\nservice no-such off\nset $unshown_ttl 5m\n";
+        assert!(std::fs::write(&main, text).is_ok());
+        assert!(std::fs::write(dir.join("parts/a"), "set $scrollback 3000\n").is_ok());
+        let Ok(settings) = config(Some(&main), BadLines::Skip) else {
+            panic!("it reads but for its bad lines");
+        };
+        assert_eq!(settings.scrollback, 3000);
+        assert_eq!(settings.unshown_ttl, Some(Duration::from_mins(5)));
+        let skipped = &settings.skipped;
+        assert_eq!(skipped.len(), 3, "{skipped:?}");
+        for said in [
+            format!("{named} line 2: "),
+            "config line 1: $scrollback is a number".to_owned(),
+            "config line 3: service no-such".to_owned(),
+        ] {
+            assert!(
+                skipped.iter().any(|line| line.contains(&said)),
+                "{skipped:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

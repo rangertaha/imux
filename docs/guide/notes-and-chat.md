@@ -75,7 +75,8 @@ nodes of a mesh.
 
   A message for one person (`:msg`) is shown only to them, but it
   travels to every node like any other: it is not secret. Reading the
-  chat back (`chat.read`, `store.chat`) leaves it out for a viewer.
+  chat back (`chat.read`, `store.chat`), its notice and its event leave it
+  out for a viewer.
 - **Kept.** With `imux store` running, every message, heard here or
   over the mesh, is kept a month (`--chat-days 30`), searched with
   `store.chat`.

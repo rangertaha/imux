@@ -23,6 +23,7 @@ use ratatui::crossterm::event::{Event, KeyEventKind};
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
+use crate::guarded::{guarded, in_its_place};
 use crate::proto::{self, Control, Info, Reply, Request};
 use crate::script::{self, Action};
 use crate::shell::{self, Shell, TermEvent};
@@ -528,7 +529,7 @@ pub(crate) struct Options {
     /// Start afresh: a saved layout is forgotten, not restored.
     pub(crate) fresh: bool,
     /// Reads the config again (`reload`): the defaults and the file.
-    pub(crate) reload: Box<dyn Fn() -> Result<Reloaded, String> + Send>,
+    pub(crate) reload: Box<dyn Fn(crate::BadLines) -> Result<Reloaded, String> + Send>,
     /// The config file, watched: it is read again when it changes.
     pub(crate) watch: Option<PathBuf>,
     /// The extensions to start and keep running.
@@ -544,7 +545,15 @@ pub(crate) struct Options {
     pub(crate) off: Vec<String>,
     /// What the config said that did not read and was left out.
     pub(crate) warnings: Vec<String>,
+    /// The config's lines that did not read, left out: a notice each.
+    pub(crate) skipped: Vec<String>,
 }
+
+/// Who a notice of what was said in the chat is from.
+const CHAT_NOTICE: &str = "chat";
+
+/// The most config lines left out that are said a notice each.
+const MOST_SKIPPED: usize = 5;
 
 /// What reading the config again gives.
 pub(crate) struct Reloaded {
@@ -563,6 +572,8 @@ pub(crate) struct Reloaded {
     /// What the config said that did not read and was left out (a
     /// manifest, a service shadowed): said, the rest applied.
     pub(crate) warnings: Vec<String>,
+    /// The config's lines that did not read, left out.
+    pub(crate) skipped: Vec<String>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -1663,7 +1674,14 @@ struct Session {
     /// What its terminals share: the environment they start with.
     shell: Arc<Shell>,
     /// Reads the config again.
-    reload: Box<dyn Fn() -> Result<Reloaded, String>>,
+    reload: Box<dyn Fn(crate::BadLines) -> Result<Reloaded, String>>,
+    /// What a bad line does to the config read again: left out while the
+    /// one in use has some left out too; one that read whole is only
+    /// replaced by another that does.
+    bad_lines: crate::BadLines,
+    /// Whether a layout is saved under its name that did not read, left as
+    /// it is ([`Start::Unsaved`]): what is said of it.
+    unread: Option<&'static str>,
     /// The extensions: those known, those started (each with a token:
     /// the role a program joining with it gets), those started or
     /// stopped here.
@@ -1845,7 +1863,9 @@ impl Session {
                 }
                 let typing = words.next() == Some("type");
                 let from = own.unwrap_or_default();
-                let asked = self.clients.values().any(|client| client.view == name);
+                // One who only looks on cannot answer.
+                let mut clients = self.clients.values();
+                let asked = clients.any(|client| client.view == name && !client.read_only);
                 if asked {
                     // The followed view's people are asked first: never
                     // over what they have open (their `:` line, a y/n
@@ -2710,7 +2730,7 @@ impl Session {
         // (note.list whole), so no one else is told them all again.
         self.notes.editors_open(&self.manager.all_panes());
         let (saved, gone) = self.notes.changes();
-        if !self.kernel.heard("note.saved") {
+        if !self.kernel.heard("note.saved") && !self.kernel.heard("note.deleted") {
             return;
         }
         for note in saved {
@@ -3021,7 +3041,7 @@ impl Session {
                         (i3tui_tiles::Level::Info, format!("chat: {}", message.name))
                     };
                     self.manager
-                        .notify(level, Some(title), &message.text, pane, "chat");
+                        .notify(level, Some(title), &message.text, pane, CHAT_NOTICE);
                 }
             }
         }
@@ -3562,6 +3582,7 @@ impl Session {
         self.fdc3.set_launchers(&config.intents);
         // The config's channels, taken now unless the session changed its
         // own: then they're what a reset goes back to.
+        let were = self.fdc3_defined();
         let effects = self
             .fdc3
             .agent
@@ -3570,8 +3591,11 @@ impl Session {
         self.manager.set_config(config);
         // Its keys said again, as they are now.
         self.tutor = None;
-        // The panes on a channel no longer there leave it.
-        self.fdc3_channels_changed(false);
+        // The panes on a channel no longer there leave it; one that never
+        // was yet (the store brings the session's own as it starts) is
+        // waited for.
+        self.fdc3_left(&were);
+        self.fdc3_channels_shown(false);
         for view in self.views.values_mut() {
             self.manager.reconfigure_view(view);
         }
@@ -3588,9 +3612,11 @@ impl Session {
     /// or the config file edited reads the config alone: the scripts'
     /// programs, timers and progress go on.
     fn reload(&mut self, scripts: bool) -> Result<String, String> {
-        let reloaded = (self.reload)()?;
+        let reloaded = (self.reload)(self.bad_lines)?;
+        self.bad_lines = crate::BadLines::after(&reloaded.skipped);
         let mut config = reloaded.config;
         let mut warnings = reloaded.warnings;
+        warnings.extend(reloaded.skipped);
         // The scripts run again, what they held let go first: their lines
         // are read below as the new ones.
         let stopped = scripts.then(|| self.rerun_scripts());
@@ -4217,11 +4243,21 @@ impl Session {
         // A write begun before is done first: never one to the old name
         // after the move.
         self.saver.settle();
-        if let (Some(saved), Some(moved)) = (self.saved.clone(), to_files.saved)
-            && crate::layouts::rename(&saved, &moved).is_ok()
-        {
-            self.saved = Some(moved);
-            self.saver.forget();
+        if let (Some(saved), Some(moved)) = (self.saved.clone(), to_files.saved) {
+            match crate::layouts::rename(&saved, &moved) {
+                Ok(()) => {
+                    self.saved = Some(moved);
+                    self.saver.forget();
+                }
+                // Saved under the old name still: said, a session begun by
+                // that name would take it for its own.
+                Err(why) => {
+                    let why = format!("the layout is still saved as {}: {why}", self.name);
+                    eprintln!("imux: rename: {why}");
+                    let error = i3tui_tiles::Level::Error;
+                    self.manager.notify(error, None, &why, None, "imux");
+                }
+            }
         }
         let socket = to_files.socket;
         {
@@ -4868,10 +4904,16 @@ impl Session {
                 Ok(json!({ "id": id }))
             }
             Control::Notices => {
+                // The chat's are of what was said to the person, some of it
+                // to them alone: a viewer reads what it may by `chat.read`.
+                let all = self
+                    .caller
+                    .is_none_or(|role| role >= imux_kernel::Role::Operator);
                 let notices: Vec<serde_json::Value> = self
                     .manager
                     .notices()
                     .iter()
+                    .filter(|notice| all || notice.from != CHAT_NOTICE)
                     .map(|notice| {
                         json!({
                             "id": notice.id,
@@ -5252,8 +5294,16 @@ impl Session {
         if layout == KillLayout::Keep {
             let kept = if self.saved.is_some() {
                 self.persist_now()
+            } else if self.unread.is_some() {
+                // The one kept is there as it was: this session's was never
+                // to be saved over it.
+                Ok(())
             } else {
-                Err("there is no state folder to keep it in".to_owned())
+                Err(
+                    "this session's layout is saved nowhere (started with a command over a saved \
+                     layout, which stays as it is, or with no state folder)"
+                        .to_owned(),
+                )
             };
             if let Err(why) = kept {
                 self.manager.notify(
@@ -6033,6 +6083,27 @@ impl Session {
         }
     }
 
+    /// The config's lines left out as the session started, a notice each
+    /// (the first [`MOST_SKIPPED`]), and all in the log; a saved layout
+    /// that did not read, too.
+    fn say_skipped(&mut self, skipped: &[String]) {
+        if let Some(why) = self.unread {
+            self.tell_unsaved(why);
+        }
+        let warn = i3tui_tiles::Level::Warn;
+        for line in skipped {
+            eprintln!("imux: {line} (left out)");
+        }
+        for line in skipped.iter().take(MOST_SKIPPED) {
+            self.manager
+                .notify(warn, None, &format!("left out: {line}"), None, "config");
+        }
+        if let Some(more) = skipped.len().checked_sub(MOST_SKIPPED).filter(|n| *n > 0) {
+            let text = format!("{more} more config lines left out: the session's log lists them");
+            self.manager.notify(warn, None, &text, None, "config");
+        }
+    }
+
     /// The one way what did not read is told: each to the log, the last
     /// one's first line as what is said on screen, given back.
     fn warn(warnings: &[String]) -> Option<String> {
@@ -6760,6 +6831,7 @@ impl Session {
             views.swap(last, at);
         }
         let mut behind = Vec::new();
+        let mut panicked = Vec::new();
         for view in views {
             self.enter(&view);
             let sizing = self.sizing();
@@ -6787,15 +6859,31 @@ impl Session {
                 let caps = client.caps;
                 let glyphs = caps.default_glyphs(manager.config());
                 let phase = phases.start("imux.draw.render");
-                let drawn = client.terminal.draw(|frame| {
-                    match full.filter(|full| *full != frame.area()) {
-                        Some(full) => cropped(manager, full, frame),
-                        None => manager.view(frame),
+                // A bug in what this screen shows ends no session: the
+                // client is told in its place, and the next change draws
+                // again.
+                let drawn = guarded(|| {
+                    let drawn = client.terminal.draw(|frame| {
+                        match full.filter(|full| *full != frame.area()) {
+                            Some(full) => cropped(manager, full, frame),
+                            None => manager.view(frame),
+                        }
+                        caps.fit(frame.buffer_mut(), glyphs);
+                    });
+                    drawn.is_ok()
+                })
+                .unwrap_or_else(|bug| {
+                    let drawn = client.terminal.draw(|frame| {
+                        in_its_place(&bug.why, frame.area(), frame.buffer_mut());
+                    });
+                    let ok = drawn.is_ok();
+                    if bug.new {
+                        panicked.push(bug.why);
                     }
-                    caps.fit(frame.buffer_mut(), glyphs);
+                    ok
                 });
                 phases.add(phase);
-                if drawn.is_err() {
+                if !drawn {
                     behind.push(*id);
                     continue;
                 }
@@ -6810,6 +6898,11 @@ impl Session {
             self.enter(&was);
         }
         self.metrics.drawn(began, sent);
+        for why in panicked {
+            let text = format!("a screen could not be drawn, a bug in imux: {why}");
+            let error = i3tui_tiles::Level::Error;
+            self.manager.notify(error, None, &text, None, "imux");
+        }
         for id in behind {
             self.detach(id, "the client fell behind");
         }
@@ -7690,6 +7783,17 @@ impl Start {
         matches!(self, Self::Restore(_))
     }
 
+    /// What is told of a saved layout that did not read.
+    const fn unread(&self) -> Option<&'static str> {
+        match self {
+            Self::Unsaved => Some(
+                "the saved layout could not be read (the session's log says why): nothing \
+                 here is saved over it. `imux kill --keep`, then `imux new`, tries again",
+            ),
+            _ => None,
+        }
+    }
+
     /// Where the session saves, given where its layout is: nowhere when
     /// it did not read the one there.
     fn saves_to(&self, saved: Option<PathBuf>) -> Option<PathBuf> {
@@ -8403,6 +8507,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         socket: options.socket,
         shell: Arc::clone(&shell),
         reload: options.reload,
+        bad_lines: crate::BadLines::after(&options.skipped),
+        unread: restoring.unread(),
         script_config,
         warnings,
         bound: BoundKeys::default(),
@@ -8425,6 +8531,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         supervisor: imux_kernel::Supervisor::default(),
         starting: Vec::new(),
     };
+    session.say_skipped(&options.skipped);
     // Panels rise from the command line in steps (the which-key help).
     session.manager.set_smooth(true);
     session.extensions(extensions);

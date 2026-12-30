@@ -40,9 +40,9 @@ pub(crate) struct Desk {
     /// The directory's apps the config's `intent` blocks made, in order.
     launchers: Vec<String>,
     /// Raises from a pane still waiting for a handler (chosen, or one
-    /// started for them): their id and the pane, told when one takes it or
-    /// none will.
-    pub(crate) waiting: Vec<(String, u32)>,
+    /// started for them): their id, the pane and the intent, told when one
+    /// takes it or none will.
+    pub(crate) waiting: Vec<(String, u32, String)>,
     /// The panes started for an app, and until when they are waited on.
     started: HashMap<String, (u32, Instant)>,
     /// When the agent last timed out what was late.
@@ -312,7 +312,7 @@ impl Desk {
         for app in ended {
             effects.extend(self.agent.launch_failed(&app));
         }
-        self.waiting.retain(|(_, pane)| open.contains(pane));
+        self.waiting.retain(|(_, pane, _)| open.contains(pane));
         if any {
             self.intents_changed();
         }
@@ -376,8 +376,13 @@ impl Desk {
     pub(crate) fn settled(&mut self) -> Vec<(u32, Value)> {
         let mut told = Vec::new();
         let agent = &self.agent;
-        self.waiting.retain(|(id, pane)| {
+        self.waiting.retain(|(id, pane, intent)| {
             let Some(raised) = agent.raised(id) else {
+                // The handler picked was gone by then: the agent forgot it.
+                told.push((
+                    *pane,
+                    json!({ "event": "fdc3", "kind": "unraised", "id": id, "intent": intent, "why": "IntentDeliveryFailed" }),
+                ));
                 return false;
             };
             if !raised["handler"].is_null() {
@@ -421,6 +426,20 @@ mod tests {
             colour: i3tui_tiles::Rgb(255, 0, 0),
             description: String::new(),
         }]
+    }
+
+    #[test]
+    fn a_raise_the_agent_forgot_comes_back_unraised_once() {
+        let mut desk = Desk::new(channels(), &[]);
+        desk.waiting
+            .push(("gone".to_owned(), 3, "ViewChart".to_owned()));
+        let told = desk.settled();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, 3);
+        assert_eq!(told[0].1["kind"], "unraised");
+        assert_eq!(told[0].1["intent"], "ViewChart");
+        assert_eq!(told[0].1["why"], "IntentDeliveryFailed");
+        assert_eq!(desk.settled(), []);
     }
 
     #[test]

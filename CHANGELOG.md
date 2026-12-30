@@ -229,6 +229,44 @@ version may break things).
 
 ### Fixed
 
+- An `imux restore` cut short twice no longer loses files of yours: the
+  second undo could take the ones already put back for the backup's. One on
+  a machine whose keychain is locked or missing is refused with nothing
+  changed. It left every `imux` command failing until a file was deleted by
+  hand.
+- A viewer no longer gets messages meant for one person: they came in
+  `notice.list`, and as they were sent to one listening to `chat.say` or
+  `notice.posted`.
+- A pane stays on a channel of the session's own when the config is read
+  again before the store has brought the channel back.
+- An intent raised to a handler that closed while the person was picking it
+  comes back `unraised`. The pane that raised it was told nothing.
+- `nohup imux dag PLAN` runs on when its terminal closes (Linux). Ctrl+C on
+  a plan lets what its tasks write as they end through its pipes, and skips a
+  task waiting for approval, no longer "refused".
+- A fleet run is not forgotten while it runs, however many come after it, nor
+  when the session is renamed.
+- Mesh: a peer typing by a command line (`pane send`) is told of and held to
+  its typing rate. What a revoked peer sent and was still waiting is dropped.
+  A service taken out of `[forward]` closes the forwards to it at the reload.
+- An agent's time budget goes on over a restart of the agents extension. It
+  began again.
+- `imux rename` takes the store's history with it: searches and `:output` found
+  none of it after, and a new session of the old name got it. The panes being
+  archived go on being archived.
+- `imux rename` says so when the saved layout did not move with the session.
+- `imux kill --keep` ends a session begun while the keychain was locked, as the
+  guide says, and its layout is back with the next. It refused, giving a
+  wrong reason. Such a session now says that it is not saved.
+- `store.watch` refuses a pane that is not there.
+- An extension's log keeps its size limit after a rename.
+- `:view follow` no longer waits on a view that only a read-only client shows,
+  and `note.deleted` is told to a listener to it alone.
+- A config line that does not read no longer stops a session from starting:
+  it is left out, and a notice says which and why. A reload still refuses a
+  config with a bad line while the one in use has none.
+- A bug that panics while a screen is drawn no longer ends the session and
+  every program in it. The screen says so, and a notice and the log say where.
 - Closing the last pane by hand says first that it ends the session and
   forgets its layout, which `undo` cannot bring back.
 - `imux run undo` with nothing to undo fails. It said it went well.

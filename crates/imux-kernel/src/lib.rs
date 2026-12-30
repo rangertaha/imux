@@ -162,6 +162,29 @@ pub fn hears(topic: &str) -> Role {
     }
 }
 
+/// The least role that hears this event on `topic`: its topic's
+/// ([`hears`]), an operator's for what was said in the chat to one person
+/// and for the notices of the chat, as `chat.read` leaves it out.
+fn hears_event(topic: &str, data: &Value) -> Role {
+    let private = match topic {
+        "chat.say" | "mesh.event.chat.say" => {
+            let said = if topic == "chat.say" {
+                data
+            } else {
+                &data["data"]
+            };
+            !said["to"].is_null()
+        }
+        "notice.posted" => data["from"] == "chat",
+        _ => false,
+    };
+    if private {
+        Role::Operator
+    } else {
+        hears(topic)
+    }
+}
+
 /// What a service tells the kernel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1082,11 +1105,14 @@ impl Kernel {
             }
             ToKernel::Provide { methods, roles } => self.provide(from, role, methods, &roles),
             ToKernel::Publish { topic, data } => {
+                let needs = hears_event(&topic, &data);
                 let to: Vec<ServiceId> = self
                     .topics
                     .iter()
                     .filter(|(of, pattern)| {
-                        *of != from && matches(pattern, &topic) && self.may_hear(*of, &topic)
+                        *of != from
+                            && matches(pattern, &topic)
+                            && (needs == Role::Viewer || self.role_of(*of) >= needs)
                     })
                     .map(|(of, _)| *of)
                     .collect::<std::collections::BTreeSet<_>>()
@@ -1750,6 +1776,40 @@ mod tests {
         kernel.publish("input.history", Value::Null);
         assert_eq!(sent(&wire).len(), 1);
         assert!(sent(&all).is_empty() && sent(&under).is_empty());
+    }
+
+    /// What is said in the chat to one person is an operator's to hear,
+    /// told as a notice too: a viewer hears the rest.
+    #[test]
+    fn a_viewer_never_hears_what_is_said_to_one_person() {
+        let mut kernel = Kernel::new("s");
+        let mut heard = Vec::new();
+        for role in [Role::Viewer, Role::Operator] {
+            let wire = Arc::new(Mutex::new(Vec::new()));
+            let id = kernel.add_remote("ears", Box::new(Wire(Arc::clone(&wire))), role);
+            kernel.take(
+                id,
+                ToKernel::Subscribe {
+                    topics: vec!["*".to_owned()],
+                },
+            );
+            sent(&wire);
+            heard.push(wire);
+        }
+        let mut told = |topic: &str, data: Value| {
+            kernel.publish(topic, data);
+            (sent(&heard[0]).len(), sent(&heard[1]).len())
+        };
+        let to_all = serde_json::json!({ "text": "hi" });
+        let to_one = serde_json::json!({ "text": "hi", "to": "bob" });
+        let over = |said: &Value| serde_json::json!({ "peer": "p", "data": said });
+        assert_eq!(told("chat.say", to_all.clone()), (1, 1));
+        assert_eq!(told("chat.say", to_one.clone()), (0, 1));
+        assert_eq!(told("mesh.event.chat.say", over(&to_all)), (1, 1));
+        assert_eq!(told("mesh.event.chat.say", over(&to_one)), (0, 1));
+        let notice = |from: &str| serde_json::json!({ "text": "hi", "from": from });
+        assert_eq!(told("notice.posted", notice("cli")), (1, 1));
+        assert_eq!(told("notice.posted", notice("chat")), (0, 1));
     }
 
     #[test]

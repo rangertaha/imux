@@ -44,7 +44,10 @@ it and a later line still wins. A path is the including file's folder's
 unless it starts with `/` or `~`; a `*` or `?` in its last part reads
 every file that fits, in name order (`include conf.d/*.conf`), none
 fitting said, nothing read. A file is read once, so files that include
-each other end; an error in one names that file and its line. A session
+each other end; an error in one names that file and its line. A line that
+does not read is left out as a session starts, and a notice says which
+and why; read again, a config with such a line is refused while the one
+in use has none, which stays in use. A session
 reads its config again when the file itself changes or on `:reload`;
 after changing only an included file, `:reload`. A config is at most
 4 MiB, the files it includes counted in: a bigger one is an error, and

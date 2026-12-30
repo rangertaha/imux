@@ -180,6 +180,10 @@ impl Supervisor {
     pub fn set_log(&mut self, name: &str, log: &std::path::Path) {
         for kept in self.kept.iter_mut().filter(|kept| kept.name == name) {
             kept.log = Some(log.to_path_buf());
+            // One running writes on to the file moved: rotated there.
+            if let Some((writing, _)) = &mut kept.writing {
+                *writing = log.to_path_buf();
+            }
         }
     }
 
@@ -470,7 +474,8 @@ mod tests {
 
     #[test]
     fn a_running_programs_log_is_rotated_at_its_cap() {
-        let log = std::env::temp_dir().join(format!("imux-sup-{}+run.log", std::process::id()));
+        let mut log = std::env::temp_dir().join(format!("imux-sup-{}+run.log", std::process::id()));
+        let moved = log.with_extension("moved");
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(older_log(&log));
         let mut supervisor = Supervisor::default();
@@ -492,8 +497,12 @@ mod tests {
         {
             std::thread::sleep(Duration::from_millis(10));
         }
+        // Its session renamed meanwhile: rotated where the file is now.
+        let _ = std::fs::rename(&log, &moved);
+        supervisor.set_log("chatty", &moved);
+        let started = std::mem::replace(&mut log, moved);
         let _ = supervisor.poll(Instant::now(), &[]);
-        let _ = std::fs::write(format!("{}.go", log.display()), b"");
+        let _ = std::fs::write(format!("{}.go", started.display()), b"");
         let since = Instant::now();
         while std::fs::metadata(&log).map_or(0, |meta| meta.len()) == 0
             && since.elapsed() < Duration::from_secs(10)
@@ -505,7 +514,7 @@ mod tests {
         drop(supervisor);
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(older_log(&log));
-        let _ = std::fs::remove_file(format!("{}.go", log.display()));
+        let _ = std::fs::remove_file(format!("{}.go", started.display()));
         assert!(older >= LOG_CAP, "copied aside: {older}");
         assert_eq!(now, b"after\n", "emptied, written on at its new end");
     }

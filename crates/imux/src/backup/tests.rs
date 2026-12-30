@@ -323,7 +323,7 @@ fn a_restore_cut_short_anywhere_is_undone() {
     assert_eq!(undone(), Ok(false));
 
     let cut = |secrets: bool, moves: usize| {
-        let ready = ready(&new.folders, &file, &how, &words()).unwrap();
+        let ready = ready(&new.folders, &new.keychain, &file, &how, &words()).unwrap();
         if secrets {
             put_secrets(&new.keychain, &ready.read.secrets, &ready.stamp).unwrap();
         }
@@ -331,9 +331,7 @@ fn a_restore_cut_short_anywhere_is_undone() {
         let all = ready.journal.len();
         // A kill cleans nothing up, and lets the locks go.
         let Ready {
-            journal,
-            _staged: staged,
-            ..
+            journal, staged, ..
         } = ready;
         std::mem::forget(staged);
         assert!(undone().unwrap_err().contains("running"));
@@ -363,6 +361,28 @@ fn a_restore_cut_short_anywhere_is_undone() {
         assert_eq!(undone(), Ok(true));
         assert_eq!(new.all(), before);
     }
+    // One that fails with the keychain locked changes nothing, and leaves
+    // nothing to undo.
+    #[cfg(feature = "mesh")]
+    {
+        let locked = new.dir.join("keychain/LOCKED");
+        std::fs::write(&locked, "").unwrap();
+        new.restore(&file, &how).unwrap_err();
+        assert_eq!(undone(), Ok(false));
+        std::fs::remove_file(&locked).unwrap();
+        assert_eq!(new.all(), before);
+    }
+    // Nor does one whose files unpacked are gone take what is here for them.
+    cut(false, 0);
+    for (_, root) in &new.folders.0 {
+        for entry in std::fs::read_dir(root).unwrap().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(STAGED) {
+                std::fs::remove_dir_all(entry.path()).unwrap();
+            }
+        }
+    }
+    assert_eq!(undone(), Ok(true));
+    assert_eq!(new.all(), before);
     // And then it restores.
     new.restore(&file, &how).unwrap();
     assert_eq!(new.read("state/work.json").unwrap(), "layout");
