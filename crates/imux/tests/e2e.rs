@@ -7343,3 +7343,47 @@ fn a_view_only_followed_keeps_one_size() {
         "the smaller's: {after}"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn input_a_pane_did_not_take_is_never_said_to_be_sent() {
+    let session = Session::start("untaken");
+    let send = |pane: u64, text: Vec<u8>| {
+        let mut child = session
+            .command(&[
+                "stream",
+                "-t",
+                "untaken",
+                "-p",
+                &pane.to_string(),
+                "--send",
+                "input",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, &text);
+        });
+        let out = child.wait_with_output().unwrap();
+        writer.join().unwrap();
+        out
+    };
+    let open = |command: &str| {
+        let params = serde_json::json!({ "command": ["sh", "-c", command] }).to_string();
+        session.call("pane.open", &params)["pane"].as_u64().unwrap()
+    };
+    let reads = open("stty -echo; cat >/dev/null");
+    let out = send(reads, b"all of it\n".to_vec());
+    assert!(out.status.success(), "{out:?}");
+    // More than its queue holds, and it goes before it reads any.
+    let goes = open("stty -echo; sleep 2");
+    let out = send(goes, b"a line\n".repeat(1_500_000));
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && why.contains("did not take all"),
+        "{out:?}"
+    );
+}

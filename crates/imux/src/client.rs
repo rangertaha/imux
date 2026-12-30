@@ -315,15 +315,24 @@ pub(crate) fn stream(
         None,
     )
     .map_err(|err| absent(socket, &err))?;
-    match reply {
-        Ok(Some(Reply::Control(Ok(_)))) => {}
+    let hello = match reply {
+        Ok(Some(Reply::Control(Ok(hello)))) => hello,
         Ok(Some(Reply::Control(Err(why)))) => return Err(why),
         _ => return Err("the session gave no answer".to_owned()),
-    }
+    };
     // Written only by the pane: nothing of this program's is sent.
     let read_only = crate::streams::read_only(name);
     if send || name == crate::streams::INPUT {
         copy_in(&mut stream);
+        // Its last words are waited for (a session started by an older imux
+        // has none): what a pane did not take is never said to be sent.
+        if hello["says_taken"] == true {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let mut said = [0; crate::server::TAKEN.len()];
+            if io::Read::read_exact(&mut stream, &mut said).is_err() {
+                return Err("the pane did not take all of it".to_owned());
+            }
+        }
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return Ok(());
     }

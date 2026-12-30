@@ -7284,15 +7284,14 @@ fn let_go_when_gone(
 /// pane gone or its sender ended is seen.
 const HANG_UP_LOOK: Duration = Duration::from_millis(500);
 
-/// Serves a connection to pane `pane`'s stream `name`: the terminal found
-/// by the loop, the answer sent, then bytes each way.
-fn connect_stream(
-    stream: Stream,
-    (pane, terminal, send): (Option<u32>, Option<u64>, bool),
-    name: &str,
+/// Pane `pane`'s terminal (the focused one's with none), found by the
+/// loop, or `terminal` itself while it runs: its pane as said, and it.
+fn terminal_of(
+    pane: Option<u32>,
+    terminal: Option<u64>,
     msgs: &mpsc::SyncSender<Msg>,
     shell: &Shared,
-) {
+) -> Result<(serde_json::Value, u64), String> {
     let found = if let Some(terminal) = terminal {
         // Named by its terminal: no pane to look up.
         if shell.get().is_some_and(|shell| shell.streams.has(terminal)) {
@@ -7311,12 +7310,28 @@ fn connect_stream(
             _ => Err("the session did not answer".to_owned()),
         }
     };
-    let found = found.and_then(|found| {
+    found.and_then(|found| {
         let terminal = found["terminal"]
             .as_u64()
             .ok_or_else(|| "no terminal".to_owned())?;
         Ok((found["pane"].clone(), terminal))
-    });
+    })
+}
+
+/// Sent to a writer of a pane's `input` once it has sent all it had, and
+/// all of it was taken.
+pub(crate) const TAKEN: &[u8] = b"\x06";
+
+/// Serves a connection to pane `pane`'s stream `name`: the terminal found
+/// by the loop, the answer sent, then bytes each way.
+fn connect_stream(
+    stream: Stream,
+    (pane, terminal, send): (Option<u32>, Option<u64>, bool),
+    name: &str,
+    msgs: &mpsc::SyncSender<Msg>,
+    shell: &Shared,
+) {
+    let found = terminal_of(pane, terminal, msgs, shell);
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
@@ -7350,7 +7365,11 @@ fn connect_stream(
     // and the claim is lost, nor the stream's end.
     let subscribed =
         (name != crate::streams::INPUT && !send).then(|| streams.subscribe(terminal, name));
-    let hello = serde_json::json!({ "pane": pane, "terminal": terminal, "stream": name });
+    let hello = serde_json::json!({
+        "pane": pane, "terminal": terminal, "stream": name,
+        // Told at its end whether all of it was taken ([`TAKEN`]).
+        "says_taken": name == crate::streams::INPUT,
+    });
     if proto::send_reply(&mut writer, &Reply::Control(Ok(hello))).is_err() {
         return;
     }
@@ -7378,13 +7397,15 @@ fn connect_stream(
     let _sending =
         feeding.map(|pid| streams.sending(terminal, crate::streams::senders::Sender::of(pid)));
     let mut reader = stream;
-    let _ = imux_kernel::read::each_chunk(&mut reader, 16 * 1024, |chunk| {
+    let mut taken = true;
+    let read = imux_kernel::read::each_chunk(&mut reader, 16 * 1024, |chunk| {
         match name {
             // A feed pane's screen is what its input draws.
             crate::streams::INPUT | "feed" => {
                 // A connection of its own: it waits for room, so nothing
                 // it is sent is lost to a program slow to read.
                 if !streams.input_waiting(terminal, conn.id, chunk) {
+                    taken = false;
                     return false;
                 }
             }
@@ -7395,10 +7416,13 @@ fn connect_stream(
             _ if crate::streams::read_only(name) && !split => {}
             _ => streams.publish(terminal, name, chunk, Some(conn.id)),
         }
-        // A split stream's writer is read to its end; the rest stop
-        // with their pane.
-        writing.is_some() || streams.has(terminal)
+        // A split stream's writer is read to its end, and what is typed
+        // until some is not taken; the rest stop with their pane.
+        writing.is_some() || name == crate::streams::INPUT || streams.has(terminal)
     });
+    if name == crate::streams::INPUT && taken && read.is_ok() {
+        let _ = reader.write_all(TAKEN);
+    }
     // A read-only stream's reader never closes its side while it reads:
     // its connection ended, it is gone, let go now, not when the pane
     // next prints. A channel's reader done writing reads on, until the

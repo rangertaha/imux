@@ -28,11 +28,13 @@ fn here() -> Option<(PathBuf, u64)> {
 
 /// How long the copies of a program's output may sit idle once it
 /// ended before they are no longer waited for: a program it started in
-/// the background, holding its pipes, keeps them open.
+/// the background, holding its pipes, keeps them open. A copy held back
+/// by who reads it is not idle, however long.
 const DRAIN: Duration = Duration::from_millis(200);
 
 /// Copies `from` to `shown` (wrapped in `colour`, if any, as one write)
-/// and to `stream`, until `from` ends, each chunk counted in `moved`.
+/// and to `stream`, until `from` ends, each chunk counted in `moved` as
+/// its writing starts and as it ends (odd while one is written).
 /// `shown` is written with `turn` held, the lock its other stream's copy
 /// takes too, so the two never land inside each other's chunks (stdout
 /// between red and its end).
@@ -46,6 +48,7 @@ fn tee(
 ) {
     let mut wrapped = Vec::new();
     let _ = imux_kernel::read::each_chunk(&mut from, 16 * 1024, |chunk| {
+        moved.fetch_add(1, Ordering::Relaxed);
         let bytes = if let Some((on, off)) = colour {
             wrapped.clear();
             wrapped.extend_from_slice(on);
@@ -60,12 +63,12 @@ fn tee(
             let _ = shown.write_all(bytes);
             let _ = shown.flush();
         }
-        moved.fetch_add(1, Ordering::Relaxed);
         if let Some(out) = &mut stream
             && out.write_all(chunk).is_err()
         {
             stream = None;
         }
+        moved.fetch_add(1, Ordering::Relaxed);
         true
     });
 }
@@ -229,7 +232,7 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
 struct Copies {
     running: usize,
     done: Option<mpsc::Receiver<()>>,
-    moved: Arc<AtomicU64>,
+    moved: [Arc<AtomicU64>; 2],
 }
 
 impl Copies {
@@ -241,15 +244,20 @@ impl Copies {
             return;
         };
         let mut running = self.running;
-        let mut seen = self.moved.load(Ordering::Relaxed);
+        let moved = || {
+            let of = |copy: &Arc<AtomicU64>| copy.load(Ordering::Relaxed);
+            [of(&self.moved[0]), of(&self.moved[1])]
+        };
+        let mut seen = moved();
         let mut until = Instant::now() + idle;
         while running > 0 {
             let left = until.saturating_duration_since(Instant::now());
             match done.recv_timeout(left) {
                 Ok(()) => running -= 1,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let now = self.moved.load(Ordering::Relaxed);
-                    if now == seen {
+                    let now = moved();
+                    let writing = now.iter().any(|count| count % 2 == 1);
+                    if now == seen && !writing {
                         return;
                     }
                     seen = now;
@@ -269,12 +277,12 @@ fn copy_split(
     stream: impl Fn(&str) -> Option<crate::transport::Stream>,
 ) -> Copies {
     let turn = Arc::new(Mutex::new(()));
-    let moved = Arc::new(AtomicU64::new(0));
+    let moved: [Arc<AtomicU64>; 2] = Default::default();
     let (tell, done) = mpsc::channel();
     let mut running = 0;
     if let Some(from) = child.stdout.take() {
         let to = stream("stdout");
-        let (turn, moved, tell) = (Arc::clone(&turn), Arc::clone(&moved), tell.clone());
+        let (turn, moved, tell) = (Arc::clone(&turn), Arc::clone(&moved[0]), tell.clone());
         std::thread::spawn(move || {
             tee(from, &turn, io::stdout(), None, to, &moved);
             let _ = tell.send(());
@@ -284,7 +292,7 @@ fn copy_split(
     if let Some(from) = child.stderr.take() {
         let to = stream("stderr");
         let red = Some((&b"\x1b[31m"[..], &b"\x1b[0m"[..]));
-        let counted = Arc::clone(&moved);
+        let counted = Arc::clone(&moved[1]);
         std::thread::spawn(move || {
             tee(from, &turn, io::stderr(), red, to, &counted);
             let _ = tell.send(());
@@ -338,6 +346,44 @@ fn code_of(status: std::process::ExitStatus) -> u8 {
 
 #[cfg(all(test, unix))]
 mod tests {
+    /// The last of a program's output, its copy held back by a reader
+    /// slower than [`DRAIN`], is waited for.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_held_back_by_its_reader_is_waited_for() {
+        use std::io::Read as _;
+        use std::sync::{Arc, Mutex, mpsc};
+        const SIZE: usize = 4_000_000;
+        let Ok((mut reader, writer)) = std::os::unix::net::UnixStream::pair() else {
+            panic!("a pair of sockets");
+        };
+        let read = std::thread::spawn(move || {
+            std::thread::sleep(super::DRAIN * 4);
+            let mut all = Vec::new();
+            let _ = reader.read_to_end(&mut all);
+            all.len()
+        });
+        let moved: [Arc<std::sync::atomic::AtomicU64>; 2] = Default::default();
+        let (tell, done) = mpsc::channel();
+        let counted = Arc::clone(&moved[0]);
+        let copy = std::thread::spawn(move || {
+            let from = std::io::repeat(b'x').take(SIZE as u64);
+            let turn = Mutex::new(());
+            super::tee(from, &turn, std::io::sink(), None, Some(writer), &counted);
+            let _ = tell.send(());
+        });
+        super::Copies {
+            running: 1,
+            done: Some(done),
+            moved,
+        }
+        .drain(super::DRAIN);
+        assert!(copy.is_finished() || copy.join().is_ok());
+        let took = std::time::Instant::now();
+        assert_eq!(read.join().ok(), Some(SIZE));
+        assert!(took.elapsed() < super::DRAIN, "drained before its reader");
+    }
+
     use super::*;
 
     /// A program that leaves one running in the background, holding its
@@ -366,9 +412,9 @@ mod tests {
     /// A copy still copying is waited for past the idle time, to its end.
     #[test]
     fn a_copy_still_copying_is_waited_for() {
-        let moved = Arc::new(AtomicU64::new(0));
+        let moved: [Arc<AtomicU64>; 2] = Default::default();
         let (tell, done) = mpsc::channel();
-        let counting = Arc::clone(&moved);
+        let counting = Arc::clone(&moved[0]);
         let copy = std::thread::spawn(move || {
             for _ in 0..8 {
                 std::thread::sleep(Duration::from_millis(50));

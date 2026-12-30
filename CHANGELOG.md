@@ -235,7 +235,10 @@ version may break things).
 - A mesh configuration the node was too busy to take is given to it again.
 - `imux mesh invite` and `imux mesh peer add` refuse a key revoked here: both
   sides were told it had joined, and it never got in.
-- `imux mesh stream NODE input` fails when the pane did not take all of it.
+- `imux stream --send input` and `imux mesh stream NODE input` fail when the pane
+  did not take all of it.
+- The end of a task's output is kept when what reads it is slower than the task:
+  up to 80 KB of it was lost as the task ended.
 - `imux mesh run --tty` keeps the end of the output and the exit code when a key
   is typed as the program ends.
 - A mesh peer taken away that is a hub still is let in as one.

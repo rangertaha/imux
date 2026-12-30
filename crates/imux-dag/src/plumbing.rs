@@ -396,6 +396,8 @@ impl Plumbing {
                 let mut child = Self::stream(imux, target, *pane, stream, true)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
+                    // A task may end having read what it wanted: no error.
+                    .stderr(Stdio::null())
                     .spawn()
                     .map_err(|err| format!("{}: {err}", imux.display()))?;
                 let stdin = child.stdin.take().ok_or("no way into the pipe")?;
