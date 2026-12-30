@@ -6990,3 +6990,12 @@ fn a_pane_asked_for_beside_one_gone_is_refused() {
     assert!(why.contains("beside: no pane 99"), "{why}");
     assert_eq!(session.call("pane.list", "{}").as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn an_undo_with_nothing_to_undo_fails_the_line_that_ran_it() {
+    let session = Session::start("noundo");
+    let out = session.imux(&["run", "-t", "noundo", "undo"]);
+    assert!(!out.status.success(), "{out:?}");
+    let why = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(why.contains("Nothing to undo"), "{why}");
+}

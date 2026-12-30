@@ -677,6 +677,10 @@ impl Components for Parts {
         }
     }
 
+    fn last_pane(&self) -> Option<String> {
+        Some("ending the session and forgetting its layout".to_owned())
+    }
+
     fn hidden_commands(&self) -> Vec<String> {
         HIDDEN_COMMANDS
             .iter()

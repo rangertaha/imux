@@ -229,6 +229,9 @@ version may break things).
 
 ### Fixed
 
+- Closing the last pane by hand says first that it ends the session and
+  forgets its layout, which `undo` cannot bring back.
+- `imux run undo` with nothing to undo fails. It said it went well.
 - The end of a `:dag` run, and an agent that needs you, are notices. They
   went to the bar, which shows no such thing.
 - `--event-days 0`, and the store's other limits, keep everything. They
