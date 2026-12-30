@@ -8375,6 +8375,35 @@ fn a_script_without_its_interpreter_is_refused() {
     assert_eq!(session.call("pane.list", "{}").as_array().unwrap().len(), 1);
 }
 
+/// With no terminal to show it on, `imux new` starts no session.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_session_to_be_shown_is_not_started_without_a_terminal() {
+    let session = Session::start("noterm");
+    let imux = env!("CARGO_BIN_EXE_imux");
+    for words in [
+        &[imux][..],
+        &[imux, "new", "-s", "unseen"],
+        &[imux, "tutor"],
+    ] {
+        let mut wrapped = session.command(&["--version"]);
+        let mut command = Command::new("setsid");
+        command.arg("-w").args(words).stdin(Stdio::null());
+        for (name, value) in wrapped.stdin(Stdio::null()).get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let out = command.output().unwrap();
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("not on a terminal"), "{out:?}");
+    }
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+}
+
 /// A config's line that is not UTF-8 is said, never left out unsaid.
 #[test]
 fn a_config_line_not_in_utf8_is_said() {
@@ -8387,6 +8416,23 @@ fn a_config_line_not_in_utf8_is_said() {
         why.contains("latin.conf line 2: this line is not UTF-8"),
         "{out:?}"
     );
+}
+
+/// `config issues` names a line by its own number, past an include too.
+#[test]
+fn config_issues_number_the_lines_after_an_include() {
+    let session = Session::start("issues");
+    let folder = session.dir.join("config/imux");
+    std::fs::write(folder.join("more"), "hints on\nhints on\nhints on\n").unwrap();
+    let config = "include more\nhints on\nnosuch thing\n";
+    std::fs::write(folder.join("config"), config).unwrap();
+    let kept = session.imux(&["kill", "--keep", "-t", "issues"]);
+    assert!(kept.status.success(), "{kept:?}");
+    let again = session.imux(&["new", "-s", "issues", "-d"]);
+    assert!(again.status.success(), "{again:?}");
+    let client = Attached::to(&session, 30, 160);
+    session.imux(&["run", "-t", "issues", "config issues"]);
+    client.shows("the line", |shown| shown.contains("line 3  "));
 }
 
 /// A subscriber too slow is told it was let go, never that all is said;

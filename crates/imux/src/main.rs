@@ -1233,9 +1233,6 @@ fn config(named: Option<&PathBuf>, bad: BadLines) -> Result<Settings, String> {
         .config
         .extend(&format!("os {}\n", caps::Os::server().name()))
         .map_err(|err| format!("imux's defaults: {err}"))?;
-    if named.is_none() {
-        settings.warnings.extend(first_files());
-    }
     if let Some(path) = named.cloned().or_else(default_config) {
         // Its includes put in where they are (`include themes/ocean`, as
         // i3's), each line's file and number kept for what it says.
@@ -1257,24 +1254,28 @@ fn config(named: Option<&PathBuf>, bad: BadLines) -> Result<Settings, String> {
         // a quoted word one word), at the top level only, then taken here.
         settings.config.host_words = OWN_WORDS.map(str::to_owned).to_vec();
         let said = |line: usize, why: &str| format!("{}: {why}", at(line));
+        // Read as one text first, whose lines `said` finds the files of;
+        // then as a file, for `config issues` to say them by.
+        let mut text = settings.config.clone();
         match bad {
-            BadLines::Refuse => settings
-                .config
+            BadLines::Refuse => text
                 .extend(&read.text)
                 .map_err(|err| said(err.line, &err.why))?,
             BadLines::Skip => {
-                settings.config.extend_skipping(&read.text);
-                let skipped = settings.config.skipped.iter();
+                text.extend_skipping(&read.text);
+                let skipped = text.skipped.iter();
                 settings
                     .skipped
                     .extend(skipped.map(|(line, why)| said(*line, why)));
             }
         }
+        settings
+            .config
+            .extend_file(&path, &read, matches!(bad, BadLines::Skip))
+            .map_err(|err| said(err.line, &err.why))?;
         // A key bound twice: the later line wins, said once at start.
         settings.warnings.extend(
-            settings
-                .config
-                .doubled
+            text.doubled
                 .iter()
                 .map(|said| doubled_at(said, &path, &read)),
         );
@@ -1361,6 +1362,16 @@ fn doubled_at(said: &str, path: &Path, read: &i3tui_tiles::include::Expanded) ->
         ))
     };
     placed().unwrap_or_else(|| format!("{}: {said}", path.display()))
+}
+
+/// `imux keys`, as config `named` or the person's has them.
+fn keys(named: Option<&PathBuf>, conflicts: bool) -> Result<(), String> {
+    if named.is_none() {
+        let _ = first_files();
+    }
+    let settings = config(named, BadLines::Refuse)?;
+    print!("{}", keys_listed(&settings.config, conflicts));
+    Ok(())
 }
 
 /// `imux keys`: every mode's keys, `$mod` by its name; with
@@ -2125,7 +2136,7 @@ fn list_streams(dir: &Path, at: At) -> Result<(), String> {
     for open in found["open"].as_array().into_iter().flatten() {
         println!(
             "{}: {} reading",
-            open["stream"].as_str().unwrap_or_default(),
+            printable(open["stream"].as_str().unwrap_or_default()),
             open["readers"]
         );
     }
@@ -2554,6 +2565,7 @@ fn new_session(dir: &Path, config: Option<&PathBuf>, new: Command) -> Result<(),
         .transpose()?;
     if !detached {
         not_nested()?;
+        client::on_a_terminal()?;
     }
     let (name, note) = started(dir, name, |name| {
         start(dir, name, &command, config, fresh, None, die_with)
@@ -2575,6 +2587,7 @@ fn tutor(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
         return told(&socket, open());
     }
     let socket = paths::socket(dir, tutor::NAME);
+    client::on_a_terminal()?;
     if !running(&socket)
         && let Some(note) = start(dir, tutor::NAME, &[], config, false, None, die_with_env())?
     {
@@ -2636,11 +2649,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let escape = progress_escape(&state, percent)?;
             write_to_terminal(&escape)
         }
-        Some(Command::Keys { conflicts }) => {
-            let settings = config(cli.config.as_ref(), BadLines::Refuse)?;
-            print!("{}", keys_listed(&settings.config, conflicts));
-            Ok(())
-        }
+        Some(Command::Keys { conflicts }) => keys(cli.config.as_ref(), conflicts),
         Some(Command::Ext { name, action }) => ext_command(&dir, name, action),
         Some(Command::Api { markdown }) => {
             print!("{}", api_tables(markdown));
@@ -2754,6 +2763,7 @@ fn attach_first(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
         }
     } else {
         not_nested()?;
+        client::on_a_terminal()?;
         match start(dir, name, &[], config, false, None, die_with_env()) {
             Ok(note) => {
                 if let Some(note) = note {
@@ -2778,7 +2788,15 @@ fn serve(
     command: Vec<String>,
 ) -> Result<(), String> {
     let name = session_name(name)?.to_owned();
-    let settings = config(named, BadLines::Skip)?;
+    // Written as a session starts, never as the config is read again: one
+    // taken away meanwhile (to be a link, say) is not put back.
+    let unwritten = if named.is_none() {
+        first_files()
+    } else {
+        Vec::new()
+    };
+    let mut settings = config(named, BadLines::Skip)?;
+    settings.warnings.splice(0..0, unwritten);
     let socket = paths::socket(dir, &name);
     let saved = paths::state_dir()
         .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
@@ -2908,6 +2926,13 @@ fn quiet_on_a_closed_pipe() {
             .unwrap_or("");
         if said.starts_with("failed printing to stdout") && said.contains("Broken pipe") {
             std::process::exit(141);
+        }
+        // A full disk, say: an error of the command's, no fault of its own.
+        if said.starts_with("failed printing to stdout") {
+            // Nowhere to say it either, perhaps: a panic here would abort.
+            let said = format!("imux: {said}\n");
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes());
+            std::process::exit(1);
         }
         if !guarded::told_already(info) {
             told(info);

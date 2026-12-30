@@ -5,7 +5,9 @@ const CLIPBOARD_SELECTOR: &[u8] = b"cpqs01234567";
 
 impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
     fn print(&mut self, c: char) {
-        if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
+        // imux's patch: U+FFFD (its own, or for bytes that are no UTF-8)
+        // is shown, a column wide, as xterm and tmux show it.
+        if ('\u{80}'..'\u{a0}').contains(&c) {
             self.callbacks.unhandled_char(&mut self.screen, c);
         } else {
             self.text(self.screen.in_charset(c));

@@ -48,6 +48,16 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **Numberings are counted** (`Screen::epoch`): the scrollback cleared
   (`CSI 3 J`, `clear`) or the terminal reset (`ESC c`) numbers the lines
   anew, so copy mode drops places kept in the old numbering.
+- **A character cut between two reads is kept for the next**
+  (`Parser::process`): vte 0.15 given `я да` with its first character in two
+  lost the space.
+- **Erases to the screen's end are kept** (`Screen::erased`), with the row
+  each began on: what is there now is new.
+- **U+FFFD and a soft hyphen take a column** (`WrappedScreen::print`,
+  `Screen::calculate_width`), as programs count them.
+- **The cursor stops at the scroll region's far edge from outside it too**
+  (`Grid::row_inc_clamp`, `Grid::row_dec_clamp`), and a backspace after the
+  last column with wrapping off goes back from that column.
 - **REP repeats no further than the line's end** (`Screen::rep`), as
   tmux repeats: a program repeats a run within a line, and each `CSI b`
   then costs at most a row. 0.18.1 repeated all 65535 (64 KB of `CSI

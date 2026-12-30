@@ -1787,7 +1787,7 @@ struct Session {
     /// How many of the scripts' watched patterns the shell was given.
     watched: usize,
     /// The config file watched, and when it last changed.
-    watch: Option<(PathBuf, Option<SystemTime>)>,
+    watch: Option<(PathBuf, Option<FileSeen>)>,
     /// The kernel: the session's services and the messages between them.
     kernel: imux_kernel::Kernel,
     /// How the session was at the kernel's last look.
@@ -2049,14 +2049,18 @@ impl Session {
         }
     }
 
-    /// Whether a view has something new to draw: the one in the manager,
-    /// or one swapped out (a pane only it shows, its explorer's read).
+    /// Whether a view a client shows has something new to draw: the one in
+    /// the manager, or one swapped out (a pane only it shows, its
+    /// explorer's read). One no client shows (left at a detach, or its
+    /// person following another) is drawn by none, and would ask for ever.
     fn stale(&self) -> bool {
-        self.manager.stale()
-            || self
-                .views
-                .values()
-                .any(|view| self.manager.view_stale(view))
+        let shown = |view: &str| self.clients.values().any(|client| client.shown() == view);
+        let others = self
+            .views
+            .iter()
+            .filter(|(name, _)| shown(name))
+            .map(|(_, view)| view);
+        self.manager.any_stale(shown(&self.active), others)
     }
 
     /// Closes client `asker`'s follow question in `view`, if it is
@@ -4436,9 +4440,7 @@ impl Session {
         // Read here, so the watch does not read it again, and says a
         // failed reading once.
         if let Some((_, seen)) = &mut self.watch {
-            *seen = std::fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .ok();
+            *seen = FileSeen::of(&path);
         }
         if let Err(why) = self.reload(false) {
             self.manager.fail(why);
@@ -4471,9 +4473,7 @@ impl Session {
         let Some((path, seen)) = &mut self.watch else {
             return;
         };
-        let now = std::fs::metadata(&*path)
-            .and_then(|meta| meta.modified())
-            .ok();
+        let now = FileSeen::of(path);
         if now == *seen {
             return;
         }
@@ -7269,7 +7269,7 @@ impl Session {
                     behind.push(*id);
                     continue;
                 }
-                let bytes = client.sink.take();
+                let bytes = caps.sixteen(client.sink.take());
                 sent += bytes.len();
                 if !bytes.is_empty() && !client.send(Reply::Output(bytes)) {
                     behind.push(*id);
@@ -8575,11 +8575,31 @@ fn manifests_named_apart(
         .collect()
 }
 
-/// The config file to watch, with when it was last changed.
-fn watched(path: PathBuf) -> (PathBuf, Option<SystemTime>) {
-    let seen = std::fs::metadata(&path)
-        .and_then(|meta| meta.modified())
-        .ok();
+/// The config file as last seen: when it was changed, its size, and the
+/// file a link to it leads to (pointed at another, both may say the same
+/// time: Nix gives every file one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileSeen {
+    changed: Option<SystemTime>,
+    size: u64,
+    file: Option<PathBuf>,
+}
+
+impl FileSeen {
+    /// None when it is not there.
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            changed: meta.modified().ok(),
+            size: meta.len(),
+            file: std::fs::canonicalize(path).ok(),
+        })
+    }
+}
+
+/// The config file to watch, as it is now.
+fn watched(path: PathBuf) -> (PathBuf, Option<FileSeen>) {
+    let seen = FileSeen::of(&path);
     (path, seen)
 }
 

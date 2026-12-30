@@ -2,7 +2,28 @@
 /// the terminal contents.
 pub struct Parser<CB: crate::Callbacks = ()> {
     parser: vte::Parser,
+    /// The first bytes of a character cut at the end of what was read
+    /// last, kept for the rest (imux's patch): vte, given it in two,
+    /// loses an ASCII character after it that another cut or whole one
+    /// follows.
+    cut: alloc::vec::Vec<u8>,
     screen: crate::screen::WrappedScreen<CB>,
+}
+
+/// How much of `bytes` to read now: all, but the start of a character at
+/// its end, the rest of which has not come.
+fn whole(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let from = len - back;
+        // A character's later bytes: its first is before.
+        if bytes[from] & 0xc0 == 0x80 {
+            continue;
+        }
+        let cut = core::str::from_utf8(&bytes[from..]).is_err_and(|err| err.error_len().is_none());
+        return if cut { from } else { len };
+    }
+    len
 }
 
 impl Parser {
@@ -51,6 +72,7 @@ impl<CB: crate::Callbacks> Parser<CB> {
             crate::screen::Screen::new(crate::grid::Size { rows, cols }, scrollback_capacity);
         Self {
             parser: vte::Parser::new(),
+            cut: alloc::vec::Vec::new(),
             screen: crate::screen::WrappedScreen { screen, callbacks },
         }
     }
@@ -58,7 +80,16 @@ impl<CB: crate::Callbacks> Parser<CB> {
     /// Processes the contents of the given byte string, and updates the
     /// in-memory terminal state.
     pub fn process(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.screen, bytes);
+        if self.cut.is_empty() {
+            let (now, cut) = bytes.split_at(whole(bytes));
+            self.parser.advance(&mut self.screen, now);
+            self.cut.extend_from_slice(cut);
+            return;
+        }
+        let mut all = core::mem::take(&mut self.cut);
+        all.extend_from_slice(bytes);
+        self.cut = all.split_off(whole(&all));
+        self.parser.advance(&mut self.screen, &all);
     }
 
     /// Resizes the terminal.

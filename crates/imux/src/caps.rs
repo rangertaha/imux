@@ -350,6 +350,33 @@ impl Caps {
         }
     }
 
+    /// A frame's `bytes`, a colour of the first sixteen said as a
+    /// terminal of sixteen reads it (`31`, `94`): crossterm says each
+    /// `38;5;N`, whose parts such a one takes alone (5, blinking).
+    pub(crate) fn sixteen(self, bytes: Vec<u8>) -> Vec<u8> {
+        if self.colors != Colors::Ansi || !bytes.windows(3).any(|part| part == b"8;5") {
+            return bytes;
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut rest = bytes.as_slice();
+        while let Some(at) = rest.windows(2).position(|pair| pair == b"\x1b[") {
+            let (before, from) = rest.split_at(at + 2);
+            out.extend_from_slice(before);
+            let len = from
+                .iter()
+                .take_while(|byte| matches!(byte, b'0'..=b'9' | b';'))
+                .count();
+            let (codes, after) = from.split_at(len);
+            match (std::str::from_utf8(codes), after.first()) {
+                (Ok(codes), Some(b'm')) => out.extend_from_slice(sgr_of_16(codes).as_bytes()),
+                _ => out.extend_from_slice(codes),
+            }
+            rest = after;
+        }
+        out.extend_from_slice(rest);
+        out
+    }
+
     /// `color` as the terminal can show it.
     fn color(self, color: Color) -> Color {
         match self.colors {
@@ -369,6 +396,31 @@ impl Caps {
             },
         }
     }
+}
+
+/// The codes of an SGR, `38;5;N` and `48;5;N` of the first sixteen in
+/// their own codes.
+fn sgr_of_16(codes: &str) -> String {
+    let all: Vec<&str> = codes.split(';').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < all.len() {
+        let base = match all[at] {
+            "38" => Some(30),
+            "48" => Some(40),
+            _ => None,
+        };
+        let n = all.get(at + 2).and_then(|n| n.parse::<u8>().ok());
+        if let (Some(base), Some(&"5"), Some(n @ 0..16)) = (base, all.get(at + 1), n) {
+            let code = if n < 8 { base + n } else { base + 52 + n };
+            out.push(code.to_string());
+            at += 3;
+        } else {
+            out.push(all[at].to_owned());
+            at += 1;
+        }
+    }
+    out.join(";")
 }
 
 /// The levels of xterm's 6×6×6 colour cube.
@@ -567,6 +619,17 @@ fn ascii(symbol: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_of_16_colours_is_sent_their_own_codes() {
+        let caps = |colors| Caps::of("xterm", "", "", colors, "");
+        let frame = b"\x1b[2;3H\x1b[38;5;9;48;5;4mred 38;5;9\x1b[0m\x1b[39;49m".to_vec();
+        assert_eq!(
+            caps("").sixteen(frame.clone()),
+            b"\x1b[2;3H\x1b[91;44mred 38;5;9\x1b[0m\x1b[39;49m"
+        );
+        assert_eq!(caps("256").sixteen(frame.clone()), frame);
+    }
 
     #[test]
     fn no_color_means_none_unless_imux_colors_says() {

@@ -148,26 +148,78 @@ impl Line {
         }
     }
 
+    /// The columns the bytes `from` up to `to` (not with) are in: the
+    /// first, and how many.
+    fn cols_of(&self, from: usize, to: usize) -> (u16, u16) {
+        let col = Self::col_of(&self.starts, from);
+        let mut end = Self::col_of(&self.starts, to - 1);
+        // A wide character's right half (the cell after it) is the
+        // match's too.
+        if usize::from(i3tui_text::cells::width(self.cell(usize::from(end))).get()) > 1 {
+            end += 1;
+        }
+        (col, end - col + 1)
+    }
+
     /// Where every match of `pattern` starts in the line, and its width
     /// in columns.
+    #[cfg(test)]
     pub(crate) fn matches(&self, pattern: &Pattern) -> Vec<(u16, u16)> {
-        let (text, starts) = self.text();
-        pattern
-            .regex
-            .find_iter(text)
-            .filter(|found| !found.is_empty())
-            .map(|found| {
-                let col = Self::col_of(starts, found.start());
-                let mut end = Self::col_of(starts, found.end() - 1);
-                // A wide character's right half (the cell after it) is the
-                // match's too.
-                if usize::from(i3tui_text::cells::width(self.cell(usize::from(end))).get()) > 1 {
-                    end += 1;
-                }
-                (col, end - col + 1)
-            })
-            .collect()
+        let marks = marks(std::slice::from_ref(self), pattern);
+        marks.iter().map(|mark| (mark.col, mark.width)).collect()
     }
+}
+
+/// What of a match is on one row.
+struct Mark {
+    /// The row, of those looked in.
+    row: usize,
+    col: u16,
+    width: u16,
+    /// Whether the match starts here, not on a row above.
+    starts: bool,
+}
+
+/// Where `pattern` matches in the line `rows` are, wrapped over them: its
+/// text without the blanks after its end (`$` is there), or with them
+/// where only so it matches (`foo ` typed with its space).
+fn marks(rows: &[Line], pattern: &Pattern) -> Vec<Mark> {
+    let mut text = String::new();
+    let mut begins = Vec::with_capacity(rows.len());
+    for row in rows {
+        begins.push(text.len());
+        text.push_str(&row.text);
+    }
+    let find = |text: &str| -> Vec<(usize, usize)> {
+        let found = pattern.regex.find_iter(text);
+        found
+            .filter(|found| !found.is_empty())
+            .map(|found| (found.start(), found.end()))
+            .collect()
+    };
+    let mut found = find(text.trim_end_matches(' '));
+    if found.is_empty() && pattern.text.contains([' ', '\\']) {
+        found = find(&text);
+    }
+    let mut marks = Vec::new();
+    for (start, end) in found {
+        let mut at = begins.partition_point(|&begin| begin <= start) - 1;
+        while at < rows.len() && begins[at] < end {
+            let stop = begins.get(at + 1).copied().unwrap_or(text.len()).min(end);
+            let from = start.max(begins[at]);
+            if from < stop {
+                let (col, width) = rows[at].cols_of(from - begins[at], stop - begins[at]);
+                marks.push(Mark {
+                    row: at,
+                    col,
+                    width,
+                    starts: from == start,
+                });
+            }
+            at += 1;
+        }
+    }
+    marks
 }
 
 /// What a search looks for, as nvim's `/`: a regular expression as
@@ -363,10 +415,54 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
         text
     }
 
+    /// The rows from `low` to `high` of the line row `n` is of (wrapped,
+    /// it runs over several): the first, and each.
+    fn whole(&mut self, n: isize, low: isize, high: isize) -> (isize, Vec<Line>) {
+        let mut first = n;
+        while first > low.max(self.first()) && self.line(first - 1).wrapped {
+            first -= 1;
+        }
+        let mut rows = vec![self.line(first)];
+        let mut last = first;
+        while last < high.min(self.last()) && rows.last().is_some_and(|row| row.wrapped) {
+            last += 1;
+            rows.push(self.line(last));
+        }
+        (first, rows)
+    }
+
+    /// What `pattern` matches on the `height` rows from `top`: the row of
+    /// them, the column and how many. A line wrapped far past them is
+    /// looked in only near them.
+    pub(crate) fn matched(
+        &mut self,
+        pattern: &Pattern,
+        top: isize,
+        height: u16,
+    ) -> Vec<(u16, u16, u16)> {
+        const NEAR: isize = 64;
+        let end = top + isize::from(height.cast_signed());
+        let mut out = Vec::new();
+        let mut n = top;
+        while n < end {
+            let (first, rows) = self.whole(n, top - NEAR, end + NEAR);
+            for mark in marks(&rows, pattern) {
+                let row = first + mark.row.cast_signed() - top;
+                if let Some(row) = u16::try_from(row).ok().filter(|&row| row < height) {
+                    out.push((row, mark.col, mark.width));
+                }
+            }
+            n = first + rows.len().cast_signed();
+        }
+        out
+    }
+
     /// The next match of `pattern` after `from` (before it when
     /// `backward`), wrapping round the ends.
     pub(crate) fn search(&mut self, pattern: &Pattern, from: At, backward: bool) -> Option<At> {
         let span = self.last() - self.first() + 1;
+        // The line looked in last: its rows, and the matches in it.
+        let mut line = (0..0, Vec::new());
         for step in 0..=span {
             let n = if backward {
                 from.line - step
@@ -374,18 +470,21 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
                 from.line + step
             };
             let n = (n - self.first()).rem_euclid(span) + self.first();
-            let found = self.line(n).matches(pattern);
+            if !line.0.contains(&n) {
+                let (first, rows) = self.whole(n, isize::MIN, isize::MAX);
+                let end = first + rows.len().cast_signed();
+                line = (first..end, marks(&rows, pattern));
+            }
+            let row = (n - line.0.start).cast_unsigned();
+            let mut found = line
+                .1
+                .iter()
+                .filter(|mark| mark.starts && mark.row == row)
+                .map(|mark| mark.col);
             let col = if backward {
-                found
-                    .iter()
-                    .rev()
-                    .map(|&(col, _)| col)
-                    .find(|&col| step > 0 || col < from.col)
+                found.rfind(|&col| step > 0 || col < from.col)
             } else {
-                found
-                    .iter()
-                    .map(|&(col, _)| col)
-                    .find(|&col| step > 0 || col > from.col)
+                found.find(|&col| step > 0 || col > from.col)
             };
             if let Some(col) = col {
                 return Some(At { line: n, col });
@@ -611,6 +710,24 @@ mod tests {
             Some(At { line: 2, col: 0 })
         );
         assert_eq!(lines.search(&typed("pear"), from, false), None);
+    }
+
+    #[test]
+    fn a_search_ends_where_the_line_does_and_goes_over_its_wraps() {
+        let mut parser = parser(4, 8, "error on\r\nerror one\r\n17");
+        let mut lines = Lines::new(&mut parser);
+        let typed = |text: &str| Pattern::typed(text).unwrap_or_else(|| panic!("{text}"));
+        let from = At { line: 0, col: 0 };
+        let found = |lines: &mut Lines<'_, _>, text: &str| lines.search(&typed(text), from, false);
+        assert_eq!(found(&mut lines, "one"), Some(At { line: 1, col: 6 }));
+        assert_eq!(found(&mut lines, "one$"), Some(At { line: 1, col: 6 }));
+        assert_eq!(found(&mut lines, "^17$"), Some(At { line: 3, col: 0 }));
+        assert_eq!(found(&mut lines, "17 "), Some(At { line: 3, col: 0 }));
+        assert_eq!(found(&mut lines, "^e$"), None, "no line begins at a wrap");
+        // Both its rows marked, or the one shown.
+        let one = typed("one");
+        assert_eq!(lines.matched(&one, 0, 4), [(1, 6, 2), (2, 0, 1)]);
+        assert_eq!(lines.matched(&one, 2, 2), [(0, 0, 1)]);
     }
 
     #[test]

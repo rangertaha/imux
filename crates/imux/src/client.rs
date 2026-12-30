@@ -351,8 +351,7 @@ pub(crate) fn stream(
             let _ = sending.shutdown(std::net::Shutdown::Write);
         });
     }
-    pass_through(&mut stream);
-    Ok(())
+    pass_through(&mut stream)
 }
 
 /// Connects to stream `name` of terminal `terminal` (its number among
@@ -401,8 +400,7 @@ pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
         let _ = sending.shutdown(std::net::Shutdown::Write);
     });
     // Each message out as it comes: a pipe is not left holding it.
-    pass_through(&mut stream);
-    Ok(())
+    pass_through(&mut stream)
 }
 
 /// Joins the kernel of the session at `socket` as a short-lived service
@@ -558,10 +556,10 @@ pub(crate) fn subscribe(
         match said {
             imux_kernel::FromKernel::Event { .. } if count == Some(0) => {}
             imux_kernel::FromKernel::Event { topic, data } => {
-                if writeln!(out, "{}", printed(how, &topic, &data))
-                    .and_then(|()| out.flush())
-                    .is_err()
+                if let Err(err) =
+                    writeln!(out, "{}", printed(how, &topic, &data)).and_then(|()| out.flush())
                 {
+                    unwritten(&err)?;
                     gone = true;
                     break;
                 }
@@ -662,11 +660,10 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
     while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
         match said {
             imux_kernel::FromKernel::Event { topic, data } => {
-                if writeln!(out, "{}", printed(Printed::Json, &topic, &data))
+                if let Err(err) = writeln!(out, "{}", printed(Printed::Json, &topic, &data))
                     .and_then(|()| out.flush())
-                    .is_err()
                 {
-                    return Ok(());
+                    return unwritten(&err);
                 }
             }
             // A publish refused (a role that may not, say) is one line
@@ -711,11 +708,23 @@ fn copy_in(stream: &mut impl Write) {
 }
 
 /// Writes what `stream` sends to stdout as it arrives, until it ends.
-fn pass_through(stream: &mut impl io::Read) {
+fn pass_through(stream: &mut impl io::Read) -> Result<(), String> {
     let mut out = io::stdout().lock();
+    let mut wrote = Ok(());
     let _ = imux_kernel::read::each_chunk(stream, 16 * 1024, |chunk| {
-        out.write_all(chunk).and_then(|()| out.flush()).is_ok()
+        wrote = out.write_all(chunk).and_then(|()| out.flush());
+        wrote.is_ok()
     });
+    wrote.or_else(|err| unwritten(&err))
+}
+
+/// What a line of output not written means: its reader gone is the end of
+/// it, as a shell's tools take it; a full disk is an error.
+fn unwritten(err: &io::Error) -> Result<(), String> {
+    if err.kind() == io::ErrorKind::BrokenPipe {
+        return Ok(());
+    }
+    Err(format!("the output could not be written: {err}"))
 }
 
 /// Asks the session at `socket` to end: its layout forgotten, or kept
@@ -762,6 +771,20 @@ fn stopped() -> &'static Arc<AtomicBool> {
         }
         flag
     })
+}
+
+/// Refuses a session to be started and shown here when this is no
+/// terminal: started, it would run on with no one told of it.
+pub(crate) fn on_a_terminal() -> Result<(), String> {
+    use std::io::IsTerminal as _;
+    // Its own terminal, whatever its input and output are.
+    let its = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
+    let mut asked = std::fs::File::options();
+    let own = asked.read(true).write(true).open(its).is_ok();
+    if own || io::stdin().is_terminal() {
+        return Ok(());
+    }
+    Err("not on a terminal, no session started: `imux new -d` starts one without".to_owned())
 }
 
 /// Attaches this terminal to the session at `socket` until it lets the

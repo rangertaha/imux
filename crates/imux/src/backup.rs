@@ -100,6 +100,9 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |err| format!("{}: {err}", path.display())
 }
 
+/// The most folders looked in: far past what a config holds.
+const MOST_FOLDERS: usize = 10_000;
+
 /// The files of folder `root` (named `name` in a backup) worth keeping,
 /// each by its path in it, sorted. Not: what only a running session has
 /// use of (locks, sockets, ids), an old key file set aside, the databases
@@ -107,13 +110,29 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 /// cloud` downloaded and works in.
 fn files(name: &str, root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
-    let mut folders = vec![(PathBuf::new(), 0)];
-    while let Some((folder, depth)) = folders.pop() {
+    // Each with the folders it is in, by their real paths (a link back to
+    // one of them, or to a folder `root` is in, is not followed).
+    let mut folders = vec![(PathBuf::new(), Vec::new())];
+    // Folders linking to one another are each in every other.
+    let mut seen = 0;
+    while let Some((folder, mut above)) = folders.pop() {
         let here = root.join(&folder);
         let entries = match std::fs::read_dir(&here) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             entries => entries.map_err(at(&here))?,
         };
+        let real = std::fs::canonicalize(&here).map_err(at(&here))?;
+        if above.iter().any(|above: &PathBuf| above.starts_with(&real)) {
+            continue;
+        }
+        seen += 1;
+        if above.len() > 32 || seen > MOST_FOLDERS {
+            return Err(format!(
+                "{}: nested too deep, or too many folders",
+                here.display()
+            ));
+        }
+        above.push(real);
         for entry in entries {
             let entry = entry.map_err(at(&here))?;
             let path = folder.join(entry.file_name());
@@ -130,15 +149,18 @@ fn files(name: &str, root: &Path) -> Result<Vec<PathBuf>, String> {
             };
             let kind = match kind {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                // A link to itself.
+                Err(err)
+                    if full.is_symlink() && err.kind() != std::io::ErrorKind::PermissionDenied =>
+                {
+                    continue;
+                }
                 kind => kind.map_err(at(&full))?,
             };
             if kind.is_file() {
                 found.push(path);
             } else if kind.is_dir() {
-                if depth == 32 {
-                    return Err(format!("{}: nested too deep", full.display()));
-                }
-                folders.push((path, depth + 1));
+                folders.push((path, above.clone()));
             }
         }
     }
@@ -379,9 +401,14 @@ fn seal(
         false,
     )?;
     let mut count = 0;
+    let own = std::fs::canonicalize(to).map_err(at(to))?;
     for (name, root) in &folders.0 {
         for path in files(name, root)? {
             let full = root.join(&path);
+            // Written into one of the folders: not a part of itself.
+            if std::fs::canonicalize(&full).is_ok_and(|full| full == own) {
+                continue;
+            }
             // Read whole: one still written to (a log) is as long as it
             // was when read.
             let bytes = match std::fs::read(&full) {

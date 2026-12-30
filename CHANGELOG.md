@@ -279,6 +279,31 @@ version may break things).
   couldn't read. It's done at the next prompt.
 - A method's `params` that aren't an object (sent as text, a list) were taken
   as left out, and the call done on the focused pane. They're refused.
+- A character was lost now and then from output that isn't all ASCII (the space
+  of `я да`), on the screen and in what is captured, copied and kept.
+- `config issues` gives each line's own number and file when the config includes
+  others, and lists the includes it couldn't read.
+- Output in a pane no one is shown no longer keeps a session drawing.
+- Bytes that are no UTF-8 show as `�`, a column each. They took none, and the
+  rest of the line moved. A soft hyphen takes one too.
+- The character after a half-width `ﾞ` or `ﾟ` wasn't drawn.
+- `imux stream`, `subscribe` and `channel` say when their output can't be
+  written (a full disk), and fail. `imux streams` escapes odd names.
+- `imux send-keys '$mod+a'` is refused. It typed `a`.
+- MCP's `wait_for` finds a prompt given with the space after it (`Password: `),
+  and `fresh` no longer takes old text for new when the cursor moves up.
+- A search in copy mode finds text that wraps, and `$` is the line's end.
+- `imux backup` refused a config folder with a link round to itself, and kept a
+  piece of a backup written into one of imux's folders.
+- MCP's `new_pane` failed where the shell's files print something and then take
+  their time.
+- A config removed while a session ran was written again. One linked to another
+  file with the same time wasn't read.
+- `imux`, `imux new` and `imux tutor` with no terminal left a session running. They're
+  refused.
+- A terminal of 16 colours is sent its own colour codes, not those of 256.
+- A candle at the last date there is cut its feed off, and a command's output on
+  a full disk ended in a panic.
 - A table or ladder line that was wrong partway left the pane showing one thing
   and saying another.
 - A config line that isn't UTF-8 was left out unsaid, and a key bound twice was

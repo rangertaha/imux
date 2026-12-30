@@ -394,6 +394,62 @@ mod imux_tests {
         assert_eq!(parser.screen().cell(1, 2).unwrap().contents(), "Y");
     }
 
+    /// However a read cuts the characters, each is shown.
+    #[test]
+    fn characters_cut_between_reads_are_all_shown() {
+        for text in ["я да", "é1漢", "😀a😀", "a漢 漢b"] {
+            for at in 0..=text.len() {
+                for then in at..=text.len() {
+                    let mut parser = screen(2, 20);
+                    let bytes = text.as_bytes();
+                    parser.process(&bytes[..at]);
+                    parser.process(&bytes[at..then]);
+                    parser.process(&bytes[then..]);
+                    assert_eq!(parser.screen().contents(), text, "{at} {then}");
+                }
+            }
+        }
+        // A cut one that never ends is not waited for past what follows.
+        let mut parser = screen(2, 20);
+        parser.process(b"\xe6\xbc");
+        parser.process(b"ab");
+        assert!(parser.screen().contents().ends_with("ab"));
+    }
+
+    #[test]
+    fn an_erase_to_the_end_is_counted_with_its_row() {
+        let mut parser = screen(3, 10);
+        parser.process(b"1\r\n2\r\n3\r\n4\x1b[J");
+        assert_eq!(parser.screen().erased(), [(1, 4)]);
+        parser.process(b"\r\x1b[J");
+        assert_eq!(parser.screen().erased(), [(2, 3)]);
+        parser.process(b"\x1b[2J\x1b[1J\x1b[?1049h\x1b[2J");
+        assert_eq!(parser.screen().erased(), [(3, 1)]);
+        // A prompt's below it does not hide it.
+        parser.process(b"\x1b[?1049l\x1b[3;1H\x1b[J");
+        assert_eq!(parser.screen().erased(), [(3, 1), (4, 3)]);
+    }
+
+    #[test]
+    fn bytes_that_are_no_character_take_a_column() {
+        let mut parser = screen(2, 20);
+        parser.process(b"caf\xe9 ole \xef\xbf\xbd|a\xc2\xadb");
+        let contents = parser.screen().contents();
+        assert_eq!(contents, "caf\u{fffd} ole \u{fffd}|a\u{ad}b");
+        assert_eq!(parser.screen().cursor_position(), (0, 14));
+    }
+
+    #[test]
+    fn the_cursor_stops_at_the_scroll_region_and_at_the_last_column() {
+        let mut parser = screen(6, 5);
+        parser.process(b"\x1b[3;5r\x1b[H\x1b[6E");
+        assert_eq!(parser.screen().cursor_position(), (4, 0));
+        parser.process(b"\x1b[6;1H\x1b[6A");
+        assert_eq!(parser.screen().cursor_position(), (2, 0));
+        parser.process(b"\x1b[H\x1b[?7labcdefg\x08");
+        assert_eq!(parser.screen().cursor_position(), (0, 3));
+    }
+
     /// The main screen's rows are read whatever screen is shown.
     #[test]
     fn the_main_rows_whatever_screen_is_shown() {

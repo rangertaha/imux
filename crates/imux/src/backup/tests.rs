@@ -426,6 +426,21 @@ fn a_script_still_runs_and_a_linked_folder_is_not_emptied() {
     assert!(!new.dir.join(format!("state/imux/{STAGED}1")).exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn links_going_round_and_the_backup_itself_are_not_kept() {
+    let old = kept("loop-old");
+    let config = old.dir.join("config/imux");
+    std::os::unix::fs::symlink(&config, config.join("imux")).unwrap();
+    std::os::unix::fs::symlink("round", config.join("round")).unwrap();
+    std::os::unix::fs::symlink("..", config.join("up")).unwrap();
+    let file = config.join("it.age");
+    write_to(&old.folders, &old.keychain, &file, &words()).unwrap();
+    let new = Machine::new("loop-new");
+    let said = new.restore(&file, &PLAIN).unwrap();
+    assert!(said.contains("6 files"), "{said}");
+}
+
 #[cfg(feature = "store")]
 #[test]
 fn a_restore_under_an_open_database_is_refused() {

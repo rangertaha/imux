@@ -855,9 +855,11 @@ impl Grid {
     }
 
     pub fn row_inc_clamp(&mut self, count: u16) {
-        let in_scroll_region = self.in_scroll_region();
+        // imux's patch: from above the scroll region too, no further than
+        // its bottom.
+        let above_bottom = self.pos.row <= self.scroll_bottom;
         self.pos.row = self.pos.row.saturating_add(count);
-        self.row_clamp_bottom(in_scroll_region);
+        self.row_clamp_bottom(above_bottom);
     }
 
     pub fn row_inc_scroll<F>(&mut self, count: u16, on_row: F) -> u16
@@ -876,9 +878,10 @@ impl Grid {
     }
 
     pub fn row_dec_clamp(&mut self, count: u16) {
-        let in_scroll_region = self.in_scroll_region();
+        // imux's patch: from below it too, no further than its top.
+        let below_top = self.pos.row >= self.scroll_top;
         self.pos.row = self.pos.row.saturating_sub(count);
-        self.row_clamp_top(in_scroll_region);
+        self.row_clamp_top(below_top);
     }
 
     pub fn row_dec_scroll(&mut self, count: u16) {

@@ -12,7 +12,7 @@ their own, listed by `:` and Tab. How the command line works is in
 |---|---|
 | `focus left\|right\|up\|down`, `focus parent\|child`, `focus child N`, `focus sibling next\|prev\|first\|last`, `focus next\|prev`, `focus pane next\|prev`, `focus mode_toggle\|floating\|tiling`, `focus back\|forward`, `focus predicted` | The focus moved that way, up or down the tree, to a sibling, between the tiling and the floating layer, along the jump list (vim's Ctrl+o, Ctrl+i), or to the pane likeliest next. |
 | `move left\|right\|up\|down` | Moves the focused node. |
-| `timer [+\|-TIME] [LINE]`, `timer cancel` | A timer over the whole screen, taking every key until it is done, then `LINE` run where the focused pane runs (what is left out, the config's); `cancel` stops it, its line not run. |
+| `timer [[+\|-]TIME] [LINE]`, `timer cancel` | A timer over the whole screen, taking every key until it is done, then `LINE` run where the focused pane runs (what is left out, the config's); `cancel` stops it, its line not run. |
 | `move container to workspace N` | Sends the focused node there. `move window to` and `move to` work too, as in i3. |
 | `workspace N`, `workspace back_and_forth\|predicted\|next\|prev\|new` | To workspace 1 to 10, the one shown before, the likeliest next, the next or the one before round the numbers, or the first free one (the empty one showing when the rest are in use). |
 | `rename workspace to NAME` | Names the workspace showing. |
@@ -34,10 +34,10 @@ their own, listed by `:` and Tab. How the command line works is in
 | `fold toggle` | Folds the focused pane's split, or unfolds the folded container above it (vim's `za`). |
 | `collapse all` (true), `expand all` | Every container of the workspace folded, or unfolded (vim's `zM`, `zR`). |
 | `undo` | Brings back what the last `kill` closed. |
-| `yank` | Copies the focused node (a pane, or a container with its panes) into the register, for `put` to make again elsewhere. |
+| `yank` | Copies the focused node (a pane, or a container with its panes) into the register, for `put` to show elsewhere too. |
 | `delete` | Takes the focused node out of the tree into the register, its panes running on, for `put` to place elsewhere. |
 | `scroll up\|down [N\|half\|page]` | The focused pane's history, as the wheel scrolls it (a terminal's scrollback, in its reading mode); a line when no amount is given. |
-| `put [before]` | Places what the register holds after the focused node (before it), on any workspace: the panes `delete` took, or new ones made as the panes `yank` copied were. |
+| `put [before]` | Places what the register holds after the focused node (before it), on any workspace: the panes `delete` took, or the panes `yank` copied, the same ones running shown here too. |
 | `restore` | Restores the last session. |
 | `label [TEXT]` | Names the focused node, asking for the name when none is given. |
 | `describe [TEXT]` | Gives the focused pane a description, never shown on the screen (`pane.list`, MCP's `list_panes` read it); without text, takes it away. |

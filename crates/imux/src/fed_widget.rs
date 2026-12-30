@@ -204,11 +204,15 @@ fn placed_at(name: &str, last: Option<NaiveDateTime>) -> NaiveDateTime {
             if at > last {
                 at
             } else {
-                at + chrono::Duration::days(1)
+                at.checked_add_signed(chrono::Duration::days(1))
+                    .unwrap_or(last)
             }
         }
         (None, None) => today.and_time(NaiveTime::MIN),
-        (None, Some(last)) => last + chrono::Duration::minutes(1),
+        // The last time there is, for one past it.
+        (None, Some(last)) => last
+            .checked_add_signed(chrono::Duration::minutes(1))
+            .unwrap_or(last),
     }
 }
 
@@ -909,6 +913,12 @@ mod tests {
         assert_eq!(chart.report()["candles"], 0);
         let deep: Vec<serde_json::Value> = (0..1001).map(|n| json!([n, 1])).collect();
         assert!(ladder.apply(&json!({ "bids": deep }), &out).is_err());
+        // Past the last time there is, a candle is put at it.
+        let mut candles = CandleFeed::new();
+        for time in ["+262142-12-31T23:59:59", "next", "00:00"] {
+            let one = json!({ "candle": [time, 1, 2, 0.5, 1.5, 10] });
+            let _ = candles.apply(&one, &out);
+        }
         // One side wrong: neither taken.
         let half = json!({ "bids": [[1.5, 99]], "asks": "bad" });
         let bid = ladder.report()["bid"].clone();

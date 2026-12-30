@@ -1479,6 +1479,14 @@ struct Rows {
     /// Fresh: the row the cursor was on as the wait began; only from it
     /// on is text new.
     from: Option<u64>,
+    /// Fresh: the screen's top row as it began, and how many times the
+    /// text was from there up to the cursor's row, outside the prompt
+    /// shown and in it. None once looked in from there.
+    above: Option<(u64, (usize, usize))>,
+    /// The numbering the rows were counted in the last look.
+    numbering: Value,
+    /// The last time it had been erased the last look.
+    erased: u64,
     /// Fresh: how many times the text was there already, outside the
     /// prompt shown and in it.
     before: Option<(usize, usize)>,
@@ -1519,13 +1527,9 @@ impl Rows {
         if alternate && !(fresh && self.from.is_none()) {
             return Ok(None);
         }
+        let began = self.from.is_none();
         let first = if fresh {
-            // Rows numbered anew (the scrollback cleared): from the top.
-            let from = self.from.get_or_insert(cursor);
-            if cursor < *from {
-                *from = top;
-            }
-            *from
+            self.new_from(shell, cursor, top)
         } else {
             let kept = status["scrollback"].as_u64().unwrap_or(0);
             top.saturating_sub(kept.min(u64::try_from(scrollback).unwrap_or(u64::MAX)))
@@ -1558,13 +1562,21 @@ impl Rows {
                     last_cols: None,
                 },
             )?;
-            Ok(read["text"].as_str().unwrap_or("").matches(wanted).count())
+            Ok(times(read["text"].as_str().unwrap_or(""), wanted))
         };
-        let mut out = 0;
-        for segment in counted {
-            out += count(segment)?;
+        let all = |(counted, prompt): (Vec<Span>, Option<Span>)| -> Result<_, String> {
+            let mut out = 0;
+            for segment in counted {
+                out += count(segment)?;
+            }
+            Ok((out, prompt.map(count).transpose()?.unwrap_or(0)))
+        };
+        let (out, shown) = all((counted, prompt))?;
+        if fresh && began && top < first {
+            let (whole, prompt) = all(segments(top, &lines, shell["prompt_row"].as_u64()))?;
+            let there = (whole.saturating_sub(out), prompt.saturating_sub(shown));
+            self.above = Some((top, there));
         }
-        let shown = prompt.map(count).transpose()?.unwrap_or(0);
         if alternate {
             // Begun on the alternate screen: what the main screen's rows
             // hold from its cursor on now is not new.
@@ -1573,6 +1585,54 @@ impl Rows {
         }
         let marks = shell["marks"].as_u64().unwrap_or(0);
         Ok(Some(self.seen(out, shown, marks, fresh)))
+    }
+
+    /// Fresh: the row to look from, the cursor on row `cursor` and the
+    /// screen's top row `top`, `shell` what the pane says of its screen.
+    fn new_from(&mut self, shell: &Value, cursor: u64, top: u64) -> u64 {
+        let numbering = &shell["numbering"];
+        let erased = shell["erased"].as_array().map_or(&[][..], Vec::as_slice);
+        let began = self.from.is_none();
+        let from = self.from.get_or_insert(cursor);
+        // A session of an older imux says no numbering: a cursor above is
+        // all there is to go by.
+        let anew =
+            !began && (self.numbering != *numbering || (numbering.is_null() && cursor < *from));
+        // The highest row erased from since the last look.
+        let since = |one: &&Value| one[0].as_u64().is_some_and(|which| which > self.erased);
+        let highest = erased.iter().find(since).filter(|_| !began);
+        let again = highest.is_some();
+        let row = highest
+            .and_then(|one| one[1].as_u64())
+            .filter(|row| *row <= *from);
+        if anew {
+            // The scrollback cleared: from the top.
+            *from = top;
+        } else if let Some(row) = row {
+            // Erased from there on: all that is there now is new.
+            *from = row;
+        } else if cursor < *from
+            && let Some((top, (out, shown))) = self.above.take()
+        {
+            // A program drawing over what it wrote: new text may be on any
+            // of the screen's rows, what was there not counted as new.
+            *from = top;
+            if let Some(before) = &mut self.before {
+                *before = (before.0 + out, before.1 + shown);
+            }
+        }
+        if anew || row.is_some() {
+            self.above = None;
+        }
+        if again
+            && (anew || row.is_some())
+            && let Some(before) = &mut self.before
+        {
+            before.0 = 0;
+        }
+        self.numbering = numbering.clone();
+        self.erased = erased.last().and_then(|one| one[0].as_u64()).unwrap_or(0);
+        *from
     }
 
     /// Whether text is found: `out` times outside the prompt shown,
@@ -1589,6 +1649,29 @@ impl Rows {
         self.before = Some((was_out.min(out), was_shown.min(shown)));
         out > was_out || (shown > was_shown && still)
     }
+}
+
+/// How many times `wanted` is in `text`, a screen's, whose lines are read
+/// without the blanks at their ends: a prompt waited for with the space
+/// after it (`Password: `) is found at a line's end without it.
+fn times(text: &str, wanted: &str) -> usize {
+    let lines: Vec<&str> = wanted.split('\n').collect();
+    let (last, above) = lines.split_last().unwrap_or((&wanted, &[]));
+    let mut asked: String = above
+        .iter()
+        .flat_map(|line| [line.trim_end(), "\n"])
+        .collect();
+    asked.push_str(last);
+    let ended = asked.trim_end_matches([' ', '\t']);
+    let mut count = text.matches(asked.as_str()).count();
+    if ended.len() < asked.len() && !ended.is_empty() && !ended.ends_with('\n') {
+        count += text
+            .match_indices(ended)
+            .map(|(at, _)| &text[at + ended.len()..])
+            .filter(|rest| rest.is_empty() || rest.starts_with('\n'))
+            .count();
+    }
+    count
 }
 
 /// Rows of a pane, from up to (not with).
@@ -1705,7 +1788,7 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
             (Some(wanted), Some(pane)) => rows.look(&at.now(), pane, wanted, scrollback, fresh)?,
             _ => None,
         };
-        let count = wanted.map_or(0, |wanted| text.matches(wanted).count());
+        let count = wanted.map_or(0, |wanted| times(&text, wanted));
         if looked.is_some() {
             seen = Some(0);
         }
@@ -1754,6 +1837,45 @@ mod tests {
     #[expect(clippy::unnecessary_wraps, reason = "a Starter's signature")]
     fn nothing(_: &str, _: &[String], _: Option<&Path>, _: bool) -> Result<Option<String>, String> {
         Ok(None)
+    }
+
+    #[test]
+    fn a_prompt_waited_for_with_its_space_is_found_at_a_line_s_end() {
+        let screen = "$ login\nPassword:\n";
+        assert_eq!(times(screen, "Password: "), 1);
+        assert_eq!(times(screen, "login \nPassword: "), 1);
+        assert_eq!(times("Password:x", "Password: "), 0);
+        assert_eq!(times(">>> a\n>>>", ">>> "), 2);
+    }
+
+    /// A program moving its cursor up numbers no row anew: what was on
+    /// the screen before is not new, what it writes there is.
+    #[test]
+    fn a_fresh_wait_looks_above_once_the_cursor_is_there() {
+        let mut rows = Rows::default();
+        let told =
+            |numbering: u64, erased: Value| json!({"numbering": numbering, "erased": erased});
+        let (one, two) = (told(1, json!([])), told(2, json!([])));
+        assert_eq!(rows.new_from(&one, 9, 2), 9);
+        rows.above = Some((2, (1, 0)));
+        assert!(!rows.seen(0, 0, 4, true));
+        assert_eq!(rows.new_from(&one, 7, 2), 2);
+        assert!(!rows.seen(1, 0, 4, true), "there before");
+        assert!(rows.seen(2, 0, 4, true));
+        assert_eq!(rows.new_from(&two, 1, 0), 0, "counted anew");
+
+        // Cleared in place, the same text written again: new.
+        let mut rows = Rows::default();
+        assert_eq!(rows.new_from(&one, 9, 2), 9);
+        rows.above = Some((2, (1, 0)));
+        assert!(!rows.seen(0, 0, 4, true));
+        assert_eq!(rows.new_from(&told(1, json!([[1, 2], [2, 4]])), 5, 2), 2);
+        assert!(rows.seen(1, 0, 4, true));
+
+        // An older imux's session: from the top once the cursor is above.
+        let mut rows = Rows::default();
+        assert_eq!(rows.new_from(&json!({}), 9, 2), 9);
+        assert_eq!(rows.new_from(&json!({}), 1, 0), 0);
     }
 
     /// The rows looked in: around the commands' lines, the prompt shown

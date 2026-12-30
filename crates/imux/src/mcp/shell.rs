@@ -927,8 +927,18 @@ fn open(socket: &Path, args: &Value) -> Result<Opened, String> {
         pane,
         kept: false,
     };
-    settled(socket, pane, PROMPT_WAIT, PROMPT_QUIET)?;
-    Ok(opened)
+    // What its files print before their commands end is no prompt.
+    let since = Instant::now();
+    loop {
+        let left = PROMPT_WAIT.saturating_sub(since.elapsed());
+        settled(socket, pane, left, PROMPT_QUIET)?;
+        let (_, status) = pane_of(socket, Some(pane))?;
+        let idle = status["running"].is_null() && status["shell"]["running"] != true;
+        if idle || since.elapsed() >= PROMPT_WAIT {
+            return Ok(opened);
+        }
+        std::thread::sleep(super::POLL);
+    }
 }
 
 /// A pane opened for a command: closed when dropped, unless kept.

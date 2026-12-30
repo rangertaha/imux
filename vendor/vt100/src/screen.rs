@@ -10,6 +10,9 @@ const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
 /// Text past the last column stays on it (DECAWM off: imux's patch).
 const MODE_NO_WRAP: u8 = 0b0010_0000;
 
+/// How many erases are kept ([`Screen::erased`]; imux's patch).
+const ERASES: usize = 16;
+
 /// The character sets a program chose (imux's patch): whether G0 and G1
 /// are the line-drawing one, and which of the two is in use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -192,6 +195,12 @@ pub struct Screen {
     /// How many times the lines were numbered anew (imux's patch).
     epoch: u64,
 
+    /// The erases of the main screen from a row to its end: which it was
+    /// (counted from 1), and the row, counted as [`Self::scrolled`] counts.
+    /// Only those no later one began above, the last [`ERASES`] of them
+    /// (imux's patch).
+    erased: alloc::vec::Vec<(u64, u64)>,
+
     /// The columns a tab stops at, when a program set them (HTS, TBC:
     /// imux's patch); none: every eighth.
     tab_stops: Option<TabStops>,
@@ -221,6 +230,7 @@ impl Screen {
             last_char: None,
 
             epoch: 0,
+            erased: alloc::vec::Vec::new(),
             tab_stops: None,
         }
     }
@@ -292,6 +302,16 @@ impl Screen {
     #[must_use]
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// The erases of the main screen from a row to its end (`CSI J`, `CSI
+    /// 2 J`): which it was, counted from 1, and the row, counted as
+    /// [`Self::scrolled`] counts. Only those no later one began above: the
+    /// first past a count is the highest row erased since, and what is
+    /// there now was written since (imux's patch).
+    #[must_use]
+    pub fn erased(&self) -> &[(u64, u64)] {
+        &self.erased
     }
 
     /// Returns the current position in the scrollback.
@@ -995,7 +1015,8 @@ impl Screen {
         let pos = self.grid().pos();
         let size = self.grid().size();
 
-        let width = c.width();
+        // imux's patch: a soft hyphen takes a column, as wcwidth has it.
+        let width = if c == '\u{ad}' { Some(1) } else { c.width() };
         if width.is_none() && (u32::from(c)) < 256 {
             // don't even try to draw control characters
             return None;
@@ -1312,7 +1333,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     // control codes
 
     pub fn bs(&mut self) {
-        self.screen.grid_mut().col_dec(1);
+        self.cub(1);
     }
 
     pub fn tab(&mut self) {
@@ -1462,11 +1483,13 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         // holding a row's number before it (where a command's output
         // began) finds the screen's rows after its own, not before.
         let scrolled = self.screen.grid.scrolled();
+        let erased = core::mem::take(&mut self.screen.erased);
         self.screen = Screen::new(
             self.screen.grid.size(),
             self.screen.grid.scrollback_capacity(),
         );
         self.screen.epoch = epoch;
+        self.screen.erased = erased;
         self.screen.grid.set_scrolled(scrolled);
     }
 
@@ -1508,6 +1531,11 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
     // CSI D
     pub fn cub(&mut self, offset: u16) {
+        // imux's patch: with no wrap to come, a character written in the
+        // last column leaves the cursor on it, not past it.
+        let past = self.screen.mode(MODE_NO_WRAP)
+            && self.screen.grid().pos().col >= self.screen.grid().size().cols();
+        let offset = offset.saturating_add(u16::from(past));
         self.screen.grid_mut().col_dec(offset);
     }
 
@@ -1561,6 +1589,25 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     pub fn ed(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
         // imux's patch: the background alone, as xterm erases.
         let attrs = self.screen.attrs.erased();
+        if matches!(mode, 0 | 2) && !self.screen.mode(MODE_ALTERNATE_SCREEN) {
+            // From the cursor, the rest of its row is not the whole row.
+            let pos = self.screen.grid.pos();
+            let row = if mode == 2 {
+                0
+            } else {
+                u64::from(pos.row) + u64::from(pos.col > 0)
+            };
+            let row = self.screen.grid.scrolled().wrapping_add(row);
+            let erased = &mut self.screen.erased;
+            let which = erased.last().map_or(0, |(which, _)| *which) + 1;
+            while erased.last().is_some_and(|(_, before)| *before >= row) {
+                erased.pop();
+            }
+            if erased.len() == ERASES {
+                erased.remove(0);
+            }
+            erased.push((which, row));
+        }
         match mode {
             0 => self.screen.grid_mut().erase_all_forward(attrs),
             1 => self.screen.grid_mut().erase_all_backward(attrs),

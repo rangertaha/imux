@@ -31,14 +31,43 @@ pub const UNENDED_MOST: usize = 64 * 1024;
 #[derive(Default)]
 pub struct Plain {
     parser: vte::Parser,
+    /// The first bytes of a character cut at the end of what was read
+    /// last, kept for the rest: vte, given it in two, loses an ASCII
+    /// character after it that another follows.
+    cut: Vec<u8>,
     text: Text,
+}
+
+/// How much of `bytes` to read now: all, but the start of a character at
+/// its end, the rest of which has not come.
+fn whole(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let from = len - back;
+        // A character's later bytes: its first is before.
+        if bytes[from] & 0xc0 == 0x80 {
+            continue;
+        }
+        let cut = std::str::from_utf8(&bytes[from..]).is_err_and(|err| err.error_len().is_none());
+        return if cut { from } else { len };
+    }
+    len
 }
 
 impl Plain {
     /// Takes `bytes`, the next a program wrote: its text kept, its
     /// escapes not.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.text, bytes);
+        let mut all = std::mem::take(&mut self.cut);
+        if all.is_empty() {
+            let (now, cut) = bytes.split_at(whole(bytes));
+            self.parser.advance(&mut self.text, now);
+            self.cut.extend_from_slice(cut);
+            return;
+        }
+        all.extend_from_slice(bytes);
+        self.cut = all.split_off(whole(&all));
+        self.parser.advance(&mut self.text, &all);
     }
 
     /// [`Plain::feed`], read at `now`: a line begun in it began then
@@ -337,6 +366,17 @@ mod tests {
             assert_eq!(parts.ended(), whole, "cut at {cut} of {bytes:?}");
         }
         whole
+    }
+
+    #[test]
+    fn a_character_cut_between_two_reads_loses_nothing_after_it() {
+        let text = "я да é1漢";
+        for at in 0..=text.len() {
+            let mut plain = Plain::default();
+            plain.feed(&text.as_bytes()[..at]);
+            plain.feed(&text.as_bytes()[at..]);
+            assert_eq!(plain.text(), text, "{at}");
+        }
     }
 
     #[test]

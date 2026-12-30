@@ -361,6 +361,8 @@ struct MarkedAt {
     col: u16,
     top: u64,
     numbering: (u64, u64),
+    /// How many erases came before ([`erases`]).
+    erases: u64,
     alternate: bool,
 }
 
@@ -403,6 +405,7 @@ impl vt100::Callbacks for Events {
                 col: screen.main_cursor_position().1,
                 top: screen.scrolled(),
                 numbering: (self.resets, screen.epoch()),
+                erases: erases(screen),
                 alternate: screen.alternate_screen(),
             };
             self.oscs.push((osc, token, at));
@@ -455,7 +458,7 @@ struct Ended {
     /// Where its output was.
     output: OutputRows,
     /// Its prompt's and command line's rows, from up to (not with).
-    line: Option<(u64, u64)>,
+    line: Option<LineRows>,
     /// The numbering its rows are counted in ([`MarkedAt`]).
     numbering: (u64, u64),
     /// Its shell never said it ended: it was found ended (a prompt
@@ -470,14 +473,14 @@ struct Ended {
 impl Ended {
     /// As `pane.list`'s status gives it (`shell.recent`): its rows only
     /// while they are still counted as they were (`numbering`).
-    fn json(&self, numbering: (u64, u64)) -> serde_json::Value {
+    fn json(&self, numbering: (u64, u64), erased: &[(u64, u64)]) -> serde_json::Value {
         let same = self.numbering == numbering;
         serde_json::json!({
             "ended": self.number,
             "exit_code": self.code,
             "ms": self.took,
             "output_rows": if same { rows_json(self.output) } else { serde_json::Value::Null },
-            "line_rows": self.line.filter(|_| same).map(|(from, to)| [from, to]),
+            "line_rows": self.line.and_then(|line| line_there(&line, numbering, erased)),
             "unsaid": self.unsaid,
             "alternate": self.alternate,
         })
@@ -504,8 +507,25 @@ fn rows_json((from, to): OutputRows) -> serde_json::Value {
 }
 
 /// A command's prompt's and line's rows (from, up to), and the
-/// numbering they are counted in ([`MarkedAt`]).
-type LineRows = ((u64, u64), (u64, u64));
+/// numbering they are counted in ([`MarkedAt`])
+/// (and how many erases of the screen came before: gone once a later one
+/// began above their end).
+type LineRows = ((u64, u64), (u64, u64), u64);
+
+/// `line`'s rows, while they are counted in `numbering` and not erased
+/// since ([`vt100::Screen::erased`]): what is there after is another's.
+fn line_there(line: &LineRows, numbering: (u64, u64), erased: &[(u64, u64)]) -> Option<[u64; 2]> {
+    let ((from, to), at, before) = *line;
+    let gone = erased
+        .iter()
+        .any(|&(which, row)| which > before && row < to);
+    (at == numbering && !gone).then_some([from, to])
+}
+
+/// How many times `screen` was erased to its end.
+fn erases(screen: &vt100::Screen) -> u64 {
+    screen.erased().last().map_or(0, |(which, _)| *which)
+}
 
 /// How many commands' prompt and line rows a pane keeps ([`LineRows`]):
 /// far more than the records of [`KEPT_ENDED`], rows only, so a wait for
@@ -752,9 +772,7 @@ impl Shared {
         let output = *rows;
         drop(rows);
         // Its line's rows, when they are counted as its end's.
-        let line = lock(&self.line_rows)
-            .filter(|(_, numbering)| *numbering == at.numbering)
-            .map(|(line, _)| line);
+        let line = lock(&self.line_rows).filter(|(_, numbering, _)| *numbering == at.numbering);
         *lock(&self.prompt_row) = Some((at.row, at.numbering));
         iterm_pane::said_ended(&mut lock(&self.said), code, took, output, at.numbering);
         keep_ended(
@@ -772,11 +790,10 @@ impl Shared {
         );
     }
 
-    /// A command's prompt and line (`rows`, counted in `numbering`)
-    /// kept among the last [`KEPT_LINES`].
-    fn keep_line(&self, rows: (u64, u64), numbering: (u64, u64)) {
+    /// A command's prompt and line kept among the last [`KEPT_LINES`].
+    fn keep_line(&self, line: LineRows) {
         let mut lines = lock(&self.typed_lines);
-        lines.push_back((rows, numbering));
+        lines.push_back(line);
         while lines.len() > KEPT_LINES {
             lines.pop_front();
         }
@@ -1763,17 +1780,13 @@ impl Terminal {
         let found = Style::default().fg(Color::Black).bg(Color::Yellow);
         let mut parser = self.shared.parser();
         let mut lines = Lines::new(&mut parser);
-        for row in 0..area.height {
-            let n = top + isize::from(row.cast_signed());
-            let matches = lines.line(n).matches(pattern);
-            if matches.is_empty() {
-                continue;
-            }
+        let matches = lines.matched(pattern, top, area.height);
+        for &(row, ..) in &matches {
             buf.set_style(Rect::new(area.x, area.y + row, area.width, 1), tinted);
-            for (col, width) in matches {
-                for c in col..col.saturating_add(width).min(area.width) {
-                    buf[(area.x + c, area.y + row)].set_style(found);
-                }
+        }
+        for (row, col, width) in matches {
+            for c in col..col.saturating_add(width).min(area.width) {
+                buf[(area.x + c, area.y + row)].set_style(found);
             }
         }
     }
@@ -2695,6 +2708,7 @@ fn marked_now(shared: &Shared) -> MarkedAt {
         col: screen.main_cursor_position().1,
         top: screen.scrolled(),
         numbering: (parser.callbacks().resets, screen.epoch()),
+        erases: erases(screen),
         alternate: screen.alternate_screen(),
     }
 }
@@ -2967,8 +2981,9 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
             *lock(&shared.output_began) = began;
             let prompt = lock(&shared.prompt_row).take();
             let line = line_started(prompt, at);
-            *lock(&shared.line_rows) = Some((line, at.numbering));
-            shared.keep_line(line, at.numbering);
+            let kept = (line, at.numbering, at.erases);
+            *lock(&shared.line_rows) = Some(kept);
+            shared.keep_line(kept);
             // Named as the shell says it, else as the box sent it.
             let sent = lock(&shared.box_sent).take();
             iterm_pane::said_started(
@@ -3742,11 +3757,19 @@ fn draw_cells(cells: &[vt100::Cell], x: u16, y: u16, width: u16, buf: &mut Buffe
         // A wide character in the last column would spill over the
         // pane's edge onto its neighbour: a space there instead.
         let spills = cell.is_wide() && col + 1 == width;
-        at.set_symbol(if contents.is_empty() || spills {
-            " "
-        } else {
-            contents
+        at.set_symbol(match contents {
+            "" => " ",
+            _ if spills => " ",
+            // Shown by some terminals, by others not: a column wide here.
+            "\u{ad}" => "-",
+            contents => contents,
         });
+        // Half-width katakana's voiced marks, a column each here and in
+        // terminals: ratatui counts two, and would skip the next column.
+        if contents.ends_with(['\u{ff9e}', '\u{ff9f}']) {
+            let one = std::num::NonZeroU16::MIN;
+            at.set_diff_option(ratatui::buffer::CellDiffOption::ForcedWidth(one));
+        }
     }
 }
 
@@ -4601,7 +4624,7 @@ impl Component for Terminal {
         let bell = self.shared.bell.load(Ordering::Acquire);
         // The screen as it is now: its rows counted as the marks' were
         // while its numbering is the same.
-        let (lines, top_row, cursor_row, alternate, numbering) = {
+        let (lines, top_row, cursor_row, alternate, numbering, erased) = {
             let parser = self.shared.parser();
             let screen = parser.screen();
             (
@@ -4610,6 +4633,7 @@ impl Component for Terminal {
                 row_of(screen),
                 screen.alternate_screen(),
                 (parser.callbacks().resets, screen.epoch()),
+                screen.erased().to_vec(),
             )
         };
         let running = lock(&self.shared.running_since).is_some();
@@ -4617,9 +4641,8 @@ impl Component for Terminal {
         let ended = self.shared.ended.load(Ordering::Acquire);
         let recent = lock(&self.shared.recent).clone();
         let last = recent.iter().rev().find(|last| last.number <= ended);
-        let line_rows = lock(&self.shared.line_rows)
-            .filter(|(_, at)| *at == numbering)
-            .map(|((from, to), _)| [from, to]);
+        let line_rows =
+            lock(&self.shared.line_rows).and_then(|line| line_there(&line, numbering, &erased));
         let prompt_row = lock(&self.shared.prompt_row)
             .filter(|(_, at)| !running && *at == numbering)
             .map(|(row, _)| row);
@@ -4627,8 +4650,8 @@ impl Component for Terminal {
         let kept_from = top_row.saturating_sub(u64::try_from(lines).unwrap_or(u64::MAX));
         let typed_rows: Vec<[u64; 2]> = lock(&self.shared.typed_lines)
             .iter()
-            .filter(|((_, to), at)| *at == numbering && *to > kept_from)
-            .map(|((from, to), _)| [*from, *to])
+            .filter_map(|line| line_there(line, numbering, &erased))
+            .filter(|[_, to]| *to > kept_from)
             .collect();
         Some(serde_json::json!({
             "terminal": self.id,
@@ -4671,9 +4694,15 @@ impl Component for Terminal {
                 "top_row": top_row,
                 "cursor_row": cursor_row,
                 "alternate": alternate,
+                // Another once the rows are counted anew (the scrollback
+                // cleared, the terminal reset).
+                "numbering": numbering,
+                // The times it was erased from a row to its end: which it
+                // was, and that row. What is there now was written since.
+                "erased": erased,
                 // The last commands ended, each by its number (`ended` as
                 // it ended): its code, time, output's and line's rows.
-                "recent": recent.iter().map(|ended| ended.json(numbering)).collect::<Vec<_>>(),
+                "recent": recent.iter().map(|ended| ended.json(numbering, &erased)).collect::<Vec<_>>(),
                 // The command started last's prompt and line, and where
                 // the prompt shown began (none while one runs).
                 "line_rows": line_rows,
@@ -6816,7 +6845,7 @@ mod tests {
                 crate::osc::Osc::Cwd(_) => prompt = Some((at.row, at.numbering)),
                 crate::osc::Osc::Started(_) => {
                     (rows, began) = output_started(at);
-                    line = Some(line_started(prompt.take(), at));
+                    line = Some((line_started(prompt.take(), at), at.numbering, at.erases));
                 }
                 crate::osc::Osc::Ended(code, _) => {
                     rows = output_ended(rows, began, at);
@@ -6842,7 +6871,7 @@ mod tests {
         let Some(Ended {
             code,
             output: (Some(from), Some((to, cols))),
-            line: Some((lf, lt)),
+            line: Some(((lf, lt), ..)),
             ..
         }) = first
         else {
@@ -6908,12 +6937,12 @@ mod tests {
             unsaid: false,
             alternate: true,
         };
-        assert_eq!(ended.json((0, 0))["alternate"], true);
+        assert_eq!(ended.json((0, 0), &[])["alternate"], true);
         let main = Ended {
             alternate: false,
             ..ended
         };
-        assert_eq!(main.json((0, 0))["alternate"], false);
+        assert_eq!(main.json((0, 0), &[])["alternate"], false);
     }
 
     /// Once its shell said something signed, a command's start or end
@@ -7111,8 +7140,20 @@ mod tests {
         col: 0,
         top: 0,
         numbering: (0, 0),
+        erases: 0,
         alternate: false,
     };
+
+    /// A line's rows erased since are another's: what is written there
+    /// after is no line typed.
+    #[test]
+    fn a_line_erased_since_is_there_no_more() {
+        let line = ((3, 4), (0, 0), 2);
+        assert_eq!(line_there(&line, (0, 0), &[(2, 0)]), Some([3, 4]), "before");
+        assert_eq!(line_there(&line, (0, 0), &[(3, 4)]), Some([3, 4]), "below");
+        assert_eq!(line_there(&line, (0, 0), &[(3, 0), (4, 4)]), None);
+        assert_eq!(line_there(&line, (1, 0), &[]), None);
+    }
 
     /// A prompt the hooked shell printed itself (`printf` of one, a
     /// builtin, its command going on): its command's end, signed, is
@@ -7612,7 +7653,7 @@ mod edge_tests {
             col: u16::MAX,
         };
         let whole = Pattern::literal(long).map(|p| lines.search(&p, from, true));
-        assert_eq!(whole, Some(None), "rows are searched one by one");
+        assert_eq!(whole, Some(Some(At { line: 1, col: 0 })));
         let found = newest_line(&mut lines, long);
         let head = "0123456789abcdefghij".to_owned();
         assert_eq!(found, Some((At { line: 1, col: 0 }, head, false)));

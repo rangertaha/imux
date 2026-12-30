@@ -27,7 +27,10 @@ pub(crate) fn key_word(word: &str) -> Result<Chord, String> {
     name.parse::<Chord>()
         .ok()
         .filter(|chord| {
-            !name.contains(char::is_whitespace) && encode(chord, Modes::default()).is_some()
+            // `$mod` is imux's own: no program is sent it.
+            !name.contains(char::is_whitespace)
+                && !chord.modifier
+                && encode(chord, Modes::default()).is_some()
         })
         .ok_or_else(|| format!("no key {word}"))
 }
