@@ -16,15 +16,6 @@ use std::time::{Duration, Instant};
 use crate::{Fleet, quote};
 use clap::Parser;
 
-/// The inventory read, its sources' nodes found; what they could not do
-/// told on stderr.
-fn load(path: Option<&PathBuf>) -> Result<(Fleet, Vec<String>), String> {
-    let (fleet, said) = crate::load(path.map(PathBuf::as_path))?;
-    for line in &said {
-        eprintln!("imux fleet: {line}");
-    }
-    Ok((fleet, said))
-}
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, ToKernel};
 use serde_json::{Value, json};
@@ -294,10 +285,26 @@ struct Extension {
     /// source did not answer is read again.
     looked: Instant,
     wait: Duration,
+    /// The inventory being read again, its sources asked, on a thread of
+    /// its own: a source that hangs holds up no call.
+    asking: Option<std::sync::mpsc::Receiver<Loaded>>,
 }
+
+/// An inventory read, its sources asked, and what they said.
+type Loaded = Result<(Fleet, Vec<String>), String>;
 
 /// How long after a source did not answer it is first asked again.
 const SOURCES_AGAIN: Duration = Duration::from_secs(30);
+
+/// `attach`, a line attaching to session `session`, as a pane of a
+/// session there runs it (a mesh node's command does): told to nest, but
+/// never in the session it runs in, which would draw itself.
+fn in_a_session(attach: &str, session: &str) -> String {
+    format!(
+        "if [ \"$IMUX_SESSION\" = {} ]; then echo 'the mesh reaches this node through that very session: name another, or attach over ssh'; read -r _; exit 1; fi; exec env -u IMUX {attach}",
+        quote(session)
+    )
+}
 
 impl Extension {
     /// Opens a pane running `command`, named `name`, held when `hold`,
@@ -485,15 +492,62 @@ impl Extension {
     /// Reads the inventory again: the one named (`--inventory`), else
     /// the session's ([`crate::load_in`]: the store's, else the file).
     fn reload(&mut self) -> Result<Vec<String>, String> {
-        let (mut fleet, said) = if let Some(path) = &self.inventory {
-            load(Some(path))?
-        } else {
-            let (fleet, said) = crate::load_in(&mut self.session)?;
-            for line in &said {
-                eprintln!("imux fleet: {line}");
+        let read = self.written()?.load()?;
+        Ok(self.take(read))
+    }
+
+    /// The inventory as it is written now, its sources not asked.
+    fn written(&mut self) -> Result<crate::Unasked, String> {
+        match &self.inventory {
+            Some(path) => Ok(crate::Unasked::File(Some(path.clone()))),
+            None => crate::written_in(&mut self.session),
+        }
+    }
+
+    /// The sources that did not answer asked again, when it is time, and
+    /// what they say taken once they have.
+    fn ask_again(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(asking) = &self.asking {
+            let read = match asking.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Err("the inventory was not read".to_owned()),
+                Ok(read) => read,
+            };
+            self.asking = None;
+            match read {
+                Ok(read) => {
+                    self.take(read);
+                }
+                Err(err) => {
+                    eprintln!("imux fleet: {err}");
+                    self.looked = Instant::now();
+                }
             }
-            (fleet, said)
-        };
+        } else if !self.fleet.failed.is_empty() && self.looked.elapsed() >= self.wait {
+            match self.written() {
+                Ok(written) => {
+                    let (tell, asking) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tell.send(written.load());
+                    });
+                    self.asking = Some(asking);
+                }
+                Err(err) => {
+                    eprintln!("imux fleet: {err}");
+                    self.looked = Instant::now();
+                }
+            }
+        }
+    }
+
+    /// The inventory `read` taken: what its sources could not do.
+    fn take(&mut self, (mut fleet, said): (Fleet, Vec<String>)) -> Vec<String> {
+        // One being read is older than this one.
+        self.asking = None;
+        for line in &said {
+            eprintln!("imux fleet: {line}");
+        }
         fleet.imux = self.fleet.imux.take();
         fleet.keep_from(std::mem::take(&mut self.fleet));
         self.fleet = fleet;
@@ -503,7 +557,7 @@ impl Extension {
             (self.wait * 2).min(SOURCES_AGAIN * 16)
         };
         self.looked = Instant::now();
-        Ok(said)
+        said
     }
 
     /// Answers call `method` with `params`.
@@ -546,6 +600,16 @@ impl Extension {
                 let remote = match given(params, "session")? {
                     Some(session) => format!("imux attach -t {}", quote(&session)),
                     None => "imux".to_owned(),
+                };
+                let mesh = self
+                    .fleet
+                    .nodes
+                    .get(&node)
+                    .is_some_and(|node| node.via().0 == "mesh");
+                let remote = if mesh {
+                    in_a_session(&remote, params["session"].as_str().unwrap_or("0"))
+                } else {
+                    remote
                 };
                 let ssh = self.fleet.reach(&node, Some(&remote), true)?;
                 let pane = self.pane(&ssh, &format!("{node} imux"), false, false, None)?;
@@ -672,13 +736,7 @@ impl Extension {
             json!({ "name": "fleet", "help": "the fleet: run SELECTOR COMMAND | open NODE | attach NODE | nodes" }),
         )?;
         loop {
-            if !self.fleet.failed.is_empty()
-                && self.looked.elapsed() >= self.wait
-                && let Err(err) = self.reload()
-            {
-                eprintln!("imux fleet: {err}");
-                self.looked = Instant::now();
-            }
+            self.ask_again();
             match self.session.next(Duration::from_secs(1)) {
                 Some(FromKernel::Call {
                     id, method, params, ..
@@ -763,6 +821,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             imux: imux_program(cli.imux.clone()),
             looked: Instant::now(),
             wait: SOURCES_AGAIN / 2,
+            asking: None,
         };
         extension.reload()?;
         extension.serve()
@@ -792,6 +851,24 @@ mod tests {
         let ahead = next_run(Some(u64::MAX - 1));
         assert_eq!(ahead, u64::MAX);
         assert_eq!(run_number("run1"), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_mesh_node_s_pane_attaches_to_any_session_but_its_own() {
+        let ran = |own: &str| {
+            let line = in_a_session("sh -c 'echo \"nested in ${IMUX:-none}\"'", "work");
+            let out = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .env("IMUX", "/run/imux/0.sock")
+                .env("IMUX_SESSION", own)
+                .stdin(std::process::Stdio::null())
+                .output();
+            out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                .unwrap_or_default()
+        };
+        assert_eq!(ran("0"), "nested in none\n");
+        assert!(ran("work").contains("that very session"), "{}", ran("work"));
     }
 
     #[test]

@@ -649,6 +649,18 @@ impl Fleet {
         }
     }
 
+    /// There is no node `name`, or none known while a source is silent.
+    fn no_node(&self, name: &str) -> String {
+        if self.failed.is_empty() {
+            format!("no node {name}")
+        } else {
+            format!(
+                "no node {name} known: {} did not answer",
+                self.failed.join(", ")
+            )
+        }
+    }
+
     /// The nodes `selector` names, in order, each once (a run is a pane
     /// a node: a node named twice would open two panes under one name):
     /// names (`a,b`), tags (`tag:web`, `tag:web+prod` for every tag), or
@@ -686,7 +698,7 @@ impl Fleet {
                 if self.nodes.contains_key(name) {
                     Ok(name.to_owned())
                 } else {
-                    Err(format!("no node {name}"))
+                    Err(self.no_node(name))
                 }
             })
             .collect::<Result<_, _>>()?;
@@ -705,10 +717,7 @@ impl Fleet {
         command: Option<&str>,
         tty: bool,
     ) -> Result<Vec<String>, String> {
-        let node = self
-            .nodes
-            .get(name)
-            .ok_or_else(|| format!("no node {name}"))?;
+        let node = self.nodes.get(name).ok_or_else(|| self.no_node(name))?;
         // In a pod or a container: the line by its shell; a login shell
         // (bash when there is one) when none.
         let shell_line = || {
@@ -1044,16 +1053,40 @@ fn from_text(text: &str, from: &str) -> Result<(Fleet, Vec<String>), String> {
 /// store that fails otherwise (no answer in time, its database) is said,
 /// never taken for none.
 pub fn load_in(session: &mut imux_kernel::client::Session) -> Result<(Fleet, Vec<String>), String> {
+    written_in(session)?.load()
+}
+
+/// An inventory as it is written, its sources not asked yet.
+#[derive(Debug)]
+pub enum Unasked {
+    /// Its text, and what it is from.
+    Text(String, &'static str),
+    /// The file it is in, if there is one.
+    File(Option<std::path::PathBuf>),
+}
+
+impl Unasked {
+    /// It read, and its sources asked: as long as they take to answer.
+    pub fn load(self) -> Result<(Fleet, Vec<String>), String> {
+        match self {
+            Self::Text(text, from) => from_text(&text, from),
+            Self::File(path) => load(path.as_deref()),
+        }
+    }
+}
+
+/// The inventory [`load_in`] reads, its sources not asked.
+pub fn written_in(session: &mut imux_kernel::client::Session) -> Result<Unasked, String> {
     match session.call("store.fleet", serde_json::json!({})) {
-        Ok(kept) if kept["text"].is_string() => from_text(
-            kept["text"].as_str().unwrap_or_default(),
+        Ok(kept) if kept["text"].is_string() => Ok(Unasked::Text(
+            kept["text"].as_str().unwrap_or_default().to_owned(),
             "the store's inventory",
-        ),
-        Ok(_) => load(default_path().as_deref()),
-        Err(err) if imux_kernel::client::store_absent(&err) => match read_store_copy()? {
-            Some(text) => from_text(&text, "the store's inventory (its copy: no store answers)"),
-            None => load(default_path().as_deref()),
-        },
+        )),
+        Ok(_) => Ok(Unasked::File(default_path())),
+        Err(err) if imux_kernel::client::store_absent(&err) => Ok(match read_store_copy()? {
+            Some(text) => Unasked::Text(text, "the store's inventory (its copy: no store answers)"),
+            None => Unasked::File(default_path()),
+        }),
         Err(err) => Err(format!("the store's inventory: {err}")),
     }
 }
@@ -1076,7 +1109,7 @@ fn store_copy() -> Option<imux_state::Slot> {
 }
 
 /// The store's inventory `text` kept as its copy ([`store_copy`]); none
-/// kept (`None`): the copy removed. Written only when it changed.
+/// kept (`None`): the copy removed. Unasked only when it changed.
 pub fn keep_store_copy(text: Option<&str>) -> Result<(), String> {
     let Some(slot) = store_copy() else {
         return Ok(());
@@ -1257,7 +1290,7 @@ mod tests {
         assert_eq!(after.failed, ["command.cloud"]);
         after.keep_from(before.clone());
         assert!(after.nodes.contains_key("a1"), "kept while it is down");
-        // Written anew, and not answering: not the last one's nodes.
+        // Unasked anew, and not answering: not the last one's nodes.
         let text = text.replace("list", "list2");
         let mut other = Fleet::read(&text).unwrap_or_else(|err| panic!("{err}"));
         other.find(None, &|_| Err("no route".to_owned()));
