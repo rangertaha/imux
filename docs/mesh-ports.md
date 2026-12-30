@@ -37,7 +37,7 @@ role, the request fresh and not replayed, its rate), then against
 `[forward]`: the host as asked and its port must be listed (a host is
 matched by the name asked, so list the names peers use). Every
 connection is in the audit log; a peer has at most 64 at once through a
-node. While one is open it is in the node's `mesh.transfers`, its bytes
+node (UDP's are counted apart, [below](#udp)). While one is open it is in the node's `mesh.transfers`, its bytes
 both ways so far.
 
 ## Every node at once: a SOCKS5 proxy
@@ -168,6 +168,7 @@ Each client (its address and port) is an association of its own: a
 stream to the node, its datagrams kept whole, each answer sent back to
 it, and a socket of its own on the node, so the service sees one peer a
 client. An association quiet for a minute ends; a port listened on keeps
-at most 256 clients at once. A name with an IPv4 address and an IPv6
+at most 100 clients at once, a new one taking the place of the one quiet
+longest, and a peer has at most 128 associations through a node. A name with an IPv4 address and an IPv6
 one (`localhost`) is taken as its IPv4 one, as UDP has no handshake to
 try both by.

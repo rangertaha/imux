@@ -936,6 +936,9 @@ struct Extension {
     /// changed, size), and when ([`Extension::watch_trust`]).
     trust_seen: Option<crate::records::Seen>,
     trust_looked: Instant,
+    /// The configuration's copy in this machine's records, as looked at
+    /// last ([`Self::watch_config`]).
+    config_seen: Option<Value>,
     /// Where the machine's shell commands reach the node, while it runs.
     #[cfg(unix)]
     door: Option<door::Door>,
@@ -977,8 +980,10 @@ type Fetched = (String, Result<Value, String>);
 /// How long a peer types nothing into a pane before its typing there is
 /// told of again.
 const TYPED_QUIET: Duration = Duration::from_mins(5);
-/// How often the state folder's revocations are looked at for another
-/// session's.
+/// Said when the node's queue has no room for what is asked of it.
+const BUSY: &str = "the node is busy or stopped";
+/// How often this machine's revocations and configuration are looked at
+/// for another session's.
 const TRUST_LOOK: Duration = Duration::from_secs(1);
 
 /// The topics the node acts on itself (a peer revoked, a revocation
@@ -1046,8 +1051,7 @@ impl Extension {
             return Err(format!("the mesh is off: {}", self.off));
         };
         let (reply, answer) = oneshot::channel();
-        node.try_send(make(reply))
-            .map_err(|_| "the node is busy or stopped".to_owned())?;
+        node.try_send(make(reply)).map_err(|_| BUSY.to_owned())?;
         self.runtime
             .block_on(answer)
             .map_err(|_| "the node stopped".to_owned())
@@ -1461,6 +1465,7 @@ impl Extension {
         let Some(records) = Records::here() else {
             return;
         };
+        self.watch_config(&records);
         let now = match records.seen() {
             Ok(now) => now,
             Err(err) => {
@@ -1480,6 +1485,39 @@ impl Extension {
         }
         if let Given::Failed(err) = given {
             eprintln!("imux mesh: the revocations read again: {err}");
+        }
+    }
+
+    /// With each look at the revocations: when the configuration kept on
+    /// this machine is another (a peer taken away or its role lowered in
+    /// another session, whose store tells that session alone), the node
+    /// takes it.
+    fn watch_config(&mut self, records: &Records) {
+        let copy = match records.copy() {
+            Ok(Some(copy)) => copy["config"].clone(),
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!("imux mesh: the configuration read again: {err}");
+                return;
+            }
+        };
+        if self.config_seen.as_ref() == Some(&copy) {
+            return;
+        }
+        let taken = self.configured().and_then(|now| {
+            if now.is_some() && now != self.configured {
+                self.reload().map(drop)
+            } else {
+                Ok(())
+            }
+        });
+        // One the node was too busy for is given it again at the next look;
+        // one it cannot take, when it changes.
+        if let Err(err) = &taken {
+            eprintln!("imux mesh: the configuration read again: {err}");
+        }
+        if taken.as_ref().err().is_none_or(|err| err != BUSY) {
+            self.config_seen = Some(copy);
         }
     }
 
@@ -1506,6 +1544,13 @@ impl Extension {
     /// change); kept and taken as [`Extension::configure`] does.
     fn peer(&mut self, params: &Value) -> Result<Value, String> {
         let mut value = self.configured()?.unwrap_or_else(|| json!({}));
+        // Its key revoked: kept, it would be let in never, nothing said.
+        if let Some(id) = imux_kernel::params::text(params, "id")?
+            && let Ok(id) = id.parse()
+            && self.trust()?.revoked.contains(&id)
+        {
+            return Err(crate::node::REVOKED_KEY.to_owned());
+        }
         edit::change_peer(&mut value, params)?;
         Config::from_value(&value)?;
         self.keep(&value)?;
@@ -1963,9 +2008,10 @@ impl Extension {
                 self.path.display()
             )
         })?;
-        self.configured = Some(value.clone());
         let config = Config::from_value(&value)?;
+        let taken = value.clone();
         if self.node.is_none() {
+            self.configured = Some(taken);
             let trust = self.trust()?;
             self.start(config, trust)?;
             return Ok(json!({ "started": true }));
@@ -1983,10 +2029,14 @@ impl Extension {
             topics: after.clone(),
         })?;
         self.share = after;
+        // Taken once the node has it: one too busy is given it again at the
+        // next look ([`Self::watch_config`]).
+        self.config_seen = None;
         let changed = self.ask(|reply| Ask::Reload {
             config: Box::new(config),
             reply,
         })?;
+        self.configured = Some(taken);
         // The revocations read again too: another session's, kept since.
         self.retrust()?;
         // The reload is made: a busy node here is said, not a failed reload
@@ -2602,6 +2652,7 @@ fn extension(
         configured: None,
         trust_seen: None,
         trust_looked: Instant::now(),
+        config_seen: None,
         #[cfg(unix)]
         door: None,
         asked_to_end: std::sync::Arc::default(),

@@ -229,6 +229,31 @@ version may break things).
 
 ### Fixed
 
+- A mesh peer taken away, or its role lowered, in one session is so in every
+  session of the machine: the others let it go on with its old rights until
+  their mesh was reloaded.
+- A mesh configuration the node was too busy to take is given to it again.
+- `imux mesh invite` and `imux mesh peer add` refuse a key revoked here: both
+  sides were told it had joined, and it never got in.
+- `imux mesh stream NODE input` fails when the pane did not take all of it.
+- `imux mesh run --tty` keeps the end of the output and the exit code when a key
+  is typed as the program ends.
+- A mesh peer taken away that is a hub still is let in as one.
+- An agent's question asked twice just the same is answered twice by `[[auto]]`.
+- A pipe of `imux dag` holds a task back while the one reading it is behind, as
+  a shell's does: a slow reader missed lines, the run said to have gone well.
+- Two clients of different sizes following a view nobody is in no longer
+  resize its panes at every frame.
+- `imux forward` of a UDP port goes on past 64 clients a minute (a resolver has
+  one a lookup), and no longer takes the places of the TCP forwards.
+- `:find` lists a history line such as `: > app.log; ./run` whole.
+- `imux dag`: a task tried again is given all its pipes carried, up to the
+  16 MiB kept. Past 4 MiB the run stood still for 30 s and the rest was lost,
+  as was what it had not read when it failed.
+- `imux dag` says when a pipe's file takes no more (a full disk), and the run
+  fails. The rest was lost with nothing said.
+- An agent's name can be used again after its worktree could not be made.
+- `imux notes-export` leaves no part of a note behind on a full disk.
 - `imux forward` and `imux mesh proxy` through a session's node work on after
   the session is renamed. Each new connection failed until they were restarted.
 - MCP: `run_shell_command` and `wait_for` wait on through a rename. They failed

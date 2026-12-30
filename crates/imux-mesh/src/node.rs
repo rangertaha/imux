@@ -2745,6 +2745,9 @@ impl Node {
             .filter(|(_, peer)| !config.peers.values().any(|now| now.id == peer.id))
             .map(|(name, peer)| (name.clone(), peer.id))
             .collect();
+        // Those of them still a hub or a bootstrap node: let in as one, and
+        // what they opened as a peer ended.
+        let still: HashSet<PeerId> = admitted(&config).collect();
         // A peer whose grant changed is disconnected too: what it opened
         // (a stream into a pane, a channel) was let in by the old grant,
         // checked once, at its opening; it opens again under the new.
@@ -2781,7 +2784,11 @@ impl Node {
         let gate = &self.gate;
         self.unproven.retain(|peer, _| !gate.lets_in(peer));
         for (_, peer) in &gone {
-            self.net.disallow(*peer);
+            if still.contains(peer) {
+                self.guard.cut(peer);
+            } else {
+                self.net.disallow(*peer);
+            }
             self.net.wg.disconnect(peer);
         }
         for peer in changed {
@@ -3053,6 +3060,9 @@ impl Node {
     /// another name. Checked before the invitation is used up and the
     /// joining side told it is in.
     fn free_to_add(&self, name: &str, id: &PeerId) -> Result<(), String> {
+        if self.barred(id) {
+            return Err(REVOKED_KEY.to_owned());
+        }
         if let Some(known) = self.config.peers.get(name)
             && known.id != *id
         {
@@ -3608,9 +3618,20 @@ impl Node {
                 let session = self.here.session.clone();
                 tokio::spawn(async move {
                     let _open = open;
-                    if let Err(err) =
-                        pipe(&imux, &session, pane, &kind, (typing, typed), stream).await
-                    {
+                    let mut stream = stream;
+                    let piped =
+                        pipe(&imux, &session, pane, &kind, (typing, typed), &mut stream).await;
+                    // Whether all it typed was taken: what the peer waits
+                    // for before it says so.
+                    if matches!(kind.as_str(), "input" | "gate") {
+                        let said = Response {
+                            ok: piped.is_ok(),
+                            result: piped.as_ref().err().cloned().unwrap_or_default(),
+                        };
+                        let _ = wire::send(&mut stream, &said).await;
+                        let _ = futures::AsyncWriteExt::close(&mut stream).await;
+                    }
+                    if let Err(err) = piped {
                         eprintln!("imux mesh: a peer's {kind} stream: {err}");
                     }
                 });
@@ -3850,15 +3871,13 @@ impl Node {
                 }
             })
             .and_then(|lets| {
-                let most = if method == "forward.listen" {
-                    crate::forward::LISTENERS
-                } else {
-                    crate::forward::MOST
-                };
-                let counts = if method == "forward.listen" {
-                    &self.forwarding.listens
-                } else {
-                    &self.forwarding.connections
+                let going = &self.forwarding;
+                let udp = matches!(service, Some(crate::forward::Service::Udp { .. }))
+                    || (method == "forward.take" && going.ports.is_udp(listener));
+                let (counts, most) = match method {
+                    "forward.listen" => (&going.listens, crate::forward::LISTENERS),
+                    _ if udp => (&going.udp, crate::forward::MOST_UDP),
+                    _ => (&going.connections, crate::forward::MOST),
                 };
                 counts.take(peer, most).map(|going| (lets, going))
             })
@@ -4264,6 +4283,7 @@ impl Channels {
 /// with the connections waiting there.
 struct Forwarding {
     connections: Counts,
+    udp: Counts,
     listens: Counts,
     ports: crate::forward::Listeners,
 }
@@ -4272,6 +4292,7 @@ impl Forwarding {
     fn new() -> Self {
         Self {
             connections: Counts::new("forwards"),
+            udp: Counts::new("UDP forwards"),
             listens: Counts::new("listeners"),
             ports: crate::forward::Listeners::default(),
         }
@@ -4788,9 +4809,14 @@ impl Ran {
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
                 }
-                // Cut off while it waited, or gone.
-                if typing.is_over() || to.write_all(&bytes).await.is_err() {
+                // Cut off while it waited.
+                if typing.is_over() {
                     break;
+                }
+                // Its program ended: what it wrote is still on its way, and
+                // the peer there to read it, and its exit.
+                if to.write_all(&bytes).await.is_err() {
+                    input = None;
                 }
             }
             let _ = gone.send(());
@@ -4876,7 +4902,7 @@ async fn pipe(
     pane: Option<u64>,
     kind: &str,
     (typing, typed): (crate::guard::Typing, impl Fn()),
-    mut stream: Stream,
+    stream: &mut Stream,
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -4898,7 +4924,7 @@ async fn pipe(
         .spawn()
         .map_err(|err| format!("{}: {err}", imux.display()))?;
     wire::send(
-        &mut stream,
+        stream,
         &Response {
             ok: true,
             result: "{}".to_owned(),
@@ -4935,10 +4961,12 @@ async fn pipe(
                 .map_err(|err| err.to_string())?;
         }
         drop(to);
-        let _ = child.wait().await;
-        // Closed once the pane has it: the peer waits for this, so its
-        // last bytes are known taken before it goes.
-        let _ = stream.close().await;
+        // Said once the pane has it: the peer waits for that, so its last
+        // bytes are known taken before it goes.
+        let ended = child.wait().await.map_err(|err| err.to_string())?;
+        if !ended.success() {
+            return Err("the pane took no more: what was left is dropped".to_owned());
+        }
     } else {
         let mut from = child.stdout.take().ok_or("no way out of the stream")?;
         // The peer's side is watched as well as the pane's: a peer that
@@ -5123,6 +5151,10 @@ fn narrow(known: &mut crate::config::Peer, granted: &crate::config::Peer) {
         (one, other) => one.or(other),
     };
 }
+
+/// Said of a key revoked here, asked to be a peer again.
+pub(crate) const REVOKED_KEY: &str =
+    "this node's key was revoked here, for good: it needs a new one";
 
 /// `config` without the peers `revoked`, as peers, bootstrap nodes or
 /// relays.

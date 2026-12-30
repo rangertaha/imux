@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::io::{DuplexStream, WriteHalf};
@@ -25,9 +25,10 @@ const MOST_DATAGRAM: usize = 65_535;
 /// What an association's stream holds before its reader takes it.
 const BUFFER: usize = 256 * 1024;
 
-/// The most clients a port listened on keeps at once: a datagram from
-/// one past them is dropped.
-const MOST_CLIENTS: usize = 256;
+/// The most clients a port listened on keeps at once: one past them
+/// takes the place of the one quiet longest. Under what a node lets a
+/// peer have ([`super::MOST_UDP`]), the one let go ending there after.
+const MOST_CLIENTS: usize = 100;
 
 /// Datagrams framed on a stream.
 fn codec() -> LengthDelimitedCodec {
@@ -187,13 +188,13 @@ impl Drop for Listen {
 
 /// Each datagram that comes to `socket` passed to its client's
 /// association, a new client's made and handed to `new` (one it has no
-/// room for dropped, as is a datagram past [`MOST_CLIENTS`]). Each
+/// room for dropped; past [`MOST_CLIENTS`], the quietest let go). Each
 /// association has a writer of its own, handed datagrams without waiting:
 /// one slow or never taken drops its own (as UDP would), never another
 /// client's. An association ends quiet for [`IDLE`] either way, or as its
 /// other end does, so both ends of its stream close and are let go.
 async fn demux(socket: Arc<UdpSocket>, new: mpsc::Sender<Conn>) {
-    let mut clients: HashMap<SocketAddr, mpsc::Sender<bytes::Bytes>> = HashMap::new();
+    let mut clients: HashMap<SocketAddr, (mpsc::Sender<bytes::Bytes>, Heard)> = HashMap::new();
     let mut buffer = vec![0; MOST_DATAGRAM];
     loop {
         // A datagram too big, or an error the system said of an earlier
@@ -202,7 +203,8 @@ async fn demux(socket: Arc<UdpSocket>, new: mpsc::Sender<Conn>) {
             continue;
         };
         let datagram = bytes::Bytes::copy_from_slice(&buffer[..len]);
-        if let Some(writer) = clients.get(&from) {
+        if let Some((writer, last)) = clients.get(&from) {
+            last.now();
             match writer.try_send(datagram.clone()) {
                 Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => continue,
                 // Its association ended: this datagram starts another.
@@ -211,18 +213,49 @@ async fn demux(socket: Arc<UdpSocket>, new: mpsc::Sender<Conn>) {
                 }
             }
         }
-        clients.retain(|_, writer| !writer.is_closed());
-        if clients.len() >= MOST_CLIENTS {
+        clients.retain(|_, (writer, _)| !writer.is_closed());
+        // Taken first: none is let go for one there is no room for.
+        let Ok(room) = new.try_reserve() else {
             continue;
+        };
+        if clients.len() >= MOST_CLIENTS {
+            let quietest = clients.iter().min_by_key(|(_, (_, last))| last.at());
+            if let Some(quietest) = quietest.map(|(client, _)| *client) {
+                clients.remove(&quietest);
+            }
         }
         let (ours, theirs) = tokio::io::duplex(BUFFER);
-        if new.try_send(Box::new(theirs)).is_err() {
-            continue;
-        }
+        room.send(Box::new(theirs));
+        let last = Heard::default();
         let (writer, datagrams) = mpsc::channel(WRITER_QUEUE);
         let _ = writer.try_send(datagram);
-        tokio::spawn(association(socket.clone(), from, ours, datagrams));
-        clients.insert(from, writer);
+        tokio::spawn(association(
+            socket.clone(),
+            (from, last.clone()),
+            ours,
+            datagrams,
+        ));
+        clients.insert(from, (writer, last));
+    }
+}
+
+/// When a client's association last carried a datagram, either way.
+#[derive(Clone)]
+struct Heard(Arc<std::sync::Mutex<Instant>>);
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Instant::now())))
+    }
+}
+
+impl Heard {
+    fn at(&self) -> Instant {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn now(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
     }
 }
 
@@ -235,7 +268,7 @@ const WRITER_QUEUE: usize = 64;
 /// connection it is ends both ways.
 async fn association(
     socket: Arc<UdpSocket>,
-    to: SocketAddr,
+    (to, last): (SocketAddr, Heard),
     ours: DuplexStream,
     mut datagrams: mpsc::Receiver<bytes::Bytes>,
 ) {
@@ -254,6 +287,7 @@ async fn association(
             },
             frame = frames.next() => match frame {
                 Some(Ok(datagram)) => {
+                    last.now();
                     let _ = socket.send_to(&datagram, to).await;
                 }
                 _ => break,
@@ -266,6 +300,62 @@ async fn association(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A port full: a new client takes the place of the one quiet longest,
+    /// an answer counted as a client's datagram is; and none is let go for
+    /// one the port has no room to hand on.
+    #[tokio::test]
+    async fn a_full_port_lets_go_the_quietest_client_only_for_one_it_takes() {
+        let bound = || async {
+            UdpSocket::bind("127.0.0.1:0")
+                .await
+                .unwrap_or_else(|err| panic!("{err}"))
+        };
+        let short = Duration::from_millis(300);
+        let port = Arc::new(bound().await);
+        let at = port.local_addr().unwrap_or_else(|err| panic!("{err}"));
+        let (new, mut incoming) = mpsc::channel(1);
+        let task = tokio::spawn(demux(port, new));
+        let mut taken = Vec::new();
+        let mut clients = Vec::new();
+        for _ in 0..MOST_CLIENTS {
+            let client = bound().await;
+            let _ = client.send_to(b"hi", at).await;
+            let conn = tokio::time::timeout(CONNECT, incoming.recv()).await;
+            taken.push(conn.ok().flatten().unwrap_or_else(|| panic!("taken")));
+            clients.push(client);
+        }
+        // The first is answered, so the second is the quietest.
+        let mut first = FramedWrite::new(taken.remove(0), codec());
+        let _ = first.send(bytes::Bytes::from_static(b"yo")).await;
+        let mut buffer = [0; 8];
+        assert!(
+            tokio::time::timeout(CONNECT, clients[0].recv_from(&mut buffer))
+                .await
+                .is_ok()
+        );
+        // Two more, one handed on, the other with no room to be.
+        let (more, past) = (bound().await, bound().await);
+        let _ = more.send_to(b"hi", at).await;
+        tokio::time::sleep(short).await;
+        let _ = past.send_to(b"hi", at).await;
+        tokio::time::sleep(short).await;
+        // The second's stream ended (after its datagram), the third's not.
+        let mut second = FramedRead::new(taken.remove(0), codec());
+        let mut third = FramedRead::new(taken.remove(0), codec());
+        assert!(matches!(second.next().await, Some(Ok(_))));
+        let ended = tokio::time::timeout(CONNECT, second.next()).await;
+        assert!(matches!(ended, Ok(None)), "the quietest is let go");
+        assert!(matches!(third.next().await, Some(Ok(_))));
+        assert!(
+            tokio::time::timeout(short, third.next()).await.is_err(),
+            "no other is"
+        );
+        task.abort();
+    }
+
+    /// How long the test waits for what is to come.
+    const CONNECT: Duration = Duration::from_secs(5);
 
     #[tokio::test]
     async fn a_client_s_datagrams_go_to_the_service_and_its_answers_back() {

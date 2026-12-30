@@ -107,6 +107,40 @@ fn kill_left(dir: &std::path::Path) {
     }
 }
 
+/// Node `id` made a peer in `session`, its role lowered, then taken away:
+/// each taken by the node of another session of this machine too.
+fn another_session_follows(session: &Session, id: &str) {
+    let started = session.run("imux", &["new", "-s", "other", "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    let role = |wanted: Option<&str>| {
+        let mut last = String::new();
+        for _ in 0..200 {
+            let out = session.run("imux", &["call", "-t", "other", "mesh.peers", "{}"]);
+            last = String::from_utf8_lossy(&out.stdout).into_owned();
+            let peers: Value = serde_json::from_str(&last).unwrap_or_default();
+            let peers = peers["peers"].as_array().cloned().unwrap_or_default();
+            let guest = peers.iter().find(|peer| peer["id"] == id);
+            if !peers.is_empty() && guest.and_then(|guest| guest["role"].as_str()) == wanted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the other session's node, {wanted:?} wanted: {last}");
+    };
+    let peer = |args: &[&str]| {
+        let out = session.run("imux-mesh", &[&["-t", SESSION, "peer"][..], args].concat());
+        assert!(out.status.success(), "{out:?}");
+    };
+    peer(&["add", "guest", "--id", id, "--role", "operator"]);
+    role(Some("operator"));
+    peer(&["add", "guest", "--id", id, "--role", "viewer"]);
+    role(Some("viewer"));
+    peer(&["rm", "guest"]);
+    role(None);
+    let ended = session.run("imux", &["kill", "-t", "other"]);
+    assert!(ended.status.success(), "{ended:?}");
+}
+
 #[test]
 fn the_mesh_keeps_its_records_in_the_store() {
     let dir = std::env::temp_dir().join(format!("imux-mesh-stored-{}", std::process::id()));
@@ -275,6 +309,8 @@ fn the_mesh_keeps_its_records_in_the_store() {
     assert!(file.contains(&direct), "{file}");
     assert!(!state.join("config.json").exists(), "in the database alone");
 
+    another_session_follows(&session, &peer(20));
+
     // What the mesh would refuse is not kept.
     let refused = session.run(
         "imux-mesh",
@@ -356,6 +392,13 @@ fn the_mesh_keeps_its_records_in_the_store() {
     );
     let file = records.copy().unwrap().unwrap().to_string();
     assert!(!file.contains(&laptop), "gone from the copy too: {file}");
+    // Its key was revoked: never said to be a peer again.
+    let again = session.run(
+        "imux-mesh",
+        &["-t", SESSION, "peer", "add", "laptop", "--id", &laptop],
+    );
+    let why = String::from_utf8_lossy(&again.stderr);
+    assert!(!again.status.success() && why.contains("revoked"), "{why}");
 
     // The store stopped: the node, reloaded, takes the files, which know
     // all the store knew: laptop neither a peer nor let back in.

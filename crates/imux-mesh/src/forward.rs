@@ -32,6 +32,11 @@ pub const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// The most connections a peer has forwarded through a node at once.
 pub const MOST: usize = 64;
 
+/// The most UDP associations a peer has forwarded through a node at once,
+/// apart from its connections: each client of a port is one, a minute
+/// long (a resolver has one a lookup).
+pub const MOST_UDP: usize = 128;
+
 /// The most connections a node's listener for a peer keeps waiting to be
 /// taken: one past them is closed.
 pub const WAITING: usize = 16;
@@ -461,6 +466,15 @@ struct Listening {
 }
 
 impl Listeners {
+    /// Whether listener `id` is a UDP port's.
+    #[must_use]
+    pub fn is_udp(&self, id: u64) -> bool {
+        self.open()
+            .by_id
+            .get(&id)
+            .is_some_and(|listening| listening.at.starts_with("udp:"))
+    }
+
     fn open(&self) -> std::sync::MutexGuard<'_, Open> {
         self.0
             .lock()

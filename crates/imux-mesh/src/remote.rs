@@ -358,9 +358,11 @@ pub(crate) fn stream(
             // all of it: going at once could drop what the connection
             // still held, and the node reads at the peer's typing pace,
             // so no clock bounds the wait. It ends with the stream or its
-            // connection however they end (an older node drops it).
-            let _ = stream.read(&mut [0; 1]).await;
-            Ok(())
+            // connection however they end: then not all of it was taken.
+            let said: wire::Response = wire::receive(&mut stream, wire::MOST_REQUEST)
+                .await
+                .map_err(|_| "it ended before all was taken".to_owned())?;
+            if said.ok { Ok(()) } else { Err(said.result) }
         } else {
             copy_out(&mut stream, None).await
         }
