@@ -401,6 +401,16 @@ pub fn hang_up_group(leader: u32) {
     let _ = leader;
 }
 
+/// Kills process `pid`, a child of this process not yet waited for.
+pub fn kill_child(pid: u32) {
+    #[cfg(unix)]
+    if let Some(pid) = group_of(pid) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 /// Makes this process leave no core file, whatever signal ends it: for
 /// one that dies of its program's signal (`imux task-wrap`), its core no
 /// one's. Whether it was done.

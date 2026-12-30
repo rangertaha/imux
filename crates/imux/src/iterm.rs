@@ -401,22 +401,35 @@ fn cursor_at(text: &str, at: usize) -> i3tui_tiles::LineEdit {
 
 /// The word the cursor ends in the text before it (`before`): where it
 /// begins, and the word. Words are split by spaces not escaped, and by
-/// `;`, `|`, `&`, `(`, `<` and `>`.
+/// `;`, `|`, `&`, `(`, `<` and `>`, none of them in quotes.
 pub(crate) fn word_at(before: &str) -> (usize, &str) {
     let mut from = 0;
     let mut escaped = false;
+    let mut quote = None;
     for (at, c) in before.char_indices() {
         if escaped {
             escaped = false;
             continue;
         }
         match c {
-            '\\' => escaped = true,
+            '\\' if quote != Some('\'') => escaped = true,
+            '"' | '\'' if quote.is_none() => quote = Some(c),
+            _ if quote.is_some() => quote = quote.filter(|open| *open != c),
             ' ' | '\t' | '\n' | ';' | '|' | '&' | '(' | '<' | '>' => from = at + c.len_utf8(),
             _ => {}
         }
     }
     (from, &before[from..])
+}
+
+/// Whether `word` has a quote in it that is not escaped.
+fn quoted(word: &str) -> bool {
+    let mut escaped = false;
+    word.chars().any(|c| {
+        let quote = !escaped && matches!(c, '"' | '\'' | '`');
+        escaped = c == '\\' && !escaped;
+        quote
+    })
 }
 
 /// Whether the word beginning at `from` in `before` is a command's name:
@@ -429,9 +442,12 @@ pub(crate) fn names_a_command(before: &str, from: usize) -> bool {
 /// What the word before the cursor completes to: a command's name from
 /// the folders of `PATH` (the first word, without a `/`), else a path
 /// from `cwd` (`~` the home folder), a folder's with a `/` after it.
-/// Sorted, at most 200.
+/// Sorted, at most 200. None in quotes: the shell completes those.
 pub(crate) fn completions(before: &str, cwd: Option<&Path>) -> (usize, Vec<String>) {
     let (from, word) = word_at(before);
+    if quoted(word) {
+        return (from, Vec::new());
+    }
     let mut found = if names_a_command(before, from) && !word.contains('/') && !word.is_empty() {
         commands()
             .iter()
@@ -863,6 +879,9 @@ mod tests {
         assert_eq!(word_at("ls -l src/ma"), (6, "src/ma"));
         assert_eq!(word_at("cat my\\ fi"), (4, "my\\ fi"));
         assert_eq!(word_at("a|gre"), (2, "gre"));
+        assert_eq!(word_at("cat \"my fi"), (4, "\"my fi"));
+        assert_eq!(word_at("cat 'a b' c"), (10, "c"));
+        assert_eq!(word_at("cat \"it's\" c"), (11, "c"));
         assert!(names_a_command("a | gre", 4));
         assert!(names_a_command("gre", 0));
         assert!(!names_a_command("ls src", 3));
@@ -884,6 +903,9 @@ mod tests {
         );
         assert_eq!(completions("cat .s", Some(&dir)).1, [".secret"]);
         assert_eq!(completions("cat m", Some(&dir)).1, ["my\\ file"]);
+        // In quotes it is the shell's to complete, never the last word's.
+        let none: Vec<String> = Vec::new();
+        assert_eq!(completions("cat \"my s", Some(&dir)).1, none);
         // Inside a folder of a space: the folder as typed, escaped too.
         assert!(std::fs::create_dir_all(dir.join("my dir")).is_ok());
         assert!(std::fs::write(dir.join("my dir/one"), "").is_ok());

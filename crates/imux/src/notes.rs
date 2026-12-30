@@ -60,6 +60,11 @@ pub(crate) struct Notes {
     /// for each second, it is said once.
     #[cfg(feature = "store")]
     logged: std::cell::RefCell<HashMap<String, String>>,
+    /// The time each editor's copy had when it was last written or taken
+    /// in, and the note's then: one of another time was edited since,
+    /// whatever the clock says.
+    #[cfg(feature = "store")]
+    desked: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Each note's time as last told.
     told: HashMap<String, u64>,
     /// The editor's pane each note was opened in: opened again, it is
@@ -382,7 +387,7 @@ impl Notes {
         }
         let desk = self.desk().ok()?;
         for (id, at) in files_in(&desk).unwrap_or_default() {
-            if let Err(why) = take_in(state, &desk, &id, at) {
+            if let Err(why) = self.take_in(state, &desk, &id, at) {
                 self.log(&id, why);
             }
         }
@@ -430,12 +435,12 @@ impl Notes {
             .into_iter()
             .find(|(there, _)| there == id)
         {
-            take_in(state, &desk, id, at)?;
-            if read_file(&path, id).is_ok_and(|file| {
-                state
-                    .get(KIND, id)
-                    .is_ok_and(|kept| kept.is_some_and(|kept| kept.text == file.text))
-            }) {
+            self.take_in(state, &desk, id, at)?;
+            if let (Ok(file), Ok(Some(now))) = (read_file(&path, id), state.get(KIND, id))
+                && now.text == file.text
+            {
+                let times = (at, now.at_ms);
+                self.desked.borrow_mut().insert(id.to_owned(), times);
                 return Ok(path);
             }
         }
@@ -456,7 +461,35 @@ impl Notes {
                 file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(at_ms))
             })
             .map_err(told)?;
+        self.desked
+            .borrow_mut()
+            .insert(id.to_owned(), (at_ms, at_ms));
         Ok(path)
+    }
+
+    /// What an editor wrote of note `id` in `desk` at `at`, kept when it
+    /// is later than what is, or was edited here since it was copied out
+    /// and the note was not: another session's save is never undone.
+    fn take_in(&self, state: &State, desk: &Path, id: &str, at: u64) -> Result<(), String> {
+        let was = self.desked.borrow().get(id).copied();
+        let kept = state.get(KIND, id)?;
+        let kept_at = kept.as_ref().map(|kept| kept.at_ms);
+        let edited = was.is_some_and(|(copy, note)| copy != at && kept_at == Some(note));
+        if !edited && kept_at.is_some_and(|kept| kept >= at) {
+            return Ok(());
+        }
+        let file = read_file(&desk.join(format!("{id}.md")), id)?;
+        // Later than it was, always: a change is told by its time.
+        let later = match &kept {
+            Some(kept) if kept.text == file.text => at.max(kept.at_ms),
+            Some(kept) => at.max(kept.at_ms + 1),
+            None => at,
+        };
+        state.put(KIND, id, &file.text, later)?;
+        if was.is_some() {
+            self.desked.borrow_mut().insert(id.to_owned(), (at, later));
+        }
+        Ok(())
     }
 
     /// The copy of note `id` taken in, and gone once it is.
@@ -468,9 +501,11 @@ impl Notes {
         let Ok(file) = read_file(&path, id) else {
             return;
         };
-        let kept = take_in(state, &desk, id, file.at_ms).and_then(|()| state.get(KIND, id));
+        let taken = self.take_in(state, &desk, id, file.at_ms);
+        let kept = taken.and_then(|()| state.get(KIND, id));
         match kept {
             Ok(Some(kept)) if kept.text == file.text => {
+                self.desked.borrow_mut().remove(id);
                 let _ = std::fs::remove_file(&path);
             }
             // Deleted meanwhile, or written since: left, to be taken in
@@ -489,18 +524,6 @@ impl Notes {
             Err(format!("no note {id}"))
         }
     }
-}
-
-/// What an editor wrote of note `id` in `desk` at `at`, kept when it is
-/// later than what is.
-#[cfg(feature = "store")]
-fn take_in(state: &State, desk: &Path, id: &str, at: u64) -> Result<(), String> {
-    let kept = state.get(KIND, id)?;
-    if kept.as_ref().is_some_and(|kept| kept.at_ms >= at) {
-        return Ok(());
-    }
-    let file = read_file(&desk.join(format!("{id}.md")), id)?;
-    state.put(KIND, id, &file.text, at)
 }
 
 #[cfg(feature = "store")]
@@ -829,6 +852,33 @@ mod tests {
             Some("Better ideas")
         );
         assert_eq!(n.for_editor(&id)?, copy);
+        // Saved with the clock set back meanwhile.
+        std::fs::write(&copy, "Best ideas\n").map_err(told)?;
+        std::fs::File::options()
+            .append(true)
+            .open(&copy)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3600)))
+            .map_err(told)?;
+        assert_eq!(n.changes().0.len(), 1);
+        assert_eq!(n.read(&id)?.text, "Best ideas\n");
+        assert_eq!(n.changes().0.len(), 0, "taken in once");
+        // Another's later text is not undone by the copy, not edited since.
+        n.write(&id, "Theirs\n")?;
+        let _ = n.changes();
+        assert_eq!(n.read(&id)?.text, "Theirs\n");
+        // Nor by another session's look at a save taken in already.
+        let other = Notes::at(dir.clone());
+        assert_eq!(other.for_editor(&id)?, copy);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&copy, "Better ideas\n").map_err(told)?;
+        let _ = n.changes();
+        assert_eq!(n.read(&id)?.text, "Better ideas\n");
+        std::thread::sleep(Duration::from_millis(20));
+        n.write(&id, "Newer\n")?;
+        let state = other.state()?.ok_or("no database")?;
+        let _ = other.times_in(&state, &[]);
+        assert_eq!(n.read(&id)?.text, "Newer\n");
+        n.write(&id, "Better ideas\n")?;
         let pane = serde_json::from_str("7").map_err(|err| err.to_string())?;
         n.editors.insert(id.clone(), pane);
         std::thread::sleep(Duration::from_millis(20));

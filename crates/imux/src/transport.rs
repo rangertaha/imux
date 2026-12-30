@@ -281,13 +281,7 @@ pub(crate) fn answers(socket: &Path) -> bool {
 pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
     // One server at a time looks and binds: two starting together would
     // each find the old socket dead and the later remove the earlier's.
-    let mut name = socket.as_os_str().to_owned();
-    name.push(".lock");
-    let lock = imux_kernel::dirs::private_file(
-        &std::path::PathBuf::from(name),
-        imux_kernel::dirs::Private::Append,
-    )?;
-    lock.lock()?;
+    let _lock = locked(socket)?;
     if socket.exists() {
         if answers(socket) {
             return Err(io::Error::new(
@@ -298,6 +292,28 @@ pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
         std::fs::remove_file(socket)?;
     }
     imp::listen(socket)
+}
+
+/// Removes `socket`, left by a server gone, unless one answers there by
+/// now: never the socket another start has just bound.
+pub(crate) fn remove_dead(socket: &Path) -> io::Result<()> {
+    let _lock = locked(socket)?;
+    if socket.exists() && !answers(socket) {
+        std::fs::remove_file(socket)?;
+    }
+    Ok(())
+}
+
+/// Held by whoever looks whether `socket` is dead and takes it.
+fn locked(socket: &Path) -> io::Result<std::fs::File> {
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".lock");
+    let lock = imux_kernel::dirs::private_file(
+        &std::path::PathBuf::from(name),
+        imux_kernel::dirs::Private::Append,
+    )?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 #[cfg(test)]

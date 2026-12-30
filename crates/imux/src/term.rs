@@ -185,14 +185,7 @@ impl Spawn {
                     .collect()
             })
             .unwrap_or_default();
-        let cwd = saved
-            .get("cwd")
-            .and_then(|cwd| match cwd.as_str() {
-                Some(cwd) => Some(cwd.into()),
-                // One not in UTF-8, as it is.
-                None => serde_json::from_value::<std::ffi::OsString>(cwd.clone()).ok(),
-            })
-            .map(PathBuf::from);
+        let cwd = saved.get("cwd").and_then(crate::proto::folder::read);
         let env = saved
             .get("env")
             .and_then(serde_json::Value::as_object)
@@ -247,11 +240,7 @@ impl Spawn {
             saved.insert("command".to_owned(), self.command.clone().into());
         }
         if let Some(cwd) = &self.cwd {
-            let cwd = match cwd.to_str() {
-                Some(cwd) => Some(cwd.into()),
-                None => serde_json::to_value(cwd.as_os_str()).ok(),
-            };
-            saved.insert("cwd".to_owned(), cwd.unwrap_or_default());
+            saved.insert("cwd".to_owned(), crate::proto::folder::value(cwd));
         }
         if !self.env.is_empty() {
             let env: serde_json::Map<String, serde_json::Value> = self
@@ -293,6 +282,11 @@ impl Spawn {
             saved.insert("kind".to_owned(), crate::iterm::KIND.into());
         }
         saved.into()
+    }
+
+    /// Whether `imux task-wrap` runs it.
+    const fn wrapped(&self) -> bool {
+        self.split || self.gate || self.no_echo || self.ask
     }
 
     /// What a pane brought back from the session's saved layout runs: a
@@ -1316,6 +1310,10 @@ impl Terminal {
         if self.scrolling {
             self.set_scrolling(false, pane);
         }
+        if self.exited() && reap(&self.shared, &mut **lock(&self.shared.child)) {
+            pane.fail("not typed: its program has ended");
+            return false;
+        }
         match self.send(bytes) {
             Ok(()) => true,
             Err(err) => {
@@ -2089,7 +2087,13 @@ impl Drop for Terminal {
             }
             if !reap(&self.shared, &mut **child) {
                 drop(child);
-                end_hung_up(&self.shared, &self.shell);
+                // `task-wrap` ends its own program, and then itself.
+                let grace = if self.spawn.wrapped() {
+                    crate::wrap::HANG_UP_GRACE + HANG_UP_GRACE * 3
+                } else {
+                    HANG_UP_GRACE
+                };
+                end_hung_up(&self.shared, &self.shell, grace);
             }
         }
         self.shell.streams.remove_terminal(self.id);
@@ -2113,10 +2117,10 @@ fn reap(shared: &Shared, child: &mut (dyn Child + Send + Sync)) -> bool {
 }
 
 /// A closed pane's program, hung up and still running: given
-/// [`HANG_UP_GRACE`] to end, then killed and waited for, on a thread of
+/// `grace` to end, then killed and waited for, on a thread of
 /// its own, so closing panes never waits on their programs (portable-pty's
 /// own kill sleeps up to 200 ms). No thread to be had: killed now.
-fn end_hung_up(shared: &Arc<Shared>, shell: &Shell) {
+fn end_hung_up(shared: &Arc<Shared>, shell: &Shell, grace: std::time::Duration) {
     let kill = |shared: &Shared| {
         let mut child = lock(&shared.child);
         if !reap(shared, &mut **child) {
@@ -2136,7 +2140,7 @@ fn end_hung_up(shared: &Arc<Shared>, shell: &Shell) {
         .name("imux-hang-up".to_owned())
         .spawn(move || {
             let since = std::time::Instant::now();
-            while since.elapsed() < HANG_UP_GRACE {
+            while since.elapsed() < grace {
                 std::thread::sleep(HANG_UP_LOOK);
                 if reap(&ending, &mut **lock(&ending.child)) {
                     return;
@@ -3253,10 +3257,7 @@ fn environment(
 /// imux's own wrapper around them when the pane splits its streams or
 /// waits at a gate.
 fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
-    let command = match (
-        spawn.split || spawn.gate || spawn.no_echo || spawn.ask,
-        spawn.command.split_first(),
-    ) {
+    let command = match (spawn.wrapped(), spawn.command.split_first()) {
         // Through imux's own wrapper: it splits the streams, waits
         // at the gate, then runs the program.
         (true, _) => {

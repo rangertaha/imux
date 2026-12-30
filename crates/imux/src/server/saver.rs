@@ -77,6 +77,8 @@ pub(super) struct LayoutSaver {
     /// The writer; none when no thread could be had, the writes then
     /// done on the session's own.
     thread: Option<JoinHandle<()>>,
+    /// Where it is to be saved since a rename that could not move it.
+    pub(super) unmoved: Option<PathBuf>,
     /// Whether something may have changed the layout since it was last
     /// serialised.
     changed: bool,
@@ -97,6 +99,7 @@ impl LayoutSaver {
         Self {
             shared,
             thread,
+            unmoved: None,
             changed: true,
             last: String::new(),
             failed: None,

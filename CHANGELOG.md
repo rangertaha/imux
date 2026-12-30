@@ -259,6 +259,24 @@ version may break things).
 - `imux backup` left out sessions with `.new-` in their name.
 - What was written in a note dated ahead of the clock was lost.
 - A typed line too long for the input history was kept in part.
+- An agent or a dag task that ignores the hang-up ran on after its pane was
+  closed. It has two seconds to end, then it's killed.
+- `agent.remove` took the worktree away while the agent was still writing in
+  it.
+- Tab in an iterm's box completed the wrong word inside quotes.
+- Typing to a program that had ended was said to work.
+- The chat took fewer than 4000 characters where they weren't ASCII, and
+  `:msg` couldn't name an agent with a space in its name.
+- A table with no rows left still named one on the bar.
+- A note saved after the clock was set back lost the edit.
+- A rename that couldn't move the saved layout left it under the old name for
+  good, where a new session of that name shared it.
+- A new shell, `imux open` and `imux popup` didn't work from a folder whose
+  name isn't UTF-8.
+- `imux new` with no name failed when several started at once.
+- `imux ls` could remove the socket of a session just starting.
+- `imux cp` changed links whose target isn't UTF-8. They're not sent, and it
+  says so.
 - `:exec`, `:popup` and an FDC3 launch from a pane whose folder was deleted
   ran in the home folder. They're refused.
 - Copying an iterm block with no output emptied the clipboard.

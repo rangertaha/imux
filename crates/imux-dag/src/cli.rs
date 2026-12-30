@@ -1989,7 +1989,7 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
 fn read_plan(path: &Path) -> Result<Plan, String> {
     let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
     let mut plan = Plan::load(&text)?;
-    plan.resolve_paths(&plan_folder(path)?);
+    plan.resolve_paths(&plan_folder(path)?)?;
     Ok(plan)
 }
 

@@ -586,6 +586,24 @@ impl Chat {
         line
     }
 
+    /// Who `rest` (`NAME TEXT`) is to, and what: a name in quotes, or of
+    /// someone here, may have spaces in it (an agent's).
+    fn addressed<'a>(&self, rest: &'a str) -> Option<(&'a str, &'a str)> {
+        if let Some((to, text)) = rest.strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+            return Some((to, text));
+        }
+        let bare = rest.trim_start_matches('@');
+        let names = self.members.values().map(|member| member.name.as_str());
+        names
+            .filter(|name| name.contains(' '))
+            .filter_map(|name| {
+                let text = bare.strip_prefix(name)?;
+                text.starts_with(' ').then(|| (&bare[..name.len()], text))
+            })
+            .max_by_key(|(to, _)| to.len())
+            .or_else(|| rest.split_once(' '))
+    }
+
     /// One of the chat's commands, by its word (`uname`, `status`,
     /// `who`, `me`, `msg`; any other word a message to all): what to say
     /// of it. The `:` line and the pane's `/word` alike.
@@ -599,7 +617,7 @@ impl Chat {
                 .send(rest, true, None, None, now)
                 .map(|_| String::new()),
             "msg" => {
-                let (to, text) = rest.split_once(' ').ok_or("msg NAME TEXT")?;
+                let (to, text) = self.addressed(rest).ok_or("msg NAME TEXT")?;
                 self.send(text, false, Some(to), None, now)
                     .map(|_| format!("to {to}: {}", text.trim()))
             }
@@ -1052,7 +1070,7 @@ impl Component for ChatPane {
             // A screen at a time, as every reader's pages.
             Key::PageUp => self.back = self.back.saturating_add(self.page),
             Key::PageDown => self.back = self.back.saturating_sub(self.page),
-            _ if chord.typed().is_some() && self.line.text().len() >= Self::LONGEST => {}
+            _ if chord.typed().is_some() && self.line.text().chars().count() >= Self::LONGEST => {}
             _ => {
                 if !self.line.key(chord) && chord.typed().is_none() && !chord.erases() {
                     return Outcome::Ignored;

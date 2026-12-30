@@ -1683,7 +1683,7 @@ fn sessions_listed(dir: &Path) -> Vec<serde_json::Value> {
             }
             // Dead: its layout, saved, is listed below.
             Err(_) => {
-                let _ = std::fs::remove_file(&socket);
+                let _ = transport::remove_dead(&socket);
                 dead.push(name);
             }
         }
@@ -1748,14 +1748,13 @@ fn printable(text: &str) -> String {
 /// session reads it: `-c` against the caller's folder (as `cd` reads
 /// it), else the caller's folder itself, never one relative to where the
 /// session started.
-fn callers_folder(cwd: Option<PathBuf>) -> Option<String> {
+fn callers_folder(cwd: Option<PathBuf>) -> Option<PathBuf> {
     let here = std::env::current_dir().ok();
-    let folder = match (cwd, here) {
+    match (cwd, here) {
         (Some(cwd), Some(here)) if cwd.is_relative() => Some(here.join(cwd)),
         (Some(cwd), _) => Some(cwd),
         (None, here) => here,
-    };
-    folder.map(|folder| folder.display().to_string())
+    }
 }
 
 /// Opens a terminal in a session; prints its number.
@@ -2480,6 +2479,27 @@ fn config_read_here(cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
+/// A session started by `start` under `name`, or with none under the
+/// first number free: the next one when another start took it meanwhile.
+fn started<T>(
+    dir: &Path,
+    name: Option<String>,
+    mut start: impl FnMut(&str) -> Result<T, String>,
+) -> Result<(String, T), String> {
+    if let Some(name) = name {
+        return start(&name).map(|done| (name, done));
+    }
+    let mut tries = 0;
+    loop {
+        let name = paths::free_name(dir);
+        match start(&name) {
+            Ok(done) => return Ok((name, done)),
+            Err(_) if tries < 50 && running(&paths::socket(dir, &name)) => tries += 1,
+            Err(why) => return Err(why),
+        }
+    }
+}
+
 /// `imux new`: the session started, and attached to unless detached.
 fn new_session(dir: &Path, config: Option<&PathBuf>, new: Command) -> Result<(), String> {
     let Command::New {
@@ -2492,14 +2512,16 @@ fn new_session(dir: &Path, config: Option<&PathBuf>, new: Command) -> Result<(),
     else {
         unreachable!("only imux new comes here");
     };
-    let name = match name {
-        Some(name) => session_name(&name)?.to_owned(),
-        None => paths::free_name(dir),
-    };
+    let name = name
+        .map(|name| session_name(&name).map(str::to_owned))
+        .transpose()?;
     if !detached {
         not_nested()?;
     }
-    if let Some(note) = start(dir, &name, &command, config, fresh, None, die_with)? {
+    let (name, note) = started(dir, name, |name| {
+        start(dir, name, &command, config, fresh, None, die_with)
+    })?;
+    if let Some(note) = note {
         eprintln!("imux: {note}");
     }
     if detached {

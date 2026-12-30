@@ -363,7 +363,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         },
         "pane.open" => Control::Open {
             command: words("command")?,
-            cwd: text("cwd")?,
+            cwd: text("cwd")?.map(std::path::PathBuf::from),
             env: params::names(params, "env")?.into_iter().collect(),
             hold: flag("hold")?,
             beside: pane_number(params.get("beside"))?,
@@ -378,7 +378,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         },
         "pane.popup" => Control::Popup {
             command: words("command")?,
-            cwd: text("cwd")?,
+            cwd: text("cwd")?.map(std::path::PathBuf::from),
         },
         "pane.errors" => Control::Errors { pane: pane()? },
         "usage.read" => Control::Usage,

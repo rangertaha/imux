@@ -170,7 +170,8 @@ pub(crate) enum Control {
         /// The program and its arguments.
         command: Vec<String>,
         /// Where it starts.
-        cwd: Option<String>,
+        #[serde(default, with = "folder")]
+        cwd: Option<std::path::PathBuf>,
         /// Added to its environment.
         #[serde(default)]
         env: Vec<(String, String)>,
@@ -402,7 +403,8 @@ pub(crate) enum Control {
         /// The program and its arguments.
         command: Vec<String>,
         /// Where it starts.
-        cwd: Option<String>,
+        #[serde(default, with = "folder")]
+        cwd: Option<std::path::PathBuf>,
     },
 }
 
@@ -627,6 +629,50 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Option<Reply>> {
         )),
         Some((tag, _)) => return Err(io::Error::other(format!("no reply is tagged {tag}"))),
     })
+}
+
+/// A folder in JSON: its path as text, one not in UTF-8 as the system
+/// has it.
+pub(crate) mod folder {
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+    use serde_json::Value;
+
+    pub(crate) fn value(path: &Path) -> Value {
+        match path.to_str() {
+            Some(text) => text.into(),
+            None => serde_json::to_value(path.as_os_str()).unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn read(value: &Value) -> Option<PathBuf> {
+        match value.as_str() {
+            Some(text) => Some(text.into()),
+            None => serde_json::from_value::<std::ffi::OsString>(value.clone())
+                .ok()
+                .map(PathBuf::from),
+        }
+    }
+
+    #[expect(clippy::ref_option, reason = "as serde calls it")]
+    pub(super) fn serialize<S: Serializer>(
+        path: &Option<PathBuf>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        path.as_deref().map(value).serialize(to)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Option<PathBuf>, D::Error> {
+        match Option::<Value>::deserialize(from)? {
+            None => Ok(None),
+            Some(value) => read(&value)
+                .map(Some)
+                .ok_or_else(|| serde::de::Error::custom("cwd: a folder's path")),
+        }
+    }
 }
 
 #[cfg(test)]

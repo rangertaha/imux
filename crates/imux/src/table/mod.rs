@@ -559,8 +559,10 @@ impl Component for TablePane {
     }
 
     fn position(&self) -> Option<String> {
-        let len = self.shared.fed().rows.model.len();
-        Some(match self.table.selected() {
+        let fed = self.shared.fed();
+        let len = fed.rows.model.len();
+        let selected = self.table.selected();
+        Some(match selected.filter(|row| fed.rows.model.has_row(row)) {
             Some(row) => format!("{row} · {len} rows"),
             None => format!("{len} rows"),
         })
@@ -581,7 +583,7 @@ impl Component for TablePane {
             "lines": fed.lines,
             "last_error": fed.last_error,
             // The key of the row the cursor last moved to.
-            "row": self.table.selected(),
+            "row": self.table.selected().filter(|row| fed.rows.model.has_row(row)),
             // Told the FDC3 agent's contexts (`fdc3 {...}`): it follows
             // its channel to the row picked elsewhere.
             "fdc3": true,

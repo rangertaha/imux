@@ -587,7 +587,13 @@ fn walk_as(root: &Path, named: Option<&str>) -> Result<Walked, String> {
         let kind = meta.file_type();
         if kind.is_symlink() {
             let target = match std::fs::read_link(&path) {
-                Ok(target) => target.to_string_lossy().into_owned(),
+                Ok(target) => {
+                    let Some(target) = target.to_str() else {
+                        skipped.push(format!("{name}: not sent: its target is not UTF-8"));
+                        continue;
+                    };
+                    target.to_owned()
+                }
                 Err(err) => {
                     skipped.push(format!("{name}: not sent: {err}"));
                     continue;

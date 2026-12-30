@@ -536,6 +536,29 @@ impl Agents {
         }
     }
 
+    /// Pane `pane` closed; with `wait`, its program ended too.
+    fn close(&mut self, pane: u32, wait: bool) {
+        let program = if wait { self.program_of(pane) } else { None };
+        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(4)
+            && program.is_some_and(|pid| imux_kernel::process::runs(pid) == Some(true))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The process pane `pane` runs, while it does.
+    fn program_of(&mut self, pane: u32) -> Option<u32> {
+        let panes = self.session.call("pane.list", json!({})).ok()?;
+        let found = panes.as_array()?.iter().find(|it| it["pane"] == pane)?;
+        let status = &found["status"];
+        if status["exited"] == true {
+            return None;
+        }
+        u32::try_from(status["pid"].as_u64()?).ok()
+    }
+
     /// `agent.answer`: `text` typed to an agent waiting for an answer,
     /// weighed on the screen it goes to.
     fn answer(&mut self, params: &Value) -> Result<Value, String> {
@@ -861,7 +884,8 @@ impl Agents {
                 }
                 .total();
                 self.removed_tokens = self.removed_tokens.saturating_add(used);
-                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                // Ended before its folder goes, or it would write it again.
+                self.close(pane, delete);
                 self.gated.retain(|gated| gated.pane != pane);
                 self.write_record();
                 let mut warning = None;

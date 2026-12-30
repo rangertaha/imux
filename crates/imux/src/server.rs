@@ -852,7 +852,7 @@ impl Components for Parts {
             .and_then(serde_json::Value::as_object)
             .cloned()
             .unwrap_or_default();
-        saved.insert("cwd".to_owned(), cwd.display().to_string().into());
+        saved.insert("cwd".to_owned(), crate::proto::folder::value(&cwd));
         self.warm.opened_in(cwd);
         self.create(name, Some(&saved.into()))
     }
@@ -3728,11 +3728,11 @@ impl Session {
     fn popup(
         &mut self,
         command: Vec<String>,
-        cwd: Option<String>,
+        cwd: Option<PathBuf>,
     ) -> Result<i3tui_tiles::PaneId, String> {
         // Told no folder, a command runs in the focused pane's (a shell
         // alone does already, however it is opened).
-        let cwd = match folder(cwd.map(PathBuf::from))? {
+        let cwd = match folder(cwd)? {
             None if !command.is_empty() => self.folder_of(self.manager.tree().focused())?,
             told => told,
         };
@@ -4541,11 +4541,13 @@ impl Session {
             match crate::layouts::rename(&saved, &moved) {
                 Ok(()) => {
                     self.saved = Some(moved);
+                    self.saver.unmoved = None;
                     self.saver.forget();
                 }
                 // Saved under the old name still: said, a session begun by
                 // that name would take it for its own.
                 Err(why) => {
+                    self.saver.unmoved = Some(moved);
                     let why = format!("the layout is still saved as {}: {why}", self.name);
                     eprintln!("imux: rename: {why}");
                     let error = i3tui_tiles::Level::Error;
@@ -4737,7 +4739,7 @@ impl Session {
             } => {
                 let spawn = Spawn {
                     command,
-                    cwd: folder(cwd.map(PathBuf::from))?,
+                    cwd: folder(cwd)?,
                     env,
                     hold,
                     name,
@@ -5519,9 +5521,29 @@ impl Session {
         if self.saved.is_none() || self.manager.all_panes().is_empty() {
             return Ok(());
         }
+        self.move_layout();
         self.leave_out_gone();
         let state = self.layout();
         self.write_layout(&state, wait)
+    }
+
+    /// The layout a rename could not move, moved now if it can be. One
+    /// another session has taken over since is left to it.
+    fn move_layout(&mut self) {
+        let (Some(saved), Some(moved)) = (self.saved.clone(), self.saver.unmoved.clone()) else {
+            return;
+        };
+        self.saver.settle();
+        let theirs = saved.file_stem().is_some_and(|name| {
+            let mut socket = name.to_owned();
+            socket.push(".sock");
+            crate::transport::answers(&self.socket.with_file_name(socket))
+        });
+        if theirs || crate::layouts::rename(&saved, &moved).is_ok() {
+            self.saved = Some(moved);
+            self.saver.unmoved = None;
+            self.saver.forget();
+        }
     }
 
     /// The layout to keep: every view, the one in the manager among them.

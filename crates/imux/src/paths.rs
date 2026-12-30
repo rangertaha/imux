@@ -168,7 +168,7 @@ impl Owned {
         if crate::transport::answers(&self.socket) {
             return Some(format!("there is a session {name} already"));
         }
-        if self.socket.exists() && std::fs::remove_file(&self.socket).is_err() {
+        if self.socket.exists() && crate::transport::remove_dead(&self.socket).is_err() {
             return Some(format!(
                 "{}: left by a session gone, and kept",
                 self.socket.display()

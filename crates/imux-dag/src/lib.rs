@@ -720,30 +720,37 @@ impl Plan {
     /// (`imux dag`, `:dag` in any pane), they name the same folder and
     /// file. A path that needs a home there is not is left, to fail as
     /// it would.
-    pub fn resolve_paths(&mut self, dir: &std::path::Path) {
-        let resolve = |path: &str| -> Option<String> {
-            let path = imux_kernel::dirs::expand_home(path)?;
-            let path = if path.is_relative() {
-                dir.join(path)
-            } else {
-                path
+    ///
+    /// # Errors
+    ///
+    /// One whose folder's name is not UTF-8, which a plan can't say.
+    pub fn resolve_paths(&mut self, dir: &std::path::Path) -> Result<(), String> {
+        let resolve = |path: &str| -> Result<String, String> {
+            let Some(full) = imux_kernel::dirs::expand_home(path) else {
+                return Ok(path.to_owned());
             };
-            path.to_str().map(str::to_owned)
+            let full = if full.is_relative() {
+                dir.join(full)
+            } else {
+                full
+            };
+            full.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{path}: in a folder whose name is not UTF-8"))
         };
         for task in self.tasks.values_mut() {
             if task.node.is_none()
-                && let Some(cwd) = task.cwd.as_deref().and_then(resolve)
+                && let Some(cwd) = &mut task.cwd
             {
-                task.cwd = Some(cwd);
+                *cwd = resolve(cwd)?;
             }
         }
         for pipe in &mut self.pipes {
-            if let End::File(path) = &pipe.to
-                && let Some(path) = resolve(path)
-            {
-                pipe.to = End::File(path);
+            if let End::File(path) = &mut pipe.to {
+                *path = resolve(path)?;
             }
         }
+        Ok(())
     }
 }
 
@@ -1470,7 +1477,7 @@ mod tests {
             panic!("the plan reads");
         };
         let plans = std::path::Path::new("/plans");
-        plan.resolve_paths(plans);
+        assert!(plan.resolve_paths(plans).is_ok());
         let sub = plans.join("sub").display().to_string();
         assert_eq!(plan.tasks["a"].cwd.as_deref(), Some(sub.as_str()));
         assert_eq!(plan.tasks["b"].cwd.as_deref(), Some("/abs"));

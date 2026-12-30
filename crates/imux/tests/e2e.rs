@@ -8236,6 +8236,119 @@ fn a_pane_copied_from_goes_back_where_it_was() {
     }
 }
 
+/// A rename that cannot move the saved layout moves it once it can.
+#[test]
+#[cfg(unix)]
+fn a_layout_not_moved_by_a_rename_is_moved_later() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let session = Session::start("before");
+    let state = session.dir.join("state/imux");
+    let kept = |name: &str| {
+        let ends = [format!("{name}.json"), format!("{name}.kept")];
+        ends.iter().any(|file| state.join(file).exists())
+    };
+    wait_for("the layout saved", || kept("before"));
+    let may = |mode| {
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    may(0o500);
+    let out = session.imux(&["rename", "-t", "before", "after"]);
+    may(0o700);
+    assert!(out.status.success(), "{out:?}");
+    assert!(kept("before") && !kept("after"));
+    let out = session.imux(&["run", "-t", "after", "rename workspace to moved"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the layout moved", || kept("after") && !kept("before"));
+    let _ = session.imux(&["kill", "-t", "after"]);
+}
+
+/// A program that ignores the hang-up is ended with its pane, one run by
+/// `task-wrap` too, and typing to one that has ended is refused.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_ignoring_the_hang_up_ends_with_its_pane() {
+    let session = Session::start("stubborn");
+    let opened = session.call(
+        "pane.open",
+        r#"{"command": ["sh", "-c", "trap '' HUP; echo $$; while :; do sleep 0.2; done"], "split": true}"#,
+    );
+    let pane = opened["pane"].as_u64().unwrap();
+    let mut pid = String::new();
+    wait_for("its process", || {
+        let read = session.call("pane.read", &format!(r#"{{"pane": {pane}}}"#));
+        read["text"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .clone_into(&mut pid);
+        pid.parse::<u32>().is_ok()
+    });
+    let process = PathBuf::from("/proc").join(&pid);
+    assert!(process.exists());
+    session.call("pane.close", &format!(r#"{{"pane": {pane}}}"#));
+    wait_for("its end", || !process.exists());
+
+    let opened = session.call("pane.open", r#"{"command": ["true"], "hold": true}"#);
+    let pane = opened["pane"].as_u64().unwrap().to_string();
+    wait_for("typing refused", || {
+        let out = session.imux(&["send-keys", "-t", "stubborn", "-p", &pane, "x"]);
+        !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("has ended")
+    });
+}
+
+/// Sessions started at once with no name each take a number of their own.
+#[test]
+fn sessions_started_at_once_take_different_numbers() {
+    let session = Session::start("many");
+    let started: Vec<_> = (0..6)
+        .map(|_| {
+            let mut new = session.command(&["new", "-d", "--", "sleep", "60"]);
+            new.stdout(std::process::Stdio::null());
+            new.stderr(std::process::Stdio::piped());
+            new.spawn().unwrap()
+        })
+        .collect();
+    for new in started {
+        let out = new.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let numbered = |line: &&str| line.starts_with(|c: char| c.is_ascii_digit());
+    assert_eq!(listed.lines().filter(numbered).count(), 6, "{listed}");
+    for n in 0..6 {
+        let _ = session.imux(&["kill", "-t", &n.to_string()]);
+    }
+}
+
+/// A folder whose name is not UTF-8 is one to open a pane in, from the
+/// command line and from the pane there.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_pane_opens_in_a_folder_not_in_utf8() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let session = Session::start("latin");
+    let folder = session.dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let out = session
+        .command(&["open", "-t", "latin", "--", "sleep", "60"])
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let opened = session.imux(&["run", "-t", "latin", "open terminal"]);
+    assert!(opened.status.success(), "{opened:?}");
+    wait_for("both in the folder", || {
+        let panes = session.call("pane.list", "{}");
+        let panes = panes.as_array().unwrap();
+        let there = panes.iter().filter(|pane| {
+            let pid = pane["status"]["pid"].as_u64().unwrap_or(0);
+            std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|cwd| cwd == folder)
+        });
+        there.count() == 2
+    });
+}
+
 /// A command from a pane whose folder was deleted is refused, never run in
 /// the home folder.
 #[test]

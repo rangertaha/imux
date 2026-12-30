@@ -229,7 +229,11 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
     } else {
         Copies::default()
     };
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(unix)]
+    end_when_hung_up(child.id(), &ended);
     let status = child.wait();
+    ended.store(true, Ordering::Release);
     copies.drain(DRAIN);
     let Ok(status) = status else {
         return ExitCode::FAILURE;
@@ -239,6 +243,33 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
         die_of(signal);
     }
     ExitCode::from(code_of(status))
+}
+
+/// How long a program run by `task-wrap` has to end once its pane is
+/// closed: time to write down what it was at.
+pub(crate) const HANG_UP_GRACE: Duration = Duration::from_secs(2);
+
+/// Its pane closed, the program `pid` has [`HANG_UP_GRACE`] to end, then
+/// is killed: this waits for it, or one that heeds no hang-up would run
+/// on with no pane. Nothing runs until then.
+#[cfg(unix)]
+fn end_when_hung_up(pid: u32, ended: &Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::Read as _;
+    let Ok((mut told, tell)) = std::os::unix::net::UnixStream::pair() else {
+        return;
+    };
+    let ended = Arc::clone(ended);
+    let waiting = std::thread::Builder::new().spawn(move || {
+        if told.read_exact(&mut [0]).is_ok() {
+            std::thread::sleep(HANG_UP_GRACE);
+            if !ended.load(Ordering::Acquire) {
+                imux_kernel::process::kill_child(pid);
+            }
+        }
+    });
+    if waiting.is_ok() {
+        let _ = signal_hook::low_level::pipe::register(signal_hook::consts::SIGHUP, tell);
+    }
 }
 
 /// The threads copying a program's stdout and stderr: each says on

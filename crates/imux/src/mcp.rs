@@ -1090,16 +1090,15 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "start_session" => {
             // `session` as in every other tool; `name` as it was first.
             let name = match text("session")?.or(text("name")?) {
-                Some(name) => crate::session_name(&name)?.to_owned(),
-                None => paths::free_name(dir),
+                Some(name) => Some(crate::session_name(&name)?.to_owned()),
+                None => None,
             };
             let cwd = text("cwd")?.map(PathBuf::from);
-            let note = start(
-                &name,
-                &imux_kernel::params::words(args, "command")?,
-                cwd.as_deref(),
-                imux_kernel::params::flag(args, "fresh")?,
-            )?;
+            let command = imux_kernel::params::words(args, "command")?;
+            let fresh = imux_kernel::params::flag(args, "fresh")?;
+            let (name, note) = crate::started(dir, name, |name| {
+                start(name, &command, cwd.as_deref(), fresh)
+            })?;
             let started = format!(
                 "session {name} started; the person can watch with `imux attach -t {name}`"
             );
