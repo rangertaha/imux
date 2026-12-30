@@ -3687,6 +3687,7 @@ fn style(cell: &vt100::Cell) -> Style {
         (cell.italic(), Modifier::ITALIC),
         (cell.underline(), Modifier::UNDERLINED),
         (cell.inverse(), Modifier::REVERSED),
+        (cell.strike(), Modifier::CROSSED_OUT),
     ] {
         if on {
             modifier |= m;
@@ -5326,6 +5327,27 @@ fn signal_number(name: &str) -> Option<u32> {
         "Bad system call" => 31,
         _ => return None,
     })
+}
+
+/// An underline of any style is one, its own colour's numbers are no
+/// attributes, and colours read in each form they are sent in.
+#[test]
+fn an_underline_s_style_and_colour_are_read() {
+    let look = |sent: &str| {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut parser = vt100::Parser::new(size(2), size(10), 0);
+        parser.process(format!("\x1b[{sent}mx").as_bytes());
+        parser.screen().cell(0, 0).map(style)
+    };
+    assert_eq!(look("4;58;2;255;0;0"), look("4"));
+    assert_eq!(look("4;58;5;7;1"), look("4;1"));
+    assert_eq!(look("4:3;58:2::255:0:0"), look("4"));
+    assert_eq!(look("4;4:0"), look(""));
+    assert_eq!(look("38:2::1:2:3"), look("38;2;1;2;3"));
+    assert_eq!(look("48:2:1:2:3"), look("48;2;1;2;3"));
+    let struck = look("9").map(|style| style.add_modifier);
+    assert_eq!(struck, Some(Modifier::CROSSED_OUT));
+    assert_eq!(look("9;29"), look(""));
 }
 
 #[cfg(test)]

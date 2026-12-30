@@ -1201,8 +1201,7 @@ impl Extension {
             self.imux.display().to_string(),
             "mesh".to_owned(),
             name.to_owned(),
-            "-t".to_owned(),
-            self.session.name.clone(),
+            format!("--target={}", self.session.name),
         ];
         command.extend(words);
         let mut asked = json!({ "command": command, "name": title, "hold": true });
@@ -2040,7 +2039,7 @@ impl Extension {
         if role != "none" {
             role.parse::<Role>()?;
         }
-        let minutes = params["minutes"].as_u64().unwrap_or(15);
+        let minutes = imux_kernel::params::count(params, "minutes")?.unwrap_or(15);
         let made = self.ask(|reply| Ask::Invite {
             name: name.clone(),
             role: role.clone(),

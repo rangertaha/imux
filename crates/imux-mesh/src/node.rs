@@ -4443,7 +4443,7 @@ impl Held {
     pub fn start(imux: &Path, session: &str, topics: &[String]) -> Result<Self, String> {
         use tokio::io::AsyncBufReadExt as _;
         let mut child = tokio::process::Command::new(imux)
-            .args(["channel", "-t", session])
+            .args(["channel", &format!("--target={session}")])
             .args(topics)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -4718,7 +4718,8 @@ impl Ran {
     /// when `send`. Its `output` is read whole ([`OUTPUT_WHOLE`]).
     fn stream(&self, pane: u64, name: &str, send: bool) -> Result<tokio::process::Child, String> {
         let mut command = tokio::process::Command::new(&self.imux);
-        command.args(["stream", "-t", &self.session, "-p", &pane.to_string()]);
+        command.args(["stream", &format!("--target={}", self.session)]);
+        command.args(["-p", &pane.to_string()]);
         if send {
             command.arg("--send");
         }
@@ -5008,7 +5009,7 @@ async fn pipe(
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let mut command = tokio::process::Command::new(imux);
-    command.args(["stream", "-t", session]);
+    command.args(["stream", &format!("--target={session}")]);
     if let Some(pane) = pane {
         command.args(["-p", &pane.to_string()]);
     }

@@ -194,7 +194,7 @@ impl Mesh<'_> {
         let mut command = Command::new(imux_program(self.0.imux.clone()));
         command.arg("call");
         if let Some(session) = &self.0.session {
-            command.args(["-t", session]);
+            command.arg(format!("--target={session}"));
         }
         let out = command
             .args([method, &params.to_string()])

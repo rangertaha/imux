@@ -824,6 +824,9 @@ fn wrapped(text: &str, room: usize) -> Vec<String> {
     rows
 }
 
+/// The least columns a message is written in beside its name.
+const LEAST_BESIDE: usize = 12;
+
 /// Where a chat pane saves the line typed and not sent yet.
 pub(crate) const UNSENT: &str = "unsent";
 
@@ -894,10 +897,16 @@ impl ChatPane {
         };
         let mut first = vec![(time.clone(), dim), (head.clone(), who)];
         let indent = width_of(&time) + width_of(&head);
-        let room = width.saturating_sub(indent).max(8);
         let mut out = Vec::new();
+        let mut room = width.saturating_sub(indent);
+        let mut indent = indent;
+        // Little room beside the name: the text under it, the pane's width.
+        if room < LEAST_BESIDE {
+            out.push(std::mem::take(&mut first));
+            (indent, room) = (0, width.max(1));
+        }
         for (n, piece) in wrapped(&message.text, room).into_iter().enumerate() {
-            if n == 0 {
+            if n == 0 && indent > 0 {
                 first.push((piece, text_style));
                 out.push(std::mem::take(&mut first));
             } else {
@@ -1091,6 +1100,36 @@ mod tests {
     fn a_mention_is_a_whole_name() {
         assert!(names("hi @Bob!", "bob"));
         assert!(!names("@bobby is not bob", "bob"));
+    }
+
+    #[test]
+    fn a_narrow_pane_shows_all_of_a_message() {
+        let message = Message {
+            id: "m".to_owned(),
+            from: "b".to_owned(),
+            name: "robert".to_owned(),
+            text: "abcdefghijklmnopqrstuvwxyz".to_owned(),
+            me: false,
+            to: None,
+            at_ms: 1000,
+            agent: false,
+            system: false,
+        };
+        for width in 1..60 {
+            let lines = ChatPane::lines_of(&message, "ann", width, &Theme::default());
+            let text = |line: &Vec<(String, Style)>| {
+                line.iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<String>()
+            };
+            let rows: Vec<String> = lines.iter().map(text).collect();
+            let all: String = rows.iter().map(|row| row.trim()).collect();
+            assert!(all.ends_with(&message.text), "{width}: {rows:?}");
+            // The time and the name alone may be cut, never the text.
+            let texts = usize::from(rows.len() > 1 && !rows[0].contains('a'));
+            let cut = rows.iter().skip(texts).any(|row| width_of(row) > width);
+            assert!(!cut, "{width}: {rows:?}");
+        }
     }
 
     #[test]

@@ -247,6 +247,8 @@ struct Store {
     text: mpsc::Receiver<(u32, Vec<u8>)>,
     feed: mpsc::SyncSender<(u32, Vec<u8>)>,
     watched: std::collections::BTreeMap<u32, Pane>,
+    /// When they were last noted for a store after this one.
+    noted: Instant,
     imux: PathBuf,
     target: Option<String>,
     /// The archive's cap, in chunks.
@@ -449,7 +451,7 @@ impl Store {
         let mut capture = Command::new(&self.imux);
         capture.arg("capture");
         if let Some(target) = &self.target {
-            capture.args(["-t", target]);
+            capture.arg(format!("--target={target}"));
         }
         capture.args(["-p", &pane.to_string(), "-S", "100000"]);
         std::thread::spawn(move || {
@@ -491,6 +493,23 @@ impl Store {
                 WATCHED,
                 &json!({ "pane": pane, "title": title, "pid": pid }),
             );
+        }
+    }
+
+    /// Notes the watched panes again, twice in the shortest time events
+    /// are kept: a pane archived for longer is still known by a store
+    /// started after this one.
+    fn note_again(&mut self) {
+        if self.noted.elapsed() < NOTE_AGAIN {
+            return;
+        }
+        self.noted = Instant::now();
+        let watched = self.watched.iter();
+        let panes: Vec<(u32, String)> = watched
+            .map(|(id, pane)| (*id, pane.title.clone()))
+            .collect();
+        for (pane, title) in panes {
+            self.note_watched(pane, &title);
         }
     }
 
@@ -562,6 +581,9 @@ impl Store {
             Ok(archived) => archived,
             Err(err) => {
                 eprintln!("imux store: the archive's count: {err}");
+                for (pane, ..) in due {
+                    self.took(pane, 0, now);
+                }
                 return;
             }
         };
@@ -579,9 +601,7 @@ impl Store {
                     0
                 }
             };
-            if let Some(watched) = self.watched.get_mut(&pane) {
-                watched.written(wrote, now);
-            }
+            self.took(pane, wrote, now);
         }
         if archived > self.cap {
             match self.db.drop_oldest(archived - self.cap) {
@@ -595,6 +615,18 @@ impl Store {
             }
         }
         self.archived = Some(archived);
+    }
+
+    /// The database took the first `wrote` bytes of what pane `pane` had
+    /// due.
+    fn took(&mut self, pane: u32, wrote: usize, now: Instant) {
+        let watched = self.watched.get_mut(&pane);
+        let lost = watched.map_or(0, |watched| watched.written(wrote, now));
+        if lost > 0 {
+            eprintln!(
+                "imux store: archive pane {pane}: its oldest {lost} bytes not written are let go"
+            );
+        }
     }
 
     /// `store.search`: the newest chunks of session `session`'s archive
@@ -891,6 +923,7 @@ impl Store {
             ] {
                 table.prune_due(&self.db);
             }
+            self.note_again();
         }
     }
 }
@@ -938,6 +971,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             text,
             feed,
             watched: std::collections::BTreeMap::new(),
+            noted: Instant::now(),
             imux,
             target,
             cap: match cli.archive_mb {
@@ -964,6 +998,10 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
 
 /// The event a pane's archiving is noted as.
 const WATCHED: &str = "store.watched";
+
+/// How often the panes archived are noted again: half of a day, the
+/// shortest `--event-days`.
+const NOTE_AGAIN: Duration = Duration::from_hours(12);
 
 /// The program running in pane `pane`, as `pane.list` answered `panes`.
 fn pid_of(panes: &Value, pane: u32) -> Option<u64> {

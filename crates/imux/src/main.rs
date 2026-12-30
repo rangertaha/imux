@@ -1502,7 +1502,8 @@ fn start(
         let config = std::path::absolute(config).unwrap_or_else(|_| config.to_owned());
         server.arg("--config").arg(config);
     }
-    server.args(["server", "-s", name]);
+    // Joined: a name may start with a dash.
+    server.arg("server").arg(format!("--session={name}"));
     // Started from a pane of another session: that pane's number is none
     // of this one's.
     server.env_remove("IMUX_TERMINAL");
@@ -1642,7 +1643,7 @@ fn list(dir: &Path, json: bool) {
             // Starting, restoring a big layout, or an older build's:
             // running all the same, its socket kept.
             Some("busy") => println!("{name}: running, not answering"),
-            Some("saved") => println!("{name}: saved (imux new -s {name} restores it)"),
+            Some("saved") => println!("{name}: saved (imux new --session={name} restores it)"),
             _ => {
                 let count = session["panes"].as_u64().unwrap_or(0);
                 let panes = if count == 1 { "pane" } else { "panes" };
@@ -2297,7 +2298,7 @@ fn rename(dir: &Path, name: &str, to: String) -> Result<(), String> {
         && layouts::exists(&paths::saved(&state, &to))
     {
         return Err(format!(
-            "there is a saved session {to} (imux new -s {to} restores it)"
+            "there is a saved session {to} (imux new --session={to} restores it)"
         ));
     }
     told(&paths::socket(dir, name), proto::Control::Rename(to))

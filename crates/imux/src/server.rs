@@ -779,7 +779,10 @@ impl Components for Parts {
             )));
         }
         if name != term::NAME {
-            let pane = script::ScriptPane::new(name)?;
+            // Saved, but defined by no script now (one that does not run,
+            // say): its place kept, drawn once they run again and define it.
+            let pane = script::ScriptPane::new(name)
+                .or_else(|| saved.map(|saved| script::ScriptPane::saved(name, saved)))?;
             script::emit("pane-open", name);
             return Some(Box::new(pane));
         }
@@ -1643,6 +1646,27 @@ struct Runs {
     tasks_seen: (usize, u64),
 }
 
+/// The view whose size each pane's program has, by name.
+#[derive(Default)]
+struct Sizers {
+    /// The one the pane was last focused or typed in.
+    worked_in: HashMap<i3tui_tiles::PaneId, String>,
+    /// The one that sizes each pane now that several views are drawn.
+    now: HashMap<i3tui_tiles::PaneId, String>,
+}
+
+/// A pane as one of the views drawn shows it.
+struct Seen {
+    /// Too small to use: drawn compact, its program not sized.
+    small: bool,
+    /// By clients that only watch.
+    watched: bool,
+    view: String,
+}
+
+/// The width and height a pane is drawn whole from, not compact.
+const USABLE: (u16, u16) = (16, 4);
+
 /// The session: its tree, its clients, and whether it is ending.
 struct Session {
     name: String,
@@ -1658,9 +1682,8 @@ struct Session {
     active: String,
     /// The view an attach naming none comes to: the starter's.
     home: String,
-    /// The view each pane was last focused or typed in: the one its
-    /// program's size follows.
-    owners: HashMap<i3tui_tiles::PaneId, String>,
+    /// Whose size each pane's program has.
+    sizers: Sizers,
     /// Follow requests waiting for an answer, by the client asking: the
     /// one record of consent asked for, which an answer takes away.
     pending: HashMap<u64, Follow>,
@@ -2030,32 +2053,101 @@ impl Session {
         self.fit();
     }
 
-    /// The panes the view in the manager sizes: those it shows that no
-    /// other view showing them worked in last.
+    /// Decides which of `views`, those drawn, sizes each pane: a program
+    /// has one size, however many show it. Of the views that show it large
+    /// enough to use, the one it was worked in last; else the one that
+    /// sized it before, one someone works in before one only watched.
+    /// Asked of them all before any is drawn, so that none is drawn by
+    /// what another showed the frame before.
+    fn share_sizes(&mut self, views: &[String]) {
+        let before = std::mem::take(&mut self.sizers.now);
+        if views.len() < 2 {
+            return;
+        }
+        let compact = self.manager.config().compact;
+        let mut seen: HashMap<i3tui_tiles::PaneId, Vec<Seen>> = HashMap::new();
+        for view in views {
+            let Some(area) = self.areas.get(view).copied() else {
+                continue;
+            };
+            self.enter(view);
+            let mut clients = self.clients.values();
+            let watched = !clients.any(|client| client.shown() == view && client.may_input());
+            let tree = self.manager.tree();
+            for (place, area) in self.manager.shown(area) {
+                // As i3tui draws them: a float is never compact, nor the
+                // tiled pane with its workspace's focus.
+                let small = compact
+                    && (area.width < USABLE.0 || area.height < USABLE.1)
+                    && tree.leaf(place).is_some()
+                    && tree.workspace_of(place).and_then(|n| tree.focused_tiled(n)) != Some(place);
+                let pane = self.manager.shown_pane(place);
+                seen.entry(pane).or_default().push(Seen {
+                    small,
+                    watched,
+                    view: view.clone(),
+                });
+            }
+        }
+        for (pane, views) in seen {
+            let worked_in = self.sizers.worked_in.get(&pane);
+            let had = before.get(&pane);
+            let sizer = views.into_iter().min_by_key(|seen| {
+                let view = Some(&seen.view);
+                (seen.small, view != worked_in, seen.watched, view != had)
+            });
+            if let Some(sizer) = sizer {
+                self.sizers.now.insert(pane, sizer.view);
+            }
+        }
+    }
+
+    /// The panes the view in the manager sizes ([`Session::share_sizes`]).
     fn sizing(&self) -> std::collections::HashSet<i3tui_tiles::PaneId> {
-        self.manager
-            .tree()
-            .panes()
+        let mut places = self.manager.tree().panes();
+        places.retain(|place| {
+            let sizer = self.sizers.now.get(&self.manager.shown_pane(*place));
+            sizer.is_none_or(|view| *view == self.active)
+        });
+        places.into_iter().collect()
+    }
+
+    /// Where the view in the manager has pane `id`: itself or a place
+    /// showing it (`y` then `p`), one on the screen before one that is not.
+    fn placed(&self, id: i3tui_tiles::PaneId) -> Option<i3tui_tiles::PaneId> {
+        let mut places = self.manager.tree().panes();
+        places.retain(|place| self.manager.shown_pane(*place) == id);
+        places
             .into_iter()
-            .filter(|id| match self.owners.get(id) {
-                Some(owner) if *owner != self.active => {
-                    !self.views.get(owner).is_some_and(|view| view.shows(*id))
-                }
-                _ => true,
-            })
-            .collect()
+            .min_by_key(|place| (!self.manager.pane_shown(*place), *place != id))
+    }
+
+    /// The workspace pane `id` is on, itself or a place showing it.
+    fn workspace_of(&self, id: i3tui_tiles::PaneId) -> Option<u16> {
+        self.manager.tree().workspace_of(self.placed(id)?)
+    }
+
+    /// Whether pane `id`, or a place showing it, is on the screen.
+    fn on_screen(&self, id: i3tui_tiles::PaneId) -> bool {
+        self.placed(id)
+            .is_some_and(|place| self.manager.pane_shown(place))
+    }
+
+    /// Whether `view` has pane `id`, itself or a place showing it.
+    fn has(&self, view: &i3tui_tiles::View, id: i3tui_tiles::PaneId) -> bool {
+        let mut places = view.tree().panes().into_iter();
+        places.any(|place| self.manager.shown_pane(place) == id)
     }
 
     /// The views that show pane `id`, by name.
     fn views_of(&self, id: i3tui_tiles::PaneId) -> Vec<String> {
-        let tree = self.manager.tree();
         let mut views: Vec<String> = self
             .views
             .iter()
-            .filter(|(_, view)| view.shows(id))
+            .filter(|(_, view)| self.has(view, id))
             .map(|(name, _)| name.clone())
             .collect();
-        if tree.leaf(id).is_some() || tree.float(id).is_some() {
+        if self.placed(id).is_some() {
             views.push(self.active.clone());
         }
         views.sort();
@@ -2319,8 +2411,8 @@ impl Session {
             self.manager.update(handed)
         };
         // The pane worked in takes this view's size.
-        if let Some(focused) = self.manager.tree().focused() {
-            self.owners.insert(focused, self.active.clone());
+        if let Some(focused) = self.focused_pane() {
+            self.sizers.worked_in.insert(focused, self.active.clone());
         }
         self.effects(Some(id), effects);
     }
@@ -2586,7 +2678,6 @@ impl Session {
     /// The panes as the pane search lists them, in the tree's order:
     /// each one's program, folder and screen.
     fn pane_findings(&self) -> Vec<crate::find::PaneEntry> {
-        let tree = self.manager.tree();
         self.manager
             .all_panes()
             .into_iter()
@@ -2614,7 +2705,7 @@ impl Session {
                         .or_else(|| said("program"))
                         .unwrap_or_else(|| title.clone()),
                     title,
-                    workspace: tree.workspace_of(id).unwrap_or(0),
+                    workspace: self.workspace_of(id).unwrap_or(0),
                     dir,
                     used: self.manager.pane_usage(id),
                     screen: self
@@ -2649,7 +2740,7 @@ impl Session {
                     &name,
                     &title,
                     id.get(),
-                    self.manager.tree().workspace_of(id).unwrap_or(0),
+                    self.workspace_of(id).unwrap_or(0),
                 );
                 Entry {
                     found: Found::Pane(id.get()),
@@ -2928,6 +3019,26 @@ impl Session {
             .map_err(|err| format!("{}: {err}", path.display()))?;
         let mut layout = i3tui_tiles::state::State::from_json(&text)
             .map_err(|why| format!("{}: {why}", path.display()))?;
+        // A saved pane no script defines is kept waiting in a session's own
+        // layout: in a file it is a kind misspelt, or a script not here.
+        let known = |kind: &str| {
+            [
+                crate::iterm::KIND,
+                crate::tutor::NAME,
+                i3tui_tiles::STATS,
+                i3tui_tiles::METRICS,
+                i3tui_tiles::programs::PROGRAM,
+            ]
+            .contains(&kind)
+                || pane_kinds().iter().any(|is| is == kind)
+        };
+        if let Some(pane) = layout.panes.values().find(|pane| !known(&pane.component)) {
+            return Err(format!(
+                "{}: no kind of pane is named {}",
+                path.display(),
+                pane.component
+            ));
+        }
         ungated(&mut layout);
         let made = self
             .manager
@@ -3382,8 +3493,7 @@ impl Session {
 
     /// Every pane as the list of panes shows it.
     fn rows(&self) -> Vec<crate::status::Row> {
-        let tree = self.manager.tree();
-        let focused = tree.focused();
+        let focused = self.focused_pane();
         self.manager
             .all_panes()
             .into_iter()
@@ -3391,9 +3501,9 @@ impl Session {
                 views: self.views_of(id),
                 pane: id.get(),
                 title: self.manager.pane_name(id),
-                workspace: tree.workspace_of(id),
+                workspace: self.workspace_of(id),
                 focused: Some(id) == focused,
-                shown: self.manager.pane_shown(id),
+                shown: self.on_screen(id),
                 report: self.manager.pane_report(id),
             })
             .collect()
@@ -3486,7 +3596,7 @@ impl Session {
         }
         command.args(["new", "-d"]);
         if !name.is_empty() {
-            command.args(["-s", name]);
+            command.arg(format!("--session={name}"));
         }
         let dir = self.dir();
         command
@@ -3936,7 +4046,8 @@ impl Session {
         // However a pane or a place closed: what the session kept by it
         // goes with it; an open place's is kept.
         let manager = &self.manager;
-        self.owners.retain(|id, _| manager.is_open(*id));
+        let worked_in = &mut self.sizers.worked_in;
+        worked_in.retain(|id, _| manager.is_open(*id));
         let views: Vec<&i3tui_tiles::View> = self.views.values().collect();
         // A view gone or changed while swapped out since: said again.
         self.manager.shown_elsewhere(&views);
@@ -4478,11 +4589,16 @@ impl Session {
                 .find(|id| id.get() == n)
                 .ok_or_else(|| format!("no pane {n}")),
             None => self
-                .manager
-                .tree()
-                .focused()
+                .focused_pane()
                 .ok_or_else(|| "no pane has the focus".to_owned()),
         }
+    }
+
+    /// The pane with the focus: the one a second place of it (`y` then
+    /// `p`) shows, by the number every list gives it, never the place's.
+    fn focused_pane(&self) -> Option<i3tui_tiles::PaneId> {
+        let focused = self.manager.tree().focused()?;
+        Some(self.manager.shown_pane(focused))
     }
 
     /// Does what a program asked.
@@ -4625,21 +4741,20 @@ impl Session {
 
     /// `pane.list`: every pane, wherever it is shown.
     fn pane_list(&self) -> serde_json::Value {
-        let tree = self.manager.tree();
-        let focused = tree.focused();
+        let focused = self.focused_pane();
         self.manager
             .all_panes()
             .into_iter()
             .map(|id| {
                 serde_json::json!({
                     "pane": id.get(),
-                    "workspace": tree.workspace_of(id),
+                    "workspace": self.workspace_of(id),
                     "title": self.manager.pane_title(id),
                     "name": self.manager.pane_name(id),
                     "description": self.manager.pane_description(id),
                     "kind": self.manager.pane_component(id),
                     "focused": Some(id) == focused,
-                    "shown": self.manager.pane_shown(id),
+                    "shown": self.on_screen(id),
                     "views": self.views_of(id),
                     "status": self.manager.pane_report(id),
                 })
@@ -4670,11 +4785,11 @@ impl Session {
     fn drawn(&self, id: i3tui_tiles::PaneId) -> bool {
         self.clients.values().any(|client| {
             if client.shown() == self.active {
-                self.manager.pane_shown(id)
+                self.on_screen(id)
             } else {
                 self.views
                     .get(client.shown())
-                    .is_some_and(|view| view.shows(id))
+                    .is_some_and(|view| self.has(view, id))
             }
         })
     }
@@ -4801,7 +4916,7 @@ impl Session {
                             "errors": self.manager.pane_errors(id),
                             "notices": self.manager.pane_notices(id),
                             "matches": self.manager.pane_matches(id),
-                            "workspace": self.manager.tree().workspace_of(id),
+                            "workspace": self.workspace_of(id),
                         })
                     })
                     .collect();
@@ -5235,8 +5350,13 @@ impl Session {
                     self.views[name].tree().panes()
                 }
                 .into_iter()
-                .map(i3tui_tiles::PaneId::get)
-                .collect();
+                .map(|place| self.manager.shown_pane(place).get())
+                .fold(Vec::new(), |mut panes, pane| {
+                    if !panes.contains(&pane) {
+                        panes.push(pane);
+                    }
+                    panes
+                });
                 let clients = self.clients.values().filter(|client| client.view == *name);
                 let followers: Vec<&str> = self
                     .clients
@@ -5757,7 +5877,7 @@ impl Session {
     /// ([`script::causing`]).
     fn observe(&mut self) {
         let manager = &self.manager;
-        let focused = manager.tree().focused().map(i3tui_tiles::PaneId::get);
+        let focused = self.focused_pane().map(i3tui_tiles::PaneId::get);
         // The count first: a title set after it is found next turn.
         let retitled = self.shell.retitled.load(Ordering::Acquire);
         let panes = || {
@@ -6351,7 +6471,7 @@ impl Session {
                 "code": code,
                 "from": from,
                 "errors": pane.map(|pane| self.manager.pane_errors(pane)),
-                "workspace": pane.and_then(|pane| self.manager.tree().workspace_of(pane)),
+                "workspace": pane.and_then(|pane| self.workspace_of(pane)),
             }),
             None,
         );
@@ -6995,13 +7115,14 @@ impl Session {
             let last = views.len() - 1;
             views.swap(last, at);
         }
+        self.share_sizes(&views);
         let mut behind = Vec::new();
         let mut panicked = Vec::new();
         for view in views {
             self.enter(&view);
+            let full = self.areas.get(&view).copied();
             let sizing = self.sizing();
             self.manager.set_sizing(Some(sizing));
-            let full = self.areas.get(&view).copied();
             let manager = &mut self.manager;
             let phases = &mut self.metrics.phases;
             for (id, client) in self
@@ -8705,7 +8826,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         views: HashMap::new(),
         active: options.view.clone(),
         home: options.view.clone(),
-        owners: HashMap::new(),
+        sizers: Sizers::default(),
         pending: HashMap::new(),
         unshown: HashMap::new(),
         unshown_ttl: own.unshown_ttl,

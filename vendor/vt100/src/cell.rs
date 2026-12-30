@@ -199,6 +199,12 @@ impl Cell {
         self.attrs.underline()
     }
 
+    /// Returns whether the cell's text is struck out (imux's patch).
+    #[must_use]
+    pub fn strike(&self) -> bool {
+        self.attrs.strike()
+    }
+
     /// Returns whether the cell should be rendered with the inverse text
     /// attribute.
     #[must_use]

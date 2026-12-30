@@ -44,7 +44,7 @@ impl Streams {
             command.arg("--send");
         }
         if let Some(target) = &self.target {
-            command.args(["-t", target]);
+            command.arg(format!("--target={target}"));
         }
         command.args(["-p", &pane.to_string(), name]);
         command

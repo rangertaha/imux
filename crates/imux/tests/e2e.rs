@@ -8112,3 +8112,239 @@ fn a_drag_in_an_iterm_copies_a_wrapped_line_as_one() {
     wait_for("it copied", || client.copied().is_some());
     assert_eq!(client.copied(), Some(format!("start-{whole}-end")));
 }
+
+/// A session restored while its script does not run keeps the script's
+/// panes, drawn again once it does.
+#[test]
+fn a_script_pane_outlives_a_restore_with_the_script_broken() {
+    let session = Session::start("brokenscript");
+    let init = session.dir.join("config/imux/init.rn");
+    let good = r#"pub fn main() { imux::pane(#{ name: "words", render: |w, h| "count ok" }); }"#;
+    std::fs::write(&init, good).unwrap();
+    let run = |args: &[&str]| {
+        let done = session.imux(args);
+        assert!(done.status.success(), "{done:?}");
+    };
+    run(&["reload", "-t", "brokenscript"]);
+    session.call("pane.open", r#"{"kind":"words"}"#);
+    for broken in ["pub fn main() { let", ""] {
+        run(&["kill", "--keep", "-t", "brokenscript"]);
+        std::fs::write(&init, broken).unwrap();
+        run(&["new", "-s", "brokenscript", "-d"]);
+        let panes = session.call("pane.list", "{}");
+        assert_eq!(panes.as_array().unwrap().len(), 2, "{panes}");
+    }
+    std::fs::write(&init, good).unwrap();
+    run(&["reload", "-t", "brokenscript"]);
+    let client = Attached::to(&session, 30, 160);
+    client.shows("the script's pane", |shown| shown.contains("count ok"));
+}
+
+/// A session may be named with a dash first: it starts, and comes back.
+#[test]
+fn a_session_named_with_a_dash_first_starts_again() {
+    let session = Session::start("dashed");
+    std::fs::write(session.dir.join("config/imux/config"), "service dag on\n").unwrap();
+    let read = session.imux(&["reload", "-t", "dashed"]);
+    assert!(read.status.success(), "{read:?}");
+    let renamed = session.imux(&["rename", "-t", "dashed", "--", "-y"]);
+    assert!(renamed.status.success(), "{renamed:?}");
+    let session = Session {
+        name: "-y".to_owned(),
+        dir: session.dir.clone(),
+    };
+    // What imux runs for a command names the session the same way.
+    let plan = session.dir.join("plan.toml");
+    std::fs::write(&plan, "[task.one]\nrun = \"true\"\n").unwrap();
+    let ran = session.imux(&["dag", "--target=-y", plan.to_str().unwrap()]);
+    assert!(ran.status.success(), "{ran:?}");
+    let kept = session.imux(&["kill", "--keep", "--target=-y"]);
+    assert!(kept.status.success(), "{kept:?}");
+    let again = session.imux(&["new", "--session=-y", "-d"]);
+    assert!(again.status.success(), "{again:?}");
+    let ended = session.imux(&["kill", "--target=-y"]);
+    assert!(ended.status.success(), "{ended:?}");
+}
+
+/// The focus on a pane's second place is that pane's.
+#[test]
+fn the_focus_on_a_second_place_is_its_panes() {
+    let session = Session::start("places");
+    for line in ["yank", "put"] {
+        let done = session.imux(&["run", "-t", "places", line]);
+        assert!(done.status.success(), "{line}: {done:?}");
+    }
+    let panes = session.call("pane.list", "{}");
+    let one = &panes.as_array().unwrap()[0];
+    assert_eq!(one["focused"], true, "{panes}");
+    let read = session.call("pane.read", "{}");
+    assert_eq!(read["pane"], one["pane"], "{read}");
+    // Its own closed, it is where its place is.
+    for line in ["focus left", "kill"] {
+        let done = session.imux(&["run", "-t", "places", line]);
+        assert!(done.status.success(), "{line}: {done:?}");
+    }
+    let panes = session.call("pane.list", "{}");
+    let one = &panes.as_array().unwrap()[0];
+    assert_eq!(one["shown"], true, "{panes}");
+    assert_eq!(one["workspace"], 1, "{panes}");
+    assert_eq!(one["views"].as_array().map(Vec::len), Some(1), "{panes}");
+}
+
+/// A session `name` in a new folder, its first pane a program that writes
+/// each size it is given to the file beside it.
+#[cfg(target_os = "linux")]
+fn sized_program(name: &str) -> (Session, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    let name = name.to_owned();
+    let session = Session { name, dir };
+    let sizes = session.dir.join("sizes");
+    let program = format!(
+        "trap 'stty size | tee -a {}' WINCH; while :; do sleep 0.05; done",
+        sizes.display()
+    );
+    let out = session
+        .command(&["new", "-s", &session.name, "-d", "--", "sh", "-c", &program])
+        .env("USER", "first")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    (session, sizes)
+}
+
+/// Runs each of `lines` in `session`.
+#[cfg(target_os = "linux")]
+fn run_lines(session: &Session, lines: &[&str]) {
+    for line in lines {
+        let done = session.imux(&["run", "-t", &session.name, line]);
+        assert!(done.status.success(), "{line}: {done:?}");
+    }
+}
+
+/// The program sized with `sizes` keeps the size it has.
+#[cfg(target_os = "linux")]
+fn keeps_its_size(sizes: &Path) {
+    std::thread::sleep(Duration::from_millis(800));
+    let before = read(sizes).lines().count();
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = read(sizes);
+    assert_eq!(after.lines().count(), before, "{after}");
+}
+
+/// Two views of one place of a pane, its own closed: the program has the
+/// size of the view worked in last, and is not sized over and over.
+#[test]
+#[cfg(target_os = "linux")]
+fn two_views_of_a_place_keep_one_size() {
+    let (session, sizes) = sized_program("placed");
+    let mut first = Attached::seeing(&session, 30, 120, Some("first"));
+    first.shows("the program", |shown| !shown.trim().is_empty());
+    run_lines(&session, &["yank", "put", "focus left", "kill"]);
+    let mut second = Attached::seeing(&session, 40, 150, Some("second"));
+    second.shows("its own view", |shown| !shown.trim().is_empty());
+    run_lines(&session, &["view copy first"]);
+    for _ in 0..3 {
+        first.type_in("a");
+        second.type_in("b");
+    }
+    keeps_its_size(&sizes);
+}
+
+/// The same with the place a pane was worked in closed since, and with a
+/// pane worked in by no one.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_pane_worked_in_nowhere_now_keeps_one_size() {
+    for worked_in in [true, false] {
+        let name = if worked_in { "unplaced" } else { "untouched" };
+        let (session, sizes) = sized_program(name);
+        let mut first = Attached::seeing(&session, 40, 200, Some("first"));
+        first.shows("the program", |shown| !shown.trim().is_empty());
+        if worked_in {
+            run_lines(&session, &["open terminal", "focus left", "yank", "put"]);
+            first.type_in("a");
+            run_lines(&session, &["kill"]);
+        }
+        let second = Attached::seeing(&session, 30, 150, Some("second"));
+        second.shows("its own view", |shown| !shown.trim().is_empty());
+        run_lines(&session, &["view copy first"]);
+        keeps_its_size(&sizes);
+        drop(second);
+    }
+}
+
+/// A pane worked in from a client that has gone takes the size of the
+/// one there.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_client_gone_sizes_nothing() {
+    let (session, sizes) = sized_program("gone");
+    let mut first = Attached::seeing(&session, 40, 200, Some("first"));
+    first.shows("the program", |shown| !shown.trim().is_empty());
+    let second = Attached::seeing(&session, 20, 100, Some("second"));
+    second.shows("its own view", |shown| !shown.trim().is_empty());
+    run_lines(&session, &["view copy first"]);
+    first.type_in("a");
+    let wide = |least: u16| {
+        let last = read(&sizes);
+        let cols = last.lines().last().and_then(|size| size.split(' ').nth(1));
+        cols.and_then(|cols| cols.parse().ok())
+            .is_some_and(|cols: u16| (cols > 150) == (least > 150))
+    };
+    wait_for("the size of the one worked in", || wide(200));
+    drop(first);
+    wait_for("the size of the one left", || wide(100));
+}
+
+/// The pane typed in has the size of the view it is typed in, however
+/// small that is.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_tiny_view_worked_in_sizes_its_pane() {
+    let (session, sizes) = sized_program("tiny");
+    let mut small = Attached::seeing(&session, 24, 15, Some("first"));
+    small.shows("the program", |shown| !shown.trim().is_empty());
+    let mut big = Attached::seeing(&session, 40, 120, Some("big"));
+    big.shows("its own view", |shown| !shown.trim().is_empty());
+    run_lines(&session, &["view copy first"]);
+    let wide = || {
+        let last = read(&sizes);
+        let cols = last.lines().last().and_then(|size| size.split(' ').nth(1));
+        cols.and_then(|cols| cols.parse::<u16>().ok())
+            .is_some_and(|cols| cols > 20)
+    };
+    big.type_in("a");
+    wait_for("the big view's size", wide);
+    small.type_in("b");
+    wait_for("the small view's size", || !wide());
+    keeps_its_size(&sizes);
+}
+
+/// A layout's file with a kind of pane misspelt is refused by its name.
+#[test]
+fn a_layout_with_an_unknown_kind_is_refused() {
+    let session = Session::start("misspelt");
+    for line in ["stats", "metrics"] {
+        let out = session.imux(&["run", "-t", "misspelt", line]);
+        assert!(out.status.success(), "{line}: {out:?}");
+    }
+    let file = session.dir.join("layout.json");
+    let path = file.to_str().unwrap();
+    let out = session.imux(&["run", "-t", "misspelt", &format!("export-layout {path}")]);
+    assert!(out.status.success(), "{out:?}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("\"stats\"") && text.contains("\"metrics\""),
+        "{text}"
+    );
+    let out = session.imux(&["run", "-t", "misspelt", &format!("import-layout {path}")]);
+    assert!(out.status.success(), "its own: {out:?}");
+    let wrong = text.replace("\"terminal\"", "\"wrods\"");
+    assert_ne!(wrong, text, "{text}");
+    std::fs::write(&file, wrong).unwrap();
+    let out = session.imux(&["run", "-t", "misspelt", &format!("import-layout {path}")]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && said.contains("wrods"), "{out:?}");
+}

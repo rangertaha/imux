@@ -102,6 +102,11 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
   (`Grid::edit_pos`): `CSI K`, `CSI X`, `CSI P` and `CSI @` right after a
   write to the last column change that column, as xterm; 0.18.1 did
   nothing (the cursor is kept one past it).
+- **More text styles** (`CSI m`): an underline of any style (`4:3`) and a
+  double one (`21`) are underlines, `4:0` none; struck-out text (`9`) is
+  kept (`Cell::strike`); an underline's colour (`58`) is passed over, its
+  numbers no longer read as attributes; a colour's form with a colour space
+  (`38:2::r:g:b`) is read.
 
 Measured on 30 MB at 120×40, scrollback 2000 (scrollback 0 in brackets),
 in ns a byte, 0.18.1 → patched: line feeds alone 405 → 61 (161 → 47);

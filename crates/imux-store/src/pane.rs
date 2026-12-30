@@ -31,6 +31,10 @@ pub(crate) enum Flush {
     All,
 }
 
+/// The most of a pane's text held for a database that takes none: twice
+/// what one turn may bring.
+const HELD: usize = 1024 * CHUNK;
+
 /// A pane being archived.
 pub(crate) struct Pane {
     pub(crate) title: String,
@@ -108,10 +112,22 @@ impl Pane {
 
     /// The first `len` bytes of what was due are in the archive: taken
     /// away (none when the write failed, to be tried again a
-    /// [`FLUSH`] later).
-    pub(crate) fn written(&mut self, len: usize, now: Instant) {
+    /// [`FLUSH`] later). Past [`HELD`] still held, as with a disk that
+    /// stays full, the oldest half is let go: how many bytes were.
+    pub(crate) fn written(&mut self, len: usize, now: Instant) -> usize {
         self.written = now;
         self.text.take(len);
+        let held = self.text.ended();
+        if held.len() <= HELD {
+            return 0;
+        }
+        let mut cut = held.len() - HELD / 2;
+        while !held.is_char_boundary(cut) {
+            cut += 1;
+        }
+        let cut = held[cut..].find('\n').map_or(cut, |end| cut + end + 1);
+        self.text.take(cut);
+        cut
     }
 
     /// What is due, taken away as written.
@@ -149,6 +165,24 @@ pub(crate) fn pieces(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A database that takes nothing never has the store hold more and
+    /// more: the oldest whole lines go.
+    #[test]
+    fn what_cannot_be_written_is_held_up_to_a_bound() {
+        let now = Instant::now();
+        let mut pane = Pane::new("busy", now);
+        let line = format!("{}\n", "x".repeat(99));
+        let mut lost = 0;
+        for _ in 0..12 {
+            pane.feed(line.repeat(10_000).as_bytes(), now);
+            assert!(pane.due(Flush::Lines, now).is_some());
+            lost += pane.written(0, now);
+            assert!(pane.text.ended().len() <= HELD);
+        }
+        assert!(lost > 0 && lost % 100 == 0, "{lost}");
+        assert_eq!(pane.text.ended().len() + lost, 12_000_000);
+    }
 
     #[test]
     fn a_line_is_written_whole_when_it_ends() {

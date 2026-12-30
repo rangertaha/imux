@@ -179,7 +179,9 @@ impl Owned {
         self.saved
             .as_ref()
             .is_some_and(|saved| crate::layouts::exists(saved))
-            .then(|| format!("there is a saved session {name} (imux new -s {name} restores it)"))
+            .then(|| {
+                format!("there is a saved session {name} (imux new --session={name} restores it)")
+            })
     }
 }
 

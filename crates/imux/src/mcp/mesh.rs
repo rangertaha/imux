@@ -124,7 +124,14 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     let imux = imux_kernel::process::program_path()?;
     let mut child = Command::new(imux)
         .args([
-            "mesh", "-t", &session, "run", &node, "--", "sh", "-c", &command,
+            "mesh",
+            &format!("--target={session}"),
+            "run",
+            &node,
+            "--",
+            "sh",
+            "-c",
+            &command,
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -279,7 +286,11 @@ pub(super) fn copy(dir: &Path, args: &Value) -> Result<String, String> {
         .and_then(|name| name.to_str())
         .map(str::to_owned)
         .ok_or("no session")?;
-    let mut words = vec!["mesh".to_owned(), "-t".to_owned(), session, "cp".to_owned()];
+    let mut words = vec![
+        "mesh".to_owned(),
+        format!("--target={session}"),
+        "cp".to_owned(),
+    ];
     if params::flag(args, "force")? {
         words.push("--force".to_owned());
     }

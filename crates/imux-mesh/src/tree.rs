@@ -149,8 +149,7 @@ impl Tree {
             .args([
                 "stream",
                 "--send",
-                "-t",
-                session,
+                &format!("--target={session}"),
                 "-p",
                 &pane.to_string(),
                 "feed",

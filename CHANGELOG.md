@@ -244,6 +244,22 @@ version may break things).
   open and close was drawn, and a ladder's side took any number of levels.
 - `mesh_copy` for agents was stopped at five minutes, whatever `timeout_ms`
   said: it has its ten, and up to an hour when asked.
+- A session restored while its script had an error lost the script's panes, and
+  saved itself without them. Their places are kept till the script runs.
+- A session whose name starts with a dash could not be started again, nor run
+  what goes through another imux (a plan, a mesh call).
+- With the focus on a pane's second place (`y`, `p`), `pane.list` named no pane
+  focused and calls answered with a number no pane has.
+- Underlines of another style (`4:3`) or colour (`58`) read wrong: none was
+  drawn, or the colour's numbers changed the text. Struck-out text is drawn.
+- A pane shown only in a second place (`y` then `p`, its own closed) was
+  listed as on no workspace and in no view.
+- A client that left went on deciding the size of the panes it worked in.
+- Two views of different sizes showing a pane no one had typed in sized its
+  program over and over: the first to show it sizes it.
+- `imux-store` held more and more in memory while its disk was full, and one
+  started again forgot the panes archived for longer than `--event-days`.
+- A narrow chat pane cut its messages: the text goes under the name there.
 - The finder's lines of a pane that is no terminal go to the pane: the pick
   failed and left it floating.
 - `imux mesh config show` says why when mesh.toml does not read: it said none

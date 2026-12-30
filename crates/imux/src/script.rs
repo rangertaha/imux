@@ -3872,6 +3872,8 @@ pub(crate) struct ScriptPane {
     said: std::cell::Cell<u64>,
     /// A key came since: draw again.
     changed: bool,
+    /// What it was saved with, when no script defined it.
+    state: serde_json::Value,
 }
 
 impl ScriptPane {
@@ -3879,8 +3881,25 @@ impl ScriptPane {
     pub(crate) fn new(name: &str) -> Option<Self> {
         let def = def_of(name)?;
         Some(Self {
-            name: def.name,
             title: def.title,
+            ..Self::waiting(name)
+        })
+    }
+
+    /// The pane `name` as a saved session has it, no script defining it
+    /// yet: `state` is saved again as it was, for the one that knows it.
+    pub(crate) fn saved(name: &str, state: &serde_json::Value) -> Self {
+        Self {
+            state: state.clone(),
+            ..Self::waiting(name)
+        }
+    }
+
+    /// The pane `name`, nothing drawn in it yet.
+    fn waiting(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            title: name.to_owned(),
             lines: Vec::new(),
             widgets: None,
             theme: i3tui_tiles::Theme::default(),
@@ -3888,7 +3907,8 @@ impl ScriptPane {
             run: 0,
             said: std::cell::Cell::new(0),
             changed: true,
-        })
+            state: serde_json::Value::Null,
+        }
     }
 
     /// The scripts' run now, when they ran again (`:reload`) since it was
@@ -4009,10 +4029,7 @@ impl Component for ScriptPane {
                     )
                     .ok_or_else(|| "(its render failed: see the command line)".to_owned())
                 }
-                None => Err(format!(
-                    "(no script defines pane {:?} now: the scripts ran again without it)",
-                    self.name
-                )),
+                None => Err(format!("(no script defines pane {:?} now)", self.name)),
             };
             // Text drawn as it is; anything else is widgets: a node of
             // `ui`, or an object read as one.
@@ -4121,7 +4138,7 @@ impl Component for ScriptPane {
     }
 
     fn save(&self) -> serde_json::Value {
-        serde_json::Value::Null
+        self.state.clone()
     }
 }
 

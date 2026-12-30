@@ -50,7 +50,7 @@ pub fn call_waiting(
     let mut command = std::process::Command::new(imux);
     command.arg("call");
     if let Some(session) = session {
-        command.args(["-t", session]);
+        command.arg(format!("--target={session}"));
     }
     let mut child = command
         .args([method, "-"])

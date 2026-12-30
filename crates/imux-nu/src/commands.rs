@@ -342,7 +342,7 @@ fn session_flag(signature: Signature) -> Signature {
 fn session(call: &EvaluatedCall) -> Result<Vec<String>, LabeledError> {
     Ok(call
         .get_flag::<String>("session")?
-        .map(|name| vec!["-t".to_owned(), name])
+        .map(|name| vec![format!("--target={name}")])
         .unwrap_or_default())
 }
 
@@ -397,7 +397,7 @@ fn new(call: &EvaluatedCall, _: &Value) -> Result<Value, LabeledError> {
     let command: Vec<String> = call.rest(1)?;
     let mut words = args(["new", "-d"]);
     if let Some(name) = &name {
-        words.extend(["-s".to_owned(), name.clone()]);
+        words.push(format!("--session={name}"));
     }
     if !command.is_empty() {
         words.push("--".to_owned());

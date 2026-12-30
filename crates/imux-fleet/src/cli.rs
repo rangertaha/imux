@@ -147,7 +147,7 @@ fn change(imux: &std::path::Path, target: Option<&str>, change: &Change) -> Resu
     let mut call = std::process::Command::new(imux);
     call.arg("call");
     if let Some(target) = target {
-        call.args(["-t", target]);
+        call.arg(format!("--target={target}"));
     }
     let out = call
         .args([method, &params.to_string()])

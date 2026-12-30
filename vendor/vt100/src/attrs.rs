@@ -21,6 +21,8 @@ const TEXT_MODE_DIM: u8 = 0b0000_0010;
 const TEXT_MODE_ITALIC: u8 = 0b0000_0100;
 const TEXT_MODE_UNDERLINE: u8 = 0b0000_1000;
 const TEXT_MODE_INVERSE: u8 = 0b0001_0000;
+/// Struck out (imux's patch).
+const TEXT_MODE_STRIKE: u8 = 0b0010_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Attrs {
@@ -105,6 +107,18 @@ impl Attrs {
         }
     }
 
+    pub fn strike(&self) -> bool {
+        self.mode & TEXT_MODE_STRIKE != 0
+    }
+
+    pub fn set_strike(&mut self, strike: bool) {
+        if strike {
+            self.mode |= TEXT_MODE_STRIKE;
+        } else {
+            self.mode &= !TEXT_MODE_STRIKE;
+        }
+    }
+
     pub fn inverse(&self) -> bool {
         self.mode & TEXT_MODE_INVERSE != 0
     }
@@ -167,6 +181,11 @@ impl Attrs {
             attrs
         } else {
             attrs.inverse(self.inverse())
+        };
+        let attrs = if self.strike() == other.strike() {
+            attrs
+        } else {
+            attrs.strike(self.strike())
         };
 
         attrs.write_fmt(writer)

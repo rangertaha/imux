@@ -1778,7 +1778,12 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [1] => screen.attrs.set_bold(),
                 [2] => screen.attrs.set_dim(),
                 [3] => screen.attrs.set_italic(true),
-                [4] => screen.attrs.set_underline(true),
+                // imux's patch: a style of underline (curly, `4:3`) is one,
+                // `4:0` none; 9 and 29 strike out.
+                [4 | 21] => screen.attrs.set_underline(true),
+                [4, style] => screen.attrs.set_underline(*style != 0),
+                [9] => screen.attrs.set_strike(true),
+                [29] => screen.attrs.set_strike(false),
                 [7] => screen.attrs.set_inverse(true),
                 [22] => screen.attrs.set_normal_intensity(),
                 [23] => screen.attrs.set_italic(false),
@@ -1787,7 +1792,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [n] if (30..=37).contains(n) => {
                     screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 30);
                 }
-                [38, 2, r, g, b] => {
+                [38, 2, r, g, b] | [38, 2, _, r, g, b, ..] => {
                     screen.attrs.fgcolor = crate::Color::Rgb(to_u8!(*r), to_u8!(*g), to_u8!(*b));
                 }
                 [38, 5, i] => {
@@ -1814,7 +1819,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [n] if (40..=47).contains(n) => {
                     screen.attrs.bgcolor = crate::Color::Idx(to_u8!(*n) - 40);
                 }
-                [48, 2, r, g, b] => {
+                [48, 2, r, g, b] | [48, 2, _, r, g, b, ..] => {
                     screen.attrs.bgcolor = crate::Color::Rgb(to_u8!(*r), to_u8!(*g), to_u8!(*b));
                 }
                 [48, 5, i] => {
@@ -1838,6 +1843,21 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [49] => {
                     screen.attrs.bgcolor = crate::Color::Default;
                 }
+                // imux's patch: the underline's own colour, not shown: its
+                // numbers are passed over, never read as attributes.
+                [58] => match next_param!() {
+                    [2] => {
+                        let _ = (next_param!(), next_param!(), next_param!());
+                    }
+                    [5] => {
+                        let _ = next_param!();
+                    }
+                    _ => {
+                        unhandled(self);
+                        return;
+                    }
+                },
+                [58, ..] | [59] => {}
                 [n] if (90..=97).contains(n) => {
                     screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 82);
                 }

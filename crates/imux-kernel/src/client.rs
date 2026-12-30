@@ -113,7 +113,7 @@ impl Session {
     ) -> Result<Self, String> {
         command.arg("service").arg(name);
         if let Some(target) = target {
-            command.args(["-t", target]);
+            command.arg(format!("--target={target}"));
         }
         let mut child = command
             .stdin(Stdio::piped())
