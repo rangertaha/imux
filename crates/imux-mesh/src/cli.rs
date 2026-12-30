@@ -399,6 +399,10 @@ fn host_name() -> String {
 /// before: a code expired, used, mistyped or forged leaves no peer.
 fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value, String> {
     let code = crate::invite::Code::decode(code)?;
+    // What would be refused here is, before the invitation is spent.
+    if role != "none" {
+        role.parse::<Role>()?;
+    }
     let key = node_key(cli)?;
     let imux = imux_program(cli.imux.clone());
     let session = cli.session.clone();
@@ -429,6 +433,21 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
     if taken {
         return Err(format!(
             "{name} is another peer's name here: --name another"
+        ));
+    }
+    // Those kept, not one a certificate alone lets in: that one is taken
+    // under the name given.
+    let kept = stored::call(&imux, session.as_deref(), "mesh.config", &json!({}))?;
+    let other = kept["config"]["peer"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(other, peer)| {
+            **other != name && peer["id"].as_str() == Some(code.from.to_string().as_str())
+        });
+    if let Some((other, _)) = other {
+        return Err(format!(
+            "that node is a peer here already, {other}: --name {other}, or imux mesh peer rm {other} first"
         ));
     }
     let addrs: Vec<String> = here["listening"]
@@ -516,6 +535,21 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
     let session = cli.session.clone();
     // Before the code is used, which it is once: a session to join.
     stored::call(&imux, session.as_deref(), "mesh.config", &json!({}))?;
+    // Its node, when it runs one, is of the key the certificate is for.
+    let here = stored::call(&imux, session.as_deref(), "mesh.peers", &json!({}))?;
+    let id = here["id"].as_str().unwrap_or_default();
+    if id.is_empty()
+        && let Some(off) = here["off"].as_str().filter(|off| !off.is_empty())
+    {
+        return Err(format!("the session's node: {off}"));
+    }
+    if !id.is_empty() && id != key.public().to_peer_id().to_string() {
+        return Err(format!(
+            "this key ({}) is not the session's node's ({id}): restart the node if its key changed \
+             (imux mesh stop; imux mesh start), or --key or --session another's?",
+            key.public().to_peer_id(),
+        ));
+    }
     let throwaway = crate::invite::throwaway(code.seed)?;
     let params = crate::invite::accepted_under(
         crate::invite::ENROLLED,
@@ -893,14 +927,18 @@ fn rotate(cli: &Cli, place: &vault::Place, status: bool) -> Result<Value, String
     // The peers' answers, a while: those not reached have it as they
     // connect, until the node restarts.
     let deadline = Instant::now() + ROTATE_WAIT;
-    let mut said = stored::call(&imux, session, "mesh.rotate", &json!({}))?;
-    while Instant::now() < deadline
-        && said["waiting"]
-            .as_array()
-            .is_some_and(|waiting| !waiting.is_empty())
-    {
+    let mut said = json!({ "new": new.public().to_peer_id().to_string(), "waiting": null });
+    loop {
+        // The new key is in place: a session slow to answer is asked
+        // again, never a failure.
+        if let Ok(now) = stored::call(&imux, session, "mesh.rotate", &json!({})) {
+            said = now;
+        }
+        let told = said["waiting"].as_array().is_some_and(Vec::is_empty);
+        if told || Instant::now() >= deadline {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(500));
-        said = stored::call(&imux, session, "mesh.rotate", &json!({}))?;
     }
     said["was"] = old.public().to_peer_id().to_string().into();
     said["restart"] =
@@ -1062,6 +1100,14 @@ const METHODS: [(&str, Role); 21] = [
     ("mesh.revoke", Role::Admin),
     ("mesh.rotate", Role::Admin),
     ("mesh.reload", Role::Admin),
+];
+
+/// The session's topics it hears for itself, shared or not.
+const HEARD: [&str; 4] = [
+    "pane.closed",
+    "pane.key",
+    "store.ready",
+    "store.mesh.changed",
 ];
 
 /// The commands it gives the `:` line, and what each says of itself.
@@ -2121,7 +2167,7 @@ impl Extension {
         let (before, after) = (std::mem::take(&mut self.share), config.share.clone());
         let gone: Vec<String> = before
             .iter()
-            .filter(|topic| !after.contains(topic))
+            .filter(|topic| !after.contains(topic) && !HEARD.contains(&topic.as_str()))
             .cloned()
             .collect();
         if !gone.is_empty() {
@@ -2147,6 +2193,20 @@ impl Extension {
             eprintln!("imux mesh: the channels kept: {err}");
         }
         Ok(changed)
+    }
+
+    /// This session's event, to the mesh when its topic is shared.
+    fn share_event(&self, topic: &str, data: &Value) {
+        if let Some(node) = &self.node
+            && self.share.iter().any(|shared| shared == topic)
+        {
+            let (reply, _) = oneshot::channel();
+            let _ = node.try_send(Ask::Publish {
+                topic: topic.to_owned(),
+                data: data.clone(),
+                reply,
+            });
+        }
     }
 
     /// A channel kept open to every peer the node names channels of now
@@ -2491,7 +2551,11 @@ impl Extension {
             if redraw {
                 self.redraw_tree();
             }
-            match self.session.next(Duration::from_millis(20)) {
+            let next = self.session.next(Duration::from_millis(20));
+            if let Some(FromKernel::Event { topic, data }) = &next {
+                self.share_event(topic, data);
+            }
+            match next {
                 Some(FromKernel::Call {
                     id,
                     method,
@@ -2533,13 +2597,6 @@ impl Extension {
                             .is_some_and(|tree| data["pane"] == tree.pane) =>
                 {
                     self.tree_key(data["key"].as_str().unwrap_or_default());
-                }
-                Some(FromKernel::Event { topic, data }) if self.share.contains(&topic) => {
-                    // This session's event, to the mesh.
-                    if let Some(node) = &self.node {
-                        let (reply, _) = oneshot::channel();
-                        let _ = node.try_send(Ask::Publish { topic, data, reply });
-                    }
                 }
                 None if self.session.gone() => {
                     self.tell_door(false);
@@ -2724,17 +2781,7 @@ fn extension(
     let imux = imux_program(cli.imux.clone());
     let target = cli.session.clone();
     // The topics it shares come with its configuration.
-    let session = Session::join(
-        &imux,
-        target.as_deref(),
-        "mesh",
-        &[
-            "pane.closed",
-            "pane.key",
-            "store.ready",
-            "store.mesh.changed",
-        ],
-    )?;
+    let session = Session::join(&imux, target.as_deref(), "mesh", &HEARD)?;
     let (to_session, local) = mpsc::channel(256);
     let mut extension = Extension {
         session,

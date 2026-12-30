@@ -1083,11 +1083,25 @@ fn an_invitation_makes_two_nodes_peers_each_with_the_role_its_side_gave() {
     assert!(invited.status.success(), "{invited:?}");
     let code = String::from_utf8(invited.stdout).unwrap().trim().to_owned();
     assert!(code.starts_with("imux-invite-1:"), "{code}");
+    // A role there is none of is refused before the code, good once, is used.
+    let refused = b.mesh(&["accept", &code, "--name", "a", "--role", "oprator"]);
+    assert!(!refused.status.success(), "{refused:?}");
     let accepted = b.mesh(&["accept", &code, "--name", "a"]);
     assert!(accepted.status.success(), "{accepted:?}");
     let accepted: Value = serde_json::from_slice(&accepted.stdout).unwrap();
     assert_eq!(accepted["id"], a_id.as_str(), "{accepted}");
     assert_eq!(accepted["you"], "b", "{accepted}");
+
+    // Accepted again under another name: refused, that peer named.
+    let twice = a.mesh(&["invite", "b2", "--role", "operator"]);
+    assert!(twice.status.success(), "{twice:?}");
+    let twice = String::from_utf8(twice.stdout).unwrap();
+    let refused = b.mesh(&["accept", twice.trim(), "--name", "other"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("already, a:"),
+        "{refused:?}"
+    );
 
     // Each has the other, with the role its own side gave.
     let peer = |node: &Node, name: &str| {
@@ -1430,6 +1444,24 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
     let push = a.mesh(&["cp", "--from", "b", &src.display().to_string(), "b:/tmp"]);
     assert!(
         String::from_utf8_lossy(&push.stderr).contains("--from only when pulling"),
+        "{push:?}"
+    );
+    // A file where a folder should go costs what was in it, no more.
+    let mix = a.dir.join("mix");
+    std::fs::create_dir_all(mix.join("a")).unwrap();
+    std::fs::write(mix.join("a/x.txt"), "x").unwrap();
+    std::fs::write(mix.join("z.txt"), "z").unwrap();
+    std::fs::create_dir_all(shared.join("mix")).unwrap();
+    std::fs::write(shared.join("mix/a"), "a file").unwrap();
+    let push = a.mesh(&[
+        "cp",
+        &mix.display().to_string(),
+        &format!("b:{}", shared.display()),
+    ]);
+    assert!(!push.status.success(), "{push:?}");
+    assert_eq!(
+        std::fs::read_to_string(shared.join("mix/z.txt")).unwrap(),
+        "z",
         "{push:?}"
     );
     // Outside the shared folder: refused, nothing read.

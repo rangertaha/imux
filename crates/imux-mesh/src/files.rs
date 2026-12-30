@@ -1671,10 +1671,15 @@ fn still_at(_file: &std::fs::File, at: &Path) -> bool {
 }
 
 /// A copy cut short before (`part`) set aside as `old_part`: read from,
-/// never written over as it is. Anything else by its name (a link) is no
-/// copy: let go.
+/// never written over as it is. One set aside before and there yet was
+/// not read to its end, so it has all `part` does and more: it stays.
+/// Anything else by its name (a link) is no copy: let go.
 fn set_aside(part: &Path, old_part: &Path) {
+    let kept = std::fs::symlink_metadata(old_part).is_ok_and(|meta| meta.is_file());
     match std::fs::symlink_metadata(part) {
+        Ok(_) if kept => {
+            let _ = std::fs::remove_file(part);
+        }
         Ok(meta) if meta.is_file() => {
             let _ = std::fs::rename(part, old_part);
         }
@@ -1715,10 +1720,17 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     // One copy lands on a file at a time: a second would rename the
     // first's part from under it, and one of them publish a file half
     // written.
-    let Some(_held) = land_lock(path)? else {
-        send(io, WANT, &[]).await?;
-        done.refuse(format!("{}: another copy lands there now", path.display()));
-        return Ok(());
+    let held = land_lock(path).and_then(|held| {
+        held.ok_or_else(|| format!("{}: another copy lands there now", path.display()))
+    });
+    let _held = match held {
+        Ok(held) => held,
+        // This file's alone: those after it land all the same.
+        Err(why) => {
+            send(io, WANT, &[]).await?;
+            done.refuse(why);
+            return Ok(());
+        }
     };
     let part = part_name(path);
     let old_part = part.with_extension("imux-part-old");
@@ -1757,6 +1769,8 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     let mut filled: HashSet<Hash> = found.keys().copied().collect();
     let (here, laid) = (out.clone(), spots.clone());
     let (reused, changed) = blocking(move || fill_found(&here, &found, &laid)).await?;
+    // All of the copy cut short is in this one now.
+    let _ = std::fs::remove_file(&old_part);
     done.reused += reused;
     tally_add(&landing.tally, reused);
     for hash in &changed {
@@ -1806,7 +1820,6 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
         done.refuse(format!("{}: {why}", path.display()));
         return Ok(());
     }
-    let _ = std::fs::remove_file(&old_part);
     done.files += 1;
     keep_in(&landing.index, path, &laid_out(chunks)).await;
     Ok(())
@@ -1984,6 +1997,23 @@ mod tests {
         ] {
             assert!(Name::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_copy_cut_short_again_keeps_the_first_ones_part() {
+        let dir = std::env::temp_dir().join(format!("imux-files-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let (part, old) = (dir.join("part"), dir.join("old"));
+        assert!(std::fs::write(&part, "most of it").is_ok());
+        set_aside(&part, &old);
+        assert!(!part.exists());
+        // The next one cut short as it was read from.
+        assert!(std::fs::write(&part, "a little").is_ok());
+        set_aside(&part, &old);
+        assert!(std::fs::read_to_string(&old).is_ok_and(|text| text == "most of it"));
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
