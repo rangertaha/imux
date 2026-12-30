@@ -657,14 +657,7 @@ impl Components for Parts {
             .map(|&name| name.to_owned())
             .collect();
         commands.extend(script::commands());
-        commands.extend(
-            self.shell
-                .commands
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .map(|registered| registered.name.clone()),
-        );
+        commands.extend(self.registered());
         commands
     }
 
@@ -702,6 +695,8 @@ impl Components for Parts {
         ]
         .iter()
         .map(|&name| name.to_owned())
+        // An extension's too (`fleet run a,b uptime`, `agent PROMPT`).
+        .chain(self.registered())
         .collect()
     }
 
@@ -822,6 +817,7 @@ impl Components for Parts {
             }
             Err(why) => {
                 eprintln!("imux: {why}");
+                self.shell.not_started(Some(why));
                 None
             }
         }
@@ -835,6 +831,8 @@ impl Components for Parts {
         saved: Option<&serde_json::Value>,
         from: Option<&dyn Component>,
     ) -> Option<Box<dyn Component>> {
+        // Why another before it was not started is not this one's.
+        let _ = self.shell.not_started(None);
         let shell = name == term::NAME || name == crate::nu::NAME;
         let told = saved.is_some_and(|saved| {
             !saved["cwd"].is_null()
@@ -1131,6 +1129,17 @@ pub(crate) fn pane_kinds() -> Vec<String> {
 }
 
 impl Parts {
+    /// The commands extensions registered, by name.
+    fn registered(&self) -> Vec<String> {
+        self.shell
+            .commands
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|registered| registered.name.clone())
+            .collect()
+    }
+
     /// imux's own commands, which an extension may not take.
     const fn host_commands() -> &'static [&'static str] {
         &[
@@ -3753,9 +3762,14 @@ impl Session {
     /// Why the pane the manager was asked for did not open, as it said
     /// (no room, could not be made): the one reason every opener gives.
     fn not_opened(&mut self) -> String {
-        self.manager
-            .take_failure()
-            .unwrap_or_else(|| "the pane did not open".to_owned())
+        // Its program not started says more than that it did not open.
+        let failed = self.manager.take_failure();
+        let why = self.shell.not_started(None);
+        match (failed, why) {
+            (Some(failed), Some(why)) if failed.ends_with("could not be opened") => why,
+            (Some(failed), _) => failed,
+            (None, _) => "the pane did not open".to_owned(),
+        }
     }
 
     /// Whether a new shell pane is an iterm: the config's `default_pane`
@@ -4329,7 +4343,7 @@ impl Session {
             crate::services::Service {
                 name: def.name.clone(),
                 description: "a Rune plugin's service".to_owned(),
-                role: imux_kernel::Role::Admin.name().to_owned(),
+                role: imux_kernel::Role::Operator.name().to_owned(),
                 command: def
                     .methods
                     .iter()
@@ -4755,6 +4769,7 @@ impl Session {
                     note: None,
                     iterm: kind.as_deref() == Some(crate::iterm::KIND),
                 };
+                term::runnable(&spawn)?;
                 let (component, saved) = match kind.as_deref() {
                     None | Some(term::NAME | crate::iterm::KIND) => (term::NAME, spawn.to_saved()),
                     Some(crate::feed::NAME) => (crate::feed::NAME, json!({ "name": spawn.name })),
@@ -4763,7 +4778,10 @@ impl Session {
                     }
                     Some(crate::nu::NAME) => (
                         crate::nu::NAME,
-                        json!({ "name": spawn.name, "cwd": spawn.cwd }),
+                        json!({
+                            "name": spawn.name,
+                            "cwd": spawn.cwd.as_deref().map(proto::folder::value),
+                        }),
                     ),
                     Some(other) => match pane_kinds().into_iter().find(|kind| kind == other) {
                         Some(_) => (other, serde_json::Value::Null),
@@ -5867,6 +5885,10 @@ impl Session {
     }
 
     fn call(&mut self, method: &str, params: &serde_json::Value, replies: mpsc::SyncSender<Reply>) {
+        if let Err(why) = crate::host::an_object(method, params) {
+            let _ = replies.try_send(Reply::Control(Err(why)));
+            return;
+        }
         self.next_call += 1;
         let id = self.next_call;
         if self.kernel.call(id, method, params.clone()) {
@@ -6242,6 +6264,7 @@ impl Session {
             .tree()
             .focused()
             .and_then(|pane| self.manager.pane_cwd(pane));
+        let cwd = cwd.as_deref().map(proto::folder::value);
         let params = serde_json::json!({ "args": rest.trim(), "cwd": cwd });
         // Run for a service (`command.run`): with its role, never the
         // host's, so a command is no way round a method's least role.
@@ -8981,6 +9004,7 @@ fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
         ..first.clone()
     };
     let first = &shown;
+    term::runnable(first).map_err(|why| io::Error::other(format!("the first pane: {why}")))?;
     session
         .manager
         .open_saved(term::NAME, &first.to_saved())
@@ -9952,7 +9976,19 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
     let mut placed = false;
     // How deep in blocks the line is.
     let mut depth = 0_usize;
+    // On from the line before, that ended in `\` (the config's rule):
+    // no line of its own; gone with the setting's own line.
+    let mut goes_on = false;
+    let mut replaced = false;
     for kept in text.lines() {
+        let part = goes_on;
+        goes_on = kept.ends_with('\\') && (part || !kept.trim_start().starts_with('#'));
+        if part {
+            if !replaced {
+                out.push(kept.to_owned());
+            }
+            continue;
+        }
         let at_top = depth == 0;
         if i3tui_tiles::config::opens_a_block(kept) {
             depth += 1;
@@ -9964,6 +10000,7 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
         let words: Vec<&str> = i3tui_tiles::uncommented(kept).split_whitespace().collect();
         let own = at_top && words.first() == Some(&name) && words.last() != Some(&"{");
         let indent = &kept[..kept.len() - kept.trim_start().len()];
+        replaced = own;
         if !own {
             out.push(kept.to_owned());
         } else if !placed {
@@ -10027,6 +10064,15 @@ mod setting_tests {
             "theme tron\nlines middle\n"
         );
         assert_eq!(with_setting_line("", "lines", "edge"), "lines edge\n");
+        // A line going on from the one before is no setting's.
+        assert_eq!(
+            with_setting_line(
+                "bindsym x exec echo \\\n hints on\nhints on\n",
+                "hints",
+                "off"
+            ),
+            "bindsym x exec echo \\\n hints on\nhints off\n"
+        );
         // A name only begins another's: `hints` is not `hints2`.
         assert_eq!(
             with_setting_line("hintsy on\n", "hints", "on"),

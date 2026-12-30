@@ -475,7 +475,11 @@ impl Notes {
         let kept = state.get(KIND, id)?;
         let kept_at = kept.as_ref().map(|kept| kept.at_ms);
         let edited = was.is_some_and(|(copy, note)| copy != at && kept_at == Some(note));
-        if !edited && kept_at.is_some_and(|kept| kept >= at) {
+        if !edited && let Some(kept) = kept_at.filter(|kept| *kept >= at) {
+            // The next edit of the copy is one, whatever its time.
+            if was.is_some() {
+                self.desked.borrow_mut().insert(id.to_owned(), (at, kept));
+            }
             return Ok(());
         }
         let file = read_file(&desk.join(format!("{id}.md")), id)?;
@@ -878,7 +882,14 @@ mod tests {
         let state = other.state()?.ok_or("no database")?;
         let _ = other.times_in(&state, &[]);
         assert_eq!(n.read(&id)?.text, "Newer\n");
-        n.write(&id, "Better ideas\n")?;
+        // Nor one lost after it, its note dated ahead of the clock.
+        let newest = n.read(&id)?.at_ms;
+        state.put(KIND, &id, "Ahead\n", newest + 600_000)?;
+        let _ = n.times_in(&state, &[]);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&copy, "Better ideas\n").map_err(told)?;
+        let _ = n.changes();
+        assert_eq!(n.read(&id)?.text, "Better ideas\n");
         let pane = serde_json::from_str("7").map_err(|err| err.to_string())?;
         n.editors.insert(id.clone(), pane);
         std::thread::sleep(Duration::from_millis(20));

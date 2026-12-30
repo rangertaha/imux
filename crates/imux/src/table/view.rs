@@ -53,9 +53,11 @@ impl Rows {
     /// A line of the table's format, kept and handed on: why not, when it
     /// is none (`now` the time its alerts are said at).
     pub(crate) fn apply(&mut self, line: Value, now: &str) -> Result<(), String> {
-        self.model.apply(&line, now)?;
+        // One wrong partway is handed on too: the table drawn takes as
+        // much of it as this one did, never shows other rows than it says.
+        let taken = self.model.apply(&line, now);
         self.out.send(line);
-        Ok(())
+        taken
     }
 
     /// The table as text: its headings and rows as the table drawn sorts

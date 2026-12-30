@@ -1233,27 +1233,8 @@ fn config(named: Option<&PathBuf>, bad: BadLines) -> Result<Settings, String> {
         .config
         .extend(&format!("os {}\n", caps::Os::server().name()))
         .map_err(|err| format!("imux's defaults: {err}"))?;
-    // The config, the first time: every setting at its default,
-    // commented out (never over a file there, even an empty one).
-    if named.is_none()
-        && let Some(dir) = config_dir()
-        && let Err(err) = example_config::write_if_missing(&dir.join("config"))
-    {
-        settings.warnings.push(format!(
-            "{}: the example config: {err}",
-            dir.join("config").display()
-        ));
-    }
-    // The theme files, the first time: themes/NAME beside the config,
-    // listed in it commented out (a config made for them if none was).
-    if named.is_none()
-        && let Some(dir) = config_dir()
-        && let Err(err) = themes::install(&dir)
-    {
-        settings.warnings.push(format!(
-            "{}: the themes: {err}",
-            dir.join("themes").display()
-        ));
+    if named.is_none() {
+        settings.warnings.extend(first_files());
     }
     if let Some(path) = named.cloned().or_else(default_config) {
         // Its includes put in where they are (`include themes/ocean`, as
@@ -1267,6 +1248,11 @@ fn config(named: Option<&PathBuf>, bad: BadLines) -> Result<Settings, String> {
                 |(file, line)| format!("{} line {line}", file.display()),
             )
         };
+        let unread = not_utf8(&read);
+        match (unread.is_empty(), bad) {
+            (false, BadLines::Refuse) => return Err(unread.join("; ")),
+            _ => settings.skipped.extend(unread),
+        }
         // imux's own lines read by i3tui as every line is (`$vars` put in,
         // a quoted word one word), at the top level only, then taken here.
         settings.config.host_words = OWN_WORDS.map(str::to_owned).to_vec();
@@ -1290,7 +1276,7 @@ fn config(named: Option<&PathBuf>, bad: BadLines) -> Result<Settings, String> {
                 .config
                 .doubled
                 .iter()
-                .map(|said| format!("{}: {said}", path.display())),
+                .map(|said| doubled_at(said, &path, &read)),
         );
         // A line at a time: one that does not read leaves the others.
         let mut own = Own::default();
@@ -1324,6 +1310,57 @@ fn config(named: Option<&PathBuf>, bad: BadLines) -> Result<Settings, String> {
     // imux's own, known though no manifest names them (off till asked).
     settings.extensions = ext::with_own(std::mem::take(&mut settings.extensions));
     Ok(settings)
+}
+
+/// The example config and the theme files, written the first time: the
+/// config with every setting at its default, commented out (never over a
+/// file there, even an empty one); the themes beside it, listed in it
+/// commented out. What of them could not be.
+fn first_files() -> Vec<String> {
+    let Some(dir) = config_dir() else {
+        return Vec::new();
+    };
+    let config = dir.join("config");
+    let example = example_config::write_if_missing(&config)
+        .map_err(|err| format!("{}: the example config: {err}", config.display()));
+    let themes = themes::install(&dir)
+        .map_err(|err| format!("{}: the themes: {err}", dir.join("themes").display()));
+    [example.err(), themes.err()]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The config's lines left out as not in UTF-8, each by its file and
+/// line: an include that found nothing is said as a warning.
+fn not_utf8(read: &i3tui_tiles::include::Expanded) -> Vec<String> {
+    read.left_out()
+        .into_iter()
+        .filter(|(_, _, why)| !why.starts_with("include "))
+        .map(|(file, line, why)| format!("{} line {line}: {why}", file.display()))
+        .collect()
+}
+
+/// `said` of a key bound twice (`line 12: … bound on line 4 too`) in
+/// config `path`, its lines those of the files they are in.
+fn doubled_at(said: &str, path: &Path, read: &i3tui_tiles::include::Expanded) -> String {
+    let placed = || {
+        let (line, rest) = said.strip_prefix("line ")?.split_once(": ")?;
+        let (before, after) = rest.split_once("bound on line ")?;
+        let (first, tail) = after.split_once(' ')?;
+        let (file, line) = read.origin(line.parse().ok()?)?;
+        let (from, first) = read.origin(first.parse().ok()?)?;
+        let from = if from == file {
+            String::new()
+        } else {
+            format!("{} ", from.display())
+        };
+        Some(format!(
+            "{} line {line}: {before}bound on {from}line {first} {tail}",
+            file.display()
+        ))
+    };
+    placed().unwrap_or_else(|| format!("{}: {said}", path.display()))
 }
 
 /// `imux keys`: every mode's keys, `$mod` by its name; with

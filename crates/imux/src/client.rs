@@ -535,6 +535,7 @@ pub(crate) fn subscribe(
     ready: bool,
 ) -> Result<(), String> {
     let (mut writer, mut reader) = join(socket, "imux-subscribe")?;
+    let session = crate::transport::peer_pid(&writer);
     for message in [
         imux_kernel::ToKernel::Subscribe {
             topics: topics.to_vec(),
@@ -551,6 +552,8 @@ pub(crate) fn subscribe(
     let mut ready = ready;
     let mut out = io::stdout().lock();
     let mut seen = 0;
+    // Whoever reads this one's output is gone.
+    let mut gone = false;
     while let Some(said) = heard(&mut reader)? {
         match said {
             imux_kernel::FromKernel::Event { .. } if count == Some(0) => {}
@@ -559,6 +562,7 @@ pub(crate) fn subscribe(
                     .and_then(|()| out.flush())
                     .is_err()
                 {
+                    gone = true;
                     break;
                 }
                 seen += 1;
@@ -583,6 +587,21 @@ pub(crate) fn subscribe(
         Some(count) if seen < count => Err(format!(
             "the session stopped sending after {seen} of {count} messages"
         )),
+        Some(_) => Ok(()),
+        None if gone => Ok(()),
+        None => still_there(socket, session),
+    }
+}
+
+/// Why messages stopped coming from the session at `socket`, of process
+/// `session`: it ended (another may have its name now), or it let go of
+/// a reader too far behind, never taken for its end.
+fn still_there(socket: &Path, session: Option<u32>) -> Result<(), String> {
+    match join(socket, "imux-subscribe") {
+        Ok((stream, _)) if crate::transport::peer_pid(&stream) == session => Err(
+            "the session let go of this reader, too far behind: what it sent since is lost"
+                .to_owned(),
+        ),
         _ => Ok(()),
     }
 }
@@ -597,6 +616,7 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
         .iter()
         .try_for_each(|topic| imux_kernel::pattern_allowed(topic))?;
     let (stream, mut reader) = join(socket, "imux-channel")?;
+    let session = crate::transport::peer_pid(&stream);
     let mut writer = io::BufWriter::new(stream.try_clone().map_err(|err| err.to_string())?);
     imux_kernel::wire::write(
         &mut writer,
@@ -607,10 +627,13 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
     .map_err(|err| err.to_string())?;
     writer.flush().map_err(|err| err.to_string())?;
     let topics_in = topics.to_vec();
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = Arc::clone(&done);
     std::thread::spawn(move || {
         let input = io::BufReader::new(io::stdin().lock());
-        for line in io::BufRead::lines(input).map_while(Result::ok) {
-            let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+        for line in io::BufRead::split(input, b'\n').map_while(Result::ok) {
+            let Ok(message) = serde_json::from_slice::<serde_json::Value>(&line) else {
+                let line = String::from_utf8_lossy(&line);
                 eprintln!("imux channel: not JSON: {line}");
                 continue;
             };
@@ -632,6 +655,7 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
             }
         }
         // Stdin ended: so does the channel.
+        ended.store(true, std::sync::atomic::Ordering::Release);
         let _ = writer.get_ref().shutdown(std::net::Shutdown::Both);
     });
     let mut out = io::stdout().lock();
@@ -642,7 +666,7 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
                     .and_then(|()| out.flush())
                     .is_err()
                 {
-                    break;
+                    return Ok(());
                 }
             }
             // A publish refused (a role that may not, say) is one line
@@ -655,7 +679,10 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
             _ => {}
         }
     }
-    Ok(())
+    if done.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(());
+    }
+    still_there(socket, session)
 }
 
 /// Whether a channel of `topics` may publish to `topic`: every rule the

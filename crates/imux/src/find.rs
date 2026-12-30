@@ -107,6 +107,13 @@ impl Finder {
             all.truncate(SHOWN);
             return all;
         }
+        // What is not wanted (`!word`) is in neither a pane's name nor
+        // its title.
+        let not: Vec<&str> = text
+            .split_whitespace()
+            .filter(|word| word.starts_with('!'))
+            .collect();
+        let without = (!text.contains('|')).then(|| i3tui_tiles::fuzzy::Query::new(&not.join(" ")));
         let mut scored: Vec<(i64, usize)> = self
             .entries
             .iter()
@@ -114,8 +121,17 @@ impl Finder {
             .filter(|(n, _)| self.in_tab(*n))
             .filter_map(|(n, entry)| {
                 let by_title = matches!(entry.found, Found::Pane(_))
-                    .then(|| score(&query, title_of(&entry.note)))
-                    .flatten();
+                    .then(|| title_of(&entry.note))
+                    .filter(|title| !title.is_empty());
+                if let Some(without) = &without
+                    && ![Some(entry.text.as_str()), by_title]
+                        .into_iter()
+                        .flatten()
+                        .all(|text| without.matches(text).is_some())
+                {
+                    return None;
+                }
+                let by_title = by_title.and_then(|title| score(&query, title));
                 score(&query, &entry.text)
                     .max(by_title)
                     .map(|score| (score, n))

@@ -361,7 +361,6 @@ pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), S
     let (path, text) = manifest_of(folder, name)?;
     let read = text.clone();
     let was = Manifest::read(name, &text)?;
-    let line = format!("autostart = {on}");
     // The key's own line: `autostart` before its `=`, never a word of a
     // description that starts so.
     let is_key = |current: &str| {
@@ -375,14 +374,16 @@ pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), S
         .map(|current| {
             if !found && is_key(current) {
                 found = true;
-                line.clone()
+                let (key, value) = current.split_once('=').unwrap_or((current, ""));
+                let after = value.trim_start().trim_start_matches(char::is_alphabetic);
+                format!("{key}= {on}{after}")
             } else {
                 current.to_owned()
             }
         })
         .collect();
     if !found {
-        lines.push(line);
+        lines.push(format!("autostart = {on}"));
     }
     let mut text = lines.join("\n");
     text.push('\n');
@@ -608,6 +609,11 @@ mod tests {
         assert_eq!(errors, Vec::<String>::new());
         assert!(manifests[0].autostart);
         assert!(set_autostart(&folder, "nope", true).is_err());
+        // What is said beside it stays.
+        let _ = std::fs::write(&path, "command = \"imux-dag\"\nautostart = true  # plans\n");
+        assert_eq!(set_autostart(&folder, "dag", false), Ok(()));
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(text, "command = \"imux-dag\"\nautostart = false  # plans\n");
         // A description's line that looks like the key is left as written.
         let tricky = "command = \"imux-dag\"\ndescription = \"\"\"\nautostart = true is the default\n\"\"\"\nautostart = true\n";
         let _ = std::fs::write(&path, tricky);

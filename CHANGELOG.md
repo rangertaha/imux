@@ -259,6 +259,35 @@ version may break things).
 - `imux backup` left out sessions with `.new-` in their name.
 - What was written in a note dated ahead of the clock was lost.
 - A typed line too long for the input history was kept in part.
+- An extension's command (`:agent`, `:dag`) typed in a folder whose name isn't
+  UTF-8 ended the session.
+- `imux subscribe` and `imux channel` said nothing, and succeeded, when the
+  session let go of them for reading too slowly. A channel ended at the first
+  line that wasn't UTF-8.
+- An edit to a note dated ahead of the clock was dropped once the note had
+  been saved from elsewhere.
+- What was sent to the `input` stream of a program that had ended was said to
+  be taken.
+- `!word` in the finder still listed the panes named so.
+- `:services` showed plugins as `admin`: they're an `operator`.
+- `imux ext enable` and `disable` dropped a comment beside `autostart`.
+- `,` and `;` cut an extension's command short: `:fleet run a,b uptime` was
+  refused, and `:agent fix it; kill` closed a pane. Such a command takes the
+  rest of the line now: one chained after it (`dag plan.toml; workspace 3`, in
+  a binding too) goes on a line of its own, or before it.
+- MCP's `run_shell_command` waited out its whole time after a line the shell
+  couldn't read. It's done at the next prompt.
+- A method's `params` that aren't an object (sent as text, a list) were taken
+  as left out, and the call done on the focused pane. They're refused.
+- A table or ladder line that was wrong partway left the pane showing one thing
+  and saying another.
+- A config line that isn't UTF-8 was left out unsaid, and a key bound twice was
+  said on the wrong line after an `include`.
+- A program that can't start says why: a script whose interpreter is gone, or an
+  argument over 128 KiB.
+- `:set` changed the wrong line when a setting's name began a line going on
+  from the one before.
+- A drag copied the wrong lines when output came before the mouse moved.
 - An agent or a dag task that ignores the hang-up ran on after its pane was
   closed. It has two seconds to end, then it's killed.
 - `agent.remove` took the worktree away while the agent was still writing in

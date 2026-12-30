@@ -337,10 +337,23 @@ fn read_of(params: &Value) -> Result<Control, String> {
     })
 }
 
+/// Refuses `method`'s `params` when they are no object (one sent as text,
+/// a list): each would read as left out, the call done on something else.
+pub(crate) fn an_object(method: &str, params: &Value) -> Result<(), String> {
+    match params {
+        Value::Object(_) | Value::Null => Ok(()),
+        other => {
+            let shown: String = other.to_string().chars().take(60).collect();
+            Err(format!("{method}: params is a JSON object, not {shown}"))
+        }
+    }
+}
+
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.
 pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String> {
     use imux_kernel::params;
+    an_object(method, params)?;
     let pane = || pane_number(params.get("pane"));
     let text = |key: &str| params::text(params, key);
     let words = |key: &str| params::words(params, key);

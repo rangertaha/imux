@@ -439,15 +439,12 @@ impl Fed for LadderFeed {
             out.send(self.book());
             out.send(json!({"orders": []}));
         }
-        let mut book = false;
-        if let Some(bids) = fields.get("bids") {
-            self.bids = levels_of(bids)?;
-            book = true;
-        }
-        if let Some(asks) = fields.get("asks") {
-            self.asks = levels_of(asks)?;
-            book = true;
-        }
+        // Both sides read before either is taken: a line is, or is not.
+        let bids = fields.get("bids").map(levels_of).transpose()?;
+        let asks = fields.get("asks").map(levels_of).transpose()?;
+        let book = bids.is_some() || asks.is_some();
+        self.bids = bids.unwrap_or_else(|| std::mem::take(&mut self.bids));
+        self.asks = asks.unwrap_or_else(|| std::mem::take(&mut self.asks));
         if book {
             out.send(self.book());
         }
@@ -912,6 +909,11 @@ mod tests {
         assert_eq!(chart.report()["candles"], 0);
         let deep: Vec<serde_json::Value> = (0..1001).map(|n| json!([n, 1])).collect();
         assert!(ladder.apply(&json!({ "bids": deep }), &out).is_err());
+        // One side wrong: neither taken.
+        let half = json!({ "bids": [[1.5, 99]], "asks": "bad" });
+        let bid = ladder.report()["bid"].clone();
+        assert!(ladder.apply(&half, &out).is_err());
+        assert_eq!(ladder.report()["bid"], bid);
     }
 
     /// The candles `times` name, one a line, as the chart orders them.

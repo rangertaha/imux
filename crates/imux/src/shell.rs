@@ -190,6 +190,7 @@ pub(crate) struct Shell {
     /// The threads that end closed panes' programs
     /// ([`crate::term::Terminal`]'s drop).
     hanging_up: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    not_started: std::sync::Mutex<Option<String>>,
     /// Files the session made for a pane to come (copy mode's `E`: the
     /// scrollback for `$EDITOR`), by a token the pane is opened with: it
     /// takes its file and owns it, removed when it goes. A token comes
@@ -208,6 +209,16 @@ impl Shell {
         env.iter()
             .find(|(key, _)| key == "IMUX")
             .map(|(_, value)| value.into())
+    }
+
+    /// Why a pane's program was not started last, taken; `why` kept in
+    /// its place, for who asked for the pane.
+    pub(crate) fn not_started(&self, why: Option<String>) -> Option<String> {
+        let mut kept = self
+            .not_started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *kept, why)
     }
 
     /// `thread` ends a closed pane's program.

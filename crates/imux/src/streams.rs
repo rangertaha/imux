@@ -326,6 +326,9 @@ pub(crate) struct Hub {
     /// name, nothing allocated.
     readers: Mutex<HashMap<u64, HashMap<String, Vec<Reader>>>>,
     inputs: Mutex<HashMap<u64, Writer>>,
+    /// The terminals held open though their program ended: nothing reads
+    /// what they are sent.
+    unread: Mutex<std::collections::HashSet<u64>>,
     /// The writers still connected to each terminal's split streams
     /// (`stdout`, `stderr`, the wrapper's): a terminal gone leaves those
     /// streams' readers until the last writer ends, so what it sent
@@ -451,6 +454,10 @@ impl Hub {
         // gone that nothing will end again.
         let mut inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         inputs.remove(&term);
+        self.unread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&term);
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         let writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         self.ended
@@ -749,6 +756,17 @@ impl Hub {
         }
     }
 
+    /// Terminal `term`'s program ended: what it is sent from here on is
+    /// not taken, though its pane is held open.
+    pub(crate) fn program_ended(&self, term: u64) {
+        if self.has(term) {
+            self.unread
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(term);
+        }
+    }
+
     /// Writes `bytes` to terminal `term`'s program, as typed (false when
     /// it is gone or its input closed), waiting while its queue is full
     /// rather than refused: a stream connection's (`imux stream -p N
@@ -762,6 +780,11 @@ impl Hub {
     pub(crate) fn input_waiting(&self, term: u64, from: u64, bytes: &[u8]) -> bool {
         let since = std::time::Instant::now();
         loop {
+            let unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+            if unread.contains(&term) {
+                return false;
+            }
+            drop(unread);
             let writer = self
                 .inputs
                 .lock()

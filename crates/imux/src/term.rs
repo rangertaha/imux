@@ -1023,7 +1023,7 @@ pub(crate) struct Terminal {
     copy: Copy,
     /// Where the mouse last went down in it, a cell of its inside (the
     /// gutter's too): a drag selects from there.
-    press: Option<ratatui::layout::Position>,
+    press: Option<(At, u64)>,
     /// The line numbers' gutter's width, as last drawn: the mouse's
     /// cells are the pane's inside's, the screen's start right of it.
     gutter: u16,
@@ -1381,27 +1381,30 @@ impl Terminal {
     /// and `p` pastes as from the keys; a Shift+click takes the selection
     /// from its start (the cursor, without one) to here.
     fn mouse_select(&mut self, cell: ratatui::layout::Position, how: Pick, pane: &mut PaneCtx<'_>) {
-        let from = match how {
-            Pick::Drag => self.press.unwrap_or(cell),
-            Pick::Extend | Pick::Toggle => cell,
-        };
         if !self.scrolling {
             if how != Pick::Drag {
                 return;
             }
             self.set_scrolling(true, pane);
         }
-        self.select_cells(from, cell, how);
+        self.select_cells(cell, how);
     }
 
-    /// In SCROLL mode, the selection from `from` (a drag's press), else
-    /// from the selection's start or the cursor, to `cell`.
-    fn select_cells(
-        &mut self,
-        from: ratatui::layout::Position,
-        cell: ratatui::layout::Position,
-        how: Pick,
-    ) {
+    /// The line and column a drag went down on, wherever output moved
+    /// that line since.
+    fn pressed(&self) -> Option<At> {
+        let (at, was) = self.press?;
+        let now = self.shared.parser().screen().scrolled();
+        let up = isize::try_from(now.wrapping_sub(was).cast_signed()).unwrap_or(0);
+        Some(At {
+            line: at.line.saturating_sub(up),
+            ..at
+        })
+    }
+
+    /// In SCROLL mode, the selection from a drag's press, else from the
+    /// selection's start or the cursor, to `cell`.
+    fn select_cells(&mut self, cell: ratatui::layout::Position, how: Pick) {
         self.sync();
         if self.copy.anchor.is_none() {
             self.copy.lines = false;
@@ -1409,7 +1412,7 @@ impl Terminal {
                 // Down on a wide character's right half: from its start,
                 // as every place copy mode keeps is, or it is left out.
                 Pick::Drag => {
-                    let at = self.at_cell(from);
+                    let at = self.pressed().unwrap_or_else(|| self.at_cell(cell));
                     let col = self.line(at.line).char_start(at.col);
                     At { col, ..at }
                 }
@@ -3179,6 +3182,7 @@ fn pane_ended(reading: Reader, mut read: impl FnMut(&Reader)) {
         .code
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = code;
+    reading.shell.streams.program_ended(reading.id);
     // The exit is the events' last: a reader joining later hears it.
     reading.shell.streams.last_event(
         reading.id,
@@ -3251,6 +3255,51 @@ fn environment(
         command.env(key, value);
     }
     secret.map(|secret| (token, secret))
+}
+
+/// Whether the system can start `spawn`'s program, asked first: refused
+/// by it, the program's end in the pane says nothing of why. A script's
+/// interpreter gone (a virtualenv moved), or a word too long for Linux.
+/// Asked of what is opened now, never of a pane restored: that one keeps
+/// its place and its command.
+pub(crate) fn runnable(spawn: &Spawn) -> Result<(), String> {
+    use std::io::Read as _;
+    const WORD_MOST: usize = 128 * 1024;
+    let program = spawn.program();
+    let env = spawn
+        .env
+        .iter()
+        .map(|(name, value)| name.len() + value.len() + 1);
+    let longest = spawn.command.iter().map(String::len).chain(env).max();
+    if cfg!(target_os = "linux") && longest.is_some_and(|long| long >= WORD_MOST) {
+        return Err(format!(
+            "{program}: an argument or a variable of {} bytes: Linux takes under {WORD_MOST}",
+            longest.unwrap_or_default()
+        ));
+    }
+    let Some(path) = spawn.command.first().filter(|path| path.contains('/')) else {
+        return Ok(());
+    };
+    let path = spawn
+        .cwd
+        .as_ref()
+        .map_or_else(|| PathBuf::from(path), |cwd| cwd.join(path));
+    let mut head = Vec::new();
+    let read = std::fs::metadata(&path).is_ok_and(|file| file.is_file())
+        && std::fs::File::open(&path)
+            .and_then(|file| file.take(256).read_to_end(&mut head))
+            .is_ok();
+    let line = head.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let Some(line) = line.strip_prefix(b"#!").filter(|_| read && cfg!(unix)) else {
+        return Ok(());
+    };
+    let line = String::from_utf8_lossy(line);
+    match line.split_ascii_whitespace().next() {
+        Some(by) if by.starts_with('/') && !Path::new(by).exists() => {
+            Err(format!("{program}: its interpreter {by} is not there"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The command a pane of `spawn` runs: its program, or the shell, or
@@ -4219,7 +4268,8 @@ impl Component for Terminal {
         if self.iterm_click(at) {
             return Outcome::Handled;
         }
-        self.press = Some(at);
+        let scrolled = self.shared.parser().screen().scrolled();
+        self.press = Some((self.at_cell(at), scrolled));
         if !self.scrolling {
             return Outcome::Ignored;
         }
@@ -6495,6 +6545,38 @@ mod tests {
         }
     }
 
+    /// A drag of `pane` from `from` to `to`.
+    fn dragged(
+        pane: &mut Terminal,
+        from: ratatui::layout::Position,
+        to: ratatui::layout::Position,
+    ) {
+        let scrolled = pane.shared.parser().screen().scrolled();
+        pane.press = Some((pane.at_cell(from), scrolled));
+        pane.select_cells(to, Pick::Drag);
+    }
+
+    #[test]
+    fn a_drag_starts_on_the_line_pressed_though_output_moved_it() {
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        pane.resize(3, 20);
+        pane.shared
+            .parser()
+            .process(b"\x1b[2J\x1b[Hone\r\ntwo\r\nthree");
+        pane.sync();
+        let cell = |x, y| ratatui::layout::Position::new(x, y);
+        let scrolled = pane.shared.parser().screen().scrolled();
+        pane.press = Some((pane.at_cell(cell(0, 1)), scrolled));
+        pane.shared.parser().process(b"\r\nfour\r\nfive");
+        pane.sync();
+        pane.scrolling = true;
+        pane.select_cells(cell(1, 2), Pick::Drag);
+        let anchor = pane.copy.anchor.map_or(isize::MIN, |at| at.line);
+        assert_eq!(pane.line(anchor).text().0.trim_end(), "two");
+    }
+
     #[test]
     fn a_drag_selects_from_its_press_and_a_shift_click_extends_it() {
         let shell = Arc::new(Shell::new(
@@ -6517,11 +6599,11 @@ mod tests {
         pane.scrolling = true;
         let cell = |x, y| ratatui::layout::Position::new(x, y);
         // Down on `two`, dragged to `three`'s end: the selection between.
-        pane.select_cells(cell(4, 0), cell(4, 1), Pick::Drag);
+        dragged(&mut pane, cell(4, 0), cell(4, 1));
         assert_eq!(pane.copy.anchor, Some(pane.at_cell(cell(4, 0))));
         assert_eq!(pane.copy.cursor, pane.at_cell(cell(4, 1)));
         // Shift+click: the same start, a new end.
-        pane.select_cells(cell(0, 2), cell(3, 2), Pick::Extend);
+        pane.select_cells(cell(3, 2), Pick::Extend);
         assert_eq!(pane.copy.anchor, Some(pane.at_cell(cell(4, 0))));
         assert_eq!(pane.copy.cursor, pane.at_cell(cell(3, 2)));
         // The gutter's columns are no text: a cell's column is the
@@ -6544,7 +6626,7 @@ mod tests {
         pane.scrolling = true;
         let cell = |x, y| ratatui::layout::Position::new(x, y);
         // Down on 日's right half (column 3), dragged right to `c`.
-        pane.select_cells(cell(3, 0), cell(6, 0), Pick::Drag);
+        dragged(&mut pane, cell(3, 0), cell(6, 0));
         let (from, to) = (pane.copy.anchor.unwrap_or_default(), pane.copy.cursor);
         assert_eq!(from.col, 2, "the anchor at 日's start");
         let text = Lines::new(&mut pane.shared.parser()).between(from, to, false);

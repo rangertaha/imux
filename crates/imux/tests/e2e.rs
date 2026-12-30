@@ -2653,6 +2653,17 @@ fn mcp_exec_bash_ends_and_leaves_the_pane_usable() {
         assert!(!error, "{text}");
         serde_json::from_str::<serde_json::Value>(&text).unwrap()
     };
+    // What it can't read starts nothing, and ends no command.
+    for bad in ["if [ 1 ]; then echo x; done", "# nothing"] {
+        let since = std::time::Instant::now();
+        let said = run(bad);
+        assert_eq!(said["done"], true, "{said}");
+        assert!(
+            said["note"].as_str().unwrap().contains("ran nothing"),
+            "{said}"
+        );
+        assert!(since.elapsed() < Duration::from_secs(5), "{said}");
+    }
     let said = run("exec bash");
     assert_eq!(said["done"], true, "{said}");
     assert!(said["exit_code"].is_null(), "{said}");
@@ -8294,6 +8305,131 @@ fn a_program_ignoring_the_hang_up_ends_with_its_pane() {
         let out = session.imux(&["send-keys", "-t", "stubborn", "-p", &pane, "x"]);
         !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("has ended")
     });
+    let sent = session
+        .command(&["stream", "-t", "stubborn", "-p", &pane, "input"])
+        .stdin(std::fs::File::open("/etc/hostname").unwrap())
+        .output()
+        .unwrap();
+    assert!(!sent.status.success(), "{sent:?}");
+}
+
+/// An extension's command from a folder whose name is not UTF-8 reaches
+/// it, the session none the worse.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_extension_s_command_in_a_folder_not_in_utf8() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let session = Session::start("latinword");
+    let folder = session.dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let out = session
+        .command(&["open", "-t", "latinword", "--", "sleep", "60"])
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let runner = std::thread::spawn({
+        let command = || session.command(&["run", "-t", "latinword", "greet a,b; c"]);
+        let mut tries: Vec<_> = (0..100).map(|_| command()).collect();
+        move || {
+            for run in &mut tries {
+                let out = run.output().unwrap();
+                if !String::from_utf8_lossy(&out.stderr).contains("no command") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+    let said = service_says(
+        &session,
+        &[
+            r#"{"provide":{"methods":["command.greet"]}}"#,
+            r#"{"call":{"id":1,"method":"command.register","params":{"name":"greet"}}}"#,
+        ],
+    );
+    runner.join().unwrap();
+    let call = said
+        .iter()
+        .find(|message| message["call"]["method"] == "command.greet")
+        .unwrap();
+    assert_eq!(call["call"]["params"]["args"], "a,b; c");
+    assert_eq!(session.call("pane.list", "{}").as_array().unwrap().len(), 2);
+}
+
+/// A script whose interpreter is gone is refused, saying so.
+#[test]
+#[cfg(unix)]
+fn a_script_without_its_interpreter_is_refused() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let session = Session::start("nointerp");
+    let script = session.dir.join("script");
+    std::fs::write(&script, "#!/no/such/python3 -u\nprint()\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = session.imux(&["open", "-t", "nointerp", "--", script.to_str().unwrap()]);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(why.contains("/no/such/python3 is not there"), "{why}");
+    let out = session.imux(&["call", "-t", "nointerp", "pane.read", r#""{}""#]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(session.call("pane.list", "{}").as_array().unwrap().len(), 1);
+}
+
+/// A config's line that is not UTF-8 is said, never left out unsaid.
+#[test]
+fn a_config_line_not_in_utf8_is_said() {
+    let session = Session::start("latinline");
+    let config = session.dir.join("latin.conf");
+    std::fs::write(&config, b"hints on\nbindsym $mod+y exec echo caf\xe9\n").unwrap();
+    let out = session.imux(&["--config", config.to_str().unwrap(), "keys"]);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        why.contains("latin.conf line 2: this line is not UTF-8"),
+        "{out:?}"
+    );
+}
+
+/// A subscriber too slow is told it was let go, never that all is said;
+/// a channel's line that is not UTF-8 is one line skipped.
+#[test]
+#[cfg(unix)]
+fn a_slow_subscriber_is_told_it_was_let_go() {
+    use std::io::{Read as _, Write as _};
+    let session = Session::start("slowsub");
+    let mut slow = session
+        .command(&["subscribe", "-t", "slowsub", "--ready", "flood.*"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = slow.stderr.take().unwrap();
+    said.read_exact(&mut [0; 6]).unwrap();
+    let mut channel = session
+        .command(&["channel", "-t", "slowsub", "flood.*"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = channel.stdin.take().unwrap();
+    input.write_all(b"caf\xe9\n").unwrap();
+    let line = format!(
+        "{{\"topic\":\"flood.x\",\"data\":\"{}\"}}\n",
+        "x".repeat(2000)
+    );
+    for _ in 0..6000 {
+        input.write_all(line.as_bytes()).unwrap();
+    }
+    drop(input);
+    assert!(channel.wait().unwrap().success());
+    std::thread::sleep(Duration::from_millis(500));
+    let mut all = Vec::new();
+    slow.stdout.take().unwrap().read_to_end(&mut all).unwrap();
+    let mut why = String::new();
+    said.read_to_string(&mut why).unwrap();
+    assert!(!slow.wait().unwrap().success(), "{why}");
+    assert!(why.contains("too far behind"), "{why}");
 }
 
 /// Sessions started at once with no name each take a number of their own.

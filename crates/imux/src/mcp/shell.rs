@@ -642,6 +642,8 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
             "still running after {}ms: wait_for pane {pane}, read_pane, or press_keys Ctrl+c",
             timeout.as_millis()
         ));
+    } else if hooked && !waited.hooked && !waited.closed {
+        notes.push("its shell ran nothing: a line it could not read (a syntax error), or only a comment; it says no exit code".to_owned());
     } else if !waited.hooked && !waited.closed {
         notes.push(
             "the pane's shell does not say how its commands end (OSC 133): waited until it ran nothing and its output settled; its exit code is unknown (append `; echo exit=$?` to see it)".to_owned()
@@ -992,6 +994,8 @@ struct Waited {
 struct Before {
     ended: u64,
     started: u64,
+    /// Where the prompt it is typed at began: none, not said.
+    prompt_row: Option<u64>,
 }
 
 impl Before {
@@ -1000,6 +1004,7 @@ impl Before {
         Self {
             ended: shell["ended"].as_u64().unwrap_or(0),
             started: shell["started"].as_u64().unwrap_or(0),
+            prompt_row: shell["prompt_row"].as_u64(),
         }
     }
 }
@@ -1036,6 +1041,7 @@ fn wait(
 ) -> Result<Waited, String> {
     let prompt = lines_of(typed.before).last().copied().unwrap_or("");
     let since = Instant::now();
+    let mut drawn: Option<(Value, Instant)> = None;
     let mut last = String::new();
     let mut same = Instant::now();
     loop {
@@ -1054,6 +1060,25 @@ fn wait(
             return Ok(Waited {
                 done: true,
                 hooked: true,
+                closed: false,
+                shell,
+            });
+        }
+        // A new prompt that stays, nothing started: it ran nothing.
+        let row = &shell["prompt_row"];
+        let new = hooked
+            && before
+                .prompt_row
+                .is_some_and(|was| row.as_u64().is_some_and(|now| now != was))
+            && shell["started"].as_u64().unwrap_or(0) <= before.started
+            && status["running"].is_null();
+        drawn = drawn
+            .filter(|(at, _)| new && at == row)
+            .or_else(|| new.then(|| (row.clone(), Instant::now())));
+        if drawn.as_ref().is_some_and(|(_, at)| at.elapsed() >= QUIET) {
+            return Ok(Waited {
+                done: true,
+                hooked: false,
                 closed: false,
                 shell,
             });
@@ -1334,6 +1359,7 @@ mod tests {
         let before = Before {
             ended: 3,
             started: 2,
+            prompt_row: None,
         };
         // A stray end: "hooked" by it, but nothing said started.
         let stray = json!({ "hooked": true, "signed": false, "ended": 4, "started": 2 });
