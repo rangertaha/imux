@@ -85,5 +85,6 @@ What lands, lands safely:
 - A file there with other content is refused unless `--force`; one with
   the same content is left as it is, its executable bit made as sent.
 - A long list of refusals says the first 100, then how many more.
-- Links are kept as links, never followed; of a file's mode only the
+- Links in a folder are kept as links, never followed (one named itself is
+  what it leads to, under its own name); of a file's mode only the
   executable bit is kept.

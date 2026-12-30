@@ -415,20 +415,35 @@ impl Net {
 
     /// Says on the local network that this node is there, and takes the
     /// addresses of the peers it knows that say so, in `group` on the
-    /// network of address `on`.
+    /// network of address `on`: from when there is one, tried again as
+    /// often as it is said (a laptop started before its Wi-Fi is up).
     ///
     /// # Errors
     ///
-    /// When the network cannot be listened to.
+    /// When this node has no port to say.
     pub fn find_on_lan(
         &self,
         group: std::net::SocketAddrV4,
         on: std::net::Ipv4Addr,
     ) -> Result<(), String> {
         let said = |err: std::io::Error| format!("mdns: {err}");
-        let socket = lan::listen(group, on).map_err(said)?;
         let port = self.at().map_err(said)?.port();
-        let finding = tokio::spawn(Arc::clone(&self.inner).on_lan(socket, group, port));
+        let inner = Arc::clone(&self.inner);
+        let finding = tokio::spawn(async move {
+            let mut told = false;
+            let socket = loop {
+                match lan::listen(group, on) {
+                    Ok(socket) => break socket,
+                    Err(err) if !told => {
+                        told = true;
+                        eprintln!("imux mesh: mdns: {err}: tried again until there is a network");
+                    }
+                    Err(_) => {}
+                }
+                tokio::time::sleep(lan::EVERY).await;
+            };
+            inner.on_lan(socket, group, port).await;
+        });
         held(&self.inner.tasks).push(finding.abort_handle());
         Ok(())
     }
@@ -1348,6 +1363,15 @@ mod tests {
         let (was, is) = (first.check(now()).unwrap(), vouch().check(later).unwrap());
         assert_eq!((was.peer, was.run), (is.peer, is.run));
         assert!(is.until > was.until);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_network_to_be_found_on_stops_no_node() {
+        let a = node(&Keypair::generate_ed25519(), None).await;
+        // An address kept for documents: no machine's.
+        let nowhere = std::net::Ipv4Addr::new(198, 51, 100, 77);
+        assert!(lan::listen(lan::GROUP, nowhere).is_err());
+        assert_eq!(a.find_on_lan(lan::GROUP, nowhere), Ok(()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

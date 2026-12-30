@@ -232,6 +232,25 @@ version may break things).
 
 ### Fixed
 
+- `:cp`, `:forward` and `:proxy` take a word in double quotes whole: a path
+  with a space was cut in two.
+- Copy mode's `e` stayed on a word ending in a wide character.
+- With `mdns = true` a node started before there was a network stayed off.
+- Ctrl+\ in a plan task's or a mesh run's pane ended it, though its program
+  handles it.
+- `:cp` takes `~` for the home folder: `:cp web1:/srv/app.log ~` made a file
+  named `~`.
+- `imux cp` of a folder stopped at the first file it could not read: it says
+  so, and sends the rest.
+- `imux mesh stream` of a pane that isn't there says so, not nothing.
+- `imux cloud`: a `TF_VAR_name` of the person's own named the servers; a relay
+  not finished was told to the nodes under an ID it doesn't keep, and removing
+  another one could make its server.
+- `imux cp` of a link landed under its target's name, not the link's.
+- `imux cloud add relay eu eu` paid for a relay it then left with the wrong
+  key: refused before anything is made.
+- Eight MCP tools had no title nor hints, so a client took those that only
+  read for destructive ones.
 - A note's editor closed, then brought back by `undo` or with its session, had
   an empty file, and saving it wrote over the note.
 - A command brought back started in the folder it had gone to, not the one it

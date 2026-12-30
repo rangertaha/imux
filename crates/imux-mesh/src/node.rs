@@ -741,6 +741,8 @@ struct Transfer {
     op: String,
     /// Where, here (none for `chunks`).
     path: PathBuf,
+    /// The name asked for: a link's own, `path` being what it leads to.
+    named: Option<String>,
     /// Whether a file with other content is replaced.
     force: bool,
     shares: crate::files::Shares,
@@ -762,8 +764,13 @@ impl Transfer {
                 .await
                 .map(|_| crate::files::Done::default()),
             "get" => {
-                crate::files::send_tree(&mut stream, self.path, self.index, Some(self.row.tally()))
-                    .await
+                crate::files::send_tree(
+                    &mut stream,
+                    (self.path, self.named),
+                    self.index,
+                    Some(self.row.tally()),
+                )
+                .await
             }
             _ => {
                 let landing = crate::files::Landing {
@@ -3652,7 +3659,8 @@ impl Node {
                 self.audited(entry);
                 // Told as it types, not as it opens: again after a quiet
                 // while, never of a stream that carries nothing.
-                let local = self.local.clone();
+                let (local, session_too, role) =
+                    (self.local.clone(), self.local.clone(), lets.role);
                 let typed = move || {
                     let _ = local.try_send(Local::Typed {
                         peer: lets.peer.clone(),
@@ -3668,6 +3676,11 @@ impl Node {
                 tokio::spawn(async move {
                     let _open = open;
                     let mut stream = stream;
+                    if matches!(kind.as_str(), "output" | "events")
+                        && !streams_there(&session_too, role, pane, &mut stream).await
+                    {
+                        return;
+                    }
                     let piped =
                         pipe(&imux, &session, pane, &kind, (typing, typed), &mut stream).await;
                     // Whether all it typed was taken: what the peer waits
@@ -4038,6 +4051,7 @@ impl Node {
                     row,
                     op,
                     path,
+                    named: crate::files::name_of(&asked),
                     force,
                     shares,
                     index,
@@ -4649,22 +4663,52 @@ struct Ran {
     go: bool,
 }
 
+/// Whether pane `pane` has streams to read: when not (none there), the
+/// peer is told why, not given a stream that ends at once.
+async fn streams_there(
+    local: &mpsc::Sender<Local>,
+    role: Role,
+    pane: Option<u64>,
+    stream: &mut Stream,
+) -> bool {
+    let Err(why) = call_local(local, role, "pane.streams", json!({ "pane": pane })).await else {
+        return true;
+    };
+    let refused = Response {
+        ok: false,
+        result: why,
+    };
+    let _ = wire::send(stream, &refused).await;
+    let _ = futures::AsyncWriteExt::close(stream).await;
+    false
+}
+
+/// Calls `method` of the session at `local`, as a peer of `role`.
+async fn call_local(
+    local: &mpsc::Sender<Local>,
+    role: Role,
+    method: &str,
+    params: Value,
+) -> Answer {
+    let (reply, answer) = oneshot::channel();
+    local
+        .send(Local::Call {
+            method: method.to_owned(),
+            params,
+            role,
+            reply,
+        })
+        .await
+        .map_err(|_| "the session is gone".to_owned())?;
+    answer
+        .await
+        .unwrap_or_else(|_| Err("the session is gone".to_owned()))
+}
+
 impl Ran {
     /// Calls `method` of the session, as the peer.
     async fn call(&self, method: &str, params: Value) -> Answer {
-        let (reply, answer) = oneshot::channel();
-        self.local
-            .send(Local::Call {
-                method: method.to_owned(),
-                params,
-                role: self.role,
-                reply,
-            })
-            .await
-            .map_err(|_| "the session is gone".to_owned())?;
-        answer
-            .await
-            .unwrap_or_else(|_| Err("the session is gone".to_owned()))
+        call_local(&self.local, self.role, method, params).await
     }
 
     /// `imux stream` of the pane's stream `name`: read, or written to

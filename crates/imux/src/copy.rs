@@ -429,7 +429,11 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
         };
         if back || end {
             // Off the start (end) of this word, over blanks, then to the
-            // start (end) of the word reached.
+            // start (end) of the word reached. A wide character's end is
+            // its right half.
+            if !back {
+                here.col = line.char_after(here.col).saturating_sub(1);
+            }
             if !step(&mut here, &mut line, self) {
                 return here;
             }
@@ -540,6 +544,8 @@ mod tests {
             start,
             "back to the character, not its right half"
         );
+        // `e`, on it already: on to the next word's end, never held there.
+        assert_eq!(lines.word(start, false, true), At { line: 0, col: 4 });
     }
 
     #[test]

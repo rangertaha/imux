@@ -2077,7 +2077,7 @@ pub(crate) fn words_of(
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let def = with(|r| r.defined.iter().find(|def| def.name == name).cloned());
     let mut given = serde_json::Map::new();
-    for word in split_quoted(words) {
+    for word in imux_kernel::params::split_line(words) {
         let (key, value) = word
             .split_once('=')
             .ok_or_else(|| format!("{word:?}: a parameter is key=value"))?;
@@ -2096,36 +2096,6 @@ pub(crate) fn words_of(
         given.insert(key.to_owned(), value);
     }
     checked(name, serde_json::Value::Object(given))
-}
-
-/// `line` cut at spaces, a part in double quotes one word with its
-/// spaces, its quotes taken off (`msg="a b"` is `msg=a b`).
-fn split_quoted(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let (mut quoted, mut any) = (false, false);
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if any {
-                    words.push(std::mem::take(&mut word));
-                    any = false;
-                }
-            }
-            c => {
-                word.push(c);
-                any = true;
-            }
-        }
-    }
-    if any {
-        words.push(word);
-    }
-    words
 }
 
 /// What host command `command` (`trigger`) completes `rest`, the words
@@ -2156,7 +2126,7 @@ pub(crate) fn complete(command: &str, rest: &str) -> Vec<(String, String)> {
         None if !given.contains('=') => ("", given),
         _ => return Vec::new(),
     };
-    let words = split_quoted(done);
+    let words = imux_kernel::params::split_line(done);
     def.params
         .iter()
         .filter(|param| {

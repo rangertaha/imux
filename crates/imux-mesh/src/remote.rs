@@ -760,10 +760,12 @@ fn copying(
         }
         (None, Some((node, path))) => {
             let root = std::fs::canonicalize(from).map_err(|err| format!("{from}: {err}"))?;
+            // A link named is what it leads to, by the name given.
+            let named = crate::files::name_of(from);
             let params = json!({ "op": "put", "path": path, "force": force });
             linked(reach, |link| async move {
                 let mut pipe = link.open(node, "file", params).await?;
-                crate::files::send_tree(&mut pipe, root, index, tally).await
+                crate::files::send_tree(&mut pipe, (root, named), index, tally).await
             })
         }
     }

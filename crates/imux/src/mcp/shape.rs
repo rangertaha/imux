@@ -53,6 +53,15 @@ fn about(name: &str) -> (&'static str, Kind, bool) {
         "mesh_join" => ("Join a mesh network", Replace, true),
         "mesh_leave" => ("Leave the mesh network", Replace, true),
         "mesh_call" => ("Call a method on a mesh node", Act, true),
+        // Refused where something is there already, unless told to force.
+        "mesh_copy" => ("Copy files over the mesh", Act, true),
+        "mesh_transfers" => ("Files on their way", Read, true),
+        "mesh_forward" => ("Forward a port over the mesh", Add, true),
+        "mesh_proxy" => ("Proxy into the mesh", Add, true),
+        "list_channels" => ("List context channels", Read, false),
+        "broadcast_context" => ("Broadcast a context", Replace, false),
+        "raise_intent" => ("Raise an intent", Act, false),
+        "intent_result" => ("An intent's result", Read, false),
         "mesh_run" => ("Run a command on a mesh node", Act, true),
         "spawn_agent" => ("Spawn an agent", Add, false),
         "list_agents" => ("List agents", Read, false),
@@ -345,6 +354,14 @@ pub(super) fn lines(text: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_tool_says_what_it_is() {
+        for tool in crate::mcp::tools() {
+            let tool = annotated(tool);
+            assert!(tool["title"].is_string(), "{}", tool["name"]);
+        }
+    }
 
     #[test]
     fn tools_say_what_they_are() {

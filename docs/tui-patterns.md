@@ -81,7 +81,7 @@ gutter, sized for the most lines there can be so it never widens as the
 scrollback fills.
 
 **Segments are named, so anyone can add one.** The config orders them
-(`statusline mode pane | program position` by default; `git path status | keys host percent`
+(`statusline | program position mode` in imux; `git path status | keys host percent`
 there too); a name
 that is none of i3tui's is the host's or a plugin's (`Components::segment`,
 `imux::segment`). What does not fit gives way from the right's first

@@ -32,6 +32,7 @@ if args[0] == "init":
     assert "backend \"http\"" in open("backend.tf").read()
     assert ask("GET", password="guess") == 401
 elif args[0] == "plan":
+    assert "TF_VAR_name" not in os.environ
     wanted = json.load(open("imux.auto.tfvars.json"))["relays"]
     if not wanted: sys.exit("At least one relay")
     if "-destroy" in args: wanted = {}
@@ -45,6 +46,7 @@ elif args[0] == "show":
         + [change("delete", server(n, r), None) for n, r in there.items() if n not in wanted]}))
 elif args[0] == "apply":
     state = json.dumps({"relays": json.load(open("plan"))})
+    if os.path.exists(here + "/full"): os.remove(here + "/full"); sys.exit("quota")
     if os.path.exists(here + "/cut"): open("errored.tfstate", "w").write(state); os.remove(here + "/cut"); sys.exit(1)
     assert ask("POST", state.encode()) == ""
 elif args[0] == "output":
@@ -99,6 +101,7 @@ impl Fake {
             .args(args)
             .env("PATH", format!("{}:{path}", self.0.join("bin").display()))
             .env("FAKE", &self.0)
+            .env("TF_VAR_name", "of-other-work")
             .env("HOME", self.0.join("home"))
             .env("XDG_STATE_HOME", self.0.join("home/state"))
             .env("IMUX_KEYCHAIN_DIR", self.0.join("keys"))
@@ -255,6 +258,34 @@ fn one_interrupted_is_finished_by_the_next() {
     std::fs::remove_file(fake.0.join("no-session")).unwrap();
     fake.cloud(&["destroy"]).unwrap();
     assert_eq!(fake.relays(), ["/ip4/10.0.0.1/tcp/443/p2p/other"]);
+}
+
+/// One not finished is told of once it is, and made by no other command.
+#[test]
+fn one_not_finished_is_left_alone_until_it_is_added_again() {
+    let fake = Fake::new("unfinished");
+    fake.cloud(&["init", "--project", "mine", "--image"])
+        .unwrap();
+    assert!(
+        fake.cloud(&["destroy", "--yes"])
+            .unwrap()
+            .contains("nothing to take away")
+    );
+    let twice = fake.cloud(&["add", "relay", "eu", "eu", "--yes"]);
+    assert!(twice.unwrap_err().contains("named twice"));
+    fake.cloud(&["add", "relay", "us", "--yes"]).unwrap();
+    // Its server never made.
+    std::fs::write(fake.0.join("full"), "").unwrap();
+    fake.cloud(&["add", "relay", "eu", "--yes"]).unwrap_err();
+    let refused = fake.cloud(&["remove", "us", "--yes"]).unwrap_err();
+    assert!(refused.contains("eu is not finished"), "{refused}");
+    // Made with another's, its key not there: not told of yet.
+    fake.cloud(&["add", "relay", "jp", "--yes"]).unwrap();
+    assert_eq!(fake.relays().len(), 3, "{:?}", fake.relays());
+    fake.cloud(&["add", "relay", "eu", "--yes"]).unwrap();
+    assert_eq!(fake.relays().len(), 4, "{:?}", fake.relays());
+    fake.cloud(&["remove", "us", "--yes"]).unwrap();
+    assert_eq!(fake.relays().len(), 3);
 }
 
 /// With no OpenTofu: said how to get one, never got unasked, and what a

@@ -92,6 +92,12 @@ impl Changes {
         self.servers.is_empty() && self.rest.is_empty()
     }
 
+    /// Whether a server is made.
+    #[must_use]
+    pub fn makes_a_server(&self) -> bool {
+        self.servers.iter().any(|(act, _)| *act == Act::Make)
+    }
+
     /// Said, a line each.
     #[must_use]
     pub fn said(&self) -> String {

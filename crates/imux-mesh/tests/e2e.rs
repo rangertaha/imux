@@ -1454,6 +1454,33 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
         String::from_utf8_lossy(&again.stderr).contains("0 B sent"),
         "{again:?}"
     );
+    // By a link to it: under the link's name.
+    let link = a.dir.join("current");
+    std::os::unix::fs::symlink(&src, &link).unwrap();
+    let push = a.mesh(&[
+        "cp",
+        &link.display().to_string(),
+        &format!("b:{}", shared.display()),
+    ]);
+    assert!(push.status.success(), "{push:?}");
+    assert_eq!(std::fs::read(shared.join("current/big.bin")).unwrap(), big);
+    // And pulled by one.
+    std::os::unix::fs::symlink(shared.join("build"), shared.join("latest")).unwrap();
+    let into = a.dir.join("into");
+    std::fs::create_dir_all(&into).unwrap();
+    let pull = a.mesh(&[
+        "cp",
+        &format!("b:{}", shared.join("latest").display()),
+        &into.display().to_string(),
+    ]);
+    assert!(pull.status.success(), "{pull:?}");
+    assert_eq!(std::fs::read(into.join("latest/big.bin")).unwrap(), big);
+    // A pane that is not there has no stream: said.
+    let none = a.mesh(&["stream", "b", "-p", "999"]);
+    assert!(
+        !none.status.success() && !none.stderr.is_empty(),
+        "{none:?}"
+    );
     // Pulled back, under a new name.
     let back = a.dir.join("back");
     let pull = a.mesh(&[

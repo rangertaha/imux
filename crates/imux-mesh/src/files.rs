@@ -550,23 +550,49 @@ pub type Walked = (Vec<(Entry, PathBuf)>, Vec<String>);
 /// send (a name no [`Name`]), each with why. Links are listed, never
 /// followed; anything else (a socket, a device) is left out.
 pub fn walk(root: &Path) -> Result<Walked, String> {
-    let base = root
+    walk_as(root, None)
+}
+
+/// The last name of `path` as it is written: none for `.`, `..` or `~`,
+/// which name no file.
+pub(crate) fn name_of(path: &str) -> Option<String> {
+    if path.trim_end_matches('/') == "~" {
+        return None;
+    }
+    Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
+        .map(str::to_owned)
+}
+
+/// [`walk`], `root` sent by the name `named`, else its own.
+fn walk_as(root: &Path, named: Option<&str>) -> Result<Walked, String> {
+    let base = named
+        .or_else(|| root.file_name().and_then(|name| name.to_str()))
         .ok_or_else(|| format!("{}: no name to send it by", root.display()))?;
     Name::parse(base)?;
     let mut found = Vec::new();
     let mut skipped = Vec::new();
     let mut todo = vec![(base.to_owned(), root.to_path_buf())];
     while let Some((name, path)) = todo.pop() {
-        let meta =
-            std::fs::symlink_metadata(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            // One of the tree's gone since: the rest is sent.
+            Err(err) if path != root => {
+                skipped.push(format!("{name}: not sent: {err}"));
+                continue;
+            }
+            Err(err) => return Err(format!("{}: {err}", path.display())),
+        };
         let kind = meta.file_type();
         if kind.is_symlink() {
-            let target = std::fs::read_link(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))?
-                .to_string_lossy()
-                .into_owned();
+            let target = match std::fs::read_link(&path) {
+                Ok(target) => target.to_string_lossy().into_owned(),
+                Err(err) => {
+                    skipped.push(format!("{name}: not sent: {err}"));
+                    continue;
+                }
+            };
             found.push((
                 Entry {
                     name,
@@ -579,10 +605,15 @@ pub fn walk(root: &Path) -> Result<Walked, String> {
             ));
         } else if kind.is_dir() {
             let mut children: Vec<(String, PathBuf)> = Vec::new();
-            for child in std::fs::read_dir(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))?
-                .flatten()
-            {
+            let listed = match std::fs::read_dir(&path) {
+                Ok(listed) => listed,
+                Err(err) if path != root => {
+                    skipped.push(format!("{name}: not sent: {err}"));
+                    continue;
+                }
+                Err(err) => return Err(format!("{}: {err}", path.display())),
+            };
+            for child in listed.flatten() {
                 // Said, not left out unsaid: a copy that skips a file
                 // says so.
                 let Some(file) = child.file_name().to_str().map(str::to_owned) else {
@@ -786,11 +817,11 @@ async fn blocking<T: Send + 'static>(
 /// ([`receive`]): what it took.
 pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
-    root: PathBuf,
+    (root, named): (PathBuf, Option<String>),
     index: Indexed,
     tally: Tallied,
 ) -> Result<Done, String> {
-    let sent = sending(io, root, &index, &tally).await;
+    let sent = sending(io, (root, named), &index, &tally).await;
     if let Err(why) = &sent {
         let _ = send(io, FAIL, &fail_frame(why)).await;
     }
@@ -799,11 +830,11 @@ pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
 
 async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
-    root: PathBuf,
+    (root, named): (PathBuf, Option<String>),
     index: &Indexed,
     tally: &Tallied,
 ) -> Result<Done, String> {
-    let (entries, skipped) = blocking(move || walk(&root)).await?;
+    let (entries, skipped) = blocking(move || walk_as(&root, named.as_deref())).await?;
     let size: u64 = entries
         .iter()
         .filter(|(entry, _)| entry.kind == Kind::File)
@@ -826,19 +857,19 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     for why in skipped {
         unsent.refuse(why);
     }
+    let alone = entries.len() == 1;
     let (mut files, mut total, mut covered) = (0u64, 0u64, 0u64);
     for (entry, path) in entries {
         let text = serde_json::to_vec(&entry).map_err(|err| err.to_string())?;
-        send(io, ENTRY, &text).await?;
         if entry.kind != Kind::File {
+            send(io, ENTRY, &text).await?;
             continue;
         }
-        files += 1;
         // Opened once, as walked: a file there itself, never a link
         // swapped in since (by a put on another stream), read for its
         // chunks and its bytes alike.
         let at = path.clone();
-        let (chunks, file) = blocking(move || {
+        let read = blocking(move || {
             let file = open_no_link(&at)?;
             let chunks = chunks_in(
                 file.try_clone()
@@ -847,7 +878,20 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
             )?;
             Ok::<_, String>((chunks, file))
         })
-        .await?;
+        .await;
+        // One that does not read is said, and the rest sent; alone, it is
+        // the copy that failed.
+        let (chunks, file) = match read {
+            Ok(read) => read,
+            Err(why) if !alone => {
+                unsent.refuse(format!("{}: not sent: {why}", entry.name));
+                covered += entry.size;
+                continue;
+            }
+            Err(why) => return Err(why),
+        };
+        send(io, ENTRY, &text).await?;
+        files += 1;
         keep_in(index, &path, &chunks).await;
         for part in chunks.chunks(PER_FRAME) {
             let mut listed = Vec::with_capacity(part.len() * 36);
@@ -2280,7 +2324,7 @@ mod tests {
     async fn copy(from: PathBuf, landing: Landing) -> (Result<Done, String>, Result<Done, String>) {
         use tokio_util::compat::TokioAsyncReadCompatExt as _;
         let (a, b) = tokio::io::duplex(1 << 16);
-        let sender = async move { send_tree(&mut a.compat(), from, None, None).await };
+        let sender = async move { send_tree(&mut a.compat(), (from, None), None, None).await };
         let receiver = async move { receive(&mut b.compat(), landing).await };
         tokio::join!(sender, receiver)
     }
@@ -2423,7 +2467,7 @@ mod tests {
         };
         let (main, far) = tokio::io::duplex(1 << 16);
         let from = dir.join("src/one.bin");
-        let sender = async move { send_tree(&mut far.compat(), from, None, None).await };
+        let sender = async move { send_tree(&mut far.compat(), (from, None), None, None).await };
         let receiver =
             async move { receive_with(&mut main.compat(), landing, vec![b, c, d]).await };
         let (sent, taken) = tokio::join!(sender, receiver);
@@ -2445,6 +2489,62 @@ mod tests {
             "c's file is outside what it shares"
         );
         assert_eq!(given(d_served).await, 0, "d has none");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tree_is_never_sent_by_the_name_of_no_file() {
+        for (path, name) in [
+            ("~", None),
+            ("~/", None),
+            ("..", None),
+            ("~/current", Some("current")),
+            ("/srv/app/", Some("app")),
+        ] {
+            assert_eq!(name_of(path).as_deref(), name, "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_cannot_be_read_is_said_and_the_rest_sent() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tokio_util::compat::TokioAsyncReadCompatExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-files-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["src/t/a", "src/t/b", "src/t/shut/c", "src/t/z"] {
+            write(&dir.join(name), b"hello");
+        }
+        let shut = ["src/t/b", "src/t/shut"].map(|name| dir.join(name));
+        let mode = |mode: u32| {
+            for path in &shut {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+            }
+        };
+        mode(0);
+        if std::fs::read(&shut[0]).is_ok() {
+            // Root reads everything.
+            return;
+        }
+        let landing = Landing {
+            dest: dir.join("to"),
+            force: false,
+            most: None,
+            index: None,
+            tally: None,
+        };
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let from = dir.join("src/t");
+        let sender = async move { send_tree(&mut a.compat(), (from, None), None, None).await };
+        let receiver = async move { receive_with(&mut b.compat(), landing, Vec::new()).await };
+        let (sent, taken) = tokio::join!(sender, receiver);
+        mode(0o700);
+        assert!(sent.is_ok(), "{sent:?}");
+        let Ok(done) = taken else { panic!("{taken:?}") };
+        assert_eq!(done.refused.len(), 2, "{done:?}");
+        for name in ["a", "z"] {
+            assert!(dir.join("to").join(name).exists(), "{name}: {done:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2477,7 +2577,8 @@ mod tests {
         };
         let (a, b) = tokio::io::duplex(1 << 16);
         let from = dir.join("src/t");
-        let sender = async move { send_tree(&mut a.compat(), from, None, Some(sent_tally)).await };
+        let sender =
+            async move { send_tree(&mut a.compat(), (from, None), None, Some(sent_tally)).await };
         let receiver = async move { receive(&mut b.compat(), landing).await };
         let (sent, taken) = tokio::join!(sender, receiver);
         assert!(sent.is_ok() && taken.is_ok(), "{sent:?} {taken:?}");

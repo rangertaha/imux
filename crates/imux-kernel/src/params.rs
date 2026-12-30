@@ -115,10 +115,49 @@ pub fn names(params: &Value, key: &str) -> Result<Vec<(String, String)>, String>
     .unwrap_or_default())
 }
 
+/// `line` cut at spaces, a part in double quotes one word with its
+/// spaces, its quotes taken off (`msg="a b"` is `msg=a b`).
+#[must_use]
+pub fn split_line(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut any) = (false, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut word));
+                    any = false;
+                }
+            }
+            c => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    words
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_line_is_cut_at_spaces_outside_quotes() {
+        assert_eq!(
+            split_line(r#""my file.txt"  web1:/tmp/ "" msg="a b""#),
+            ["my file.txt", "web1:/tmp/", "", "msg=a b"]
+        );
+    }
 
     #[test]
     fn a_value_of_the_wrong_type_is_an_error_not_one_not_given() {

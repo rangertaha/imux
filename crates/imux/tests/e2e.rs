@@ -6581,6 +6581,25 @@ fn a_note_s_editor_undone_has_the_note_and_its_name() {
     assert_eq!(editor(&session), None);
 }
 
+/// Ctrl+\ is the program's to take, wrapped or not.
+#[test]
+fn a_wrapped_program_that_takes_a_quit_runs_on() {
+    let session = Session::start("quitwrap");
+    let open = serde_json::json!({
+        "command": ["sh", "-c", "trap 'echo dumped' QUIT; echo ready; while :; do sleep 0.1; done"],
+        "split": true,
+    });
+    let pane = session.call("pane.open", &open.to_string())["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("it ready", || read_pane(&session, pane).contains("ready"));
+    let quit = serde_json::json!({ "pane": pane, "text": "\u{1c}" });
+    session.call("pane.type", &quit.to_string());
+    wait_for("it told", || read_pane(&session, pane).contains("dumped"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(status_of(&session, pane)["exited"], false);
+}
+
 /// A command brought back starts in the folder it was started in, not
 /// the one it went to itself: it goes there again.
 #[cfg(target_os = "linux")]

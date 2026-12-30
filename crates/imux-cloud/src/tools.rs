@@ -252,11 +252,12 @@ impl Tofu {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         // Options of the person's own OpenTofu work are not for this: its
-        // state's place, how it locks it, more arguments.
+        // state's place, how it locks it, more arguments, its variables.
         for (name, _) in std::env::vars_os() {
             let own = name.to_str().is_some_and(|name| {
                 name.starts_with("TF_HTTP_")
                     || name.starts_with("TF_CLI_ARGS")
+                    || name.starts_with("TF_VAR_")
                     || ["TF_WORKSPACE", "TF_DATA_DIR"].contains(&name)
             });
             if own {

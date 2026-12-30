@@ -1125,6 +1125,16 @@ const HEARD: [&str; 4] = [
     "store.mesh.changed",
 ];
 
+/// `path`, a leading `~` the home folder.
+fn at_home(path: String) -> Result<String, String> {
+    if !path.starts_with('~') {
+        return Ok(path);
+    }
+    imux_kernel::dirs::expand_home(&path)
+        .map(|at| at.display().to_string())
+        .ok_or_else(|| format!("{path}: no home folder"))
+}
+
 /// The commands it gives the `:` line, and what each says of itself.
 const COMMANDS: [(&str, &str); 4] = [
     ("mesh", "the mesh as a tree: its nodes, their panes"),
@@ -1169,7 +1179,7 @@ impl Extension {
         // The words after the name, as the command line gives them (one
         // text), or listed.
         let words: Vec<String> = match &params["args"] {
-            Value::String(line) => line.split_whitespace().map(str::to_owned).collect(),
+            Value::String(line) => imux_kernel::params::split_line(line),
             Value::Array(words) => words
                 .iter()
                 .filter_map(Value::as_str)
@@ -1180,6 +1190,12 @@ impl Extension {
         if words.len() < fewest {
             return Err(usage.to_owned());
         }
+        // No shell reads them: the home folder's `~` is read here.
+        let words = if name == "cp" {
+            words.into_iter().map(at_home).collect::<Result<_, _>>()?
+        } else {
+            words
+        };
         let title = [&[name.to_owned()], &words[..]].concat().join(" ");
         let mut command = vec![
             self.imux.display().to_string(),

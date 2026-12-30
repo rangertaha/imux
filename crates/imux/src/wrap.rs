@@ -171,12 +171,15 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
         eprintln!("imux task-wrap: no program");
         return ExitCode::FAILURE;
     };
-    // An interrupt is for the program: this waits for it to end.
+    // An interrupt is for the program, as Ctrl+\ is (a JVM's thread
+    // dump): this waits for it to end.
     #[cfg(unix)]
-    let _ = signal_hook::flag::register(
-        signal_hook::consts::SIGINT,
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    );
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGQUIT] {
+        let _ = signal_hook::flag::register(
+            signal,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+    }
     // Fed by a program: its input not echoed, set before any arrives.
     #[cfg(unix)]
     if no_echo {

@@ -414,10 +414,15 @@ fn addresses(output: &Value, relays: &[(String, Relay)]) -> Vec<String> {
 }
 
 fn add(cli: &Cli, places: &[String], yes: bool) -> Result<(), String> {
-    let wanted = places
-        .iter()
-        .map(|place| placed(place))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    for place in places {
+        let (name, region) = placed(place)?;
+        // A second key for one relay: never the one it was given.
+        if wanted.iter().any(|(there, _)| *there == name) {
+            return Err(format!("{name} is named twice"));
+        }
+        wanted.push((name, region));
+    }
     let work = Work::start()?;
     let setup = work.setup()?;
     // Asked before anything is paid for.
@@ -486,7 +491,12 @@ fn add(cli: &Cli, places: &[String], yes: bool) -> Result<(), String> {
         .map(|(_, relay)| relay.id.clone())
         .chain(untold.iter().map(|(id, _)| id.clone()))
         .collect();
-    let at = addresses(&tofu.output()?, &relays);
+    // One not finished has an ID it will not keep: told of once it is.
+    let finished: Vec<(String, Relay)> = relays
+        .into_iter()
+        .filter(|(_, relay)| relay.keyed)
+        .collect();
+    let at = addresses(&tofu.output()?, &finished);
     let restart = Mesh(cli).learns(&at, &ids).map_err(|why| {
         format!("the relays are made, but this session did not learn them (run it again): {why}")
     })?;
@@ -525,6 +535,10 @@ fn remove(cli: &Cli, names: Option<&[String]>, yes: bool) -> Result<(), String> 
     let work = Work::start()?;
     let relays = work.records.relays()?;
     let untold = work.records.untold()?;
+    if names.is_none() && relays.is_empty() && untold.is_empty() {
+        println!("no relays: nothing to take away");
+        return Ok(());
+    }
     let there = |name: &String| relays.iter().any(|(is, _)| is == name);
     if let Some(name) = names
         .into_iter()
@@ -536,7 +550,7 @@ fn remove(cli: &Cli, names: Option<&[String]>, yes: bool) -> Result<(), String> 
     // With all of them gone already, only the session is left to tell.
     let to_go = match names {
         Some(names) => names.iter().any(there),
-        None => !relays.is_empty() || untold.is_empty(),
+        None => !relays.is_empty(),
     };
     if to_go {
         take_away(&work, relays, names, yes)?;
@@ -572,6 +586,14 @@ fn take_away(
     let away = left.is_empty();
     let said = if away { &gone } else { &left };
     let changes = Changes::of(&tofu.plan(&variables(&setup, said), away)?)?;
+    if changes.makes_a_server()
+        && let Some((name, _)) = left.iter().find(|(_, relay)| !relay.keyed)
+    {
+        return Err(format!(
+            "{name} is not finished, and this would make its server: \
+             remove it too, or add it again first"
+        ));
+    }
     if !changes.none() {
         agreed(&changes, &setup.project, false, yes)?;
     }
