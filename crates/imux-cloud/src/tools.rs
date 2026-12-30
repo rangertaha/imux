@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use imux_kernel::dirs;
 use serde_json::Value;
@@ -132,6 +134,54 @@ impl Gcloud {
     }
 }
 
+/// Whether state `kept` is a later one of the same servers than `other`.
+fn newer(kept: &Value, other: &Value) -> bool {
+    kept["lineage"] == other["lineage"] && kept["serial"].as_u64() > other["serial"].as_u64()
+}
+
+/// OpenTofu at work: a Ctrl+C is its to take (it ends what it began, and
+/// hands over its state, which this serves it), and this ends after it.
+struct Running(&'static Interrupts);
+
+struct Interrupts {
+    /// None at work: a Ctrl+C ends this program.
+    idle: Arc<AtomicBool>,
+    came: Arc<AtomicBool>,
+}
+
+impl Running {
+    fn begin() -> Result<Self, String> {
+        static HEARD: OnceLock<Result<Interrupts, String>> = OnceLock::new();
+        let heard = HEARD
+            .get_or_init(|| {
+                let idle = Arc::new(AtomicBool::new(true));
+                let came = Arc::new(AtomicBool::new(false));
+                let said = |err: std::io::Error| format!("Ctrl+C: {err}");
+                for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+                    signal_hook::flag::register_conditional_default(signal, Arc::clone(&idle))
+                        .map_err(said)?;
+                    signal_hook::flag::register(signal, Arc::clone(&came)).map_err(said)?;
+                }
+                Ok(Interrupts { idle, came })
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        heard.came.store(false, Ordering::Release);
+        heard.idle.store(false, Ordering::Release);
+        Ok(Self(heard))
+    }
+
+    fn interrupted(&self) -> bool {
+        self.0.came.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.idle.store(true, Ordering::Release);
+    }
+}
+
 /// OpenTofu, in a folder of imux's own, its state in the database.
 #[derive(Debug)]
 pub struct Tofu {
@@ -173,8 +223,8 @@ impl Tofu {
             .map_err(|err| format!("{}: {err}", path.display()))
     }
 
-    /// A state OpenTofu could not hand over the last time, taken in: it
-    /// is newer than the one kept.
+    /// A state OpenTofu could not hand over the last time, taken in when
+    /// it is newer than the one kept; one older set aside, never lost.
     fn take_left(&self) -> Result<(), String> {
         let left = self.dir.join(LEFT);
         let text = match std::fs::read_to_string(&left) {
@@ -182,23 +232,43 @@ impl Tofu {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(format!("{}: {err}", left.display())),
         };
-        serde_json::from_str::<Value>(&text).map_err(|err| format!("{}: {err}", left.display()))?;
+        let state = serde_json::from_str::<Value>(&text)
+            .map_err(|err| format!("{}: {err}", left.display()))?;
+        let kept = self.records.state()?;
+        let kept = kept.and_then(|kept| serde_json::from_str::<Value>(&kept).ok());
+        if kept.is_some_and(|kept| newer(&kept, &state)) {
+            let aside = left.with_extension("tfstate.old");
+            eprintln!(
+                "a state OpenTofu left is older than the one kept: set aside as {}",
+                aside.display()
+            );
+            return std::fs::rename(&left, &aside)
+                .map_err(|err| format!("{}: {err}", left.display()));
+        }
         self.records.keep_state(Some(&text))?;
         std::fs::remove_file(&left).map_err(|err| format!("{}: {err}", left.display()))
     }
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
+        // Options of the person's own OpenTofu work are not for this: its
+        // state's place, how it locks it, more arguments.
+        for (name, _) in std::env::vars_os() {
+            let own = name.to_str().is_some_and(|name| {
+                name.starts_with("TF_HTTP_")
+                    || name.starts_with("TF_CLI_ARGS")
+                    || ["TF_WORKSPACE", "TF_DATA_DIR"].contains(&name)
+            });
+            if own {
+                command.env_remove(name);
+            }
+        }
         command
             .arg(format!("-chdir={}", self.dir.display()))
             .args(args)
             .env("TF_IN_AUTOMATION", "1")
             .env("GOOGLE_OAUTH_ACCESS_TOKEN", self.token.as_str())
             .envs(self.served.environment());
-        // Options of the person's own OpenTofu work are not for this.
-        for name in ["TF_CLI_ARGS", "TF_WORKSPACE", "TF_DATA_DIR"] {
-            command.env_remove(name);
-        }
         command
     }
 
@@ -209,7 +279,14 @@ impl Tofu {
         if quiet {
             command.stdout(Stdio::null());
         }
+        let running = Running::begin()?;
         let status = command.status().map_err(|err| format!("tofu: {err}"))?;
+        if running.interrupted() && !status.success() {
+            // It ended in its own time, its state handed over: what it
+            // did is known.
+            self.take_left()?;
+            return Err(format!("tofu {}: stopped before its end", args[0]));
+        }
         if status.success() {
             Ok(())
         } else {
@@ -250,5 +327,34 @@ impl Tofu {
             "tofu output",
         )?;
         serde_json::from_slice(&out).map_err(|err| format!("tofu's output: {err}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_later_state_of_the_same_servers_is_newer() {
+        let state = |lineage: &str, serial: u64| json!({ "lineage": lineage, "serial": serial });
+        assert!(newer(&state("a", 5), &state("a", 4)));
+        assert!(!newer(&state("a", 4), &state("a", 4)));
+        assert!(!newer(&state("a", 4), &state("a", 5)));
+        assert!(!newer(&state("b", 9), &state("a", 4)), "another's");
+    }
+
+    /// While OpenTofu works a Ctrl+C is told, and does not end this
+    /// program (this test would end with it).
+    #[test]
+    fn a_ctrl_c_while_opentofu_works_is_waited_out() {
+        let running = Running::begin().unwrap_or_else(|err| panic!("{err}"));
+        assert!(!running.interrupted());
+        assert!(signal_hook::low_level::raise(signal_hook::consts::SIGINT).is_ok());
+        assert!(running.interrupted());
+        drop(running);
+        // Not taken for one that came during the next.
+        let next = Running::begin().unwrap_or_else(|err| panic!("{err}"));
+        assert!(!next.interrupted());
     }
 }

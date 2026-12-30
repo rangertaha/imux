@@ -16,6 +16,7 @@ name = "imux-cloud"
 path = "src/main.rs"
 
 [dependencies]
+signal-hook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
