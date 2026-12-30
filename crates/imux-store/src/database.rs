@@ -833,12 +833,16 @@ impl Database {
 
     /// The chat's messages holding every word of `text` (case ignored),
     /// the newest first: at most `limit`.
-    pub(crate) fn chat(&self, text: &str, limit: usize) -> Result<Value, String> {
+    /// Those for one person (`/msg`) only when `private`.
+    pub(crate) fn chat(&self, text: &str, private: bool, limit: usize) -> Result<Value, String> {
         let words = words(text);
         let found = self.ask(move |conn| async move {
-            chat::Entity::find()
-                .filter(holds_every_word(chat::Column::Lower, &words))
-                .order_by_desc(chat::Column::At)
+            let mut find =
+                chat::Entity::find().filter(holds_every_word(chat::Column::Lower, &words));
+            if !private {
+                find = find.filter(chat::Column::To.is_null());
+            }
+            find.order_by_desc(chat::Column::At)
                 .limit(limit as u64)
                 .all(&conn.db)
                 .await
@@ -2411,12 +2415,22 @@ mod tests {
             say("k1-2000-2", "@bob lunch?", 2000);
             // Heard again (over the mesh and here): kept once.
             say("k1-2000-2", "@bob lunch?", 2000);
-            let all = database.chat("", 10).unwrap_or_default();
+            let all = database.chat("", true, 10).unwrap_or_default();
             assert_eq!(all.as_array().map(Vec::len), Some(2), "{all}");
             assert_eq!(all[0]["text"], "@bob lunch?");
-            let found = database.chat("STAGING", 10).unwrap_or_default();
+            let found = database.chat("STAGING", true, 10).unwrap_or_default();
             assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
             assert_eq!(found[0]["id"], "k1-1000-1");
+            // One for a person alone is no viewer's to find.
+            database.keep_chat(&json!({
+                "id": "k1-3000-3", "from": "k1", "name": "ann", "text": "for bob",
+                "me": false, "to": "bob", "agent": false, "at_ms": 3000,
+            }));
+            let count = |private| {
+                let all = database.chat("", private, 10).unwrap_or_default();
+                all.as_array().map(Vec::len)
+            };
+            assert_eq!((count(true), count(false)), (Some(3), Some(2)));
         });
     }
 
@@ -2634,7 +2648,9 @@ mod tests {
                     .is_err()
             );
             assert_eq!(
-                database.chat("", 5).map(|all| all.as_array().map(Vec::len)),
+                database
+                    .chat("", true, 5)
+                    .map(|all| all.as_array().map(Vec::len)),
                 Ok(Some(1))
             );
             // A ; in its text, a name or a comment is no second statement.
@@ -2648,7 +2664,9 @@ mod tests {
             // Read only for that query alone: the store writes on.
             database.keep_chat(&json!({ "id": "2", "text": "again", "at_ms": 2 }));
             assert_eq!(
-                database.chat("", 5).map(|all| all.as_array().map(Vec::len)),
+                database
+                    .chat("", true, 5)
+                    .map(|all| all.as_array().map(Vec::len)),
                 Ok(Some(2))
             );
         });
@@ -2698,7 +2716,7 @@ mod tests {
             let many: Vec<String> = (0..200).map(|n| format!("w{n}")).collect();
             let text = many[..130].join(" ");
             assert_eq!(database.notes(&text, 5), Ok(json!([])));
-            assert_eq!(database.chat(&text, 5), Ok(json!([])));
+            assert_eq!(database.chat(&text, true, 5), Ok(json!([])));
             assert_eq!(database.typed(&text, None, None, 5), Ok(json!([])));
             assert_eq!(words(&text).len(), MOST_WORDS);
             // Every word, any case: found; a word with SQL in it is text.

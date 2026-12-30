@@ -913,7 +913,7 @@ fn agent_tools(session: &Value) -> Vec<Value> {
                 "cwd": { "type": "string", "description": "The repository or folder it works in" },
                 "node": { "type": "string", "description": "A fleet node to run it on, over ssh (fleet.toml); here when left out" },
                 "name": { "type": "string", "description": "Its name; made up when left out" },
-                "worktree": { "type": "boolean", "description": "A git worktree of its own (default true)" },
+                "worktree": { "type": "boolean", "description": "A git worktree of its own (default true; none on a node, where true is refused)" },
             }),
             &["prompt"],
         ),

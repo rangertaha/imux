@@ -86,20 +86,21 @@ struct Cli {
     /// The archive's size cap, in megabytes
     #[arg(long, default_value_t = 200)]
     archive_mb: usize,
-    /// How many days of metrics samples are kept
+    /// How many days of metrics samples are kept; 0 keeps them for ever
     #[arg(long, default_value_t = 7)]
     metrics_days: u32,
-    /// How many days of events are kept
+    /// How many days of events are kept; 0 keeps them for ever
     #[arg(long, default_value_t = 30)]
     event_days: u32,
     /// How many days of input history (what was typed and pasted, the
-    /// commands run, snippets) are kept
+    /// commands run, snippets) are kept; 0 keeps it for ever
     #[arg(long, default_value_t = 30)]
     input_days: u32,
-    /// How many days of the chat's messages are kept
+    /// How many days of the chat's messages are kept; 0 keeps them for ever
     #[arg(long, default_value_t = 30)]
     chat_days: u32,
-    /// How many hours of the instrumentation's spans are kept
+    /// How many hours of the instrumentation's spans are kept; 0 keeps
+    /// them for ever
     #[arg(long, default_value_t = 6)]
     perf_hours: u32,
     /// The imux program [default: beside this one, else imux on PATH]
@@ -208,9 +209,13 @@ impl Retention {
         }
     }
 
-    /// The rows older than kept taken away.
+    /// The rows older than kept taken away; kept for no time at all is
+    /// kept for ever.
     fn prune(&mut self, db: &database::Database) {
         self.since = 0;
+        if self.kept.is_zero() {
+            return;
+        }
         self.pruned = Some(std::time::Instant::now());
         db.prune(self.table, self.kept);
     }
@@ -582,7 +587,7 @@ impl Store {
             "store.search" => self.search(params, &session, limit),
             "store.chat" => {
                 let text = given(params, "text")?.unwrap_or_default();
-                self.db.chat(&text, limit)
+                self.db.chat(&text, role >= Role::Operator, limit)
             }
             "store.notes" => {
                 let text = given(params, "text")?.unwrap_or_default();
@@ -937,6 +942,21 @@ mod tests {
         drop(db);
         assert_eq!(left, [json!({ "text": "new" })]);
         assert!(chat.pruned.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn kept_for_0_days_is_kept_for_ever() -> Result<(), String> {
+        let folder = crate::scratch::Scratch::new("prune-never");
+        let db = database::Database::open(&folder.path().join("db"))?;
+        let old = micros_ago(Duration::from_hours(400 * 24)) / 1000;
+        db.keep_chat(&json!({ "id": "1", "text": "old", "at_ms": old }));
+        let mut chat = Retention::new(Kept::Chat, days(0));
+        chat.prune_due(&db);
+        chat.wrote(&db);
+        let left = db.query("SELECT text FROM chat", &[])?;
+        drop(db);
+        assert_eq!(left, [json!({ "text": "old" })]);
         Ok(())
     }
 

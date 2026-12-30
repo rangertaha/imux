@@ -9,6 +9,14 @@ version may break things).
 
 ### Breaking
 
+- `imux send-keys`, `capture`, `pane`, `stream` and `streams` run inside a
+  pane act on that pane, no longer on whichever has the focus. A script
+  that meant the focused one has to name it with `-p`.
+- A session brought back asks before it runs a pane's command again: Enter
+  runs it, Ctrl+C does not. A deploy done yesterday is not done twice.
+  Shells, `:forward` and `:proxy` come back as they did.
+- `pane.open` beside a pane that has gone is an error. It opened beside the
+  focused one.
 - The mesh goes over WireGuard, and libp2p is gone. A node of this release
   and one of 0.0.5 or before cannot reach each other: upgrade every node
   together, relays and bootstrap nodes first, and not over the mesh itself.
@@ -116,6 +124,9 @@ version may break things).
 
 ### Changed
 
+- Ctrl+C on `imux dag PLAN` stops its tasks: each is interrupted, its pane
+  closed 5 s later if it has not ended. They ran on. Ctrl+C again closes
+  their panes at once.
 - A date in a nu pane's table is shown to the second:
   `2026-12-19 13:32:54 -05:00`.
 - `:exit` and `:qa` leave the session running, as detach does. `imux kill`,
@@ -218,6 +229,18 @@ version may break things).
 
 ### Fixed
 
+- The end of a `:dag` run, and an agent that needs you, are notices. They
+  went to the bar, which shows no such thing.
+- `--event-days 0`, and the store's other limits, keep everything. They
+  deleted it all.
+- An unknown `/command` in the chat's pane is refused: `/mgs bob …` was
+  said to everyone. A viewer no longer reads back messages for one person.
+- `:popup COMMAND` runs in the focused pane's folder, or on its host over
+  ssh, as `:exec` does. It ran where the session was started.
+- An agent asked for with a worktree on a node is an error. It ran there
+  with none.
+- `imux run` fails when the extension whose command it ran refuses
+  (`imux run "dag x"` with no such plan).
 - The last thing the desktop's FDC3 agent says before it hangs up counts: a
   raise's result sent then was dropped, and the raise failed.
 - A program an `intent` block starts that ends before it takes the intent

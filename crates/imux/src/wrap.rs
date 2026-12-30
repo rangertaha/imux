@@ -96,6 +96,72 @@ fn opened(here: Option<&(std::path::PathBuf, u64)>) -> bool {
     }
 }
 
+/// `command` as the person knows it: the line a shell was given (`sh -c
+/// LINE`), else its words, each control character escaped.
+fn line_of(command: &[String]) -> String {
+    let line = match command {
+        [_, flag, line] if matches!(flag.as_str(), "-c" | "/C") => line.clone(),
+        words => words.join(" "),
+    };
+    line.chars()
+        .flat_map(|c| {
+            let escaped = c.is_control().then(|| c.escape_debug());
+            let plain = (!c.is_control()).then_some(c);
+            escaped.into_iter().flatten().chain(plain)
+        })
+        .collect()
+}
+
+/// Asks before `command` runs again, in a pane brought back with its
+/// session (a deploy done yesterday never runs again by itself): whether
+/// Enter was pressed. Its terminal's end, or Ctrl+C, is a no.
+fn asked(command: &[String]) -> bool {
+    let mut out = io::stdout();
+    let _ = write!(
+        out,
+        "\x1b[1m{}\x1b[0m\r\nran here before the session was restored.\r\nEnter runs it again, Ctrl+C does not. ",
+        line_of(command)
+    );
+    let _ = out.flush();
+    let mut line = String::new();
+    matches!(io::stdin().read_line(&mut line), Ok(read) if read > 0)
+}
+
+/// [`run`], once the person says so ([`asked`]). This program becomes
+/// what it runs, so whether a pane asks still is told by its command
+/// line (`--ask` there).
+pub(crate) fn ask(split: bool, gate: bool, no_echo: bool, command: &[String]) -> ExitCode {
+    if !asked(command) {
+        return ExitCode::FAILURE;
+    }
+    #[cfg(unix)]
+    if let Some((program, args)) = command.split_first() {
+        use std::os::unix::process::CommandExt;
+        let (program, mut next) = if split || gate || no_echo {
+            let Ok(exe) = imux_kernel::process::this_program() else {
+                return ExitCode::FAILURE;
+            };
+            let mut next = Command::new(exe);
+            next.arg("task-wrap");
+            for (asked, flag) in [(split, "--split"), (gate, "--gate"), (no_echo, "--no-echo")] {
+                if asked {
+                    next.arg(flag);
+                }
+            }
+            next.arg("--").args(command);
+            ("imux", next)
+        } else {
+            let mut next = Command::new(program);
+            next.args(args);
+            (program.as_str(), next)
+        };
+        let err = next.exec();
+        eprintln!("imux task-wrap: {program}: {err}");
+        return ExitCode::from(127);
+    }
+    run(split, gate, no_echo, command)
+}
+
 /// Runs `command`, at its gate first and its streams apart as asked.
 pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) -> ExitCode {
     let Some((program, args)) = command.split_first() else {

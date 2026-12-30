@@ -143,6 +143,9 @@ pub(crate) struct Spawn {
     /// opens or closes it. Without it, a gated pane brought back runs its
     /// program at once, nothing being there to open its gate.
     pub(crate) restore_gated: bool,
+    /// It asks before its command runs: a pane brought back with its
+    /// session ([`crate::wrap::ask`]).
+    pub(crate) ask: bool,
     /// Its terminal does not echo what is written to it: input fed by a
     /// program, not typed by a person.
     pub(crate) no_echo: bool,
@@ -213,6 +216,7 @@ impl Spawn {
             split: flag("split"),
             gate: flag("gate"),
             restore_gated: flag("restore_gated"),
+            ask: flag("ask"),
             no_echo: flag("no_echo"),
             size: saved.get("size").and_then(size_of),
             owns: saved.get("owns").and_then(serde_json::Value::as_u64),
@@ -252,6 +256,9 @@ impl Spawn {
             if self.restore_gated {
                 saved.insert("restore_gated".to_owned(), true.into());
             }
+        }
+        if self.ask {
+            saved.insert("ask".to_owned(), true.into());
         }
         if self.no_echo {
             saved.insert("no_echo".to_owned(), true.into());
@@ -967,6 +974,9 @@ pub(crate) struct Terminal {
     _scratch: Option<crate::shell::Scratch>,
     /// The program's process number.
     pid: Option<u32>,
+    /// The question a pane brought back asks was answered
+    /// ([`Self::asking`]).
+    answered: AtomicBool,
     /// The screen's size, rows by columns, as last drawn.
     size: (u16, u16),
     /// Where the terminal's cursor is on the screen, as last drawn.
@@ -1134,6 +1144,7 @@ impl Terminal {
             iterm,
             theme: i3tui_tiles::Theme::default(),
             spawn: Spawn { cwd, ..spawn },
+            answered: AtomicBool::new(false),
             shared,
             writer,
             master: pair.master,
@@ -1891,6 +1902,19 @@ impl Terminal {
                 cwd
             }
         }
+    }
+
+    /// Whether it still asks before its command runs, nobody having
+    /// answered: saved as it is, so what brings it back asks too.
+    fn asking(&self) -> bool {
+        if !self.spawn.ask || self.answered.load(Ordering::Relaxed) {
+            return false;
+        }
+        let asking = !self.shared.exited.load(Ordering::Acquire) && still_asks(self.pid);
+        if !asking {
+            self.answered.store(true, Ordering::Relaxed);
+        }
+        asking
     }
 
     /// The whole scrollback and screen, in the editor (the config's
@@ -3119,7 +3143,7 @@ fn environment(
 /// waits at a gate.
 fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
     let command = match (
-        spawn.split || spawn.gate || spawn.no_echo,
+        spawn.split || spawn.gate || spawn.no_echo || spawn.ask,
         spawn.command.split_first(),
     ) {
         // Through imux's own wrapper: it splits the streams, waits
@@ -3136,6 +3160,9 @@ fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
             }
             if spawn.no_echo {
                 command.arg("--no-echo");
+            }
+            if spawn.ask {
+                command.arg("--ask");
             }
             command.arg("--");
             if spawn.command.is_empty() {
@@ -3162,6 +3189,21 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+/// Whether process `pid` is the wrapper asking still
+/// ([`crate::wrap::ask`]): it becomes the program once told yes. Taken
+/// to be where the system does not tell.
+fn still_asks(pid: Option<u32>) -> bool {
+    #[cfg(unix)]
+    let args = pid.and_then(args_of);
+    #[cfg(not(unix))]
+    let args: Option<Vec<String>> = pid.and(None);
+    args.is_none_or(|args| {
+        args.iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--ask")
+    })
 }
 
 /// Process `pid`'s command line, where the system tells.
@@ -4466,6 +4508,28 @@ impl Component for Terminal {
         let base = self.spawn.cwd.clone().or_else(|| self.cwd());
         let quote_tabs = quotes_tabs(&self.spawn.program());
         let keys = startup_keys(script, base.as_deref(), quote_tabs);
+        // Its command not run yet, a line typed now would be the answer:
+        // typed once the person gave theirs.
+        if self.asking() {
+            let cause = crate::script::cause_now();
+            let writer = Arc::clone(&self.writer);
+            let shared = Arc::clone(&self.shared);
+            let pid = self.pid;
+            return std::thread::Builder::new()
+                .name("imux-startup".to_owned())
+                .spawn(move || {
+                    while !shared.exited.load(Ordering::Acquire) {
+                        if !still_asks(pid) {
+                            shared.reached(cause);
+                            shared.typed_in(keys.as_bytes());
+                            let _ = write_all(&writer, keys.as_bytes());
+                            return;
+                        }
+                        std::thread::sleep(EDITOR_HELD_LOOK);
+                    }
+                })
+                .is_ok();
+        }
         // A tab quoted (Ctrl+V) before the shell's line editor reads is
         // the terminal's to quote: the editor would get it bare and
         // complete. Such a script waits for the editor, on a thread of
@@ -4525,6 +4589,7 @@ impl Component for Terminal {
 
     fn save(&self) -> serde_json::Value {
         let mut spawn = self.spawn.to_restore();
+        spawn.ask = self.asking();
         if let Some(cwd) = self.program_cwd() {
             spawn.cwd = Some(cwd);
         }
@@ -4749,6 +4814,41 @@ fn editor_reading(tty: &Path) -> bool {
         let _ = tty;
         true
     }
+}
+
+/// Whether `command` is a shell a person types into: alone, or told only
+/// to be one (`-l`, `--norc`), never given a command or a file to run.
+pub(crate) fn is_shell(command: &[String]) -> bool {
+    let Some((program, args)) = command.split_first() else {
+        return true;
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.trim_start_matches('-').trim_end_matches(".exe");
+    matches!(
+        name,
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "mksh"
+            | "fish"
+            | "nu"
+            | "tcsh"
+            | "csh"
+            | "elvish"
+            | "xonsh"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+    ) && args.iter().all(|arg| {
+        arg.starts_with('-')
+            && (if arg.starts_with("--") {
+                !arg.starts_with("--command")
+            } else {
+                !arg.contains('c')
+            })
+    })
 }
 
 /// Whether `program` (a file name) is a shell whose line editor takes

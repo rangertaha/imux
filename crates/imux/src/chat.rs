@@ -610,7 +610,14 @@ impl Chat {
                 self.command(word, rest, now)
             }
             Some("nick") => self.command("uname", rest, now),
-            _ => self.command("", line, now),
+            // `//x` says `/x`, as `::` types a `:`.
+            Some(said) if said.starts_with('/') => self.command("", &line[1..], now),
+            // A command mistyped may hold what was for one person: never
+            // sent to all.
+            Some(word) => Err(format!(
+                "no command /{word}: uname, status, who, me, msg (// sends a line beginning with /)"
+            )),
+            None => self.command("", line, now),
         }
     }
 
@@ -726,14 +733,21 @@ impl Chat {
     }
 
     /// The newest messages, at most `limit`, the oldest of them first.
-    pub(crate) fn recent(&self, limit: usize) -> Vec<Message> {
+    #[cfg(test)]
+    fn recent(&self, limit: usize) -> Vec<Message> {
+        self.recent_for(limit, true)
+    }
+
+    /// The newest messages, at most `limit`, the oldest of them first:
+    /// those for one person (`/msg`) only when `private`.
+    pub(crate) fn recent_for(&self, limit: usize, private: bool) -> Vec<Message> {
         // `limit` of the messages given, the system's lines (never given)
         // not counted among them.
         let mut newest: Vec<Message> = self
             .messages
             .iter()
             .rev()
-            .filter(|m| !m.system)
+            .filter(|m| !m.system && (private || m.to.is_none()))
             .take(limit)
             .cloned()
             .collect();
@@ -976,13 +990,19 @@ impl Component for ChatPane {
         match chord.key {
             Key::Enter => {
                 let line = self.line.text().to_owned();
-                self.line.clear();
-                if !line.trim().is_empty() {
+                if line.trim().is_empty() {
+                    self.line.clear();
+                } else {
                     self.back = 0;
                     let said = self.shell.chat().typed(&line, crate::term::now_ms());
+                    // Refused, the line stays, to be put right.
                     match said {
-                        Ok(said) if !said.is_empty() => pane.say(said),
-                        Ok(_) => {}
+                        Ok(said) => {
+                            self.line.clear();
+                            if !said.is_empty() {
+                                pane.say(said);
+                            }
+                        }
                         Err(why) => pane.say(why),
                     }
                     self.shell.waker.wake();
@@ -1372,10 +1392,20 @@ mod tests {
             Ok("to bob: hi")
         );
         assert_eq!(
-            ann.typed("/stauts busy", 1200),
+            ann.typed("status busy", 1200),
             Ok(String::new()),
             "a message, no id said"
         );
+        let sent = ann.recent(10).len();
+        let refused = ann.typed("/mgs bob the word is x", 1250);
+        assert!(refused.is_err_and(|why| why.contains("no command /mgs")));
+        assert_eq!(ann.recent(10).len(), sent, "sent to nobody");
+        assert!(ann.typed("//etc/hosts is wrong", 1260).is_ok());
+        assert_eq!(ann.recent(1)[0].text, "/etc/hosts is wrong");
+        // One for a person is no viewer's to read.
+        let private = |messages: Vec<Message>| messages.iter().any(|m| m.to.is_some());
+        assert!(private(ann.recent(50)));
+        assert!(!private(ann.recent_for(50, false)));
         assert_eq!(ann.typed("/msg bob", 1300), ann.command("msg", "bob", 1300));
     }
 }

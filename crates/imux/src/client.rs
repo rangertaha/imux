@@ -262,12 +262,12 @@ pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Val
     control_waiting(socket, control, wait)
 }
 
-/// How long the answer to `control` is waited for: a call (`imux call`),
-/// which the session may route to a service, as long as the session
+/// How long the answer to `control` is waited for: a call (`imux call`)
+/// or a command line (`imux run`, an extension's command in it), which the session may route to a service, as long as the session
 /// waits on that service and a little more, so its own answer (or its
 /// `no answer`) arrives; anything else, ten seconds.
 pub(crate) fn wait_for(control: &Control) -> Duration {
-    if matches!(control, Control::Call { .. }) {
+    if matches!(control, Control::Call { .. } | Control::Command(_)) {
         imux_kernel::CALL_WAIT + Duration::from_secs(5)
     } else {
         Duration::from_secs(10)

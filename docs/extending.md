@@ -121,7 +121,7 @@ segment is an extension's own, so only an extension makes one).
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
-| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "restore_gated"?, "no_echo"?, "owned"?, "beside"?, "size"?, "room"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default; a shell with no `cwd` starts in the focused pane's folder), an `iterm` (a terminal typed into from a box below its output), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `gate`: its program waits until its `gate` stream is written to; `restore_gated`: a gated pane brought back from the session's saved layout waits at its gate still (for a caller that keeps a record and opens or closes it), else it comes back running its program, and a layout exported never keeps a gate; `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `"owned": false, "existing": true`; `"room": "tabs"`: with no room for it, it opens as a tab: `beside`'s container becomes tabs (beside none, the focused tiled pane and the new one share its place as tabs, which go again once only that pane is left in them), the focus and a pane shown fullscreen left as they are; refused even so, nothing is changed |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "restore_gated"?, "no_echo"?, "owned"?, "beside"?, "size"?, "room"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first; refused when `beside` is gone): a terminal (the default; a shell with no `cwd` starts in the focused pane's folder), an `iterm` (a terminal typed into from a box below its output), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `gate`: its program waits until its `gate` stream is written to; `restore_gated`: a gated pane brought back from the session's saved layout waits at its gate still (for a caller that keeps a record and opens or closes it), else it comes back running its program, and a layout exported never keeps a gate; `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `"owned": false, "existing": true`; `"room": "tabs"`: with no room for it, it opens as a tab: `beside`'s container becomes tabs (beside none, the focused tiled pane and the new one share its place as tabs, which go again once only that pane is left in them), the focus and a pane shown fullscreen left as they are; refused even so, nothing is changed |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
 | `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "notices", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), those a warning or error told about weighs on (its weight in notices, until seen), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
 | `usage.read` | viewer | `{}` | `{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}` | how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first |
@@ -137,7 +137,7 @@ segment is an extension's own, so only an extension makes one).
 | `note.save` | operator | `{"text", "id"?}` | `{"id", "title"}` | writes a note whole, a new one when no id is given: its first line is its title |
 | `note.delete` | operator | `{"id"}` | `{"id"}` | takes a note away |
 | `chat.send` | operator | `{"text", "name"?, "to"?, "me"?}` | `{"id"}` | says text in the chat, to every session sharing chat.* over the mesh: as agent name when given (shown as an agent), else as the session's person; to one person by name (to), or as an action (me) |
-| `chat.read` | viewer | `{"limit"?}` | `{"me", "messages": [{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}]}` | the chat's newest messages this session has, the oldest of them first (default 50); messages for another person left out |
+| `chat.read` | viewer | `{"limit"?}` | `{"me", "messages": [{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}]}` | the chat's newest messages this session has, the oldest of them first (default 50); those for one person (`to`) an operator's to read, left out for a viewer |
 | `chat.who` | viewer | `{}` | `{"me", "members": [{"key", "name", "status", "at_ms", "agent"}]}` | who has been in the chat in the last five minutes, by name |
 | `pane.clear_errors` | operator | `{"pane"?}` | `{"cleared"}` | clears a pane's errors (every pane's, when none is given): its weight off the tree, as Space e c |
 | `pane.focus` | operator | `{"pane"}` | `{"pane"}` | focuses a pane, showing its workspace |
@@ -148,7 +148,7 @@ segment is an extension's own, so only an extension makes one).
 | `command.run` | operator | `{"line"}` | `{"said"}` | runs a line of the command line (`split v`, `layout cards`, `workspace 2`) |
 | `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args", "cwd"}` (the words after the name, and the folder of the pane it was typed in, when known), its answer said |
 | `keys.bind` | operator | `{"keys", "command", "mode"?}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line (`a; b` chained) or a registered command, in `mode` (made when there is none) or the default one |
-| `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
+| `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | keeps `text` as a segment of the bar, which draws none now: tell the person something with `notice.send`; empty text removes it |
 | `session.rename` | admin | `{"name"}` | `{"session", "said"}` | renames the session; `said` is what it says of it |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
 | `session.metrics` | viewer | `{}` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us", "epoch"}], "session_id", "session"}` | what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters; `session_id`, the session's random id, kept through renames and restores; `session`, its name now |
@@ -294,25 +294,25 @@ in a feed pane of its own, and follows them as they open:
 
 ![imux: extending, recorded](casts/extending.svg)
 
-## Commands, keys and the bar
+## Commands, keys and notices
 
-An extension adds to the command line, the keys and the bar through
-three host methods (each needs an `operator`):
+An extension adds to the command line and the keys, and tells the person
+things, through three host methods (each needs an `operator`):
 
 ```json
 {"provide":{"methods":["command.greet"]}}
 {"call":{"id":1,"method":"command.register","params":{"name":"greet","help":"says hello"}}}
 {"call":{"id":2,"method":"keys.bind","params":{"keys":"$mod+z","command":"greet from-a-key"}}}
-{"call":{"id":3,"method":"bar.set","params":{"segment":"build","text":"build: ok"}}}
+{"call":{"id":3,"method":"notice.send","params":{"level":"info","text":"build: ok"}}}
 ```
 
 Running `:greet world` (or `imux cmd greet world`, or the key) calls the
 extension's `command.greet` (or the `method` it registered) with
 `{"args":"world"}`; a string it answers is said on the command line, an
-error said as one. imux's own commands (`reload`, `kill`, `split`, …) cannot be taken. A key bound to a
-line of the command line runs it as a key in the config would. A bar
-segment shows at the bar's right end, before the clock, until it is set
-to empty text. What an extension registered and set goes when it does,
+error said as one, and `imux run` ends with it: 1 when the extension
+refused. imux's own commands (`reload`, `kill`, `split`, …) cannot be
+taken. A key bound to a line of the command line runs it as a key in the
+config would. What an extension registered and set goes when it does,
 but for the keys it bound: those stay (read again at each reload) until
 bound again or the session ends.
 
@@ -429,7 +429,7 @@ def greet(params, role):
     return "hello " + params["args"]
 
 kernel.call("command.register", name="greet", help="says hello")
-kernel.call("bar.set", segment="greeter", text="greeter: ready")
+kernel.call("notice.send", level="info", text="greeter: ready")
 kernel.on("pane.opened", lambda data: print("opened", data["pane"]))
 kernel.run()                      # serve events and calls until the session ends
 ```

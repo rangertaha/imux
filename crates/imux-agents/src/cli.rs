@@ -152,6 +152,16 @@ fn stopped_by_budget(because: Option<&str>) -> bool {
     matches!(because, Some(OVER_BUDGET | OVER_TOKENS | OVER_TOTAL))
 }
 
+/// Tells the person that agent `name` waits for them: nobody else may
+/// answer it, whatever they are looking at.
+fn ask_for_person(session: &mut Session, name: &str, agent: &Agent) {
+    let why = agent.because.as_deref().unwrap_or("it asks for a person");
+    let _ = session.call(
+        "notice.send",
+        json!({ "level": "warn", "pane": agent.pane, "text": format!("{name} needs you: {why}") }),
+    );
+}
+
 /// Stops agent `agent`, past a budget: Ctrl+c, its pane closed once
 /// that had [`GRACE`] to end its program.
 fn stop(session: &mut Session, agent: &mut Agent) {
@@ -368,6 +378,15 @@ impl Agents {
         let node = params::text(params, "node")?;
         let given_cwd = params::text(params, "cwd")?;
         let remote = node.is_some();
+        // Asked for, a worktree that cannot be made is an error, never the
+        // agent run in a checkout others share.
+        let asked = params::maybe(params, "worktree")?;
+        if remote && asked == Some(true) {
+            return Err(
+                "no worktree is made on a node: leave worktree out, or give a cwd there that is this agent's alone"
+                    .to_owned(),
+            );
+        }
         if let Some(node) = &node {
             let (fleet, _) = imux_fleet::load_in(&mut self.session)?;
             run = fleet.remote(node, &run, given_cwd.as_deref())?;
@@ -377,10 +396,7 @@ impl Agents {
             || std::env::current_dir().unwrap_or_default(),
             PathBuf::from,
         );
-        // Asked for, a worktree that cannot be made is an error, not the
-        // agent run in the person's own checkout; by the settings, only
-        // where there is a repository.
-        let asked = params::maybe(params, "worktree")?;
+        // By the settings, only where there is a repository.
         let wanted = !remote
             && asked.unwrap_or(self.settings.worktrees)
             && (asked.is_some() || git(&cwd, &["rev-parse", "--show-toplevel"]).is_ok());
@@ -451,7 +467,6 @@ impl Agents {
         let _ = self
             .session
             .publish("agent.spawned", json!({ "agent": name, "pane": pane }));
-        self.bar();
         Ok(Spawned {
             agent: name,
             pane,
@@ -766,7 +781,6 @@ impl Agents {
                 self.removed_tokens = self.removed_tokens.saturating_add(used);
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
                 self.write_record();
-                self.bar();
                 let mut warning = None;
                 if delete && let Some((path, repo, _)) = &worktree {
                     let removed = git(
@@ -904,37 +918,16 @@ impl Agents {
                     &format!("agent.{}", seen.state.name()),
                     json!({ "agent": name, "pane": pane, "because": agent.because }),
                 );
+                if seen.state == State::NeedsPerson {
+                    ask_for_person(&mut self.session, &name, agent);
+                }
             }
         }
         // Recorded as it changes: an agent that ended is never run again
         // by the session brought back after a crash.
         if changed {
             self.write_record();
-            self.bar();
         }
-    }
-
-    /// The bar's segment: how many agents are in each state.
-    fn bar(&mut self) {
-        let mut counts: BTreeMap<State, usize> = BTreeMap::new();
-        for agent in self.known.values() {
-            *counts.entry(agent.state).or_default() += 1;
-        }
-        let text = if counts.is_empty() {
-            String::new()
-        } else {
-            let parts: Vec<String> = counts
-                .iter()
-                .map(|(state, n)| match state {
-                    State::NeedsPerson => format!("{n} NEED YOU"),
-                    state => format!("{n} {}", state.name()),
-                })
-                .collect();
-            format!("agents: {}", parts.join(", "))
-        };
-        let _ = self
-            .session
-            .call("bar.set", json!({ "segment": "agents", "text": text }));
     }
 
     /// Keeps the record of the agents this extension spawned (each one's
@@ -1086,7 +1079,6 @@ impl Agents {
         self.restored(gated);
         // What was not taken (its pane gone) is forgotten.
         self.write_record();
-        self.bar();
     }
 
     /// The agents' panes taken on that the session brought back from its

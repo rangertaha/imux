@@ -96,7 +96,7 @@ same to another orchestrator or an agent.
 `approve.toml`).
 
 As an extension, `imux dag --serve` runs plans from imux's own command
-line: `:dag ~/plans/release.toml`, its outcome on the bar. Run either
+line: `:dag ~/plans/release.toml`, its outcome a notice. Run either
 way, a relative `cwd` and a pipe's relative `file:PATH` are taken from
 the plan file's folder (a link's own folder, not its target's), and `~`
 is the home folder in both. A plan that is no file (`imux dag
@@ -113,15 +113,15 @@ it left running and publishes those tasks and the run `failed`, `why`:
 from the saved layout waits at its gate, its program never run again
 with no run behind it, until that extension closes it (or you do); a
 pane of a plan run from a terminal, which keeps no record, comes back
-running its task, as any pane does. Another session, or a later one of
+asking before it runs its task, as any pane does. Another session, or a later one of
 the same name started afresh, never takes that record for its own. Nor
 does a layout copied under another name: a live session holds its id
 (a lock, `$XDG_STATE_HOME/imux/ids/ID.lock`), and one started from the
 copy while it lives is given an id of its own, so ending it forgets
 nothing of the first's. A session brought back under an id that is not
 its layout's (the copy's), or whose layout `imux forget` took as it
-started, has no record behind its panes: they come back running their
-programs, as an imported layout's do, never waiting at a gate for ever.
+started, has no record behind its panes: they come back asking
+before they run, as any pane does, never waiting at a gate for ever.
 A finished task's kept pane is in the record too, kept (as over) after
 the run while such a pane is there: brought back from the layout, it
 is closed by the next dag extension (its output is not saved, and its
@@ -131,8 +131,10 @@ record names its pane, so a kill at any moment leaves no task running
 that the record does not lead to. Each run's id (`PLAN-MILLISECONDS`,
 `-2` and on when two begin together) is its own. A rename cuts off no
 run: the extension is told the new name (`session.renamed`) and runs on.
-(A plan run by `imux dag PLAN` in a terminal keeps no record: killed,
-its tasks run on; the lock it claimed its id with is removed by the
+(A plan run by `imux dag PLAN` in a terminal keeps no record. Ctrl+C
+there stops it: each running task is interrupted, its pane closed 5 s
+later if it has not ended, and no other starts; Ctrl+C again closes
+their panes at once. Killed outright, its tasks run on; the lock it claimed its id with is removed by the
 next dag extension.) The folder goes when the session is ended on
 purpose (once the runs in it have ended with it), or its saved layout is
 forgotten (`imux forget NAME`), but never while a run in it still runs,

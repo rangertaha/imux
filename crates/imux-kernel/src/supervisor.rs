@@ -335,6 +335,8 @@ impl Supervisor {
                 crate::process::own_group(&mut command);
                 let started = command
                     .args(args)
+                    // The pane the server was started from is not its.
+                    .env_remove("IMUX_TERMINAL")
                     .envs(env.iter().map(|(key, value)| (key, value)))
                     .envs(kept.env.iter().map(|(key, value)| (key, value)))
                     .stdin(Stdio::null())

@@ -307,7 +307,7 @@ Options:
       --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
                        [default: `$XDG_CONFIG_HOME/imux/config`]
   -t, --target <NAME>  The session [default: this one, else 0]
-  -p, --pane <PANE>    The pane, by number [default: the focused one]
+  -p, --pane <PANE>    The pane, by number [default: the one this runs in, else the focused one]
   -h, --help           Print help
 ```
 
@@ -325,7 +325,7 @@ Options:
       --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
                        [default: `$XDG_CONFIG_HOME/imux/config`]
   -t, --target <NAME>  The session [default: this one, else 0]
-  -p, --pane <PANE>    The pane, by number [default: the focused one]
+  -p, --pane <PANE>    The pane, by number [default: the one this runs in, else the focused one]
   -l, --literal        Every word is text, none a key
   -h, --help           Print help
 ```
@@ -341,7 +341,8 @@ Options:
       --config <FILE>            A config in i3's grammar, read over the defaults when a session
                                  starts [default: `$XDG_CONFIG_HOME/imux/config`]
   -t, --target <NAME>            The session [default: this one, else 0]
-  -p, --pane <PANE>              The pane, by number [default: the focused one]
+  -p, --pane <PANE>              The pane, by number [default: the one this runs in, else the
+                                 focused one]
   -S, --scrollback <SCROLLBACK>  Lines of scrollback before the screen [default: 0]
   -h, --help                     Print help
 ```
@@ -428,7 +429,7 @@ Options:
       --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
                        [default: `$XDG_CONFIG_HOME/imux/config`]
   -t, --target <NAME>  The session [default: this one, else 0]
-  -p, --pane <PANE>    The pane, by number [default: the focused one]
+  -p, --pane <PANE>    The pane, by number [default: the one this runs in, else the focused one]
       --send           Only write stdin to it, ending with stdin
   -h, --help           Print help
 ```
@@ -444,7 +445,7 @@ Options:
       --config <FILE>  A config in i3's grammar, read over the defaults when a session starts
                        [default: `$XDG_CONFIG_HOME/imux/config`]
   -t, --target <NAME>  The session [default: this one, else 0]
-  -p, --pane <PANE>    The pane, by number [default: the focused one]
+  -p, --pane <PANE>    The pane, by number [default: the one this runs in, else the focused one]
   -h, --help           Print help
 ```
 
@@ -1018,13 +1019,17 @@ Options:
   -t, --target <SESSION>             The session [default: the one this runs in, else 0]
       --db <DB>                      The database's folder [default: `$XDG_STATE_HOME/imux/store`]
       --archive-mb <ARCHIVE_MB>      The archive's size cap, in megabytes [default: 200]
-      --metrics-days <METRICS_DAYS>  How many days of metrics samples are kept [default: 7]
-      --event-days <EVENT_DAYS>      How many days of events are kept [default: 30]
+      --metrics-days <METRICS_DAYS>  How many days of metrics samples are kept; 0 keeps them for
+                                     ever [default: 7]
+      --event-days <EVENT_DAYS>      How many days of events are kept; 0 keeps them for ever
+                                     [default: 30]
       --input-days <INPUT_DAYS>      How many days of input history (what was typed and pasted, the
-                                     commands run, snippets) are kept [default: 30]
-      --chat-days <CHAT_DAYS>        How many days of the chat's messages are kept [default: 30]
-      --perf-hours <PERF_HOURS>      How many hours of the instrumentation's spans are kept
-                                     [default: 6]
+                                     commands run, snippets) are kept; 0 keeps it for ever [default:
+                                     30]
+      --chat-days <CHAT_DAYS>        How many days of the chat's messages are kept; 0 keeps them for
+                                     ever [default: 30]
+      --perf-hours <PERF_HOURS>      How many hours of the instrumentation's spans are kept; 0 keeps
+                                     them for ever [default: 6]
       --imux <IMUX>                  The imux program [default: beside this one, else imux on PATH]
                                      [env: IMUX_BIN=]
   -h, --help                         Print help
@@ -1063,7 +1068,7 @@ Arguments:
 
 Options:
       --serve             Serve the session as an extension: `:dag PLAN` runs a plan from its
-                          command line, its progress on the bar
+                          command line, its outcome a notice
   -t, --target <SESSION>  The session [default: the one this runs in, else 0]
       --dry-run           Print the plan's levels and stop
       --imux <IMUX>       The imux program [default: beside this one, else imux on PATH] [env:

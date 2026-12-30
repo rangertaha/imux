@@ -415,12 +415,12 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
         };
         std::thread::spawn(move || {
             let mut command = command;
-            command.stderr(Stdio::null());
             let since = Instant::now();
             loop {
-                let took = command.status().map(|status| status.success());
-                if !matches!(took, Ok(false)) || since.elapsed() > Duration::from_secs(10) {
-                    return took;
+                let out = command.output().unwrap();
+                let said = String::from_utf8_lossy(&out.stderr).into_owned();
+                if !said.contains("no command") || since.elapsed() > Duration::from_secs(10) {
+                    return (out.status.success(), said);
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -436,7 +436,10 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
             r#"{"call":{"id":4,"method":"bar.set","params":{"segment":"mode","text":"x"}}}"#,
         ],
     );
-    assert!(runner.join().unwrap().unwrap(), "the command line takes it");
+    // The probe ends with the command unanswered: the line that ran it is
+    // told so, never that it went well.
+    let (well, why) = runner.join().unwrap();
+    assert!(!well && why.contains("went"), "{why}");
     let reply = |id: u64| {
         said.iter()
             .find(|message| message["reply"]["id"] == id)
@@ -3759,6 +3762,16 @@ fn a_layout_restored_under_another_id_keeps_no_pane_at_its_gate() {
     });
     let out = session.imux(&["new", "-s", "gid", "-d"]);
     assert!(out.status.success(), "{out:?}");
+    // Nothing is left to open its gate: it asks, as any pane brought back.
+    let pane = named(&session, "g");
+    wait_for("it asks", || {
+        screen(&session, pane).contains("Enter runs it again")
+    });
+    assert!(!mark.exists(), "not before it is told to");
+    session.call(
+        "pane.keys",
+        &format!(r#"{{"pane": {pane}, "keys": ["Enter"]}}"#),
+    );
     wait_for("the pane runs its program", || mark.exists());
     drop(held);
 }
@@ -6842,4 +6855,138 @@ fn contract_fdc3_an_app_in_a_pane_reaches_the_desktop_through_the_session() {
     assert!(!joined.contains(&"notes".to_owned()), "{joined:?}");
     let _ = events.kill();
     let _ = events.wait();
+}
+
+/// The pane named `name`: its number.
+fn named(session: &Session, name: &str) -> u64 {
+    let panes = session.call("pane.list", "{}");
+    panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pane| pane["name"] == name || pane["title"] == name)
+        .and_then(|pane| pane["pane"].as_u64())
+        .unwrap_or_else(|| panic!("no pane {name}: {panes}"))
+}
+
+/// What pane `pane` shows.
+fn screen(session: &Session, pane: u64) -> String {
+    session.call("pane.read", &format!(r#"{{"pane": {pane}}}"#))["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn a_command_brought_back_with_its_session_asks_before_it_runs_again() {
+    let session = Session::start("askback");
+    let ran = session.dir.join("ran");
+    let count = || {
+        std::fs::read_to_string(&ran)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let deploy = serde_json::json!({
+        "command": ["sh", "-c", format!("echo ran >> '{}'", ran.display())],
+        "hold": true, "name": "deploy",
+    });
+    session.call("pane.open", &deploy.to_string());
+    session.call("pane.open", r#"{"command": ["dash"], "name": "plain"}"#);
+    wait_for("it ran once", || count() == 1);
+    let again = || {
+        let out = session.imux(&["kill", "--keep", "-t", "askback"]);
+        assert!(out.status.success(), "{out:?}");
+        let out = session.imux(&["new", "-s", "askback", "-d"]);
+        assert!(out.status.success(), "{out:?}");
+        let pane = named(&session, "deploy");
+        wait_for("it asks", || {
+            screen(&session, pane).contains("Enter runs it again")
+        });
+        pane
+    };
+    // Left unanswered, it asks again the next time.
+    again();
+    let pane = again();
+    assert!(screen(&session, pane).contains("echo ran"), "what it runs");
+    assert_eq!(count(), 1, "not by itself");
+    // A shell is a shell again, nothing asked.
+    let shell = named(&session, "plain");
+    session.call(
+        "pane.type",
+        &format!(r#"{{"pane": {shell}, "text": "echo sh''ell\n"}}"#),
+    );
+    wait_for("the shell is one", || {
+        screen(&session, shell).contains("shell")
+    });
+    assert!(!screen(&session, shell).contains("runs it again"));
+    session.call(
+        "pane.keys",
+        &format!(r#"{{"pane": {pane}, "keys": ["Enter"]}}"#),
+    );
+    wait_for("told to, it runs", || count() == 2);
+    // Closed unanswered and undone, it asks still.
+    let pane = again();
+    session.call("pane.close", &format!(r#"{{"pane": {pane}}}"#));
+    session.call("command.run", r#"{"line": "undo"}"#);
+    let pane = named(&session, "deploy");
+    wait_for("undone, it asks", || {
+        screen(&session, pane).contains("Enter runs it again")
+    });
+    assert_eq!(count(), 2);
+}
+
+#[test]
+fn a_program_in_a_pane_acts_on_its_own_pane_unless_told_another() {
+    let session = Session::start("ownpane");
+    let (go, own, other) = (
+        session.dir.join("go"),
+        session.dir.join("own"),
+        session.dir.join("other"),
+    );
+    let line = format!(
+        "echo I am the script; while [ ! -e '{}' ]; do sleep 0.1; done; \
+         '{imux}' capture > '{}'; '{imux}' capture -p 1 > '{}'; sleep 60",
+        go.display(),
+        own.display(),
+        other.display(),
+        imux = env!("CARGO_BIN_EXE_imux"),
+    );
+    let open = serde_json::json!({ "command": ["sh", "-c", line], "name": "script" });
+    session.call("pane.open", &open.to_string());
+    // The person looks elsewhere.
+    session.call("pane.focus", r#"{"pane": 1}"#);
+    std::fs::write(&go, "").unwrap();
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+    wait_for("both captured", || !read(&own).is_empty() && other.exists());
+    assert!(read(&own).contains("I am the script"), "{}", read(&own));
+    assert!(!read(&other).contains("I am the script"));
+    // From outside, the focused one still.
+    let out = session.imux(&["capture", "-t", "ownpane"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("I am the script"));
+}
+
+#[test]
+fn a_popup_runs_its_command_in_the_focused_panes_folder() {
+    let session = Session::start("popdir");
+    let folder = session.dir.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = std::fs::canonicalize(folder).unwrap();
+    let open = serde_json::json!({ "command": ["sleep", "60"], "cwd": folder });
+    session.call("pane.open", &open.to_string());
+    let said = folder.join("said");
+    session.call("command.run", r#"{"line": "popup pwd > said"}"#);
+    wait_for("the popup ran there", || {
+        std::fs::read_to_string(&said).is_ok_and(|text| text.trim() == folder.display().to_string())
+    });
+}
+
+#[test]
+fn a_pane_asked_for_beside_one_gone_is_refused() {
+    let session = Session::start("besidegone");
+    let out = session.imux(&["call", "-t", "besidegone", "pane.open", r#"{"beside": 99}"#]);
+    assert!(!out.status.success(), "{out:?}");
+    let why = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(why.contains("beside: no pane 99"), "{why}");
+    assert_eq!(session.call("pane.list", "{}").as_array().unwrap().len(), 1);
 }

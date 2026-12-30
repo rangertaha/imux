@@ -77,7 +77,30 @@ impl Session {
         name: &str,
         topics: &[&str],
     ) -> Result<Self, String> {
+        Self::joined(Command::new(imux), imux, target, name, topics)
+    }
+
+    /// [`Self::join`], for a program run at a terminal that ends in its
+    /// own time when told to (Ctrl+C): the terminal's signals never
+    /// reach its link to the session, which would end first.
+    pub fn join_apart(
+        imux: &Path,
+        target: Option<&str>,
+        name: &str,
+        topics: &[&str],
+    ) -> Result<Self, String> {
         let mut command = Command::new(imux);
+        crate::process::own_group(&mut command);
+        Self::joined(command, imux, target, name, topics)
+    }
+
+    fn joined(
+        mut command: Command,
+        imux: &Path,
+        target: Option<&str>,
+        name: &str,
+        topics: &[&str],
+    ) -> Result<Self, String> {
         command.arg("service").arg(name);
         if let Some(target) = target {
             command.args(["-t", target]);

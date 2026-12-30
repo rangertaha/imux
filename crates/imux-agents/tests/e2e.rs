@@ -231,6 +231,28 @@ fn an_agent_works_in_its_worktree_waits_is_answered_and_its_diff_is_kept() {
         )
         .unwrap();
     session.wait_for("ship", "needs-person");
+    let told = session.call("notice.list", "{}").unwrap();
+    assert!(
+        told["notices"].as_array().unwrap().iter().any(|notice| {
+            notice["level"] == "warn"
+                && notice["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("ship needs you: ")
+        }),
+        "{told}"
+    );
+    // A worktree on a node is none: refused, never left out unsaid.
+    let refused = session
+        .call(
+            "agent.spawn",
+            r#"{"prompt":"x","command":["true"],"node":"web1","worktree":true}"#,
+        )
+        .unwrap_err();
+    assert!(
+        refused.contains("no worktree is made on a node"),
+        "{refused}"
+    );
     let refused = session
         .call("agent.answer", r#"{"agent":"ship","text":"y"}"#)
         .unwrap_err();

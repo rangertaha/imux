@@ -29,6 +29,6 @@ def count(data):
 
 kernel.call("command.register", name="greet", help="says hello")
 kernel.call("keys.bind", keys="$mod+z", command="greet from a key")
-kernel.call("bar.set", segment="greeter", text="greeter: ready")
+kernel.call("notice.send", level="info", text="greeter: ready")
 kernel.on("pane.opened", count)
 kernel.run()

@@ -28,6 +28,8 @@ i3tui-core.workspace = true
 imux-fleet.workspace = true
 # The DAG file.
 toml = "1"
+# Ctrl+C on a plan run from a terminal stops its tasks.
+signal-hook.workspace = true
 
 [dev-dependencies]
 # A session's records, read as the imux it runs keeps them.

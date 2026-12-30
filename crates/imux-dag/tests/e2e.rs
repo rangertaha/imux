@@ -1223,3 +1223,151 @@ fn a_session_killed_mid_run_leaves_no_run_folder() {
     assert!(!runs.exists(), "forgotten with its session");
     assert_eq!(session.kept("dag"), Vec::<String>::new());
 }
+
+/// The session's notices: each one's level and text.
+fn notices(session: &Session) -> Vec<(String, String)> {
+    let listed = session
+        .call("notice.list", &serde_json::json!({}))
+        .unwrap_or_default();
+    listed["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|notice| {
+            let said = |key: &str| notice[key].as_str().unwrap_or_default().to_owned();
+            (said("level"), said("text"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_served_run_s_end_is_a_notice_and_a_plan_refused_fails_the_line_that_ran_it() {
+    let session = Session::start("dag-told");
+    let mut serving = session.serve();
+    let write = |name: &str, text: &str| {
+        let path = session.dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    };
+    let run = |path: &str| session.run(&imux_bin(), &["run", "-t", "dag-told", "dag", path]);
+    let good = write("good.toml", "[task.a]\nrun = \"true\"\n");
+    let bad = write("bad.toml", "[task.a]\nrun = \"exit 3\"\n");
+    let out = run(&good);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("running"),
+        "{out:?}"
+    );
+    assert!(run(&bad).status.success(), "it began");
+    wait_for("both ends are notices", || {
+        let told = notices(&session);
+        let has = |level: &str, end: &str| {
+            told.iter()
+                .any(|(at, text)| at == level && text.starts_with("dag: ") && text.ends_with(end))
+        };
+        has("info", "good.toml done") && has("error", "bad.toml FAILED")
+    });
+    let out = run(&session.dir.join("none.toml").display().to_string());
+    assert!(!out.status.success(), "no such plan: {out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("none.toml"),
+        "{out:?}"
+    );
+    let _ = serving.kill();
+    let _ = serving.wait();
+}
+
+/// `plan` run by `imux-dag` in a process group of its own, as a shell
+/// runs a program at a terminal, once its tasks have written `begun`.
+fn at_a_terminal(session: &Session, plan: &str, begun: &std::path::Path) -> std::process::Child {
+    use std::os::unix::process::CommandExt as _;
+    let file = session.dir.join("plan.toml");
+    std::fs::write(&file, plan).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_imux-dag"))
+        .args(["-t", &session.name])
+        .arg(&file)
+        .env("IMUX_DIR", session.dir.join("run"))
+        .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env(
+            "IMUX_KEYCHAIN_DIR",
+            session.dir.join("state").join("keychain"),
+        )
+        .env("XDG_CONFIG_HOME", session.dir.join("config"))
+        .env("IMUX_BIN", imux_bin())
+        .env_remove("IMUX")
+        .env_remove("IMUX_SESSION")
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    wait_for("the task runs", || begun.exists());
+    child
+}
+
+/// Ctrl+C, as the terminal sends it: to the whole group.
+fn interrupt(child: &std::process::Child) {
+    let group = format!("-{}", child.id());
+    let sent = Command::new("kill").args(["-INT", "--", &group]).status();
+    assert!(sent.unwrap().success());
+}
+
+#[test]
+fn ctrl_c_on_a_plan_stops_its_tasks_and_starts_no_more() {
+    let session = Session::start("dag-int");
+    let (begun, after) = (session.dir.join("begun"), session.dir.join("after"));
+    let child = at_a_terminal(
+        &session,
+        &format!(
+            "[settings]\nkeep = false\n[task.slow]\nrun = \"touch '{}'; sleep 61.3\"\nretry = 3\n\
+             [task.next]\nrun = \"touch '{}'\"\nneeds = [\"slow\"]\n",
+            begun.display(),
+            after.display()
+        ),
+        &begun,
+    );
+    interrupt(&child);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(said.contains("stopped"), "{said}");
+    assert_eq!(
+        said.matches("FAIL  slow").count(),
+        1,
+        "not tried again: {said}"
+    );
+    assert!(!after.exists(), "{said}");
+    wait_for("its pane is gone", || session.panes().len() == 1);
+}
+
+#[test]
+fn a_second_ctrl_c_closes_the_panes_of_tasks_that_ignore_the_first() {
+    let session = Session::start("dag-int2");
+    let begun = session.dir.join("begun");
+    let child = at_a_terminal(
+        &session,
+        &format!(
+            "[task.stubborn]\nrun = \"trap '' INT; touch '{}'; sleep 62.7\"\n",
+            begun.display()
+        ),
+        &begun,
+    );
+    interrupt(&child);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert_eq!(session.panes().len(), 2, "given its time first");
+    let since = std::time::Instant::now();
+    interrupt(&child);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(since.elapsed() < std::time::Duration::from_secs(4));
+    assert_eq!(session.panes().len(), 1);
+}
+
+#[test]
+fn a_task_whose_neighbour_s_pane_closed_still_opens() {
+    let session = Session::start("dag-beside");
+    let out = session.plan(
+        "[settings]\nkeep = false\n[task.a]\nrun = \"true\"\n\
+         [task.b]\nrun = \"sleep 0.5\"\nneeds = [\"a\"]\n[task.c]\nrun = \"true\"\nneeds = [\"b\"]\n",
+    );
+    assert!(out.status.success(), "{out:?}");
+}

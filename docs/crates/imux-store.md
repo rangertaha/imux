@@ -44,7 +44,7 @@ options.
 | `-t`, `--target SESSION` | the one this runs in, else `0` | the session to join |
 | `--db DB` | `$XDG_STATE_HOME/imux/store` | the database's folder |
 | `--archive-mb N` | `200` | the archive's size cap, in megabytes |
-| `--metrics-days N` | `7` | days of metrics samples kept |
+| `--metrics-days N` | `7` | days of metrics samples kept; `0` keeps them for ever, here and in the four below |
 | `--event-days N` | `30` | days of events kept |
 | `--input-days N` | `30` | days of input history kept |
 | `--chat-days N` | `30` | days of chat messages kept |

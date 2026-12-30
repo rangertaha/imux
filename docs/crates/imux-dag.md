@@ -50,7 +50,7 @@ imux dag [OPTIONS] [PLAN]
 | argument or flag | what it does |
 |---|---|
 | `PLAN` | the plan, a TOML file of `[task.NAME]` tables; needed unless `--serve` |
-| `--serve` | serve the session as an extension: `:dag PLAN` runs a plan, its outcome on the bar; not with `PLAN` |
+| `--serve` | serve the session as an extension: `:dag PLAN` runs a plan, its outcome a notice; not with `PLAN` |
 | `-t`, `--target SESSION` | the session; the one this runs in (`IMUX_SESSION`), else `0` |
 | `--dry-run` | print the plan's levels and stop; not with `--serve` |
 | `--imux PATH` | the imux program (also `IMUX_BIN`); the one beside this, else `imux` on the `PATH` |
@@ -296,8 +296,8 @@ pane is closed, then the next, until the new one opens.
 With `imux dag --serve` running (the extension), `:dag PLAN` on imux's
 command line runs a plan. A relative `PLAN` is found from the folder of
 the pane it was typed in. It answers `running PLAN: N tasks`, runs the
-plan on a thread of its own, and puts its outcome on the bar's `dag`
-segment: `dag: ready`, then `dag: PLAN done` or `dag: PLAN FAILED`.
+plan on a thread of its own, and posts its outcome as a notice:
+`dag: PLAN done`, or `dag: PLAN FAILED` as an error.
 
 The extension provides one method, `command.dag`, which is what `:dag`
 calls.

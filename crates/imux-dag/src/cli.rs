@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::{Ended, Plan, Scheduler, State};
@@ -39,7 +41,7 @@ struct Cli {
     #[arg(required_unless_present = "serve")]
     plan: Option<PathBuf>,
     /// Serve the session as an extension: `:dag PLAN` runs a plan from its
-    /// command line, its progress on the bar
+    /// command line, its outcome a notice
     #[arg(long, conflicts_with = "plan")]
     serve: bool,
     /// The session [default: the one this runs in, else 0]
@@ -158,6 +160,10 @@ struct Run {
     title: String,
     scheduler: Scheduler,
     session: Session,
+    /// Set by a signal to end (Ctrl+C), for a plan run from a terminal.
+    told_to_stop: Option<Arc<AtomicBool>>,
+    /// Told to: no task starts any more, those running are ended.
+    stopping: bool,
     /// The first task's pane: the rest open beside it.
     first: Option<u32>,
     /// When each running task started, and when it was interrupted.
@@ -372,6 +378,37 @@ impl Run {
         Ok(pane)
     }
 
+    /// `pane.open` with `asked`; the pane it is to be beside closed
+    /// meanwhile (by hand, or its task done), beside another task's still
+    /// there, else wherever the session puts one. Never a task failed for
+    /// its neighbour's end.
+    fn open_beside(&mut self, asked: &Value) -> Result<Value, String> {
+        let mut asked = asked.clone();
+        asked["beside"] = json!(self.first);
+        // Each found gone, never tried again: a task may be taken to run
+        // yet whose pane closed, its end not heard.
+        let mut gone = BTreeSet::new();
+        loop {
+            match (self.first, self.session.call("pane.open", asked.clone())) {
+                (Some(first), Err(err)) if err.contains("beside: no pane") => {
+                    gone.insert(first);
+                    self.finished.retain(|pane| *pane != first);
+                    self.first = self
+                        .scheduler
+                        .states()
+                        .values()
+                        .find_map(|state| match state {
+                            State::Running { pane, .. } if !gone.contains(pane) => Some(*pane),
+                            _ => None,
+                        })
+                        .or_else(|| self.finished.back().copied());
+                    asked["beside"] = json!(self.first);
+                }
+                (_, opened) => return opened,
+            }
+        }
+    }
+
     /// `pane.open` with `asked`, room made when there is none: the
     /// tasks' container made tabs (which hold any number) by the session
     /// itself (`asked`'s `"room": "tabs"`, the first task's pane sharing
@@ -381,7 +418,7 @@ impl Run {
     /// already: its task's end, said and published.
     fn open_with_room(&mut self, asked: &Value) -> Result<Value, String> {
         loop {
-            match self.session.call("pane.open", asked.clone()) {
+            match self.open_beside(asked) {
                 Err(err) if err.contains("no room") => {
                     let Some(oldest) = self.finished.pop_front() else {
                         return Err(err);
@@ -567,9 +604,8 @@ impl Run {
             .approve
             .clone()
             .unwrap_or_default();
-        let opened = self.session.call(
-            "pane.open",
-            json!({ "kind": "feed", "name": format!("approve {name}"), "beside": self.first }),
+        let opened = self.open_beside(
+            &json!({ "kind": "feed", "name": format!("approve {name}"), "beside": self.first }),
         )?;
         let pane = opened["pane"]
             .as_u64()
@@ -688,7 +724,9 @@ impl Run {
         let (started, interrupted) = self.clocks.remove(&name).unwrap_or((Instant::now(), None));
         let took = started.elapsed();
         self.took.insert(name.clone(), took);
-        let timed_out = if interrupted.is_some() {
+        let timed_out = if self.stopping {
+            ", stopped"
+        } else if interrupted.is_some() {
             ", timed out"
         } else {
             ""
@@ -742,6 +780,57 @@ impl Run {
         }
     }
 
+    /// Whether a signal to end came, not acted on yet.
+    fn told(&self) -> bool {
+        self.told_to_stop
+            .as_ref()
+            .is_some_and(|told| told.load(Ordering::Relaxed))
+    }
+
+    /// Told to end (Ctrl+C): every running task interrupted, its pane
+    /// closed a grace later if it has not ended ([`Self::clocks`]), and
+    /// nothing asked any more. Told again: their panes closed now.
+    fn stop_if_told(&mut self) {
+        if !self
+            .told_to_stop
+            .as_ref()
+            .is_some_and(|told| told.swap(false, Ordering::Relaxed))
+        {
+            return;
+        }
+        let again = std::mem::replace(&mut self.stopping, true);
+        let mut running = Vec::new();
+        let mut asked = Vec::new();
+        for (name, state) in self.scheduler.states() {
+            match state {
+                State::Running { pane, .. } => running.push((name.clone(), *pane)),
+                State::Approving { pane } => asked.push(*pane),
+                _ => {}
+            }
+        }
+        for pane in asked {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+        }
+        if !again {
+            say("stop  the running tasks are interrupted; Ctrl+C again closes their panes");
+        }
+        for (name, pane) in running {
+            // However many tries it has left.
+            self.scheduler.stopped_by_hand(pane);
+            if again {
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                self.closed(pane);
+                continue;
+            }
+            if let Some((_, interrupted)) = self.clocks.get_mut(&name) {
+                interrupted.get_or_insert_with(Instant::now);
+            }
+            let _ = self
+                .session
+                .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }));
+        }
+    }
+
     /// Interrupts tasks past their timeout, and closes the panes of
     /// those that did not end after it.
     fn clocks(&mut self) {
@@ -753,7 +842,9 @@ impl Run {
                 .time_limit()
                 .ok()
                 .flatten();
-            let Some(limit) = limit else {
+            // Told to stop, each was interrupted: closed after the same
+            // grace, whether it had a limit or not.
+            let Some(limit) = limit.or(self.stopping.then_some(Duration::MAX)) else {
                 continue;
             };
             let Some(State::Running { pane, .. }) = self.scheduler.states().get(name) else {
@@ -893,9 +984,16 @@ impl Run {
             self.session.call("command.run", json!({ "line": line }))?;
         }
         loop {
+            self.stop_if_told();
+            if self.stopping && self.scheduler.running() == 0 {
+                return Err("stopped".to_owned());
+            }
             // One group at a time, what is ready read again after each:
             // one that fails to start may stop the plan, or free room.
             for _ in 0..self.scheduler.states().len() {
+                if self.stopping || self.told() {
+                    break;
+                }
                 let Some(group) = self.scheduler.ready().into_iter().next() else {
                     break;
                 };
@@ -904,7 +1002,7 @@ impl Run {
                 };
                 self.launch(&name, &group)?;
             }
-            if self.scheduler.over() {
+            if !self.stopping && self.scheduler.over() {
                 for (name, asked) in self.scheduler.take_left() {
                     if let Some(pane) = asked {
                         let _ = self.session.call("pane.close", json!({ "pane": pane }));
@@ -1036,6 +1134,23 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
     run_plan_recorded(plan, title, imux, target, None)
 }
 
+/// Set each time this program is told to end (Ctrl+C, a hangup, a
+/// `SIGTERM`).
+fn told_to_stop() -> Result<Arc<AtomicBool>, String> {
+    let told = Arc::new(AtomicBool::new(false));
+    let signals = [
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+        #[cfg(unix)]
+        signal_hook::consts::SIGHUP,
+    ];
+    for signal in signals {
+        signal_hook::flag::register(signal, Arc::clone(&told))
+            .map_err(|err| format!("signal {signal}: {err}"))?;
+    }
+    Ok(told)
+}
+
 /// Runs `plan` as [`run_plan`] does, its record kept among `records`
 /// while it runs, when given.
 fn run_plan_recorded(
@@ -1045,7 +1160,14 @@ fn run_plan_recorded(
     target: Option<&str>,
     records: Option<&Runs>,
 ) -> Result<bool, String> {
-    let mut session = Session::join(imux, target, "dag", &TOPICS)?;
+    // Served, it ends with the session or by its extension; run from a
+    // terminal, by whoever is at it.
+    let (told_to_stop, mut session) = if records.is_some() {
+        (None, Session::join(imux, target, "dag", &TOPICS)?)
+    } else {
+        let session = Session::join_apart(imux, target, "dag", &TOPICS)?;
+        (Some(told_to_stop()?), session)
+    };
     let began = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
@@ -1066,6 +1188,8 @@ fn run_plan_recorded(
         title: title.to_owned(),
         scheduler: Scheduler::new(plan),
         session,
+        told_to_stop,
+        stopping: false,
         first: None,
         clocks: HashMap::new(),
         took: BTreeMap::new(),
@@ -1642,9 +1766,9 @@ fn at_gate(session: &mut Session, pane: u64) -> bool {
 
 /// What a dag extension does as it starts serving: the runs an earlier
 /// one left unfinished ended (the methods are this one's, so that one is
-/// gone), other sessions' folders long left removed, and the bar told.
+/// gone), other sessions' folders long left removed, and the person told.
 /// This session's runs.
-fn take_over(session: &mut Session) -> Result<Option<Runs>, String> {
+fn take_over(session: &mut Session) -> Option<Runs> {
     let own = session_id(session);
     let runs = own.as_deref().and_then(Runs::here);
     if let Some(runs) = &runs {
@@ -1654,16 +1778,21 @@ fn take_over(session: &mut Session) -> Result<Option<Runs>, String> {
         .as_ref()
         .map(|runs| finish_left(session, runs))
         .unwrap_or_default();
-    let ready = left
-        .last()
-        .cloned()
-        .unwrap_or_else(|| "dag: ready".to_owned());
-    session.call("bar.set", json!({ "segment": "dag", "text": ready }))?;
-    Ok(runs)
+    for run in left {
+        notice(session, "warn", &run);
+    }
+    runs
+}
+
+/// Posts a notice: what became of a run nobody may be watching.
+fn notice(session: &mut Session, level: &str, text: &str) {
+    if let Err(err) = session.call("notice.send", json!({ "level": level, "text": text })) {
+        eprintln!("imux dag: {text}: not posted: {err}");
+    }
 }
 
 /// Serves the session as an extension: `:dag PLAN` runs a plan, a run at
-/// a time on a thread of its own, its outcome on the bar.
+/// a time on a thread of its own, its outcome a notice.
 fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
     let mut session = Session::join(imux, target, "dag", &TOPICS)?;
     // The name runs join the session by: its new one once it is renamed.
@@ -1676,13 +1805,13 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
         "command.register",
         json!({ "name": "dag", "help": "runs a plan of tasks: dag PLAN.toml" }),
     )?;
-    let records = take_over(&mut session)?;
-    // Each run's outcome, told back here: the bar's segment is this
-    // service's, so only it may set it.
-    let (outcomes, told) = std::sync::mpsc::channel::<String>();
+    let records = take_over(&mut session);
+    // Each run's outcome, told back here, whose link to the session it is
+    // posted by: its level, and what is said.
+    let (outcomes, told) = std::sync::mpsc::channel::<(&'static str, String)>();
     loop {
-        while let Ok(outcome) = told.try_recv() {
-            let _ = session.call("bar.set", json!({ "segment": "dag", "text": outcome }));
+        while let Ok((level, outcome)) = told.try_recv() {
+            notice(&mut session, level, &outcome);
         }
         let Some(message) = session.next(Duration::from_secs(1)) else {
             if session.gone() {
@@ -1752,9 +1881,9 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                         target.as_deref(),
                         records.as_ref(),
                     ) {
-                        Ok(true) => format!("dag: {path} done"),
-                        Ok(false) => format!("dag: {path} FAILED"),
-                        Err(err) => format!("dag: {err}"),
+                        Ok(true) => ("info", format!("dag: {path} done")),
+                        Ok(false) => ("error", format!("dag: {path} FAILED")),
+                        Err(err) => ("error", format!("dag: {path}: {err}")),
                     };
                     let _ = outcomes.send(outcome);
                 });

@@ -26,7 +26,7 @@ It provides `agent.spawn`, `agent.list`, `agent.read`, `agent.answer`,
 `spawn_agent`, `list_agents`, `read_agent`, `answer_agent`, `stop_agent`,
 `agent_result` and `remove_agent` (so Claude, through `imux mcp`, starts
 and runs its sub-agents in panes you watch), `:agent PROMPT` on the
-command line, a bar segment (`agents: 2 working, 1 NEED YOU`) and
+command line, a notice when one needs you (`claude-3 needs you: …`) and
 `agent.*` events. Each agent's screen says its state: working, waiting
 for an answer, waiting for a person (only you answer those: an
 orchestrator's answer is refused), done or failed. `agent.result` gives

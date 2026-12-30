@@ -429,6 +429,7 @@ fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneStat
             && let Some(saved) = pane.state.as_object_mut()
         {
             saved.remove("env");
+            saved.remove("ask");
             saved.remove("gate");
             saved.remove("restore_gated");
         }
@@ -448,10 +449,46 @@ fn ungated_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneState>
         if pane.component == term::NAME
             && let Some(saved) = pane.state.as_object_mut()
         {
+            saved.remove("ask");
             saved.remove("gate");
             saved.remove("restore_gated");
         }
     }
+}
+
+/// `state`'s panes that ran a command asked about before they run it
+/// again: a deploy done, or a mail sent, is not done twice because the
+/// machine started again. A shell alone comes back as one, a port
+/// forwarded is forwarded again, and a pane at its gate waits there for
+/// what opened it.
+fn ask_first(state: &mut i3tui_tiles::State) {
+    for pane in state.panes.values_mut() {
+        if pane.component != term::NAME {
+            continue;
+        }
+        let spawn = Spawn::from_saved(Some(&pane.state));
+        if !spawn.command.is_empty()
+            && !spawn.gate
+            && !term::is_shell(&spawn.command)
+            && !forwards(&spawn.command)
+            && let Some(saved) = pane.state.as_object_mut()
+        {
+            saved.insert("ask".to_owned(), true.into());
+        }
+    }
+}
+
+/// Whether `command` is imux's own way into the mesh (`:forward`,
+/// `:proxy`): it only listens here, so running it again does nothing
+/// twice, and what uses its port expects it back.
+fn forwards(command: &[String]) -> bool {
+    matches!(
+        command,
+        [program, mesh, what, ..]
+            if Path::new(program).file_stem().is_some_and(|name| name == "imux")
+                && mesh == "mesh"
+                && matches!(what.as_str(), "forward" | "proxy")
+    )
 }
 
 /// What a session killed does with its saved layout: said by every way
@@ -846,12 +883,48 @@ impl i3tui_tiles::ChooserSource for FollowAsk {
     }
 }
 
+/// A control request whose line ran extensions' commands: answered once
+/// each of them has answered.
+struct Told {
+    replies: mpsc::SyncSender<Reply>,
+    /// How many have yet to answer.
+    left: usize,
+    /// What the line itself came to, and what the last command said.
+    said: serde_json::Value,
+    /// Why the first of them that failed did.
+    failed: Option<String>,
+}
+
+impl Told {
+    /// One of its commands answered.
+    fn answered(&mut self, answer: &Result<serde_json::Value, String>) {
+        match answer {
+            Ok(serde_json::Value::Null) => {}
+            Ok(said) => {
+                let said = said
+                    .as_str()
+                    .map_or_else(|| said.to_string(), str::to_owned);
+                self.said = serde_json::json!({ "said": said });
+            }
+            Err(why) => {
+                self.failed.get_or_insert_with(|| why.clone());
+            }
+        }
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            let answer = self.failed.take().map_or_else(|| Ok(self.said.take()), Err);
+            let _ = self.replies.try_send(Reply::Control(answer));
+        }
+    }
+}
+
 /// A call the host made through the kernel, waiting for its answer.
 enum Pending {
     /// A control request's: the answer goes back to it.
     Control(mpsc::SyncSender<Reply>),
-    /// An extension command's run: its answer is said.
-    Command(String),
+    /// An extension command's run: its answer is said, and told to the
+    /// request that ran it, if one did.
+    Command(String, Option<Arc<std::sync::Mutex<Told>>>),
     /// A script's call (`imux::call`, a program's `call`), by the number
     /// its answer is waited for by ([`script::answer`]).
     Script(u64),
@@ -2331,12 +2404,12 @@ impl Session {
                     EXEC => self.exec(rest),
                     EXPORT_LAYOUT | IMPORT_LAYOUT | APPEND_LAYOUT => self.layout_file(word, rest),
                     POPUP => {
-                        let command = if rest.is_empty() {
-                            Vec::new()
+                        let spawn = if rest.is_empty() {
+                            Spawn::default()
                         } else {
-                            crate::shell::script(rest)
+                            self.spawn_here(rest)
                         };
-                        self.popup(command, None).map(|_| String::new())
+                        self.pop_up(&spawn).map(|_| String::new())
                     }
                     // Claimed as the host's, never left unsaid.
                     FIND => Err(format!("{FIND} takes nothing, or {PANES}")),
@@ -2397,11 +2470,19 @@ impl Session {
         if line.trim().is_empty() {
             return Err("exec: what to run".to_owned());
         }
-        // Where the focused pane runs: on its host over ssh, else in its
-        // directory.
+        let spawn = self.spawn_here(line);
+        self.manager
+            .open_saved(term::NAME, &spawn.to_saved())
+            .map(|_| String::new())
+            .ok_or_else(|| format!("exec: {}", self.not_opened()))
+    }
+
+    /// `line` run by the shell where the focused pane runs: on its host
+    /// over ssh, else in its directory.
+    fn spawn_here(&self, line: &str) -> Spawn {
         let focused = self.manager.tree().focused();
         let remote = focused.and_then(|id| self.manager.pane_remote(id));
-        let spawn = match remote {
+        match remote {
             // ssh as the pane's was run, its user, port and options kept.
             Some(mut command) => Spawn {
                 command: {
@@ -2416,11 +2497,7 @@ impl Session {
                 cwd: focused.and_then(|id| self.manager.pane_cwd(id)),
                 ..Spawn::default()
             },
-        };
-        self.manager
-            .open_saved(term::NAME, &spawn.to_saved())
-            .map(|_| String::new())
-            .ok_or_else(|| format!("exec: {}", self.not_opened()))
+        }
     }
 
     /// The panes as the pane search lists them, in the tree's order:
@@ -3021,7 +3098,10 @@ impl Session {
             }
             Control::ChatRead { limit } => Ok(json!({
                 "me": chat.name(),
-                "messages": chat.recent(limit),
+                "messages": chat.recent_for(
+                    limit,
+                    self.caller.is_none_or(|role| role >= imux_kernel::Role::Operator),
+                ),
             })),
             Control::ChatWho => Ok(json!({ "me": chat.name(), "members": chat.who(now) })),
             _ => Ok(json!({})),
@@ -3373,11 +3453,25 @@ impl Session {
         command: Vec<String>,
         cwd: Option<String>,
     ) -> Result<i3tui_tiles::PaneId, String> {
-        let spawn = Spawn {
-            command,
-            cwd: folder(cwd)?,
-            ..Spawn::default()
+        // Told no folder, a command runs in the focused pane's (a shell
+        // alone does already, however it is opened).
+        let cwd = match folder(cwd)? {
+            None if !command.is_empty() => self
+                .manager
+                .tree()
+                .focused()
+                .and_then(|id| self.manager.pane_cwd(id)),
+            told => told,
         };
+        self.pop_up(&Spawn {
+            command,
+            cwd,
+            ..Spawn::default()
+        })
+    }
+
+    /// `spawn` in a floating pane.
+    fn pop_up(&mut self, spawn: &Spawn) -> Result<i3tui_tiles::PaneId, String> {
         self.manager
             .open_saved_floating(term::NAME, &spawn.to_saved())
             .ok_or_else(|| self.not_opened())
@@ -3429,6 +3523,15 @@ impl Session {
         self.manager
             .open_saved_as_tabs(component, saved, beside)
             .ok_or_else(|| format!("{why}; as tabs: {}", self.not_opened()))
+    }
+
+    /// The pane a new one is to open beside, the focus left where it is:
+    /// one that has gone is said, nothing opened elsewhere in its stead.
+    fn beside(&self, number: Option<u32>) -> Result<Option<i3tui_tiles::PaneId>, String> {
+        number
+            .map(|number| self.pane(Some(number)))
+            .transpose()
+            .map_err(|why| format!("beside: {why}"))
     }
 
     /// `pane.layout`: pane `pane` laid out in a container of its own of
@@ -4255,30 +4358,7 @@ impl Session {
     fn control(&mut self, control: Control) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match control {
-            Control::Panes => {
-                let tree = self.manager.tree();
-                let focused = tree.focused();
-                let panes: Vec<serde_json::Value> = self
-                    .manager
-                    .all_panes()
-                    .into_iter()
-                    .map(|id| {
-                        json!({
-                            "pane": id.get(),
-                            "workspace": tree.workspace_of(id),
-                            "title": self.manager.pane_title(id),
-                            "name": self.manager.pane_name(id),
-                            "description": self.manager.pane_description(id),
-                            "kind": self.manager.pane_component(id),
-                            "focused": Some(id) == focused,
-                            "shown": self.manager.pane_shown(id),
-                            "views": self.views_of(id),
-                            "status": self.manager.pane_report(id),
-                        })
-                    })
-                    .collect();
-                Ok(json!(panes))
-            }
+            Control::Panes => Ok(self.pane_list()),
             Control::Read { .. } | Control::ReadRows { .. } => self.read_pane(&control),
             Control::Type { pane, text } => {
                 let id = self.typed_into(pane, "send")?;
@@ -4316,6 +4396,7 @@ impl Session {
                     restore_gated,
                     no_echo,
                     size,
+                    ask: false,
                     // A file to own is the session's to give, never a
                     // caller's.
                     owns: None,
@@ -4341,9 +4422,7 @@ impl Session {
                         }
                     },
                 };
-                // Beside a pane named, the focus left where it is; a pane
-                // named that has gone: beside the focused one.
-                let beside = beside.and_then(|beside| self.pane(Some(beside)).ok());
+                let beside = self.beside(beside)?;
                 let id = self.open_called(component, &saved, beside, room_as_tabs)?;
                 Ok(json!({ "pane": id.get() }))
             }
@@ -4357,6 +4436,30 @@ impl Session {
             Control::Layout { pane, layout } => self.layout_called(pane, &layout),
             other => self.control_session(other),
         }
+    }
+
+    /// `pane.list`: every pane, wherever it is shown.
+    fn pane_list(&self) -> serde_json::Value {
+        let tree = self.manager.tree();
+        let focused = tree.focused();
+        self.manager
+            .all_panes()
+            .into_iter()
+            .map(|id| {
+                serde_json::json!({
+                    "pane": id.get(),
+                    "workspace": tree.workspace_of(id),
+                    "title": self.manager.pane_title(id),
+                    "name": self.manager.pane_name(id),
+                    "description": self.manager.pane_description(id),
+                    "kind": self.manager.pane_component(id),
+                    "focused": Some(id) == focused,
+                    "shown": self.manager.pane_shown(id),
+                    "views": self.views_of(id),
+                    "status": self.manager.pane_report(id),
+                })
+            })
+            .collect()
     }
 
     /// `pane.close` of pane `pane`. The last pane closed ends the
@@ -4867,8 +4970,7 @@ impl Session {
                 Ok(json!({ "pane": id.get(), "said": said }))
             }
             Control::Popup { command, cwd } => {
-                let id = self.popup(command, cwd)?;
-                Ok(json!({ "pane": id.get() }))
+                Ok(json!({ "pane": self.popup(command, cwd)?.get() }))
             }
             Control::Streams { pane } => {
                 let id = self.pane(pane)?;
@@ -5246,7 +5348,7 @@ impl Session {
                 replies,
             } => self.call(&method, &params, replies),
             Msg::Control { control, replies } => {
-                let _ = replies.try_send(Reply::Control(self.control(control)));
+                self.control_for(control, replies);
             }
             Msg::ControlAs {
                 control,
@@ -5299,9 +5401,7 @@ impl Session {
         if role >= imux_kernel::Role::Admin {
             match control {
                 Control::Call { method, params } => self.call(&method, &params, replies),
-                control => {
-                    let _ = replies.try_send(Reply::Control(self.control(control)));
-                }
+                control => self.control_for(control, replies),
             }
             return;
         }
@@ -5335,9 +5435,41 @@ impl Session {
         }
         // Its command lines (`imux run`) held to its role as a call's are.
         let before = self.caller.replace(role);
-        let answer = self.control(control);
+        self.control_for(control, replies);
         self.caller = before;
-        let _ = replies.try_send(Reply::Control(answer));
+    }
+
+    /// `control` done and answered: at once, but a command line that ran
+    /// an extension's command, once the extension has said how it went
+    /// (`imux run "dag x"` fails when the plan is refused).
+    fn control_for(&mut self, control: Control, replies: mpsc::SyncSender<Reply>) {
+        let line = matches!(control, Control::Command(_));
+        let before = self.next_call;
+        let answer = self.control(control);
+        let ran: Vec<u64> = self
+            .calls
+            .iter()
+            .filter(|(id, call)| line && **id > before && matches!(call, Pending::Command(..)))
+            .map(|(id, _)| *id)
+            .collect();
+        let said = match answer {
+            Ok(said) if !ran.is_empty() => said,
+            answer => {
+                let _ = replies.try_send(Reply::Control(answer));
+                return;
+            }
+        };
+        let told = Arc::new(std::sync::Mutex::new(Told {
+            replies,
+            left: ran.len(),
+            said,
+            failed: None,
+        }));
+        for id in ran {
+            if let Some(Pending::Command(_, waits)) = self.calls.get_mut(&id) {
+                *waits = Some(Arc::clone(&told));
+            }
+        }
     }
 
     fn call(&mut self, method: &str, params: &serde_json::Value, replies: mpsc::SyncSender<Reply>) {
@@ -5478,12 +5610,19 @@ impl Session {
                 }
                 Some(Pending::Script(id)) => script::answer(id, answer),
                 Some(Pending::Recall) => self.recalled(answer),
-                Some(Pending::Command(name)) => match answer {
-                    Ok(serde_json::Value::Null) => {}
-                    Ok(serde_json::Value::String(said)) => self.manager.say(said),
-                    Ok(said) => self.manager.say(said.to_string()),
-                    Err(why) => self.manager.say(format!("{name}: {why}")),
-                },
+                Some(Pending::Command(name, told)) => {
+                    if let Some(told) = told {
+                        told.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .answered(&answer);
+                    }
+                    match answer {
+                        Ok(serde_json::Value::Null) => {}
+                        Ok(serde_json::Value::String(said)) => self.manager.say(said),
+                        Ok(said) => self.manager.say(said.to_string()),
+                        Err(why) => self.manager.say(format!("{name}: {why}")),
+                    }
+                }
                 None => {}
             }
         }
@@ -5694,7 +5833,7 @@ impl Session {
         // calls it, so one naming another's method would call that with
         // the host's role.
         if self.kernel.provider(&registered.method) != Some(registered.service) {
-            self.manager.say(format!(
+            self.manager.fail(format!(
                 "{word}: {} is not its extension's",
                 registered.method
             ));
@@ -5716,9 +5855,10 @@ impl Session {
             .kernel
             .call_as(id, &registered.method, params, self.caller)
         {
-            self.calls.insert(id, Pending::Command(registered.name));
+            self.calls
+                .insert(id, Pending::Command(registered.name, None));
         } else {
-            self.manager.say(format!("{word}: its extension is gone"));
+            self.manager.fail(format!("{word}: its extension is gone"));
         }
         true
     }
@@ -7637,7 +7777,8 @@ fn home_short(dir: &str) -> String {
 
 /// Restores `session` from its saved `state`: the panes, and every view
 /// by name.
-fn restore(session: &mut Session, state: i3tui_tiles::State) {
+fn restore(session: &mut Session, mut state: i3tui_tiles::State) {
+    ask_first(&mut state);
     let views = state.views.clone();
     let view = state.view.clone();
     let home = state.home.clone();

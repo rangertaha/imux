@@ -44,7 +44,8 @@ nodes of a mesh.
   it, in INPUT: the messages over a line to type on, Enter says it,
   PageUp and PageDown scroll back. Lines starting with `/` are commands:
   `/me waves`, `/msg ann are you on prod?`, `/uname james123`,
-  `/status busy`, `/who`.
+  `/status busy`, `/who`. Any other is refused, never said to everyone;
+  `//` begins a message that starts with a `/`.
 - **From the command line.** The same, as commands: `:uname james123`
   (the name you go by, one word; your login's until you choose),
   `:status busy` (`online`, `busy`, `away` or any word), `:who` (who has
@@ -73,7 +74,8 @@ nodes of a mesh.
   ```
 
   A message for one person (`:msg`) is shown only to them, but it
-  travels to every node like any other: it is not secret.
+  travels to every node like any other: it is not secret. Reading the
+  chat back (`chat.read`, `store.chat`) leaves it out for a viewer.
 - **Kept.** With `imux store` running, every message, heard here or
   over the mesh, is kept a month (`--chat-days 30`), searched with
   `store.chat`.

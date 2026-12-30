@@ -167,8 +167,8 @@ options, borders or hints. A prompt the agent went past is not asked
 again.
 
 An `[[auto]]` answer is typed once for a given screen. Every change of
-state is published as an event, and the bar's `agents` segment shows
-the count in each state: `agents: 2 working, 1 NEED YOU`.
+state is published as an event, and an agent that needs a person posts
+a notice with its pane: `claude-3 needs you: …`.
 
 ## Methods
 
@@ -197,7 +197,7 @@ operator. Call them with `imux call`, a service, or the MCP tools.
 | `waiting` | with `command`: text on its last lines when it waits |
 | `args` | more arguments for the CLI, put before the prompt's place |
 | `cwd` | the repository or folder it works in; the extension's own folder when left out |
-| `node` | a node of the fleet's inventory (`fleet.toml`) to run it on; no worktree there |
+| `node` | a node of the fleet's inventory (`fleet.toml`) to run it on; no worktree there, and `worktree: true` with it is an error |
 | `name` | its name; `CLI-N` (`claude-3`) when left out |
 | `worktree` | `true` or `false`; the settings' `worktrees` when left out |
 

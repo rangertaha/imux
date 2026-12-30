@@ -613,6 +613,9 @@ enum Command {
         gate: bool,
         #[arg(long)]
         no_echo: bool,
+        /// Ask first: Enter runs it (a pane brought back)
+        #[arg(long)]
+        ask: bool,
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
@@ -730,9 +733,36 @@ struct At {
     /// The session [default: this one, else 0]
     #[arg(short = 't', long = "target")]
     name: Option<String>,
-    /// The pane, by number [default: the focused one]
+    /// The pane, by number [default: the one this runs in, else the focused one]
     #[arg(short, long)]
     pane: Option<u32>,
+}
+
+impl At {
+    /// The session's socket and the pane meant: the one named, else, from
+    /// inside a pane of that session, that pane (as tmux's, so a script
+    /// never acts on whatever the person looks at), else none: the
+    /// focused one.
+    fn found(self, dir: &Path) -> Result<(PathBuf, Option<u32>), String> {
+        let ours = client::here().is_some() && (self.name.is_none() || self.name == here_name());
+        let socket = paths::socket(dir, &target(self.name)?);
+        let terminal = std::env::var("IMUX_TERMINAL")
+            .ok()
+            .and_then(|terminal| terminal.parse::<u64>().ok())
+            .filter(|_| ours && self.pane.is_none());
+        let Some(terminal) = terminal else {
+            return Ok((socket, self.pane));
+        };
+        let panes = client::control(&socket, proto::Control::Panes)?;
+        let pane = panes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|pane| pane["status"]["terminal"].as_u64() == Some(terminal))
+            .and_then(|pane| u32::try_from(pane["pane"].as_u64()?).ok())
+            .ok_or("the pane this runs in is closed: name one with -p")?;
+        Ok((socket, Some(pane)))
+    }
 }
 
 /// How long `imux kill` waits for the session to end.
@@ -1428,6 +1458,9 @@ fn start(
         server.arg("--config").arg(config);
     }
     server.args(["server", "-s", name]);
+    // Started from a pane of another session: that pane's number is none
+    // of this one's.
+    server.env_remove("IMUX_TERMINAL");
     if fresh {
         server.arg("--fresh");
     }
@@ -1984,8 +2017,8 @@ fn list_services(dir: &Path, name: Option<String>) -> Result<(), String> {
 
 /// Prints a pane's streams.
 fn list_streams(dir: &Path, at: At) -> Result<(), String> {
-    let socket = paths::socket(dir, &target(at.name)?);
-    let found = client::control(&socket, proto::Control::Streams { pane: at.pane })?;
+    let (socket, pane) = at.found(dir)?;
+    let found = client::control(&socket, proto::Control::Streams { pane })?;
     println!(
         "pane {} (terminal {}): output, input, events always",
         found["pane"], found["terminal"]
@@ -2190,18 +2223,12 @@ fn notify(dir: &Path, command: Command) -> Result<(), String> {
 fn remote(dir: &Path, command: Command) -> Result<(), String> {
     match command {
         Command::SendKeys { at, literal, keys } => {
-            let socket = paths::socket(dir, &target(at.name)?);
-            send_keys(&socket, at.pane, &keys, literal)
+            let (socket, pane) = at.found(dir)?;
+            send_keys(&socket, pane, &keys, literal)
         }
         Command::Capture { at, scrollback } => {
-            let socket = paths::socket(dir, &target(at.name)?);
-            let read = client::control(
-                &socket,
-                proto::Control::Read {
-                    pane: at.pane,
-                    scrollback,
-                },
-            )?;
+            let (socket, pane) = at.found(dir)?;
+            let read = client::control(&socket, proto::Control::Read { pane, scrollback })?;
             print!("{}", read["text"].as_str().unwrap_or_default());
             Ok(())
         }
@@ -2225,8 +2252,8 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Stream { at, send, stream } => {
-            let socket = paths::socket(dir, &target(at.name)?);
-            client::stream(&socket, at.pane, &stream, send)
+            let (socket, pane) = at.found(dir)?;
+            client::stream(&socket, pane, &stream, send)
         }
         Command::Streams { at } => list_streams(dir, at),
         Command::Services { name } => list_services(dir, name),
@@ -2266,11 +2293,11 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             client::service(&socket, &service)
         }
         Command::Pane { at, line } => {
-            let socket = paths::socket(dir, &target(at.name)?);
+            let (socket, pane) = at.found(dir)?;
             told(
                 &socket,
                 proto::Control::Pane {
-                    pane: at.pane,
+                    pane,
                     line: line.join(" "),
                 },
             )
@@ -2973,9 +3000,13 @@ fn main() -> ExitCode {
         split,
         gate,
         no_echo,
+        ask,
         command,
     }) = &cli.command
     {
+        if *ask {
+            return wrap::ask(*split, *gate, *no_echo, command);
+        }
         return wrap::run(*split, *gate, *no_echo, command);
     }
     let done = run(cli);
