@@ -2351,6 +2351,33 @@ fn mcp_run_shell_command_answers_with_its_own_end_not_the_one_typed_after() {
 }
 
 #[test]
+fn mcp_run_shell_command_goes_on_through_a_rename() {
+    let session = Session::start("s5named");
+    let pane = hooked_bash(&session);
+    let answers = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(700));
+            let out = session.imux(&["rename", "-t", "s5named", "s5other"]);
+            assert!(out.status.success(), "{out:?}");
+        });
+        mcp(
+            &session,
+            &[
+                serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+                serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"run_shell_command","arguments":{"pane":pane,"command":"sleep 2; echo MINE; (exit 5)"}}}),
+            ],
+        )
+    });
+    session.imux(&["rename", "-t", "s5other", "s5named"]);
+    let (text, error) = tool_text(&answers, 2);
+    assert!(!error, "{text}");
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said["exit_code"], 5, "{said}");
+    assert!(said["output"].as_str().unwrap().contains("MINE"), "{said}");
+}
+
+#[test]
 fn mcp_wait_for_finds_output_not_the_line_typed_and_fresh_text_past_a_scroll() {
     let session = Session::start("s5wait");
     let pane = hooked_bash(&session);
@@ -7207,6 +7234,26 @@ fn an_iterm_hides_a_password_typed_and_keeps_its_box_as_a_command_starts() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(client.shown().contains("──"), "{}", client.shown());
     }
+    client.shows("the sleep over", |shown| shown.contains("✓ 1."));
+    // What was in the box before is no part of a password, and is back
+    // after it.
+    client.type_in("sleep 1; read -s -p 'last? ' s; echo is-$s\r");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    client.type_in("draft");
+    client.shows("the box hiding what is typed", |shown| {
+        shown.contains("the program is not echoing")
+    });
+    client.type_in("abc\r");
+    client.shows("the password alone, the draft back", |shown| {
+        shown.contains("is-abc") && shown.contains("❯ draft")
+    });
+    // Pasted as soon as it is asked for, before the box says hidden.
+    client.type_in("\x03");
+    client.type_in("read -s -p 'paste? ' s; echo was-$s\r");
+    client.shows("the prompt", |shown| shown.contains("paste? "));
+    client.type_in("\x1b[200~def\x1b[201~\r");
+    client.shows("the paste read", |shown| shown.contains("was-def"));
+    assert!(!client.shown().contains("❯ def"), "{}", client.shown());
 }
 
 #[test]

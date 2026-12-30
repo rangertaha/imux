@@ -1615,6 +1615,51 @@ fn segments(first: u64, lines: &[Span], prompt: Option<u64>) -> (Vec<Span>, Opti
     (counted, prompt.map(|_| (end.max(at), u64::MAX)))
 }
 
+/// A session waited on: where its socket was, and its server's process,
+/// which finds it again after a rename and is never another's that took
+/// its name.
+#[derive(Clone)]
+struct At {
+    first: PathBuf,
+    /// 0 where it does not say (an older build).
+    server: u32,
+}
+
+impl At {
+    fn of(socket: &Path) -> Self {
+        Self {
+            first: socket.to_owned(),
+            server: client::info(socket).map_or(0, |info| info.pid),
+        }
+    }
+
+    /// What `ask`, which only reads, says of its socket: asked again
+    /// when a rename came between.
+    fn ask<T>(&self, ask: impl Fn(&Path) -> Result<T, String>) -> Result<T, String> {
+        let socket = self.now();
+        ask(&socket).or_else(|why| {
+            let now = self.now();
+            if now == socket { Err(why) } else { ask(&now) }
+        })
+    }
+
+    /// Its socket now: where it was, when it is nowhere.
+    fn now(&self) -> PathBuf {
+        let is_it =
+            |socket: &PathBuf| client::info(socket).is_ok_and(|info| info.pid == self.server);
+        if self.server == 0 || is_it(&self.first) {
+            return self.first.clone();
+        }
+        self.first
+            .parent()
+            .and_then(|dir| {
+                let names = paths::sessions(dir).into_iter();
+                names.map(|name| paths::socket(dir, &name)).find(is_it)
+            })
+            .unwrap_or_else(|| self.first.clone())
+    }
+}
+
 /// Waits as `wait_for` asks, reading pane `pane`.
 fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, String> {
     use imux_kernel::params;
@@ -1632,7 +1677,7 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
         );
     }
     let fresh = params::flag(args, "fresh")?;
-    let socket = socket(dir, args)?;
+    let at = At::of(&socket(dir, args)?);
     let since = Instant::now();
     let mut last = String::new();
     let mut same_since = Instant::now();
@@ -1645,7 +1690,8 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
     // On a terminal's main screen, its rows looked at instead.
     let mut rows = Rows::default();
     loop {
-        let answer = client::control(&socket, Control::Read { pane, scrollback })?;
+        let answer =
+            at.ask(|socket| client::control(socket, Control::Read { pane, scrollback }))?;
         // No pane named: the one focused as the wait began, read to its
         // end wherever the focus goes.
         if pane.is_none() {
@@ -1655,7 +1701,7 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
         }
         let text = answer["text"].as_str().unwrap_or("").to_owned();
         let looked = match (wanted, pane) {
-            (Some(wanted), Some(pane)) => rows.look(&socket, pane, wanted, scrollback, fresh)?,
+            (Some(wanted), Some(pane)) => rows.look(&at.now(), pane, wanted, scrollback, fresh)?,
             _ => None,
         };
         let count = wanted.map_or(0, |wanted| text.matches(wanted).count());

@@ -146,6 +146,10 @@ fn files(name: &str, root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
+/// The state of `imux cloud`'s relays when it could not be kept in the
+/// database: taken in by its next run, the only copy until then.
+const CLOUD_LEFT: &str = "cloud/errored.tfstate";
+
 fn left_out(name: &str, path: &Path) -> bool {
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     if file.starts_with(STAGED) || file.starts_with(ASIDE) {
@@ -155,7 +159,9 @@ fn left_out(name: &str, path: &Path) -> bool {
         && (path == Path::new("ids")
             || path == Path::new(journal::FILE)
             || path == Path::new("worktrees")
-            || path == Path::new("cloud")
+            || (path.starts_with("cloud")
+                && path != Path::new("cloud")
+                && path != Path::new(CLOUD_LEFT))
             || DATABASES
                 .iter()
                 .any(|database| path.to_string_lossy().starts_with(database))

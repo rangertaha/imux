@@ -229,6 +229,13 @@ version may break things).
 
 ### Fixed
 
+- `imux forward` and `imux mesh proxy` through a session's node work on after
+  the session is renamed. Each new connection failed until they were restarted.
+- MCP: `run_shell_command` and `wait_for` wait on through a rename. They failed
+  with the command still running.
+- What is in an iterm's box as a program asks for a password is set aside and
+  put back after. It was sent joined to the password.
+- A new zsh or fish pane has its hooks after a cleaner emptied `/tmp`.
 - `--die-with PID` ends the session once it has been renamed too. It ended
   whatever session had the old name, and never its own.
 - Mesh: a viewer no longer reads the audit log out of the store's events.

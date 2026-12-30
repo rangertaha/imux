@@ -93,6 +93,7 @@ fn kept(name: &str) -> Machine {
     old.put("state/work.json", "layout");
     old.put("state/mesh/revoked", "peers");
     old.put("data/notes/a.md", "a note");
+    old.put("state/cloud/errored.tfstate", "relays");
     old.put("config/config", "keys i3");
     old.put("config/mesh.toml", "pnet = \"keychain:network-1\"");
     for not in [
@@ -121,7 +122,7 @@ fn what_is_backed_up_comes_back_on_another_machine() {
 
     let new = Machine::new("back-new");
     let said = new.restore(&file, &PLAIN).unwrap();
-    assert!(said.contains("5 files"), "{said}");
+    assert!(said.contains("6 files"), "{said}");
     assert_eq!(new.read("state/work.json").unwrap(), "layout");
     assert_eq!(new.read("state/mesh/revoked").unwrap(), "peers");
     assert_eq!(new.read("data/notes/a.md").unwrap(), "a note");

@@ -195,12 +195,13 @@ fn modes_of(tty: &std::path::Path) -> Option<TtyModes> {
 }
 
 /// Whether what is typed in the box is shown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 enum Typing {
     #[default]
     Seen,
-    /// For a program that does not echo it.
-    Unseen,
+    /// For a program that does not echo it: what was in the box before,
+    /// no part of it, put back after.
+    Unseen { before: String },
 }
 
 /// The shell asked to complete the line: where its line began (none until
@@ -426,13 +427,22 @@ impl Terminal {
         !modes.echo && !modes.raw
     }
 
-    /// [`Self::reads_unseen`], what was typed unseen dropped once it is
-    /// over: what is left of a password never shown, nor run.
+    /// [`Self::reads_unseen`], what was in the box as it began set aside,
+    /// and put back once it is over in place of what is left of what was
+    /// typed unseen: a password never shown, nor run.
     fn unseen_now(&self, pane: &mut ItermPane) -> bool {
         let unseen = self.reads_unseen(pane);
-        let typing = if unseen { Typing::Unseen } else { Typing::Seen };
-        if std::mem::replace(&mut pane.typing, typing) == Typing::Unseen && !unseen {
-            pane.edit.line.clear();
+        match (&mut pane.typing, unseen) {
+            (Typing::Seen, true) => {
+                let before = pane.edit.line.text().to_owned();
+                pane.edit.line.clear();
+                pane.typing = Typing::Unseen { before };
+            }
+            (Typing::Unseen { before }, false) => {
+                pane.edit.line.set(before);
+                pane.typing = Typing::Seen;
+            }
+            _ => {}
         }
         unseen
     }
@@ -760,6 +770,7 @@ impl Terminal {
             return self.block_key(pane, chord, ctx);
         }
         // A password is the program's, never a command: not kept for Up.
+        pane.modes.replace(None);
         let running = self.unseen_now(pane) || self.command_runs();
         let did = pane.edit.key(chord, running, || self.other_commands());
         match did {
@@ -782,7 +793,7 @@ impl Terminal {
             Did::Finder => Outcome::Host("input".to_owned()),
             Did::Bytes(bytes) => {
                 // Ctrl+C at a password: what was typed of it goes.
-                if pane.typing == Typing::Unseen {
+                if matches!(pane.typing, Typing::Unseen { .. }) {
                     pane.edit.line.clear();
                 }
                 let _ = self.send(bytes);
@@ -1147,6 +1158,10 @@ impl Terminal {
         }
         // Not to be written over by a Tab's reading back.
         self.give_up_handoff(&mut pane);
+        // A password's prompt may not be drawn as one yet: looked at now,
+        // so the paste is what is hidden, not set aside as typed before.
+        pane.modes.replace(None);
+        self.unseen_now(&mut pane);
         self.iterm = Some(pane);
         if let Some(pane) = self.iterm.as_mut() {
             pane.edit.line.insert(&box_text(text));

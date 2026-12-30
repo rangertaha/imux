@@ -201,28 +201,38 @@ pub(crate) fn shell_of(command: &[String]) -> Option<Shell> {
     }
 }
 
-/// The folder imux's hook files are in, written once a run.
+/// The folder imux's hook files are in, written once a run, and again
+/// when they have gone (a cleaner of old files in /tmp).
 fn folder() -> Option<&'static Path> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FOLDER
+    let dir = FOLDER
         .get_or_init(|| {
             let dir = crate::paths::socket_dir().ok()?.join("shell");
             write(&dir).ok()?;
             Some(dir)
         })
-        .as_deref()
+        .as_deref()?;
+    if !files(dir).iter().all(|(path, _)| path.exists()) {
+        write(dir).ok()?;
+    }
+    Some(dir)
 }
 
-/// Writes the hook files under `dir`, the person's alone.
-fn write(dir: &Path) -> std::io::Result<()> {
-    use imux_kernel::dirs::private_dir;
-    for (path, text) in [
+/// The hook files under `dir`, and what each holds.
+fn files(dir: &Path) -> [(PathBuf, &'static str); 2] {
+    [
         (dir.join("zsh").join(".zshenv"), ZSHENV),
         (
             dir.join("fish").join("vendor_conf.d").join("imux.fish"),
             FISH,
         ),
-    ] {
+    ]
+}
+
+/// Writes the hook files under `dir`, the person's alone.
+fn write(dir: &Path) -> std::io::Result<()> {
+    use imux_kernel::dirs::private_dir;
+    for (path, text) in files(dir) {
         if let Some(parent) = path.parent() {
             private_dir(parent)?;
         }

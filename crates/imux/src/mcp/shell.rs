@@ -546,6 +546,7 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
     let (opened, pane) = pane_for(&socket, args)?;
     let (pane, _) = pane_of(&socket, pane)?;
     let held = claim(&Claims::at(&socket)?, pane)?;
+    let at = super::At::of(&socket);
     // Looked at once claimed: no other agent's command starts after.
     let (pane, status) = pane_of(&socket, Some(pane))?;
     let shell = &status["shell"];
@@ -582,7 +583,10 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         opened.keep();
     }
     let since = Instant::now();
-    let waited = match wait(&socket, pane, said_before, hooked, timeout, typed) {
+    let waited = wait(&at, pane, said_before, hooked, timeout, typed);
+    // Renamed as it was waited for, it is read where it is.
+    let socket = at.now();
+    let waited = match waited {
         // The client cancelled: the command it asked for interrupted.
         Err(why) if why == super::CANCELLED => {
             let _ = press(&socket, pane, &["Ctrl+c"]);
@@ -628,13 +632,7 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
             "its shell has not yet read the whole line after {}ms (it never said the command started): pane {pane} stays claimed until it starts or a new prompt is drawn; wait_for pane {pane}, read_pane, or press_keys Ctrl+c",
             timeout.as_millis()
         ));
-        linger(
-            socket.clone(),
-            pane,
-            held,
-            said_before.started,
-            &shell["prompt_row"],
-        );
+        linger(at, pane, held, said_before.started, &shell["prompt_row"]);
     } else if !waited.done {
         notes.push(format!(
             "still running after {}ms: wait_for pane {pane}, read_pane, or press_keys Ctrl+c",
@@ -707,7 +705,7 @@ const UNREAD_WAIT: Duration = Duration::from_secs(300);
 /// closes or the session stops answering, or [`UNREAD_WAIT`] passes:
 /// until then another command (this agent's or another's) is refused it
 /// as one running there is. With no thread to be had, let go at once.
-fn linger(socket: PathBuf, pane: u32, claim: Claim, started: u64, prompt_row: &Value) {
+fn linger(at: super::At, pane: u32, claim: Claim, started: u64, prompt_row: &Value) {
     let prompt_row = prompt_row.clone();
     let _ = std::thread::Builder::new()
         .name("imux-mcp-unread".to_owned())
@@ -716,7 +714,7 @@ fn linger(socket: PathBuf, pane: u32, claim: Claim, started: u64, prompt_row: &V
             let since = Instant::now();
             while since.elapsed() < UNREAD_WAIT {
                 std::thread::sleep(super::POLL);
-                let Ok(Some(row)) = row_of(&socket, Some(pane)) else {
+                let Ok(Some(row)) = at.ask(|socket| row_of(socket, Some(pane))) else {
                     return;
                 };
                 if !still_unread(&row["status"]["shell"], started, &prompt_row) {
@@ -1025,7 +1023,7 @@ fn said_ended(shell: &Value, before: Before, hooked: bool) -> (bool, bool) {
 /// waited on as one not hooked. Its pane closing (`exit`) ends the
 /// wait, done.
 fn wait(
-    socket: &Path,
+    at: &super::At,
     pane: u32,
     before: Before,
     hooked: bool,
@@ -1037,7 +1035,7 @@ fn wait(
     let mut last = String::new();
     let mut same = Instant::now();
     loop {
-        let Some(row) = row_of(socket, Some(pane))? else {
+        let Some(row) = at.ask(|socket| row_of(socket, Some(pane)))? else {
             return Ok(Waited {
                 done: true,
                 hooked: false,
@@ -1057,7 +1055,7 @@ fn wait(
             });
         }
         if !marked {
-            let text = read(socket, pane, 0)?;
+            let text = at.ask(|socket| read(socket, pane, 0))?;
             // A program of the shell's still running is never done,
             // however quiet (`sleep`).
             if text != last || !status["running"].is_null() {
