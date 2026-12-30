@@ -1459,6 +1459,8 @@ struct Client {
     /// Since when it has been passed over, still writing: let go past
     /// [`STALL`].
     waited: Option<Instant>,
+    /// A copy for its clipboard, kept while it is behind.
+    copied: Option<Vec<u8>>,
     /// Its connection: closed when it is let go, whatever its queue.
     closer: crate::transport::Stream,
     sink: Sink,
@@ -1530,6 +1532,15 @@ impl Client {
     /// busy with [`IN_FLIGHT`] of them.
     fn ready(&self) -> bool {
         self.unsent.load(Ordering::Acquire) < IN_FLIGHT
+    }
+
+    /// What was copied last sent to its clipboard, once it is ready.
+    fn give_copy(&mut self) {
+        if self.ready()
+            && let Some(osc) = self.copied.take()
+        {
+            let _ = self.send(Reply::Output(osc));
+        }
     }
 
     /// The client let go, `last` its last word: its connection closes
@@ -2085,6 +2096,7 @@ impl Session {
                 replies,
                 unsent,
                 waited: None,
+                copied: None,
                 closer,
                 sink,
                 terminal,
@@ -5195,11 +5207,12 @@ impl Session {
             }
         };
         // Held to the frames' bound: a client behind on what it was sent
-        // (one that stopped reading) is given no copy to queue, each up to
-        // a megabyte and more; it gets the next once it catches up.
-        for client in self.clients.values() {
-            if client.takes_copy(&self.active) && client.ready() {
-                let _ = client.send(Reply::Output(osc.clone()));
+        // is given no copy to queue, each up to a megabyte and more, but
+        // the newest once it catches up.
+        for client in self.clients.values_mut() {
+            if client.takes_copy(&self.active) {
+                client.copied = Some(osc.clone());
+                client.give_copy();
             }
         }
     }
@@ -6898,6 +6911,7 @@ impl Session {
                     continue;
                 }
                 client.waited = None;
+                client.give_copy();
                 let caps = client.caps;
                 let glyphs = caps.default_glyphs(manager.config());
                 let phase = phases.start("imux.draw.render");
@@ -9310,6 +9324,7 @@ mod tests {
             replies,
             unsent: Arc::new(AtomicUsize::new(0)),
             waited: None,
+            copied: None,
             closer,
             terminal: Client::terminal(&sink, area).unwrap_or_else(|err| panic!("{err}")),
             sink,

@@ -1324,9 +1324,11 @@ fn socket(dir: &Path, args: &Value) -> Result<PathBuf, String> {
     if let Some(name) = imux_kernel::params::text(args, "session")? {
         return Ok(paths::socket(dir, crate::session_name(&name)?));
     }
-    let live: Vec<String> = sessions(dir)
+    // One too busy to say what it is runs all the same: never left out,
+    // or another would be taken for the only one.
+    let live: Vec<String> = paths::sessions(dir)
         .into_iter()
-        .filter_map(|session| session["name"].as_str().map(str::to_owned))
+        .filter(|name| crate::transport::answers(&paths::socket(dir, name)))
         .collect();
     match live.as_slice() {
         [only] => Ok(paths::socket(dir, only)),

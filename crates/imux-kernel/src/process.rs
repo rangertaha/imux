@@ -167,7 +167,17 @@ pub fn group_runs(leader: u32) -> bool {
 /// its group never reaches. They are asked to end (`SIGTERM`), and what
 /// is left after `grace` is stopped (`SIGKILL`), on a thread of its own.
 pub fn stop_tree(child: &mut Child, grace: std::time::Duration) {
-    // Found before it ends: after, they are no one's.
+    // Ended already: its number may be another's.
+    if !matches!(child.try_wait(), Ok(None)) {
+        return;
+    }
+    // Held where it is, so it starts no more meanwhile, and its programs
+    // found before it ends: after, they are no one's.
+    #[cfg(unix)]
+    let _ = rustix::process::kill_process(
+        rustix::process::Pid::from_child(child),
+        rustix::process::Signal::STOP,
+    );
     let started = started_by(child.id());
     let _ = child.kill();
     #[cfg(unix)]
@@ -197,6 +207,7 @@ pub fn stop_tree(child: &mut Child, grace: std::time::Duration) {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 for pid in still(&started) {
+                    tell(pid, rustix::process::Signal::STOP);
                     // What it started since it was asked, too.
                     for one in started_by(pid) {
                         tell(one.pid, rustix::process::Signal::KILL);

@@ -420,9 +420,66 @@ struct Search {
     embedder: Embedder,
     panes: HashMap<u32, Indexed>,
     indexed_at: Instant,
+    /// The model wanted, not had yet: hashed words meanwhile.
+    wanted: Option<Wanted>,
 }
 
+/// A model that could not be loaded, tried again ([`MODEL_AGAIN`]): a
+/// session begun with no network has it once there is one.
+struct Wanted {
+    model: String,
+    tried: Instant,
+    /// A try under way, on a thread of its own.
+    loading: Option<std::sync::mpsc::Receiver<Result<Embedder, String>>>,
+}
+
+/// How long after a model could not be loaded it is tried again.
+const MODEL_AGAIN: Duration = Duration::from_mins(5);
+
 impl Search {
+    /// The model wanted tried again when it is time, and once it is had,
+    /// every chunk kept given its vector anew.
+    fn want_model(&mut self) {
+        let Some(wanted) = self.wanted.as_mut() else {
+            return;
+        };
+        let Some(loading) = &wanted.loading else {
+            if wanted.tried.elapsed() >= MODEL_AGAIN {
+                let (send, loading) = std::sync::mpsc::channel();
+                let model = wanted.model.clone();
+                wanted.tried = Instant::now();
+                let begun = std::thread::Builder::new()
+                    .name("imux-search-model".to_owned())
+                    .spawn(move || {
+                        let _ = send.send(Embedder::load(&model));
+                    });
+                wanted.loading = begun.is_ok().then_some(loading);
+            }
+            return;
+        };
+        match loading.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Ok(Ok(embedder)) => {
+                self.embedder = embedder;
+                self.wanted = None;
+                for pane in self.panes.values_mut() {
+                    let (mut kept, mut texts) = (Vec::new(), Vec::new());
+                    for chunk in pane.chunks.values_mut() {
+                        texts.push(chunk.text.clone());
+                        kept.push(chunk);
+                    }
+                    for (chunk, vector) in kept.into_iter().zip(self.embedder.embed(&texts)) {
+                        chunk.vector = vector;
+                    }
+                }
+            }
+            Ok(Err(_)) | Err(_) => {
+                wanted.loading = None;
+                wanted.tried = Instant::now();
+            }
+        }
+    }
+
     /// Reads again each pane that wrote since it was last read, embeds
     /// its new chunks and forgets those gone; forgets panes gone. It
     /// keeps each chunk's text, for a search to show without reading
@@ -631,6 +688,7 @@ impl Search {
                 None if self.session.gone() => return Err("the session ended".to_owned()),
                 Some(_) | None => {}
             }
+            self.want_model();
             if self.indexed_at.elapsed() >= EVERY {
                 self.indexed_at = Instant::now();
                 let _ = self.index();
@@ -643,8 +701,14 @@ impl Search {
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let cli = Cli::parse_from(args);
     let run = || -> Result<(), String> {
+        let mut wanted = None;
         let embedder = Embedder::load(&cli.model).unwrap_or_else(|err| {
-            eprintln!("imux search: {err}; searching by hashed words instead");
+            eprintln!("imux search: {err}; searching by hashed words until it is had");
+            wanted = cfg!(feature = "models").then(|| Wanted {
+                model: cli.model.clone(),
+                tried: Instant::now(),
+                loading: None,
+            });
             Embedder::Hash
         });
         let target = cli.session.clone();
@@ -655,6 +719,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             embedder,
             panes: HashMap::new(),
             indexed_at: Instant::now(),
+            wanted,
         }
         .serve()
     };

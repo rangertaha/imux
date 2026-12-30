@@ -229,6 +229,24 @@ version may break things).
 
 ### Fixed
 
+- A node whose key is on a YubiKey renews on that one, whichever others are in, and
+  tries a refused PIN once: `imux mesh unlock` takes another.
+- `imux mesh key new --yubikey --force` checks the PIN before the old key goes.
+- Ctrl+C in `imux cloud` waits for OpenTofu to hand over its state: servers made
+  were left unknown. A state older than the one kept is never taken for newer, and
+  the person's own `TF_*` settings are not its.
+- The first `imux ls` after a session was killed lists its saved layout.
+- `imux NAME enable` and `disable` reach every session running.
+- A fleet source that does not answer keeps the nodes it had and is asked again, and
+  a run on `all` or a tag says which sources are missing.
+- A copy made while a client is behind reaches its clipboard once it catches up.
+- `imux search` takes its model once it can be had: a session begun offline searched
+  by words for good.
+- A chat message too long is refused, not cut.
+- `imux mcp` never takes another session for the only one when one is busy, and finds
+  a `--config` given relative to its folder.
+- A message too big for a mesh channel is left out, and said; the channel goes on.
+- `imux subscribe` and `publish` fail when what the session says cannot be read.
 - A nushell pane shows values past 10 KiB: they were shown as nothing, as if the
   line had none. A line that runs over two minutes is waited for, not told as failed.
 - Stopping a line in a nushell pane stops the programs it started, and closing the

@@ -1498,6 +1498,8 @@ fn start(
     let exe = imux_kernel::process::this_program().map_err(failed)?;
     let mut server = imux_kernel::process::command(exe);
     if let Some(config) = config {
+        // From here, never from the folder it is started in.
+        let config = std::path::absolute(config).unwrap_or_else(|_| config.to_owned());
         server.arg("--config").arg(config);
     }
     server.args(["server", "-s", name]);
@@ -1653,6 +1655,7 @@ fn list(dir: &Path, json: bool) {
 /// answers on, left from one that died, is removed.
 fn sessions_listed(dir: &Path) -> Vec<serde_json::Value> {
     let mut sessions = Vec::new();
+    let mut dead = Vec::new();
     let running = paths::sessions(dir);
     for name in &running {
         let socket = paths::socket(dir, name);
@@ -1668,8 +1671,10 @@ fn sessions_listed(dir: &Path) -> Vec<serde_json::Value> {
             Err(_) if transport::answers(&socket) => {
                 sessions.push(serde_json::json!({ "name": name, "state": "busy" }));
             }
+            // Dead: its layout, saved, is listed below.
             Err(_) => {
                 let _ = std::fs::remove_file(&socket);
+                dead.push(name);
             }
         }
     }
@@ -1677,7 +1682,7 @@ fn sessions_listed(dir: &Path) -> Vec<serde_json::Value> {
         .map(|state| paths::saved_sessions(&state))
         .unwrap_or_default()
     {
-        if !running.contains(&name) {
+        if !running.contains(&name) || dead.contains(&&name) {
             sessions.push(serde_json::json!({ "name": name, "state": "saved" }));
         }
     }
@@ -2895,6 +2900,29 @@ fn switch_extension_here(
     Ok(())
 }
 
+/// Extension `name` as its manifest says now in every session running but
+/// `here`, which took it: one that could not is named.
+fn switched_elsewhere(dir: &Path, here: &str, name: &str) {
+    for session in paths::sessions(dir) {
+        let socket = paths::socket(dir, &session);
+        if session == here || !running(&socket) {
+            continue;
+        }
+        let taken = client::control(&socket, proto::Control::Reload).and_then(|_| {
+            client::control(
+                &socket,
+                proto::Control::Run {
+                    name: name.to_owned(),
+                    on: None,
+                },
+            )
+        });
+        if let Err(why) = taken {
+            eprintln!("imux {name}: session {session} goes on as it was: {why}");
+        }
+    }
+}
+
 fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Result<(), String> {
     if ext::own(name).is_some_and(|own| !own.built) && verb != "status" && verb != "logs" {
         return Err(format!(
@@ -2944,6 +2972,7 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
                     eprintln!("imux {name}: but {why}");
                 }
             }
+            switched_elsewhere(dir, &session, name);
             Ok(())
         }
         "start" | "stop" => {

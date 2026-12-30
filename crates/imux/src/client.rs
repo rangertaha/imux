@@ -462,12 +462,29 @@ pub(crate) fn publish(
     }
     let _ = writer.get_ref().shutdown(std::net::Shutdown::Write);
     // What the kernel said back, to its end: a refusal is an error.
-    while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
+    while let Some(said) = heard(&mut reader)? {
         if let imux_kernel::FromKernel::Refused { message, .. } = said {
             return Err(message);
         }
     }
     Ok(())
+}
+
+/// The next the session says: none once it ended, however it did.
+fn heard(reader: &mut impl io::BufRead) -> Result<Option<imux_kernel::FromKernel>, String> {
+    match imux_kernel::wire::read_from_kernel(reader) {
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(None)
+        }
+        said => said.map_err(|err| format!("what the session says: {err}")),
+    }
 }
 
 /// How `imux subscribe` prints what it receives.
@@ -527,7 +544,7 @@ pub(crate) fn subscribe(
     let mut ready = ready;
     let mut out = io::stdout().lock();
     let mut seen = 0;
-    while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
+    while let Some(said) = heard(&mut reader)? {
         match said {
             imux_kernel::FromKernel::Event { .. } if count == Some(0) => {}
             imux_kernel::FromKernel::Event { topic, data } => {

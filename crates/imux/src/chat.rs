@@ -199,9 +199,12 @@ fn me_of(text: &str) -> Option<Me> {
 fn clean_text(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .take(4000)
+        .take(LONGEST)
         .collect()
 }
+
+/// The longest a message is, in characters.
+const LONGEST: usize = 4000;
 
 /// The most members kept: past it, those heard from longest ago go.
 const MEMBERS_KEPT: usize = 1000;
@@ -457,6 +460,12 @@ impl Chat {
         self.activate(now);
         // Kept as one from elsewhere is: no escape, no NUL, sent on or
         // read back (chat.read).
+        let long = text.trim().chars().count();
+        if long > LONGEST {
+            return Err(format!(
+                "not sent: {long} characters, and a message is {LONGEST} at most"
+            ));
+        }
         let text = clean_text(text.trim());
         let text = text.trim();
         if text.is_empty() {
