@@ -32,7 +32,9 @@ if args[0] == "init":
     assert "backend \"http\"" in open("backend.tf").read()
     assert ask("GET", password="guess") == 401
 elif args[0] == "plan":
-    wanted = {} if "-destroy" in args else json.load(open("imux.auto.tfvars.json"))["relays"]
+    wanted = json.load(open("imux.auto.tfvars.json"))["relays"]
+    if not wanted: sys.exit("At least one relay")
+    if "-destroy" in args: wanted = {}
     json.dump(wanted, open("plan", "w"))
 elif args[0] == "show":
     wanted, there = json.load(open("plan")), had()
@@ -65,6 +67,7 @@ esac
 /// The session: its mesh's configuration in a file.
 const IMUX: &str = r#"#!/usr/bin/env python3
 import json, os, sys
+if os.path.exists(os.environ["FAKE"] + "/no-session"): sys.exit("no session")
 at = os.environ["FAKE"] + "/config.json"; method, params = sys.argv[2], json.loads(sys.argv[3])
 if method == "mesh.configure": json.dump(params["config"], open(at, "w"))
 print(json.dumps({"config": json.load(open(at))}))
@@ -217,6 +220,41 @@ fn one_interrupted_is_finished_by_the_next() {
     let again = fake.cloud(&["add", "relay", "uk"]).unwrap();
     assert!(!again.contains("make server"), "{again}");
     assert_eq!(fake.relays().len(), 3);
+
+    // Taken away with no session to tell: told by the next run.
+    std::fs::write(fake.0.join("no-session"), "").unwrap();
+    let untold = fake.cloud(&["remove", "uk", "--yes"]).unwrap_err();
+    assert!(
+        untold.contains("gone from Google Cloud") && untold.contains("run this again"),
+        "{untold}"
+    );
+    std::fs::remove_file(fake.0.join("no-session")).unwrap();
+    assert_eq!(fake.relays().len(), 3);
+    // Gone all the same: no other command makes it again.
+    assert!(!fake.cloud(&["list"]).unwrap().contains("uk"));
+    fake.cloud(&["remove", "uk"]).unwrap();
+    assert_eq!(fake.relays().len(), 2);
+    assert!(fake.cloud(&["remove", "uk"]).is_err(), "told already");
+
+    // Added again before the session was told: with a key of its own, and
+    // the one before named no more.
+    let secret = fake.0.join("secret.imux-relay-jp-node-key");
+    let before = std::fs::read(&secret).unwrap();
+    std::fs::write(fake.0.join("no-session"), "").unwrap();
+    fake.cloud(&["remove", "jp", "--yes"]).unwrap_err();
+    std::fs::remove_file(fake.0.join("no-session")).unwrap();
+    std::fs::remove_file(&secret).unwrap(); // with its server
+    fake.cloud(&["add", "relay", "jp", "--yes"]).unwrap();
+    assert_ne!(std::fs::read(&secret).unwrap(), before);
+    assert_eq!(fake.relays().len(), 2);
+    assert!(!fake.relays().iter().any(|at| at.ends_with(&id)));
+
+    // Everything, with no session to tell: the same, run again.
+    std::fs::write(fake.0.join("no-session"), "").unwrap();
+    fake.cloud(&["destroy", "--yes"]).unwrap_err();
+    std::fs::remove_file(fake.0.join("no-session")).unwrap();
+    fake.cloud(&["destroy"]).unwrap();
+    assert_eq!(fake.relays(), ["/ip4/10.0.0.1/tcp/443/p2p/other"]);
 }
 
 /// With no OpenTofu: said how to get one, never got unasked, and what a

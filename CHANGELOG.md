@@ -232,6 +232,10 @@ version may break things).
 
 ### Fixed
 
+- `imux cp --force` over a private file: others on the machine could read
+  the new one as it was copied, and what was left of a copy cut short.
+- `imux cloud remove` cut short, or with no session to tell, is finished by
+  running it again.
 - A layout saved under a name an older imux takes since is kept, as `NAME-before`: it was
   written over.
 - The container image keeps notes in a volume of their own,

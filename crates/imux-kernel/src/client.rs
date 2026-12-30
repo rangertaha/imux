@@ -36,6 +36,16 @@ pub fn store_absent(err: &str) -> bool {
     err.contains("no store extension is running") || err.contains("no method store.")
 }
 
+/// Whether a call's failure says only that no answer came, in time or
+/// before the service went: what was asked may be done, or be done yet.
+#[must_use]
+pub fn unanswered(err: &str) -> bool {
+    err.contains(UNANSWERED)
+        || (err.contains("service ") && (err.ends_with(" went") || err.contains(" went (")))
+}
+
+const UNANSWERED: &str = "the session did not answer";
+
 /// The imux program: the one named, else `$IMUX_BIN`, else beside this
 /// program, else `imux` on the path.
 #[must_use]
@@ -222,7 +232,7 @@ impl Session {
                 Err(_) => break,
             }
         }
-        Err(format!("{method}: the session did not answer"))
+        Err(format!("{method}: {UNANSWERED}"))
     }
 
     /// The session's name now, asked of it: a rename may not have been heard

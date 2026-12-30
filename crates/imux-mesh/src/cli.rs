@@ -1332,10 +1332,13 @@ impl Extension {
                 return Ok(None);
             };
             if let Err(why) = self.keep(&now) {
-                crate::join::forget(
-                    &crate::join::replaced(Some(&now), &config, &records),
-                    &records,
-                );
+                // Left for a store that may keep the configuration yet.
+                if !imux_kernel::client::unanswered(&why) {
+                    crate::join::forget(
+                        &crate::join::replaced(Some(&now), &config, &records),
+                        &records,
+                    );
+                }
                 return Err(why);
             }
             let aside = vault::put_aside(&file)?;
@@ -1858,6 +1861,13 @@ impl Extension {
         let joined = crate::join::join(before.clone(), &join, &records)?;
         let kept = Config::from_value(&joined.config).and_then(|_| self.keep(&joined.config));
         if let Err(why) = kept {
+            // A store late, or gone as it answered, may keep the configuration yet: the secrets
+            // it names are left for it.
+            if imux_kernel::client::unanswered(&why) {
+                return Err(format!(
+                    "{why}: the network may be joined yet (imux mesh status); if not, join it again"
+                ));
+            }
             crate::join::forget(&joined.written, &records);
             return Err(why);
         }

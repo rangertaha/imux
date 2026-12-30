@@ -193,6 +193,28 @@ pub fn new_theirs(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// As [`new_theirs`], for a file to take the place of the one at `over`:
+/// never open to more than that one is, not even as it is written. With
+/// no file there (a link is none), as the umask says.
+pub fn new_theirs_over(
+    path: &std::path::Path,
+    over: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(was) = std::fs::symlink_metadata(over)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        how.mode(was.permissions().mode() & 0o666);
+    }
+    #[cfg(not(unix))]
+    let _ = over;
+    how.open(path)
+}
+
 /// File `path`, opened as `how` says, its owner's alone (0600) whether
 /// made now or there before; a link at `path` is refused, not followed.
 /// The folders above it that are missing are made 0700; those there are
@@ -580,6 +602,26 @@ fn expand_home_in(path: &str, env: Env<'_>) -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_to_take_a_private_ones_place_is_private_as_it_is_made() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("imux-dirs-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (key, part) = (dir.join("key"), dir.join("part"));
+        assert!(private_dir(&dir).is_ok() && private_file(&key, Private::New).is_ok());
+        let made = new_theirs_over(&part, &key).and_then(|part| part.metadata());
+        assert_eq!(
+            made.ok().map(|meta| meta.permissions().mode() & 0o777),
+            Some(0o600)
+        );
+        assert!(
+            new_theirs_over(&part, &key).is_err(),
+            "never over one there"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
         let pairs = pairs.to_vec();

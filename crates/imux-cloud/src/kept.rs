@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 const SETUP: &str = "cloud.setup";
 const RELAY: &str = "cloud.relay";
+/// A relay gone, by its ID, that the session was not told of yet.
+const GONE: &str = "cloud.gone";
 const STATE: &str = "cloud.state";
 /// The one cloud there is so far, as setup and state are named.
 const GOOGLE: &str = "google";
@@ -132,6 +134,32 @@ impl Records {
     /// Relay `name` kept no longer.
     pub fn forget_relay(&self, name: &str) -> Result<(), String> {
         self.0.delete(RELAY, name).map(drop)
+    }
+
+    /// Relay `name`, its server gone, kept no longer but for its ID: the
+    /// session's mesh is to be told ([`Self::untold`]).
+    pub fn relay_gone(&self, name: &str, relay: &Relay) -> Result<(), String> {
+        self.write(GONE, &relay.id, &name)?;
+        self.forget_relay(name)
+    }
+
+    /// The relays gone that the session's mesh was not told of: the ID
+    /// and the name of each.
+    pub fn untold(&self) -> Result<Vec<(String, String)>, String> {
+        self.0
+            .names(GONE)?
+            .into_iter()
+            .filter_map(|(id, _)| match self.read(GONE, &id) {
+                Ok(name) => name.map(|name| Ok((id, name))),
+                Err(why) => Some(Err(why)),
+            })
+            .collect()
+    }
+
+    /// The session's mesh told of those `gone`.
+    pub fn told(&self, gone: &[(String, String)]) -> Result<(), String> {
+        gone.iter()
+            .try_for_each(|(id, _)| self.0.delete(GONE, id).map(drop))
     }
 
     /// OpenTofu's state, as it wrote it.

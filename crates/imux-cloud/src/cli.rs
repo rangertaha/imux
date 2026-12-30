@@ -480,11 +480,17 @@ fn add(cli: &Cli, places: &[String], yes: bool) -> Result<(), String> {
             work.records.keep_relay(&name, relay)?;
         }
     }
-    let ids: Vec<String> = relays.iter().map(|(_, relay)| relay.id.clone()).collect();
+    let untold = work.records.untold()?;
+    let ids: Vec<String> = relays
+        .iter()
+        .map(|(_, relay)| relay.id.clone())
+        .chain(untold.iter().map(|(id, _)| id.clone()))
+        .collect();
     let at = addresses(&tofu.output()?, &relays);
     let restart = Mesh(cli).learns(&at, &ids).map_err(|why| {
         format!("the relays are made, but this session did not learn them (run it again): {why}")
     })?;
+    work.records.told(&untold)?;
     println!("\nThis session's mesh.toml names them. On each other node:\n\nrelays = [");
     for at in &at {
         println!("  \"{at}\",");
@@ -517,15 +523,46 @@ fn list(work: &Work) -> Result<(), String> {
 /// Takes relays `names` away, or with none everything.
 fn remove(cli: &Cli, names: Option<&[String]>, yes: bool) -> Result<(), String> {
     let work = Work::start()?;
-    let setup = work.setup()?;
     let relays = work.records.relays()?;
+    let untold = work.records.untold()?;
+    let there = |name: &String| relays.iter().any(|(is, _)| is == name);
     if let Some(name) = names
         .into_iter()
         .flatten()
-        .find(|name| !relays.iter().any(|(is, _)| is == *name))
+        .find(|name| !there(name) && !untold.iter().any(|(_, is)| is == *name))
     {
         return Err(format!("no relay {name}: imux cloud list"));
     }
+    // With all of them gone already, only the session is left to tell.
+    let to_go = match names {
+        Some(names) => names.iter().any(there),
+        None => !relays.is_empty() || untold.is_empty(),
+    };
+    if to_go {
+        take_away(&work, relays, names, yes)?;
+        println!("gone from Google Cloud");
+    }
+    let untold = work.records.untold()?;
+    let ids: Vec<String> = untold.iter().map(|(id, _)| id.clone()).collect();
+    let restart = Mesh(cli).learns(&[], &ids).map_err(|why| {
+        format!("this session's mesh.toml still names them, run this again to finish: {why}")
+    })?;
+    work.records.told(&untold)?;
+    if restart {
+        println!("{RESTART}");
+    }
+    Ok(())
+}
+
+/// The servers of those of `relays` that `names` names (none: of all)
+/// taken away, and noted as gone.
+fn take_away(
+    work: &Work,
+    relays: Vec<(String, Relay)>,
+    names: Option<&[String]>,
+    yes: bool,
+) -> Result<(), String> {
+    let setup = work.setup()?;
     let (gone, left): (Vec<_>, Vec<_>) = relays
         .into_iter()
         .partition(|(is, _)| names.is_none_or(|names| names.contains(is)));
@@ -539,18 +576,8 @@ fn remove(cli: &Cli, names: Option<&[String]>, yes: bool) -> Result<(), String> 
         agreed(&changes, &setup.project, false, yes)?;
     }
     tofu.apply()?;
-    for (name, _) in &gone {
-        work.records.forget_relay(name)?;
-    }
-    println!("gone from Google Cloud");
-    let ids: Vec<String> = gone.into_iter().map(|(_, relay)| relay.id).collect();
-    let restart = Mesh(cli)
-        .learns(&[], &ids)
-        .map_err(|why| format!("this session's mesh.toml still names them: {why}"))?;
-    if restart {
-        println!("{RESTART}");
-    }
-    Ok(())
+    gone.iter()
+        .try_for_each(|(name, relay)| work.records.relay_gone(name, relay))
 }
 
 fn run(cli: &Cli) -> Result<(), String> {

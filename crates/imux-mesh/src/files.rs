@@ -1761,7 +1761,7 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     }
     found_elsewhere(&landing.index, chunks, &mut found).await?;
     let size: u64 = chunks.iter().map(|chunk| u64::from(chunk.len)).sum();
-    let out = imux_kernel::dirs::new_theirs(&part)
+    let out = imux_kernel::dirs::new_theirs_over(&part, path)
         .and_then(|out| out.set_len(size).map(|()| out))
         .map_err(|err| format!("{}: {err}", part.display()))?;
     let out = std::sync::Arc::new(out);

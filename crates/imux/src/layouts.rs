@@ -58,7 +58,16 @@ pub(crate) fn load(path: &Path) -> io::Result<Loaded> {
         {
             eprintln!("imux: the layout stays a file: {why}");
         }
-        return Ok(loaded);
+        match loaded {
+            // An older imux's, by the name of one in the database: that
+            // one is still good.
+            Loaded::SetAside { to, why } if mark(path).exists() => eprintln!(
+                "imux: {} did not read ({why:?}); moved to {}, the layout before it used",
+                path.display(),
+                to.display()
+            ),
+            loaded => return Ok(loaded),
+        }
     }
     let state = state.map_err(io::Error::other)?.ok_or_else(|| {
         io::Error::other("it is in imux's database, which this imux cannot open here")
@@ -204,8 +213,8 @@ pub(crate) fn remove(path: &Path) -> Result<(), String> {
         && let Some(state) = state(path)?
     {
         // The file's is the one its name is known by: the other stays.
-        let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
-        keep_other(&state, path, &text)?;
+        let text = std::fs::read(path).map_err(|err| err.to_string())?;
+        keep_other(&state, path, &String::from_utf8_lossy(&text))?;
     }
     gone(path)?;
     if mark(path).exists() {
@@ -362,6 +371,14 @@ mod tests {
         std::fs::write(&path, layout("six")).unwrap();
         assert_eq!(loaded(&path).as_deref(), Some("six"));
         assert!(!exists(&dir.join("work-before-5.json")));
+        // One that does not read takes no name from the layout before it.
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(loaded(&path).as_deref(), Some("six"));
+        assert!(!path.exists());
+        std::fs::write(&path, b"\xff").unwrap();
+        remove(&path).unwrap();
+        assert!(!exists(&path));
+        assert_eq!(before("work-before-5.json").as_deref(), Some("six"));
         // A name as long as they go: the other's is no longer.
         let long = dir.join(format!("{}.json", "n".repeat(crate::paths::LONGEST_NAME)));
         save(&long, &layout("seven")).unwrap();
