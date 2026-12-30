@@ -446,3 +446,55 @@ fn a_renamed_session_takes_its_history_with_it() {
     let left = session.call_in("other", "store.search", old);
     assert_eq!(left, Ok(serde_json::json!([])));
 }
+
+/// A store started again goes on archiving what the one before it did:
+/// the rest of a long task is there to be found.
+#[test]
+fn a_store_started_again_goes_on_with_the_panes_it_archived() {
+    let session = session("again");
+    // The store as its manifest runs it, its process known.
+    let line = format!(
+        "echo $$ > '{}'; exec '{}'",
+        session.dir.join("store.pid").display(),
+        env!("CARGO_BIN_EXE_imux-store")
+    );
+    std::fs::write(
+        session.dir.join("config/imux/extensions/store.toml"),
+        format!(
+            "command = {}\nrole = \"admin\"\n",
+            serde_json::json!(["sh", "-c", line])
+        ),
+    )
+    .unwrap();
+    session.new_session("store");
+    session.until("store.events", "{}", |_| true);
+    let mark = session.dir.join("go");
+    let opened = session
+        .call(
+            "pane.open",
+            &serde_json::json!({ "command": ["sh", "-c", format!(
+                "echo before; until [ -e '{}' ]; do sleep 0.1; done; echo quokka after; sleep 60",
+                mark.display()
+            )] })
+            .to_string(),
+        )
+        .unwrap();
+    let pane = opened["pane"].as_u64().unwrap();
+    session
+        .call(
+            "store.watch",
+            &format!(r#"{{"pane": {pane}, "title": "long"}}"#),
+        )
+        .unwrap();
+    // Killed, it is started again by the session.
+    let store = std::fs::read_to_string(session.dir.join("store.pid")).unwrap();
+    let killed = Command::new("kill").arg("-9").arg(store.trim()).status();
+    assert!(killed.unwrap().success());
+    std::thread::sleep(Duration::from_secs(1));
+    session.until("store.events", "{}", |_| true);
+    std::fs::write(&mark, "").unwrap();
+    let hits = session.until("store.search", r#"{"text": "quokka"}"#, |hits| {
+        hits.as_array().is_some_and(|hits| !hits.is_empty())
+    });
+    assert_eq!(hits[0]["title"], "long", "{hits}");
+}

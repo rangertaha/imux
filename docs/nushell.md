@@ -155,4 +155,5 @@ imux sub 'build.*' -n 3 | get data
 ```
 
 `imux sub` keeps reading until it is stopped: `first`, `take` and
-`--count` stop it, and so does Ctrl+C. Its subscription ends with it.
+`--count` stop it, and so does Ctrl+C. Its subscription ends with it; after
+`first` or `take`, when the topic's next message comes.

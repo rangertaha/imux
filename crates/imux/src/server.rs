@@ -426,6 +426,7 @@ fn shareable(layout: &mut i3tui_tiles::state::State) {
 /// out ([`shareable`], [`ungated_panes`]).
 fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneState>) {
     for pane in panes {
+        no_draft(pane);
         if pane.component == term::NAME
             && let Some(saved) = pane.state.as_object_mut()
         {
@@ -433,6 +434,7 @@ fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneStat
             saved.remove("ask");
             saved.remove("gate");
             saved.remove("restore_gated");
+            saved.remove(term::ALONE);
         }
     }
 }
@@ -447,13 +449,25 @@ fn ungated(layout: &mut i3tui_tiles::state::State) {
 /// Each of `panes` that is a terminal, its gate left out ([`ungated`]).
 fn ungated_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneState>) {
     for pane in panes {
+        no_draft(pane);
         if pane.component == term::NAME
             && let Some(saved) = pane.state.as_object_mut()
         {
             saved.remove("ask");
             saved.remove("gate");
             saved.remove("restore_gated");
+            saved.remove(term::ALONE);
         }
+    }
+}
+
+/// A chat pane's line not sent yet left out: its writer's, never passed
+/// on in a layout's file nor taken from one.
+fn no_draft(pane: &mut i3tui_tiles::PaneState) {
+    if pane.component == crate::chat::NAME
+        && let Some(saved) = pane.state.as_object_mut()
+    {
+        saved.remove(crate::chat::UNSENT);
     }
 }
 
@@ -466,6 +480,10 @@ fn ask_first(state: &mut i3tui_tiles::State) {
     for pane in state.panes.values_mut() {
         if pane.component != term::NAME {
             continue;
+        }
+        // What opened it opens its gate again, as the session comes back.
+        if let Some(saved) = pane.state.as_object_mut() {
+            saved.remove(term::ALONE);
         }
         let spawn = Spawn::from_saved(Some(&pane.state));
         if !spawn.command.is_empty()
@@ -731,7 +749,7 @@ impl Components for Parts {
             return Some(Box::new(crate::feed::Feed::new(named, &self.shell)));
         }
         if name == crate::chat::NAME {
-            return Some(Box::new(crate::chat::ChatPane::new(&self.shell)));
+            return Some(Box::new(crate::chat::ChatPane::new(saved, &self.shell)));
         }
         if name == crate::tutor::NAME {
             return Some(Box::new(crate::tutor::TutorPane::new(saved, &self.shell)));
@@ -765,7 +783,16 @@ impl Components for Parts {
             script::emit("pane-open", name);
             return Some(Box::new(pane));
         }
-        let spawn = Spawn::from_saved(saved);
+        let mut spawn = Spawn::from_saved(saved).alone(saved);
+        // Its note's file anew: the copy went with the editor before.
+        if let Some(id) = &spawn.note
+            && let Err(why) = crate::notes::Notes::default().for_editor(id)
+        {
+            // Deleted since: a shell in its place, never the panes closed
+            // with it refused, nor its editor on an empty file.
+            eprintln!("imux: {why}");
+            spawn = Spawn::default();
+        }
         // A warm shell is any plain one's: an iterm's too, shown so.
         let plain = Spawn {
             iterm: false,
@@ -2754,6 +2781,7 @@ impl Session {
         share_iterm_editor(self.manager.config(), &self.shell);
         // The changes only: a store reads every note when it comes
         // (note.list whole), so no one else is told them all again.
+        self.notes_found();
         self.notes.editors_open(&self.manager.all_panes());
         let (saved, gone) = self.notes.changes();
         if !self.kernel.heard("note.saved") && !self.kernel.heard("note.deleted") {
@@ -2767,8 +2795,26 @@ impl Session {
         }
     }
 
+    /// The editors of notes in panes made again (an undo, a session
+    /// brought back), each known by its note's name as one just opened is.
+    fn notes_found(&mut self) {
+        for pane in self.manager.all_panes() {
+            if self.notes.editors.values().any(|open| *open == pane) {
+                continue;
+            }
+            if let Some(id) = self
+                .manager
+                .pane_report(pane)
+                .and_then(|report| report["note"].as_str().map(str::to_owned))
+            {
+                self.notes.editors.entry(id).or_insert(pane);
+            }
+        }
+    }
+
     /// Note `id` in the editor, in a pane of its own: each save kept.
     fn open_note(&mut self, id: &str) -> Result<String, String> {
+        self.notes_found();
         // Open already: gone to, typing into it, as the chat is.
         if let Some(&pane) = self.notes.editors.get(id)
             && self.manager.all_panes().contains(&pane)
@@ -2797,6 +2843,7 @@ impl Session {
             command,
             cwd: path.parent().map(std::path::Path::to_path_buf),
             name: Some(format!("note · {title}")),
+            note: Some(id.to_owned()),
             ..Spawn::default()
         };
         let pane = self
@@ -4519,6 +4566,7 @@ impl Session {
                     // A file to own is the session's to give, never a
                     // caller's.
                     owns: None,
+                    note: None,
                     iterm: kind.as_deref() == Some(crate::iterm::KIND),
                 };
                 let (component, saved) = match kind.as_deref() {
@@ -5410,6 +5458,7 @@ impl Session {
     /// or its last pane closed.
     fn finish(&mut self) {
         // What the notes' editors wrote last.
+        self.notes_found();
         self.notes.editors_open(&[]);
         // The scripts' programs end with the session, given their grace.
         for ending in script::end_programs() {
@@ -8457,6 +8506,23 @@ mod id_tests {
     use super::{
         IdLock, forget_records_in, gates_kept, hold_lock, runs_held, shareable_panes, ungated_panes,
     };
+
+    #[test]
+    fn a_layout_exported_or_imported_keeps_no_line_not_sent() {
+        let pane = serde_json::json!({
+            "component": crate::chat::NAME, "label": null,
+            "state": { crate::chat::UNSENT: "between us" },
+            "model": { "start": {}, "transitions": {}, "emissions": {}, "tried": 0, "hit": 0, "at": null },
+        });
+        let mut pane: i3tui_tiles::PaneState =
+            serde_json::from_value(pane).unwrap_or_else(|err| panic!("{err}"));
+        let mut imported = pane.clone();
+        shareable_panes(std::iter::once(&mut pane));
+        ungated_panes(std::iter::once(&mut imported));
+        for pane in [pane, imported] {
+            assert!(!pane.state.to_string().contains("between us"));
+        }
+    }
 
     #[test]
     fn a_layout_exported_or_imported_keeps_no_gate() {

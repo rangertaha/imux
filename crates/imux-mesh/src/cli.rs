@@ -473,6 +473,11 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
     let mut peers = toml::Table::new();
     peers.insert("inviter".to_owned(), toml::Value::Table(peer));
     let mut file = toml::Table::new();
+    // A private network's node answers none without its key, one invited
+    // no more than another.
+    if let Some(pnet) = kept["config"]["pnet"].as_str() {
+        file.insert("pnet".to_owned(), pnet.into());
+    }
     file.insert("peer".to_owned(), toml::Value::Table(peers));
     config::write_private(&path, file.to_string().as_bytes())
         .map_err(|err| format!("{}: {err}", path.display()))?;
@@ -697,13 +702,20 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
             .to_string())
         }
         pki::Keys::Rotate { status } => rotate(cli, &place, *status).map(|said| said.to_string()),
-        pki::Keys::Seal { slot } => {
+        pki::Keys::Seal { named } => {
+            let slot = token.slot_for(named.as_deref().unwrap_or("9d")).slot;
+            if named.as_ref().is_some_and(|named| *named != slot) {
+                return Err(format!(
+                    "which slot: {}?",
+                    [named.as_deref().unwrap_or_default(), &slot].join(" or ")
+                ));
+            }
             let module = token
                 .pkcs11
                 .as_ref()
                 .ok_or("the YubiKey's module: --pkcs11 (libykcs11.so)")?;
             let key = node_key(cli)?;
-            let unlock = vault::Unlock::token(module, slot)?;
+            let unlock = vault::Unlock::token(module, &slot)?;
             // Sealed and opened again (a touch) before the unlock is
             // written and the open file goes.
             place.take_in(&unlock, &key)?;
@@ -1194,9 +1206,10 @@ impl Extension {
                 .call("pane.focus", json!({ "pane": pane }))
                 .map(|_| ());
         }
-        let opened = self
-            .session
-            .call("pane.open", json!({ "kind": "feed", "name": "mesh" }))?;
+        let opened = self.session.call(
+            "pane.open",
+            json!({ "kind": "feed", "name": "mesh", "owned": true }),
+        )?;
         let pane = opened["pane"]
             .as_u64()
             .ok_or("pane.open answered no pane")?;

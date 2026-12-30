@@ -418,8 +418,11 @@ impl Store {
     /// [`Store::watch`] for an event, which nobody waits on: a failure
     /// told on stderr, as a database write's is.
     fn watch_told(&mut self, pane: u32, title: &str) {
-        if let Err(err) = self.watch(pane, title) {
-            eprintln!("imux store: archiving {title}: {err}");
+        let already = self.watched.contains_key(&pane);
+        match self.watch(pane, title) {
+            Ok(()) if !already => self.note_watched(pane, title),
+            Ok(()) => {}
+            Err(err) => eprintln!("imux store: archiving {title}: {err}"),
         }
     }
 
@@ -472,6 +475,58 @@ impl Store {
         });
         self.watched.insert(pane, Pane::new(title, Instant::now()));
         Ok(())
+    }
+
+    /// Notes that pane `pane` is archived under `title`, known by its
+    /// program: a store started after this one ended goes on with it.
+    fn note_watched(&mut self, pane: u32, title: &str) {
+        let pid = self
+            .session
+            .call("pane.list", json!({}))
+            .ok()
+            .and_then(|panes| pid_of(&panes, pane));
+        if let Some(pid) = pid {
+            self.db.keep_event(
+                &self.session.name,
+                WATCHED,
+                &json!({ "pane": pane, "title": title, "pid": pid }),
+            );
+        }
+    }
+
+    /// The panes the store before this one archived, their programs
+    /// running still: archived on.
+    fn watch_again(&mut self) {
+        let Ok(panes) = self.session.call("pane.list", json!({})) else {
+            return;
+        };
+        let known = self.db.query(
+            "SELECT data FROM event WHERE topic = ? ORDER BY id DESC",
+            &[WATCHED.into()],
+        );
+        let known = match known {
+            Ok(known) => known,
+            Err(err) => {
+                eprintln!("imux store: the panes archived before: {err}");
+                return;
+            }
+        };
+        for row in known {
+            let data = match &row["data"] {
+                Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+                data => data.clone(),
+            };
+            if let Some(pane) = data["pane"]
+                .as_u64()
+                .and_then(|pane| u32::try_from(pane).ok())
+                && let Some(title) = data["title"].as_str()
+                && data["pid"]
+                    .as_u64()
+                    .is_some_and(|pid| pid_of(&panes, pane) == Some(pid))
+            {
+                self.watch_told(pane, title);
+            }
+        }
     }
 
     /// Writes what the watched panes wrote, a chunk at a time, and drops
@@ -652,7 +707,11 @@ impl Store {
                 let pane = imux_kernel::params::pane(params.get("pane"))?
                     .ok_or("store.watch: which pane?")?;
                 let title = given(params, "title")?.unwrap_or_else(|| format!("pane {pane}"));
+                let already = self.watched.contains_key(&pane);
                 self.watch(pane, &title)?;
+                if !already {
+                    self.note_watched(pane, &title);
+                }
                 Ok(json!({ "pane": pane }))
             }
             "store.query" => {
@@ -795,6 +854,7 @@ impl Store {
         )?;
         self.keep_notes();
         self.give_channels();
+        self.watch_again();
         loop {
             match self.session.next(Duration::from_millis(500)) {
                 Some(FromKernel::Call {
@@ -900,6 +960,18 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The event a pane's archiving is noted as.
+const WATCHED: &str = "store.watched";
+
+/// The program running in pane `pane`, as `pane.list` answered `panes`.
+fn pid_of(panes: &Value, pane: u32) -> Option<u64> {
+    panes
+        .as_array()?
+        .iter()
+        .find(|row| row["pane"] == pane && row["status"]["exited"] == false)?["status"]["pid"]
+        .as_u64()
 }
 
 /// The least role that may call the store's `method`: searching a

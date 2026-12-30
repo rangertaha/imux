@@ -4,6 +4,7 @@
 
 use std::io::BufRead as _;
 use std::process::Stdio;
+use std::sync::mpsc::RecvTimeoutError;
 
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
 use nu_protocol::{
@@ -660,8 +661,17 @@ impl PluginCommand for Sub {
         let Some(out) = child.stdout.take() else {
             return Err(failed(call, "imux subscribe gave no output".to_owned()));
         };
+        let (said, lines) = std::sync::mpsc::sync_channel(64);
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if said.send(line).is_err() {
+                    return;
+                }
+            }
+        });
         let messages = Messages {
-            lines: std::io::BufReader::new(out).lines(),
+            lines,
+            signals: engine.signals().clone(),
             child,
             span: call.head,
             ended: false,
@@ -673,11 +683,16 @@ impl PluginCommand for Sub {
     }
 }
 
+/// How often a Ctrl+C is looked for while no message comes.
+const SIGNALS_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The messages `imux subscribe --json` prints, as nu records; its
 /// program ended once they are no longer read (the stream dropped, a
 /// `first` satisfied).
 struct Messages {
-    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+    lines: std::sync::mpsc::Receiver<String>,
+    /// Ctrl+C, looked for while no message comes.
+    signals: nu_protocol::Signals,
     child: std::process::Child,
     span: Span,
     /// Whether its end was said.
@@ -689,8 +704,11 @@ impl Iterator for Messages {
 
     fn next(&mut self) -> Option<Value> {
         loop {
-            let Some(Ok(line)) = self.lines.next() else {
-                return self.end();
+            let line = match self.lines.recv_timeout(SIGNALS_EVERY) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Timeout) if self.signals.interrupted() => return None,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return self.end(),
             };
             if line.trim().is_empty() {
                 continue;

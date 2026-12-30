@@ -824,6 +824,9 @@ fn wrapped(text: &str, room: usize) -> Vec<String> {
     rows
 }
 
+/// Where a chat pane saves the line typed and not sent yet.
+pub(crate) const UNSENT: &str = "unsent";
+
 /// The chat's pane: the messages, the line typed under them.
 pub(crate) struct ChatPane {
     shell: Arc<Shell>,
@@ -844,11 +847,12 @@ impl ChatPane {
 }
 
 impl ChatPane {
-    pub(crate) fn new(shell: &Arc<Shell>) -> Self {
+    pub(crate) fn new(saved: Option<&serde_json::Value>, shell: &Arc<Shell>) -> Self {
         shell.chat().activate(crate::term::now_ms());
+        let unsent = saved.and_then(|saved| saved[UNSENT].as_str());
         Self {
             shell: Arc::clone(shell),
-            line: i3tui_tiles::LineEdit::default(),
+            line: unsent.map_or_else(i3tui_tiles::LineEdit::default, i3tui_tiles::LineEdit::of),
             back: 0,
             page: 10,
             drawn: u64::MAX,
@@ -912,6 +916,11 @@ impl ChatPane {
 }
 
 impl Component for ChatPane {
+    /// The line typed and not sent yet.
+    fn save(&self) -> serde_json::Value {
+        serde_json::json!({ UNSENT: self.line.text() })
+    }
+
     /// The wheel scrolls back through what was said, as `PageUp` does.
     fn scroll(&mut self, down: bool, lines: usize, _pane: &mut PaneCtx<'_>) -> Outcome {
         self.back = if down {

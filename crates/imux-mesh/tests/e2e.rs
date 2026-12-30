@@ -1054,6 +1054,40 @@ fn an_operator_has_no_more_than_its_most_of_runs_going_on_a_node() {
     assert_eq!(panes, 1 + 16);
 }
 
+/// On a private network the invited side shows its key too, or no node
+/// would answer it.
+#[test]
+fn an_invitation_is_accepted_on_a_private_network() {
+    let (a, b) = (Node::new("pnetinva"), Node::new("pnetinvb"));
+    let key = a.mesh(&["pnet-key"]);
+    assert!(key.status.success(), "{key:?}");
+    for node in [&a, &b] {
+        let file = node.dir.join("swarm.key");
+        std::fs::write(&file, &key.stdout).unwrap();
+        std::fs::write(
+            node.dir.join("config/imux/mesh.toml"),
+            format!(
+                "pnet = \"{}\"\nlisten = [\"/ip4/127.0.0.1/udp/{}/quic-v1\"]\n",
+                file.display(),
+                port()
+            ),
+        )
+        .unwrap();
+        let new = node.imux(&["new", "-s", node.name, "-d", "--", "sh"]);
+        assert!(new.status.success(), "{new:?}");
+        let _ = node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        });
+    }
+    let invited = a.mesh(&["invite", "b"]);
+    assert!(invited.status.success(), "{invited:?}");
+    let code = String::from_utf8(invited.stdout).unwrap();
+    let accepted = b.mesh(&["accept", code.trim(), "--name", "a"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+}
+
 #[test]
 fn an_invitation_makes_two_nodes_peers_each_with_the_role_its_side_gave() {
     let (a, b) = (Node::new("invitea"), Node::new("inviteb"));

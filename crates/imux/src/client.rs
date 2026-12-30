@@ -308,6 +308,9 @@ pub(crate) fn stream(
     name: &str,
     send: bool,
 ) -> Result<(), String> {
+    if send && crate::streams::read_only(name) {
+        return Err(format!("{name} is only read: nothing can be sent to it"));
+    }
     let (mut stream, reply) = ask(
         socket,
         &held(Request::Stream {

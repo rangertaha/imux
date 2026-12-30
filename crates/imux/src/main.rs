@@ -2300,8 +2300,12 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
         Command::Capture { at, scrollback } => {
             let (socket, pane) = at.found(dir)?;
             let read = client::control(&socket, proto::Control::Read { pane, scrollback })?;
-            print!("{}", read["text"].as_str().unwrap_or_default());
-            Ok(())
+            // Read no further (`| head`): done, not an error.
+            let text = read["text"].as_str().unwrap_or_default();
+            match std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes()) {
+                Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => Err(err.to_string()),
+                _ => Ok(()),
+            }
         }
         Command::Run { name, line } => {
             let socket = paths::socket(dir, &target(name)?);

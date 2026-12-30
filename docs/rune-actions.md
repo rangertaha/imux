@@ -125,7 +125,7 @@ publishes under `action.`, so none is passed off as triggered.
 `imux::listen` takes a kernel topic too, or a pattern (`pane.exited`,
 `build.*`, an extension's topic): any name that is no action's. The
 function gets `#{ topic, data }` for each event; the session subscribes
-for the scripts as a viewer, which hears all a viewer may. Each listener
+for the scripts as an operator: what was typed (`input.history`) is heard too. Each listener
 runs held to the role in effect when it began to listen, and to the
 trigger's caller's; a topic's to an operator's at most, as any operator
 may publish one, unless only the session publishes it (its own topics:

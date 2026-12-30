@@ -1018,7 +1018,7 @@ Usage: imux store [OPTIONS]
 Options:
   -t, --target <SESSION>             The session [default: the one this runs in, else 0]
       --db <DB>                      The database's folder [default: `$XDG_STATE_HOME/imux/store`]
-      --archive-mb <ARCHIVE_MB>      The archive's size cap, in megabytes [default: 200]
+      --archive-mb <ARCHIVE_MB>      The archive's size cap, in megabytes; 0 is none [default: 200]
       --metrics-days <METRICS_DAYS>  How many days of metrics samples are kept; 0 keeps them for
                                      ever [default: 7]
       --event-days <EVENT_DAYS>      How many days of events are kept; 0 keeps them for ever
@@ -1693,8 +1693,8 @@ Seal this node's key to a `YubiKey` (--pkcs11 MODULE): kept in the store, opened
 Usage: imux mesh key seal [OPTIONS] [SLOT]
 
 Arguments:
-  [SLOT]  The PIV slot holding the key (ykman piv keys generate --touch-policy ALWAYS 9d) [default:
-          9d]
+  [SLOT]  The PIV slot holding the key (ykman piv keys generate --touch-policy ALWAYS 9d), as --slot
+          says it [default: 9d]
 
 Options:
       --pkcs11 <PKCS11>   A PKCS#11 module: the key is on a token (a `YubiKey`: `libykcs11.so`), its

@@ -114,6 +114,10 @@ pub(crate) fn size_of(value: &serde_json::Value) -> Option<PaneSize> {
     serde_json::from_value(value.clone()).ok()
 }
 
+/// Marks a gated pane as saved: still there as it is made, no session
+/// came back with it ([`Spawn::alone`]).
+pub(crate) const ALONE: &str = "alone";
+
 /// What a terminal pane runs, and where: kept with the layout.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(
@@ -160,6 +164,9 @@ pub(crate) struct Spawn {
     /// input box at its foot, its output above in blocks. Saved as
     /// `"kind": "iterm"`.
     pub(crate) iterm: bool,
+    /// The note its editor writes, by name: made again, the pane has that
+    /// note's file anew, as its copy went with the editor before.
+    pub(crate) note: Option<String>,
 }
 
 impl Spawn {
@@ -220,6 +227,10 @@ impl Spawn {
             no_echo: flag("no_echo"),
             size: saved.get("size").and_then(size_of),
             owns: saved.get("owns").and_then(serde_json::Value::as_u64),
+            note: saved
+                .get("note")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             iterm: saved.get("kind").and_then(serde_json::Value::as_str)
                 == Some(crate::iterm::KIND),
         }
@@ -267,6 +278,9 @@ impl Spawn {
             let (rows, cols): (u16, u16) = size.into();
             saved.insert("size".to_owned(), serde_json::json!([rows, cols]));
         }
+        if let Some(note) = &self.note {
+            saved.insert("note".to_owned(), note.clone().into());
+        }
         if self.iterm {
             saved.insert("kind".to_owned(), crate::iterm::KIND.into());
         }
@@ -286,6 +300,17 @@ impl Spawn {
             spawn.gate = false;
         }
         spawn
+    }
+
+    /// What a pane made again alone (`undo`) runs: what would open its
+    /// gate does so only as a session comes back, so it asks instead.
+    pub(crate) fn alone(mut self, saved: Option<&serde_json::Value>) -> Self {
+        if self.gate && saved.is_some_and(|saved| saved[ALONE] == true) {
+            self.gate = false;
+            self.restore_gated = false;
+            self.ask = true;
+        }
+        self
     }
 
     /// The name of what it runs: the program's file name.
@@ -4485,6 +4510,7 @@ impl Component for Terminal {
             .collect();
         Some(serde_json::json!({
             "terminal": self.id,
+            "note": self.spawn.note,
             "iterm": self.is_iterm(),
             "program": self.spawn.program(),
             "pid": pid,
@@ -4662,10 +4688,20 @@ impl Component for Terminal {
     fn save(&self) -> serde_json::Value {
         let mut spawn = self.spawn.to_restore();
         spawn.ask = self.asking();
-        if let Some(cwd) = self.program_cwd() {
+        // A shell comes back where it was; a command where it was started,
+        // as its own `cd web` would be done again from there.
+        if is_shell(&spawn.command)
+            && let Some(cwd) = self.program_cwd()
+        {
             spawn.cwd = Some(cwd);
         }
-        spawn.to_saved()
+        let mut saved = spawn.to_saved();
+        if spawn.gate
+            && let Some(saved) = saved.as_object_mut()
+        {
+            saved.insert(ALONE.to_owned(), true.into());
+        }
+        saved
     }
 }
 
@@ -5298,6 +5334,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_gated_pane_made_again_alone_asks_rather_than_wait_for_ever() {
+        let gated = Spawn {
+            command: vec!["make".to_owned()],
+            gate: true,
+            restore_gated: true,
+            ..Spawn::default()
+        };
+        let mut saved = gated.to_saved();
+        // Just opened, or its session brought back: at its gate.
+        assert_eq!(gated.clone().alone(Some(&saved)), gated);
+        saved[ALONE] = true.into();
+        let again = Spawn::from_saved(Some(&saved)).alone(Some(&saved));
+        assert!(
+            again.ask && !again.gate && !again.restore_gated,
+            "{again:?}"
+        );
+    }
 
     #[test]
     fn a_gated_pane_comes_back_gated_only_when_opened_restore_gated() {

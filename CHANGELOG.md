@@ -232,6 +232,25 @@ version may break things).
 
 ### Fixed
 
+- A note's editor closed, then brought back by `undo` or with its session, had
+  an empty file, and saving it wrote over the note.
+- A command brought back started in the folder it had gone to, not the one it
+  was started in: its own `cd web` failed, or went one folder too far.
+- An agent's or a plan task's pane brought back by `undo` never started; it
+  asks for Enter now.
+- A plan's `y/n` question stayed when the dag extension ended, answered by
+  no one.
+- `imux rename` left an open `:mesh` tree frozen: it closes, to be opened anew.
+- An invitation to a node on a private network could not be accepted.
+- A peer's `revoke` could bar the CA whose revocation lists a node takes.
+- A store started again archives on the panes the one before it did.
+- `:chat` brought back by `undo` has the line not sent yet.
+- `imux stream --send` to a stream only read says so, not that it was sent.
+- `imux capture | head` ended in a crash message.
+- `imux mesh key seal --slot` was not read: the key went to slot 9d.
+- Ctrl+C on nushell's `imux sub` ends its subscription at once, not at the
+  topic's next message.
+- An FDC3 app started from a nu pane follows that pane's channel.
 - Candles named by a time of day or a number: a night's `00:00` went before
   its evening, a second day's `09:30` over the first's, and past a day of
   numbers they were out of order. A pick says the time as the source does.

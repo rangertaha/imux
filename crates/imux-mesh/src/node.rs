@@ -1159,6 +1159,8 @@ pub struct Node {
     dropped_said: Option<Instant>,
     /// The CA's revocation list held: the newest that checked out.
     crl: crate::cert::Revocations,
+    /// The CAs whose lists checked out here, each one's key.
+    list_signers: HashSet<PeerId>,
     /// Each admitted peer's chain, its serials and keys: revoking any
     /// ends it.
     chains: HashMap<PeerId, Chain>,
@@ -1224,6 +1226,7 @@ impl Node {
             dropped: 0,
             dropped_said: None,
             crl: crate::cert::Revocations::default(),
+            list_signers: HashSet::new(),
             chains: HashMap::new(),
             proofs: HashMap::new(),
             file: config.clone(),
@@ -2566,6 +2569,10 @@ impl Node {
         text: &str,
         keep: Keep,
     ) -> Value {
+        // Known by its lists alone where every node enrolled through a CA
+        // under it.
+        self.list_signers
+            .extend(list.signer.as_ref().map(|(_, key)| *key));
         if !self.adds(&list) {
             return json!({ "taken": false, "why": "it revokes nothing more than the lists held" });
         }
@@ -2653,7 +2660,7 @@ impl Node {
     }
 
     /// Whether `key` is a CA's this node knows: its own chain's, a held
-    /// chain's, the revocation list's signer. A peer's `revoke` never
+    /// chain's, a revocation list's signer. A peer's `revoke` never
     /// bars one: that would bar every chain under it, for good; a CA is
     /// revoked by the root's own list.
     fn is_ca_key(&self, key: &PeerId) -> bool {
@@ -2669,11 +2676,7 @@ impl Node {
         let root = self.config.ca.as_ref().map(|ca| ca.root.to_peer_id());
         own.as_ref() == Some(key)
             || root.as_ref() == Some(key)
-            || self
-                .crl
-                .signer
-                .as_ref()
-                .is_some_and(|(_, signer)| signer == key)
+            || self.list_signers.contains(key)
             || self
                 .chains
                 .values()

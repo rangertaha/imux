@@ -203,9 +203,9 @@ pub(crate) enum Keys {
     /// store, opened with its PIN and a touch; the open key file removed
     Seal {
         /// The PIV slot holding the key (ykman piv keys generate
-        /// --touch-policy ALWAYS 9d)
-        #[arg(default_value = "9d")]
-        slot: String,
+        /// --touch-policy ALWAYS 9d), as --slot says it [default: 9d]
+        #[arg(value_name = "SLOT")]
+        named: Option<String>,
     },
 }
 

@@ -52,6 +52,7 @@ A candle is `{"time": "09:30", "open": 1, "high": 2, "low": 0.5,
 shown as it is. Its high and low must hold its open and close, or the
 line is refused. Volume is optional. The chart keeps the newest 2,000.
 A time of day before the newest candle's is the next day's.
+One bar a day needs its date: two of the same time of day are one candle.
 
 ```json
 {"title": "AAPL 1m", "candles": [["09:30", 190.1, 190.6, 189.9, 190.4, 12000], ["09:31", 190.4, 190.9, 190.2, 190.8, 9000]]}

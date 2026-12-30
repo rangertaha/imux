@@ -196,6 +196,9 @@ The code (`imux-invite-1:` and base64) holds the inviting node's peer
 ID, where it listens, a throwaway key's seed and the inviting host's
 name. The inviting node lets the throwaway key through its allow list
 for one request, `mesh.invited`, until it is used or the minutes pass.
+On a private network (`pnet`), the other machine needs the network's key
+first: the code doesn't carry it.
+
 `accept` adds the inviting node as a peer, then sends, as the throwaway
 key, this node's ID, key and addresses, signed by this node's key over
 both IDs and the throwaway key's. The inviting node checks it and adds

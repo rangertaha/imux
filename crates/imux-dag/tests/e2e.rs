@@ -918,6 +918,40 @@ fn a_run_its_extension_left_is_ended_by_the_next() {
 }
 
 #[test]
+fn a_question_its_extension_left_is_closed_by_the_next() {
+    let session = Session::start("dag-asked");
+    let plan = session.dir.join("ask.toml");
+    std::fs::write(
+        &plan,
+        "[task.deploy]\nrun = \"true\"\napprove = \"Deploy?\"\n",
+    )
+    .unwrap();
+    let mut serving = session.serve();
+    session
+        .call(
+            "command.dag",
+            &serde_json::json!({ "args": plan.display().to_string() }),
+        )
+        .unwrap();
+    let asked = |session: &Session| {
+        session
+            .panes()
+            .iter()
+            .any(|pane| pane["title"] == "approve deploy")
+    };
+    wait_for("the question is asked", || asked(&session));
+    // Recorded just after it is shown.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    serving.kill().unwrap();
+    serving.wait().unwrap();
+    assert!(asked(&session), "still shown, no one left to hear it");
+    let mut next = session.serve();
+    wait_for("the question is taken away", || !asked(&session));
+    let _ = next.kill();
+    let _ = next.wait();
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn a_task_s_program_never_runs_in_a_pane_its_run_s_record_does_not_name() {
     // Killed as its task's pane is given (not yet recorded), and once

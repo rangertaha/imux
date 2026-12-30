@@ -6524,6 +6524,96 @@ fn a_session_keeps_no_layout_and_no_note_in_a_file() {
     assert!(read(&note.path()).contains("zebra crossing"));
 }
 
+/// A note's editor closed takes its copy of the note with it: made again
+/// by `undo`, it has the note's file anew, never an empty one to save over
+/// the note.
+#[test]
+fn a_note_s_editor_undone_has_the_note_and_its_name() {
+    let session = Session::start("noteundo");
+    std::fs::write(session.dir.join("config/imux/config"), "editor tail -f\n").unwrap();
+    session.imux(&["run", "-t", "noteundo", "reload"]);
+    let saved = session.call("note.save", r#"{"text": "Plans\nzebra crossing"}"#);
+    let id = saved["id"].as_str().unwrap().to_owned();
+    let editor = |session: &Session| {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["status"]["note"] == id.as_str())
+            .and_then(|pane| pane["pane"].as_u64())
+    };
+    let open = || {
+        let out = session.imux(&["run", "-t", "noteundo", &format!("note open {id}")]);
+        assert!(out.status.success(), "{out:?}");
+    };
+    // The config's editor is read each second.
+    std::thread::sleep(Duration::from_secs(2));
+    open();
+    wait_for("the note in its editor", || {
+        editor(&session).is_some_and(|pane| read_pane(&session, pane).contains("zebra crossing"))
+    });
+    let pane = editor(&session).unwrap();
+    session.call("pane.close", &format!(r#"{{"pane":{pane}}}"#));
+    std::thread::sleep(Duration::from_secs(3));
+    let out = session.imux(&["run", "-t", "noteundo", "undo"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the note in it again", || {
+        editor(&session).is_some_and(|pane| read_pane(&session, pane).contains("zebra crossing"))
+    });
+    // Opened again, it is gone to: no second editor of one note.
+    let count = session.call("pane.list", "{}").as_array().unwrap().len();
+    open();
+    assert_eq!(
+        session.call("pane.list", "{}").as_array().unwrap().len(),
+        count
+    );
+    // Deleted meanwhile: `undo` goes on, a shell where its editor was.
+    let pane = editor(&session).unwrap();
+    session.call("pane.close", &format!(r#"{{"pane":{pane}}}"#));
+    session.call("note.delete", &format!(r#"{{"id":"{id}"}}"#));
+    let out = session.imux(&["run", "-t", "noteundo", "undo"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        session.call("pane.list", "{}").as_array().unwrap().len(),
+        count
+    );
+    assert_eq!(editor(&session), None);
+}
+
+/// A command brought back starts in the folder it was started in, not
+/// the one it went to itself: it goes there again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_undone_starts_where_it_was_started() {
+    let session = Session::start("undocwd");
+    let folder = session.dir.join("proj");
+    std::fs::create_dir_all(folder.join("web")).unwrap();
+    let open = serde_json::json!({
+        "command": ["sh", "-c", "cd web && echo in $(basename $PWD) && sleep 60"],
+        "cwd": folder, "hold": true, "name": "dev",
+    });
+    let pane = session.call("pane.open", &open.to_string())["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("it in its folder", || {
+        read_pane(&session, pane).contains("in web")
+    });
+    session.call("pane.close", &format!(r#"{{"pane":{pane}}}"#));
+    let out = session.imux(&["run", "-t", "undocwd", "undo"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("it there again", || {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|pane| pane["title"] == "dev")
+            .filter_map(|pane| pane["pane"].as_u64())
+            .any(|pane| read_pane(&session, pane).contains("in web"))
+    });
+}
+
 /// Variable `name` as the program in pane `pane` was started with it.
 #[cfg(target_os = "linux")]
 fn pane_variable(session: &Session, pane: u64, name: &str) -> String {

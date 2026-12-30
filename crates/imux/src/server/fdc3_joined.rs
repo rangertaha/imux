@@ -412,7 +412,12 @@ impl super::Session {
 
     /// The apps running in pane `pane`, in the order they joined.
     fn fdc3_apps_in(&self, pane: i3tui_tiles::PaneId) -> Vec<InstanceId> {
-        let Some(terminal) = self.terminal_of(pane) else {
+        // A nu pane's programs know it by a number of its own.
+        let Some(terminal) = self
+            .manager
+            .pane_report(pane)
+            .and_then(|report| crate::nu::runs_as(&report))
+        else {
             return Vec::new();
         };
         let mut apps: Vec<InstanceId> = self

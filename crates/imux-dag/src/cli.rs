@@ -453,12 +453,22 @@ impl Run {
                 _ => None,
             })
             .collect();
+        let asking: BTreeMap<String, u32> = self
+            .scheduler
+            .states()
+            .iter()
+            .filter_map(|(name, state)| match state {
+                State::Approving { pane } => Some((approval(name), *pane)),
+                _ => None,
+            })
+            .collect();
         keep_record(
             record,
             &json!({
                 "run": self.id,
                 "plan": self.title,
                 "running": running,
+                "asking": asking,
                 "opening": self.opening,
                 "kept": self.kept_panes,
                 "over": self.over,
@@ -610,7 +620,7 @@ impl Run {
             .clone()
             .unwrap_or_default();
         let opened = self.open_beside(
-            &json!({ "kind": "feed", "name": format!("approve {name}"), "beside": self.first }),
+            &json!({ "kind": "feed", "name": approval(name), "beside": self.first }),
         )?;
         let pane = opened["pane"]
             .as_u64()
@@ -633,6 +643,7 @@ impl Run {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
             return Err(format!("task {name} is no longer waiting"));
         }
+        self.write_record();
         say(&format!("ask   {name}: {question} (y/n in pane {pane})"));
         publish(
             &mut self.session,
@@ -1626,6 +1637,15 @@ fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
         if record["over"] == true {
             continue;
         }
+        // Its questions: no one is left to hear their answers.
+        for (title, pane) in record["asking"].as_object().into_iter().flatten() {
+            if listed
+                .iter()
+                .any(|listed| listed["pane"] == *pane && listed["title"] == title.as_str())
+            {
+                let _ = session.call("pane.close", json!({ "pane": pane }));
+            }
+        }
         let named = record_panes(&record);
         let tasks = record["running"]
             .as_object()
@@ -1792,6 +1812,11 @@ fn remove_bare_locks(dir: &Path, recorded: &BTreeSet<String>) {
     }
 }
 
+/// The title of the pane asking whether task `name` may start.
+fn approval(name: &str) -> String {
+    format!("approve {name}")
+}
+
 /// The panes run record `record` names: running, being opened, and kept.
 fn record_panes(record: &Value) -> Vec<u64> {
     record["running"]
@@ -1799,6 +1824,7 @@ fn record_panes(record: &Value) -> Vec<u64> {
         .into_iter()
         .chain(record["opening"].as_object())
         .chain(record["kept"].as_object())
+        .chain(record["asking"].as_object())
         .flatten()
         .filter_map(|(_, pane)| pane.as_u64())
         .collect()
