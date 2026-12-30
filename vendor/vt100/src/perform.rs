@@ -8,7 +8,7 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
             self.callbacks.unhandled_char(&mut self.screen, c);
         } else {
-            self.text(c);
+            self.text(self.screen.in_charset(c));
         }
     }
 
@@ -21,15 +21,19 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
             11 => self.vt(),
             12 => self.ff(),
             13 => self.cr(),
-            // we don't implement shift in/out alternate character sets, but
-            // it shouldn't count as an "error"
-            14 | 15 => {}
+            // imux's patch: SO and SI, to G1 and back to G0.
+            14 => self.screen.shift(1),
+            15 => self.screen.shift(0),
             _ => self.callbacks.unhandled_control(&mut self.screen, b),
         }
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, b: u8) {
-        if let Some(i) = intermediates.first() {
+        // imux's patch: the line-drawing set in G0 or G1, or another (all
+        // read as ASCII).
+        if let [set @ (b'(' | b')')] = intermediates {
+            self.screen.designate(usize::from(*set == b')'), b == b'0');
+        } else if let Some(i) = intermediates.first() {
             self.callbacks.unhandled_escape(
                 &mut self.screen,
                 Some(*i),
@@ -42,6 +46,12 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
                 b'8' => self.decrc(),
                 b'=' => self.deckpam(),
                 b'>' => self.deckpnm(),
+                // imux's patch: IND and NEL.
+                b'D' => self.lf(),
+                b'E' => {
+                    self.cr();
+                    self.lf();
+                }
                 b'M' => self.ri(),
                 b'H' => self.hts(),
                 b'c' => self.ris(),
@@ -96,6 +106,10 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
                     params,
                     self.screen.grid().size(),
                 )),
+                // imux's patch: the cursor saved and put back, as DECSC
+                // and DECRC (with parameters, `s` is another's).
+                's' if canonicalize_params_1(params, 0) == 0 && params.len() <= 1 => self.decsc(),
+                'u' if canonicalize_params_1(params, 0) == 0 && params.len() <= 1 => self.decrc(),
                 't' => {
                     let mut params_iter = params.iter();
                     let op = params_iter.next().and_then(|x| x.first().copied());

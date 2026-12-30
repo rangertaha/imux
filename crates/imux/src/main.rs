@@ -1585,16 +1585,23 @@ fn attach(socket: &Path, name: &str, read_only: bool, view: Option<&str>) -> Res
     not_nested()?;
     let mut socket = socket.to_path_buf();
     let mut name = name.to_owned();
+    let mut view = view;
     loop {
         let left = client::attach(&socket, read_only, view)
             .map_err(|err| format!("session {name}: {err}"))?;
         match left {
+            client::Left::Told(why) => {
+                println!("[{why}]");
+                return Ok(());
+            }
             client::Left::Because(why) => {
                 println!("[{why} (session {name})]");
                 return Ok(());
             }
             client::Left::Switch(to) => {
                 let to = session_name(&to)?.to_owned();
+                // A view is its session's: the next is shown as it is.
+                view = None;
                 if let Some(dir) = socket.parent() {
                     socket = paths::socket(dir, &to);
                 }

@@ -808,6 +808,11 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let run = || -> Result<(), String> {
         let target = cli.session.clone();
         if let Some(asked) = &cli.change {
+            if cli.inventory.is_some() {
+                return Err("--inventory is read by the fleet itself: \
+                     a change is made to the store's inventory"
+                    .to_owned());
+            }
             return change(&imux_program(cli.imux.clone()), target.as_deref(), asked);
         }
         let session = Session::join(

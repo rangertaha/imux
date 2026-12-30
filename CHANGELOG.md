@@ -234,6 +234,22 @@ version may break things).
 
 - `:cp`, `:forward` and `:proxy` take a word in double quotes whole: a path
   with a space was cut in two.
+- A terminal pane ignored what some programs send: the cursor saved and put
+  back (`CSI s`, `CSI u`), wrapping turned off (`tput rmam`), the line-drawing
+  characters (a dialog's box was `lqqqk`), `ESC D` and `ESC E`.
+- `imux dag`: tasks skipped because another could not start were never said to
+  be, so what waited for one waited for ever.
+- `imux attach --view NAME` made a view of that name in each session switched to.
+- Charts: `"clear": false` cleared, a candle whose high and low don't hold its
+  open and close was drawn, and a ladder's side took any number of levels.
+- `imux fleet --inventory FILE add` left the file out without a word: it is
+  refused.
+- `:!` and `exec` in a pane on `ssh web1 -p 2222` ran on port 22: ssh's options
+  after the host are kept too. `et -p 2022 web1` was on a host `2022`.
+- An iterm's Tab put a space after a word completed in part, and its output read
+  back moved up as a command wrote.
+- A held pane whose program ended went on showing its progress.
+- Detaching from a session renamed since said its old name.
 - The wheel did nothing in a held pane whose program was killed with the mouse
   on.
 - `imux keys --config FILE` was refused, and `imux progress error 150` was not.

@@ -210,6 +210,34 @@ fn failures_retry_skip_and_time_out() {
     assert!(said.contains("done  other"), "{said}");
 }
 
+/// A task that cannot start: what needs it is said to be skipped, as
+/// after one that ran and failed.
+#[test]
+fn what_needs_a_task_that_cannot_start_is_said_skipped() {
+    let session = Session::start("dag-unstarted");
+    let out = session.plan(
+        r#"
+        [settings]
+        on_failure = "continue"
+        keep = false
+        [task.a]
+        run = "true"
+        cwd = "/no/such/folder"
+        [task.b]
+        run = "true"
+        needs = ["a"]
+        [task.c]
+        run = "true"
+        needs = ["b"]
+        "#,
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("FAIL  a: not started"), "{said}");
+    for name in ["b", "c"] {
+        assert!(said.contains(&format!("skip  {name}: needs a")), "{said}");
+    }
+}
+
 #[test]
 fn a_pipeline_streams_stdout_through_a_filter_and_stderr_apart() {
     let session = Session::start("dag-pipes");

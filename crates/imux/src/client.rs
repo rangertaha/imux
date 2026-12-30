@@ -711,6 +711,9 @@ pub(crate) fn kill(socket: &Path, layout: crate::server::KillLayout) -> io::Resu
 pub(crate) enum Left {
     /// Detached, the session ended: what happened.
     Because(String),
+    /// What the session said as it let go: what happened, and its name as
+    /// it was then.
+    Told(String),
     /// To attach to this session instead.
     Switch(String),
 }
@@ -806,7 +809,8 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
             }
             // Ended, or the attach refused (too many connections
             // waiting, no thread for it): why, never "the server went".
-            Ok(Some(Reply::Exit(why) | Reply::Control(Err(why)) | Reply::Refused(why))) => {
+            Ok(Some(Reply::Exit(why))) => break Left::Told(why),
+            Ok(Some(Reply::Control(Err(why)) | Reply::Refused(why))) => {
                 break Left::Because(why);
             }
             Ok(Some(Reply::Switch(name))) => break Left::Switch(name),

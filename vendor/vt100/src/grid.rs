@@ -9,6 +9,8 @@ pub struct Grid {
     /// The attributes `ESC 7` saved with the cursor (imux's patch: each
     /// grid its own, as its saved place is).
     saved_attrs: crate::attrs::Attrs,
+    /// The character sets saved with the cursor (imux's patch).
+    saved_charsets: crate::screen::Charsets,
     rows: Vec<crate::row::Row>,
     scroll_top: u16,
     scroll_bottom: u16,
@@ -58,6 +60,7 @@ impl Grid {
             pos: Pos::default(),
             saved_pos: Pos::default(),
             saved_attrs: crate::attrs::Attrs::default(),
+            saved_charsets: crate::screen::Charsets::default(),
             rows: Vec::new(),
             scroll_top: 0,
             scroll_bottom: size.rows() - 1,
@@ -80,6 +83,7 @@ impl Grid {
         self.pos = Pos::default();
         self.saved_pos = Pos::default();
         self.saved_attrs = crate::attrs::Attrs::default();
+        self.saved_charsets = crate::screen::Charsets::default();
         for row in self.drawing_rows_mut() {
             row.reset();
         }
@@ -215,18 +219,19 @@ impl Grid {
         self.col_clamp();
     }
 
-    pub fn save_cursor(&mut self, attrs: crate::attrs::Attrs) {
+    pub fn save_cursor(&mut self, attrs: crate::attrs::Attrs, charsets: crate::screen::Charsets) {
+        self.saved_charsets = charsets;
         self.saved_pos = self.pos;
         self.saved_origin_mode = self.origin_mode;
         self.saved_attrs = attrs;
     }
 
-    /// The cursor put back where it was saved; the attributes saved with
-    /// it.
-    pub fn restore_cursor(&mut self) -> crate::attrs::Attrs {
+    /// The cursor put back where it was saved; the attributes and the
+    /// character sets saved with it.
+    pub fn restore_cursor(&mut self) -> (crate::attrs::Attrs, crate::screen::Charsets) {
         self.pos = self.saved_pos;
         self.origin_mode = self.saved_origin_mode;
-        self.saved_attrs
+        (self.saved_attrs, self.saved_charsets)
     }
 
     pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {

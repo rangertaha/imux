@@ -98,6 +98,43 @@ mod imux_tests {
         assert_eq!(parser.screen().contents(), "6\n7\n8");
     }
 
+    /// `sent` on a screen of 3 by 5: what it shows.
+    fn shown(sent: &str) -> String {
+        let mut parser = screen(3, 5);
+        parser.process(sent.as_bytes());
+        parser.screen().contents()
+    }
+
+    #[test]
+    fn a_cursor_saved_and_put_back_as_ansi_sys_says_it() {
+        assert_eq!(shown("ab\x1b[s\x1b[3;1Hx\x1b[uc"), "abc\n\nx");
+        // With parameters, or marks, it is something else.
+        assert_eq!(shown("ab\x1b[s\x1b[3;1Hx\x1b[>1uy"), "ab\n\nxy");
+    }
+
+    #[test]
+    fn text_past_the_last_column_stays_on_it_with_no_wrap() {
+        assert_eq!(shown("\x1b[?7labcdefg"), "abcdg");
+        assert_eq!(shown("\x1b[?7labcdefg\x1b[?7hhi"), "abcdhi");
+        assert_eq!(shown("\x1b[?7labcd\u{4e2d}\u{6587}"), "abc\u{6587}");
+        assert_eq!(shown("\x1b[?7labcdef\r\nx"), "abcdf\nx");
+        assert_eq!(shown("\x1b[?7labcd\u{2764}\u{fe0f}z"), "abcdz");
+    }
+
+    #[test]
+    fn a_box_is_drawn_with_the_line_drawing_characters() {
+        assert_eq!(shown("\x1b(0lqk\x1b(Bq"), "┌─┐q");
+        // In G1, by SO and SI.
+        assert_eq!(shown("\x1b)0\x0ex\x0fx"), "│x");
+        // Saved and put back with the cursor.
+        assert_eq!(shown("\x1b7\x1b(0q\x1b8\x1b[Cq"), "─q");
+    }
+
+    #[test]
+    fn a_line_down_and_the_next_line() {
+        assert_eq!(shown("a\x1bEb\x1bDc"), "a\nb\n c");
+    }
+
     fn screen(rows: u16, cols: u16) -> crate::Parser {
         crate::Parser::new(
             NonZeroU16::new(rows).unwrap(),

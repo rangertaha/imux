@@ -104,14 +104,18 @@ fn candle_of(value: &Value) -> Result<Candle, String> {
     let price = |long: &str, short: &str, at: usize| {
         number(field(long, short, at)).ok_or_else(|| format!("a candle has a number {long}"))
     };
-    Ok(Candle {
+    let candle = Candle {
         time,
         open: price("open", "o", 1)?,
         high: price("high", "h", 2)?,
         low: price("low", "l", 3)?,
         close: price("close", "c", 4)?,
         volume: number(field("volume", "v", 5)).unwrap_or(0.0),
-    })
+    };
+    if candle.low > candle.open.min(candle.close) || candle.high < candle.open.max(candle.close) {
+        return Err("a candle's high and low hold its open and close".to_owned());
+    }
+    Ok(candle)
 }
 
 /// The candles of a `candles` pane, as its source sent them, oldest
@@ -244,7 +248,7 @@ impl Fed for CandleFeed {
         if let Some(title) = fields.get("title") {
             self.title = title.as_str().map(str::to_owned);
         }
-        if fields.get("clear").is_some() {
+        if fields.get("clear") == Some(&Value::Bool(true)) {
             self.candles.clear();
             self.last = None;
             out.send(json!({"rows": []}));
@@ -351,10 +355,16 @@ impl Fed for CandleFeed {
     }
 }
 
+/// How many levels a side of the ladder takes.
+const MOST_LEVELS: usize = 1000;
+
 /// A side's levels as a source sends them: `[[price, size], …]` or
 /// `[{"price", "size"}, …]`.
 fn levels_of(value: &Value) -> Result<Vec<(f64, f64)>, String> {
     let levels = value.as_array().ok_or("a side is a list of levels")?;
+    if levels.len() > MOST_LEVELS {
+        return Err(format!("a side has at most {MOST_LEVELS} levels"));
+    }
     levels
         .iter()
         .map(|level| {
@@ -421,7 +431,7 @@ impl Fed for LadderFeed {
         if let Some(title) = fields.get("title") {
             self.title = title.as_str().map(str::to_owned);
         }
-        if fields.get("clear").is_some() {
+        if fields.get("clear") == Some(&Value::Bool(true)) {
             self.bids.clear();
             self.asks.clear();
             self.orders.clear();
@@ -894,6 +904,14 @@ mod tests {
         assert_eq!(chart.report()["candles"], 1);
         assert_eq!(chart.report()["last"], 3.0);
         assert!(chart.apply(&json!({"candle": {"o": 1}}), &out).is_err());
+        let outside = json!({"candle": {"time": "09:31", "o": 1, "h": 2, "l": 1, "c": 5}});
+        assert!(chart.apply(&outside, &out).is_err());
+        assert_eq!(chart.apply(&json!({"clear": false}), &out), Ok(()));
+        assert_eq!(chart.report()["candles"], 1);
+        assert_eq!(chart.apply(&json!({"clear": true}), &out), Ok(()));
+        assert_eq!(chart.report()["candles"], 0);
+        let deep: Vec<serde_json::Value> = (0..1001).map(|n| json!([n, 1])).collect();
+        assert!(ladder.apply(&json!({ "bids": deep }), &out).is_err());
     }
 
     /// The candles `times` name, one a line, as the chart orders them.

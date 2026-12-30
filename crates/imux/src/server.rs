@@ -1845,7 +1845,7 @@ impl Session {
         }
         if !failed.is_empty() {
             for (id, err) in failed {
-                self.let_go(id, Some(Reply::Exit(format!("the terminal: {err}"))));
+                self.let_go(id, Some(self.parting(&format!("the terminal: {err}"))));
             }
             // The views it shared are sized again without it.
             self.fit();
@@ -2090,7 +2090,7 @@ impl Session {
             None
         };
         if let Some(why) = refused {
-            let _ = replies.try_send(Reply::Exit(why));
+            let _ = replies.try_send(self.parting(&why));
             return;
         }
         // A view new to the session starts with a shell of its own; the
@@ -2110,7 +2110,7 @@ impl Session {
             Ok(terminal) => terminal,
             Err(err) => {
                 // Never attached: told so, not left waiting.
-                let _ = replies.try_send(Reply::Exit(format!("the terminal: {err}")));
+                let _ = replies.try_send(self.parting(&format!("the terminal: {err}")));
                 return;
             }
         };
@@ -2148,9 +2148,15 @@ impl Session {
         }
     }
 
+    /// What a client let go is told: why, and the session's name as it is
+    /// now, which may not be the one attached to.
+    fn parting(&self, why: &str) -> Reply {
+        Reply::Exit(format!("{why} (session {})", self.name))
+    }
+
     /// Lets client `id` go, telling it why.
     fn detach(&mut self, id: u64, why: &str) {
-        self.let_go(id, Some(Reply::Exit(why.to_owned())));
+        self.let_go(id, Some(self.parting(why)));
         self.fit();
     }
 
@@ -8948,7 +8954,7 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
         .take()
         .unwrap_or_else(|| "the session ended".to_owned());
     for client in session.clients.values() {
-        let _ = client.send(Reply::Exit(why.clone()));
+        let _ = client.send(session.parting(&why));
     }
     forget_records_once_ended(session, shell);
     Ok(())

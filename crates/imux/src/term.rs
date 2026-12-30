@@ -3381,6 +3381,30 @@ fn ssh_kept(flags: &[(char, Option<String>)], autossh: bool) -> Vec<String> {
     kept
 }
 
+/// Reads the flags of one word (`-Ap`, its value in it or the next word
+/// of `rest`), those in `valued` taking one.
+fn flags_of<'a>(
+    group: &str,
+    valued: &str,
+    rest: &mut impl Iterator<Item = &'a String>,
+    flags: &mut Vec<(char, Option<String>)>,
+) {
+    for (at, flag) in group.char_indices() {
+        if valued.contains(flag) {
+            // Its value: the rest of the word, else the next one.
+            let held = &group[at + flag.len_utf8()..];
+            let value = if held.is_empty() {
+                rest.next().cloned()
+            } else {
+                Some(held.to_owned())
+            };
+            flags.push((flag, value));
+            return;
+        }
+        flags.push((flag, None));
+    }
+}
+
 /// `args`, a command line, as a remote shell (`ssh`, `autossh`, `mosh`,
 /// `et`), when it is one.
 #[cfg_attr(
@@ -3393,15 +3417,18 @@ fn remote_of(args: &[String]) -> Option<Remote> {
     let (valued, ssh) = match program {
         "ssh" => (SSH_VALUED.to_owned(), true),
         "autossh" => (format!("{SSH_VALUED}M"), true),
-        // mosh's and et's options are long, their own.
-        "mosh" | "et" => (String::new(), false),
+        // mosh's and et's options are mostly long, their own.
+        "mosh" => ("p".to_owned(), false),
+        "et" => ("pcutr".to_owned(), false),
         _ => return None,
     };
     let mut flags: Vec<(char, Option<String>)> = Vec::new();
     let mut rest = args[1..].iter();
+    let mut more = ssh;
     let dest = loop {
         let arg = rest.next()?;
         if arg == "--" {
+            more = false;
             break rest.next()?;
         }
         let Some(group) = arg.strip_prefix('-') else {
@@ -3411,21 +3438,16 @@ fn remote_of(args: &[String]) -> Option<Remote> {
             // `--ssh=…`: mosh's, holding its value.
             continue;
         }
-        for (at, flag) in group.char_indices() {
-            if valued.contains(flag) {
-                // Its value: the rest of the word, else the next one.
-                let held = &group[at + flag.len_utf8()..];
-                let value = if held.is_empty() {
-                    rest.next().cloned()
-                } else {
-                    Some(held.to_owned())
-                };
-                flags.push((flag, value));
-                break;
-            }
-            flags.push((flag, None));
-        }
+        flags_of(group, &valued, &mut rest, &mut flags);
     };
+    // ssh reads options after the host too (`ssh web1 -p 2222`), up to
+    // the command it runs there.
+    while more
+        && let Some(group) = rest.next().and_then(|arg| arg.strip_prefix('-'))
+        && !group.starts_with('-')
+    {
+        flags_of(group, &valued, &mut rest, &mut flags);
+    }
     let host = host_of(dest);
     let connect = if ssh {
         std::iter::once("ssh".to_owned())
@@ -3440,6 +3462,12 @@ fn remote_of(args: &[String]) -> Option<Remote> {
             .rsplit_once('@')
             .map_or(("", dest), |(user, at)| (user, at));
         let at = without_port(at);
+        // `et -u me web1`.
+        let named = flags.iter().find(|(flag, _)| *flag == 'u');
+        let user = match named {
+            Some((_, Some(named))) if user.is_empty() => named.as_str(),
+            _ => user,
+        };
         let dest = if user.is_empty() {
             at.to_owned()
         } else {
@@ -4574,11 +4602,15 @@ impl Component for Terminal {
     }
 
     fn progress(&self) -> Option<i3tui_tiles::Progress> {
-        *lock(&self.shared.progress)
+        // Its program ended, it is at nothing more: only an error stays.
+        lock(&self.shared.progress)
+            .filter(|at| !self.exited() || matches!(at, i3tui_tiles::Progress::Error(_)))
     }
 
     fn running(&self) -> Option<std::time::Duration> {
-        lock(&self.shared.running_since).map(|since| since.elapsed())
+        lock(&self.shared.running_since)
+            .filter(|_| !self.exited())
+            .map(|since| since.elapsed())
     }
 
     fn watch(&mut self, pattern: Option<&str>) {
@@ -6014,6 +6046,21 @@ mod tests {
             connect("/usr/bin/autossh -M 0 -J jump -Ap 22 me@web1").as_deref(),
             Some("ssh -J jump -A -p 22 me@web1")
         );
+        // ssh's options after the host are its own, up to a command.
+        assert_eq!(
+            connect("ssh web1 -p 2222 -l root").as_deref(),
+            Some("ssh -p 2222 -l root web1")
+        );
+        assert_eq!(
+            connect("ssh web1 ls -A").as_deref(),
+            Some("ssh web1"),
+            "the command's options are not ssh's"
+        );
+        assert_eq!(
+            connect("et -p 2022 me@web1").as_deref(),
+            Some("ssh me@web1")
+        );
+        assert_eq!(connect("et -u me web1").as_deref(), Some("ssh me@web1"));
         // What changes the session is left out: forwards, -N, -T, -f, a
         // RemoteCommand; who and how to connect kept.
         assert_eq!(

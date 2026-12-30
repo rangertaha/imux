@@ -712,6 +712,20 @@ impl Run {
     /// code no code of the task's own. `open`: its pane is still there,
     /// kept when the plan keeps them; one closed is never kept (nor
     /// recorded as kept, a gate nobody could open).
+    /// Says that `tasks` are skipped, as they need `failed`.
+    fn skipped(&mut self, tasks: &[String], failed: &str) {
+        for skip in tasks {
+            say(&format!("skip  {skip}: needs {failed}"));
+            publish(
+                &mut self.session,
+                &self.id,
+                skip,
+                TaskState::Skipped,
+                &json!({}),
+            );
+        }
+    }
+
     fn ended_by(&mut self, pane: u32, code: Option<u32>, signal: Option<&str>, open: bool) {
         let how = signal.map_or_else(
             || {
@@ -782,16 +796,7 @@ impl Run {
                     told["why"] = Value::from(how.as_str());
                 }
                 publish(&mut self.session, &self.id, &name, TaskState::Failed, &told);
-                for skip in skipped {
-                    say(&format!("skip  {skip}: needs {name}"));
-                    publish(
-                        &mut self.session,
-                        &self.id,
-                        &skip,
-                        TaskState::Skipped,
-                        &json!({}),
-                    );
-                }
+                self.skipped(&skipped, &name);
             }
         }
     }
@@ -990,6 +995,7 @@ impl Run {
                 TaskState::Failed,
                 &json!({ "why": err, "skipped": skipped }),
             );
+            self.skipped(&skipped, member);
         }
         Ok(())
     }

@@ -7,6 +7,22 @@ const MODE_APPLICATION_CURSOR: u8 = 0b0000_0010;
 const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
 const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
 const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
+/// Text past the last column stays on it (DECAWM off: imux's patch).
+const MODE_NO_WRAP: u8 = 0b0010_0000;
+
+/// The character sets a program chose (imux's patch): whether G0 and G1
+/// are the line-drawing one, and which of the two is in use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Charsets {
+    drawing: [bool; 2],
+    shifted: bool,
+}
+
+/// What the line-drawing set shows for `` ` `` to `~`, as the VT100.
+const DRAWING: [char; 31] = [
+    '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└', '┼', '⎺', '⎻', '─', '⎼',
+    '⎽', '├', '┤', '┴', '┬', '│', '≤', '≥', 'π', '≠', '£', '·',
+];
 
 /// The xterm mouse handling mode currently in use.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
@@ -165,6 +181,8 @@ pub struct Screen {
     attrs: crate::attrs::Attrs,
 
     modes: u8,
+    /// The character sets (imux's patch).
+    charsets: Charsets,
     mouse_protocol_mode: MouseProtocolMode,
     mouse_protocol_encoding: MouseProtocolEncoding,
     cursor_style: CursorStyle,
@@ -195,6 +213,7 @@ impl Screen {
             attrs: crate::attrs::Attrs::default(),
 
             modes: 0,
+            charsets: Charsets::default(),
             mouse_protocol_mode: MouseProtocolMode::default(),
             mouse_protocol_encoding: MouseProtocolEncoding::default(),
             cursor_style: CursorStyle::default(),
@@ -902,12 +921,36 @@ impl Screen {
     // in use (each screen its own, as xterm keeps them): `ESC 7` on the
     // alternate screen leaves what entering it saved.
     fn save_cursor(&mut self) {
-        let attrs = self.attrs;
-        self.grid_mut().save_cursor(attrs);
+        let (attrs, charsets) = (self.attrs, self.charsets);
+        self.grid_mut().save_cursor(attrs, charsets);
     }
 
     fn restore_cursor(&mut self) {
-        self.attrs = self.grid_mut().restore_cursor();
+        (self.attrs, self.charsets) = self.grid_mut().restore_cursor();
+    }
+
+    /// `c` as the character set in use shows it (imux's patch).
+    pub(crate) fn in_charset(&self, c: char) -> char {
+        if !self.charsets.drawing[usize::from(self.charsets.shifted)] {
+            return c;
+        }
+        u32::from(c)
+            .checked_sub(0x60)
+            .and_then(|at| DRAWING.get(usize::try_from(at).ok()?))
+            .copied()
+            .unwrap_or(c)
+    }
+
+    /// G0 or G1 (`set`) made the line-drawing set or not (imux's patch).
+    pub(crate) fn designate(&mut self, set: usize, drawing: bool) {
+        if let Some(chosen) = self.charsets.drawing.get_mut(set) {
+            *chosen = drawing;
+        }
+    }
+
+    /// G0 or G1 (`set`) in use (imux's patch).
+    pub(crate) fn shift(&mut self, set: usize) {
+        self.charsets.shifted = set == 1;
     }
 
     fn set_mode(&mut self, mode: u8) {
@@ -1187,7 +1230,13 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         let mut base_pos;
         let cell_was_wide;
 
+        let cols = screen.grid().size().cols();
+        let no_wrap = screen.mode(MODE_NO_WRAP) && width <= cols;
         if width > 0 {
+            // imux's patch: no wrap, the last column written over.
+            if no_wrap && pos.col > cols - width {
+                screen.grid_mut().col_set(cols - width);
+            }
             let wrap = screen.new_character_should_wrap(width);
             let on_row = Self::on_row(screen, &mut self.callbacks);
             let _ = screen.grid_mut().col_wrap(width, wrap, on_row);
@@ -1238,7 +1287,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 .unwrap()
                 .append(c);
             let cell_is_wide = screen.grid().drawing_cell(base_pos).unwrap().is_wide();
-            if !cell_was_wide && cell_is_wide {
+            if !cell_was_wide && cell_is_wide && !(no_wrap && pos.col >= cols) {
                 let on_row = Self::on_row(screen, &mut self.callbacks);
                 let scrolled = screen.grid_mut().col_wrap(1, false, on_row);
                 // imux's patch: wrapped from the bottom row, the screen
@@ -1592,6 +1641,17 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             match param {
                 [1] => screen.set_mode(MODE_APPLICATION_CURSOR),
                 [6] => screen.grid_mut().set_origin_mode(true),
+                // imux's patch: DECAWM. On again, what comes next is
+                // written on the last column, no wrap being due.
+                [7] => {
+                    if screen.mode(MODE_NO_WRAP) {
+                        screen.clear_mode(MODE_NO_WRAP);
+                        let last = screen.grid().size().cols() - 1;
+                        if screen.grid().pos().col > last {
+                            screen.grid_mut().col_set(last);
+                        }
+                    }
+                }
                 [9] => screen.set_mouse_mode(MouseProtocolMode::Press),
                 [25] => screen.clear_mode(MODE_HIDE_CURSOR),
                 // imux's patch: 1047 as 47, 1048 as DECSC (as xterm).
@@ -1628,6 +1688,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             match param {
                 [1] => screen.clear_mode(MODE_APPLICATION_CURSOR),
                 [6] => screen.grid_mut().set_origin_mode(false),
+                [7] => screen.set_mode(MODE_NO_WRAP),
                 [9] => screen.clear_mouse_mode(MouseProtocolMode::Press),
                 [25] => screen.set_mode(MODE_HIDE_CURSOR),
                 [47] => {

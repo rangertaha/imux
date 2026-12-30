@@ -249,6 +249,8 @@ pub(super) struct ItermPane {
     headers: Vec<(u16, BlockKey)>,
     /// How many rows the output area had, as last drawn: a page.
     out_rows: u16,
+    /// How far back the output was read, as last drawn.
+    drawn_back: usize,
     /// The terminal's modes, as last looked at, and when.
     modes: RefCell<Option<(Instant, TtyModes)>>,
     /// The folder and its git branch, as last looked at, and when.
@@ -587,10 +589,22 @@ impl Terminal {
             .edit
             .block
             .and_then(|from_last| blocks.len().checked_sub(from_last + 1));
-        let want = usize::from(out_rows) + pane.edit.back;
-        // Walking the blocks: all of it, so the one picked is shown.
-        let lines = last_lines(&pieces, if selected.is_some() { usize::MAX } else { want });
+        // Read back, or walking the blocks: all of it, so the last line
+        // drawn is found again, and the block picked is shown.
+        let all = pane.edit.back > 0 || selected.is_some();
+        let want = if all {
+            usize::MAX
+        } else {
+            usize::from(out_rows)
+        };
+        let lines = last_lines(&pieces, want);
+        let key_of = |line: &Line| match *line {
+            Line::Row(row) => (row, 1),
+            Line::Header(n) => (blocks[n].line.0, 0),
+        };
+        hold_place(pane, &lines, key_of);
         let back = read_back(pane, &lines, selected, out_rows);
+        pane.drawn_back = back;
         let end = lines.len() - back;
         let start = end.saturating_sub(usize::from(out_rows));
         let screen = parser.screen();
@@ -599,10 +613,7 @@ impl Terminal {
         pane.headers.clear();
         pane.rows.clear();
         for (y, line) in (area.y..).zip(&lines[start..end]) {
-            let key = match *line {
-                Line::Row(row) => (row, 1),
-                Line::Header(n) => (blocks[n].line.0, 0),
-            };
+            let key = key_of(line);
             pane.rows.push(key);
             match *line {
                 Line::Row(row) => {
@@ -980,7 +991,7 @@ impl Terminal {
             self.type_to_shell(pane, at, handoff.typed);
             return;
         };
-        let completed = {
+        let (completed, whole) = {
             let parser = self.shared.parser();
             let screen = parser.screen();
             // Up to the cursor: past it are a right prompt and what the
@@ -988,9 +999,14 @@ impl Terminal {
             let end = screen.main_cursor_position().1;
             let (text, _) = rows_of(screen, began.0, row_of(screen) + 1, Some(end));
             let line = text.trim_end_matches('\n');
+            // A word completed whole has the shell's own space after it,
+            // the cursor past that; one begun by several has none.
+            let row = row_of(screen);
+            let (last, _) = rows_of(screen, row, row + 1, Some(end));
+            let whole = i3tui_text::cells::width(last.trim_end()).count() < usize::from(end);
             // From where its line began, past the prompt: as many columns
             // as it took (a wide glyph two), not characters.
-            past_columns(line, usize::from(began.1)).to_owned()
+            (past_columns(line, usize::from(began.1)).to_owned(), whole)
         };
         let completed = completed.trim_end();
         if completed.is_empty() || completed.contains('\n') || completed == handoff.typed.trim_end()
@@ -1000,7 +1016,7 @@ impl Terminal {
             // A whole word completed, typing goes on after a space; a
             // folder's, inside it.
             let mut line = completed.to_owned();
-            if !line.ends_with('/') {
+            if whole && !line.ends_with('/') {
                 line.push(' ');
             }
             pane.edit.line.set(&line);
@@ -1429,6 +1445,25 @@ fn draw_shell_line(
     }
     let last = area.y + u16::try_from(cursor - from).unwrap_or(0);
     Position::new(area.x + col.min(area.width.saturating_sub(1)), last)
+}
+
+/// The output read back stays where it is as a command writes: `pane`'s
+/// place counted again from the last line drawn (found by its key), and
+/// from there as far as it was scrolled since.
+fn hold_place(pane: &mut ItermPane, lines: &[Line], key_of: impl Fn(&Line) -> LineKey) {
+    if pane.edit.back == 0 {
+        return;
+    }
+    let Some(last) = pane.rows.last() else {
+        return;
+    };
+    // Gone (its block folded, the rows let go): as far back as it was.
+    let Some(at) = lines.iter().rposition(|line| key_of(line) == *last) else {
+        return;
+    };
+    let after = lines.len() - at - 1;
+    let (back, was) = (pane.edit.back, pane.drawn_back);
+    pane.edit.back = (after + back.saturating_sub(was)).saturating_sub(was.saturating_sub(back));
 }
 
 /// How far back the output is read (`pane`'s, kept to `lines`), shown

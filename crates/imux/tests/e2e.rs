@@ -7748,3 +7748,120 @@ fn input_a_pane_did_not_take_is_never_said_to_be_sent() {
         );
     }
 }
+
+/// The shell's Tab from an iterm's box: a word completed in part goes on
+/// where it stopped. Its output, read back, stays as a command writes.
+#[test]
+fn an_iterm_goes_on_from_a_part_completed_and_keeps_its_place_read_back() {
+    let session = with_iterm("iterm-part", bash());
+    let mut client = Attached::to(&session, 30, 100);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    // Words only the shell's own completion knows.
+    client.type_in("complete -W 'alpha-one alpha-two' tool; echo there-$((6*7))\r");
+    client.shows("it taught", |shown| shown.contains("\nthere-42"));
+    client.type_in("tool al\t");
+    client.shows("the part", |shown| shown.contains("❯ tool alpha-"));
+    client.type_in("o\t");
+    client.shows("the word whole", |shown| shown.contains("❯ tool alpha-one"));
+    client.type_in("x");
+    client.shows("a space after it", |shown| {
+        shown.contains("❯ tool alpha-one x")
+    });
+    client.type_in("\x15for i in $(seq 1 400); do echo line-$i; sleep 0.03; done\r");
+    client.shows("it writing", |shown| shown.contains("line-60"));
+    client.type_in("\x1b[5~");
+    std::thread::sleep(Duration::from_millis(400));
+    let lines = |shown: &str| -> Vec<String> {
+        let lines = shown.lines().map(str::trim_end);
+        lines
+            .filter(|line| line.starts_with("line-"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let was = lines(&client.shown());
+    assert_ne!(was, Vec::<String>::new());
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(lines(&client.shown()), was);
+}
+
+/// A held pane whose program ended is at nothing more.
+#[test]
+fn a_held_pane_that_ended_shows_no_progress() {
+    let session = Session::start("held-progress");
+    let open = serde_json::json!({
+        "command": ["sh", "-c", "printf '\\033]9;4;1;42\\007'; echo going; sleep 2"],
+        "hold": true,
+    });
+    let client = Attached::to(&session, 30, 100);
+    client.shows("the session", |shown| shown.contains("Input"));
+    session.call("pane.open", &open.to_string());
+    client.shows("it going", |shown| shown.contains("42%"));
+    client.shows("it ended", |shown| {
+        shown.contains("going") && !shown.contains("42%")
+    });
+}
+
+/// A client let go says the session's name as it is now.
+#[test]
+fn a_client_detached_after_a_rename_says_the_new_name() {
+    let session = Session::start("said-before");
+    let client = Attached::to(&session, 30, 100);
+    client.shows("the session", |shown| shown.contains("Input"));
+    let run = |args: &[&str]| session.imux(args);
+    let named = run(&["rename", "-t", "said-before", "said-after"]);
+    assert!(named.status.success(), "{named:?}");
+    let gone = run(&["cmd", "-t", "said-after", "host detach"]);
+    assert!(gone.status.success(), "{gone:?}");
+    client.shows("the new name", |shown| {
+        shown.contains("(session said-after)")
+    });
+    let _ = run(&["kill", "-t", "said-after"]);
+}
+
+/// A program drawing its lines over again, its cursor up and down: the
+/// output read back above it stays, neither moved on each round.
+#[test]
+fn an_iterm_read_back_stays_as_a_program_redraws_its_lines() {
+    let session = with_iterm("iterm-redraw", bash());
+    let mut client = Attached::to(&session, 30, 100);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    client.type_in("seq -f 'old-%g' 1 200; echo; while :; do printf 'a\\nb\\nc\\nd\\n'; sleep 0.05; printf '\\033[4A'; sleep 0.05; done\r");
+    client.shows("it drawing", |shown| shown.contains("old-200"));
+    for _ in 0..2 {
+        client.type_in("\x1b[5~");
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let top = |shown: &str| {
+        let row = shown.lines().find(|line| line.starts_with("old-"));
+        let n = row.and_then(|row| row.trim_end().strip_prefix("old-")?.parse::<i32>().ok());
+        n.unwrap()
+    };
+    let was = top(&client.shown());
+    std::thread::sleep(Duration::from_secs(2));
+    let is = top(&client.shown());
+    assert_eq!(is, was, "{}", client.shown());
+}
+
+/// `attach --view` is of the session named: the next one switched to is
+/// shown as it is.
+#[test]
+fn a_view_asked_for_is_not_made_in_the_next_session() {
+    let session = Session::start("view-first");
+    let made = session.imux(&["new", "-s", "view-next", "-d"]);
+    assert!(made.status.success(), "{made:?}");
+    let client = Attached::seeing(&session, 30, 100, Some("alice"));
+    client.shows("the session", |shown| shown.contains("Input"));
+    let gone = session.imux(&["cmd", "-t", "view-first", "host switch view-next"]);
+    assert!(gone.status.success(), "{gone:?}");
+    let views = || {
+        let out = session.imux(&["views", "-t", "view-next"]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    wait_for("it switched", || views().contains("1 attached"));
+    assert!(!views().contains("alice"), "{}", views());
+    let _ = session.imux(&["kill", "-t", "view-next"]);
+}
