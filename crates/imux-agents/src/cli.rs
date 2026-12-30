@@ -34,12 +34,23 @@ const LOOK: Duration = Duration::from_millis(500);
 const TRANSCRIPT_MOST: usize = 256 * 1024;
 /// How long an agent's pane may take to have its transcript listening.
 const CONNECT: Duration = Duration::from_secs(10);
-/// How long the panes a session brought back are looked at for their
-/// programs waiting at their gates ([`Agents::restored`]).
+/// How long the panes a session brought back are waited on for their
+/// programs to be at their gates ([`Agents::restored`]), and how long
+/// they are looked at after, as it serves: a machine busy starting them.
 const AT_GATE: Duration = Duration::from_secs(3);
+const AT_GATE_MOST: Duration = Duration::from_mins(2);
 /// How long Ctrl+c has to end a program past its budget before its pane
 /// closes, as imux dag gives a task past its timeout.
 const GRACE: Duration = Duration::from_secs(5);
+
+/// An agent's pane brought back, its program to be at its gate.
+struct Gated {
+    pane: u32,
+    /// Its program let run; else its pane closed.
+    run: bool,
+    /// Its transcript listens: waited for, so it has the start.
+    heard: bool,
+}
 
 /// AI agents in imux panes: an extension serving the agent.* methods.
 #[derive(Debug, Parser)]
@@ -123,6 +134,10 @@ struct Agents {
     /// The tokens of the agents removed: still counted against
     /// `total_token_budget`.
     removed_tokens: u64,
+    /// The panes brought back whose programs are not at their gates yet,
+    /// and until when they are looked at ([`Agents::restored`]).
+    gated: Vec<Gated>,
+    gated_until: Instant,
 }
 
 /// The session renamed: `{"name"}`, its new name. Heard, the extension
@@ -796,6 +811,10 @@ impl Agents {
                 let pane = agent.pane;
                 self.session
                     .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }))?;
+                // Not at its gate yet: never let run.
+                for gated in self.gated.iter_mut().filter(|gated| gated.pane == pane) {
+                    gated.run = false;
+                }
                 Ok(json!({ "agent": name }))
             }
             "agent.result" => {
@@ -843,6 +862,7 @@ impl Agents {
                 .total();
                 self.removed_tokens = self.removed_tokens.saturating_add(used);
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                self.gated.retain(|gated| gated.pane != pane);
                 self.write_record();
                 let mut warning = None;
                 if delete && let Some((path, repo, _)) = &worktree {
@@ -944,6 +964,10 @@ impl Agents {
             // pane closed a grace after if none ends it (a shell takes
             // Ctrl+c as a new line), still counted as running until then.
             let over = stopped_by_budget(agent.because.as_deref());
+            // One waiting at its gate has used none of its time (nor is
+            // it counted on one running since before, those two minutes).
+            let waits = self.gated.iter().any(|gated| gated.pane == pane);
+            let budget = budget.filter(|_| !waits);
             let past = (exit.is_none() && !over)
                 .then(|| past_budget(agent, budget, token_budget, over_total))
                 .flatten();
@@ -1041,6 +1065,31 @@ impl Agents {
         }
     }
 
+    /// The session's panes, asked for again while it is slow to answer.
+    fn panes_listed(&mut self) -> Result<Value, String> {
+        let mut panes = self.session.call("pane.list", json!({}));
+        for _ in 0..4 {
+            if panes.is_err() {
+                std::thread::sleep(Duration::from_secs(2));
+                panes = self.session.call("pane.list", json!({}));
+            }
+        }
+        panes
+    }
+
+    /// The panes `gated` let run or closed: waited for a moment here, and
+    /// those not ready by then looked at as it serves.
+    fn let_run(&mut self, gated: Vec<Gated>) {
+        self.gated = gated;
+        self.gated_until = Instant::now() + AT_GATE_MOST;
+        let since = Instant::now();
+        self.restored();
+        while !self.gated.is_empty() && since.elapsed() < AT_GATE {
+            std::thread::sleep(Duration::from_millis(20));
+            self.restored();
+        }
+    }
+
     /// Takes on the agents an earlier agents extension of this session
     /// left (stopped, killed): those its record names whose pane is
     /// still there, the same pane (its number and its title as
@@ -1059,14 +1108,7 @@ impl Agents {
             }
             None => Value::Null,
         };
-        let mut panes = self.session.call("pane.list", json!({}));
-        for _ in 0..4 {
-            if panes.is_err() {
-                std::thread::sleep(Duration::from_secs(2));
-                panes = self.session.call("pane.list", json!({}));
-            }
-        }
-        let panes = match panes {
+        let panes = match self.panes_listed() {
             Ok(panes) => panes,
             // Which of them are there still is not known: their record is
             // left as it is, for when this starts again.
@@ -1114,13 +1156,24 @@ impl Agents {
                 self.next = self.next.max(number);
             }
             let transcript = Arc::new(Mutex::new(Plain::default()));
+            let mut heard = false;
             if left.ended {
                 // Ended before: a pane of it brought back is never let run.
                 if left.here {
-                    gated.push((left.pane, false));
+                    gated.push(Gated {
+                        pane: left.pane,
+                        run: false,
+                        heard,
+                    });
                 }
-            } else if left.exit.is_none() && self.transcribe(left.pane, &transcript).is_ok() {
-                gated.push((left.pane, true));
+            } else if left.exit.is_none() {
+                // With no transcript it runs all the same.
+                heard = self.transcribe(left.pane, &transcript).is_ok();
+                gated.push(Gated {
+                    pane: left.pane,
+                    run: true,
+                    heard,
+                });
             }
             // Past its budget as this ended: failed, and still to be ended.
             let state = left.state.unwrap_or(match left.exit {
@@ -1151,12 +1204,7 @@ impl Agents {
                 },
             );
         }
-        // One that runs anew has its time budget anew.
-        for pane in self.restored(gated) {
-            for agent in self.known.values_mut().filter(|agent| agent.pane == pane) {
-                agent.started = Instant::now();
-            }
-        }
+        self.let_run(gated);
         // What was not taken (its pane gone) is forgotten.
         self.write_record();
     }
@@ -1166,35 +1214,43 @@ impl Agents {
     /// gate, as it was opened (its program runs only when what opened it
     /// says). One whose agent still runs (`run`) is let run, its
     /// transcript reading already, as [`Agents::open`] does; one whose
-    /// agent ended is closed, never run again. A pane not at its gate
-    /// within [`AT_GATE`] (its program let run before: this extension
-    /// started again in a live session) is left as it is.
-    /// The panes let run.
-    fn restored(&mut self, mut gated: Vec<(u32, bool)>) -> Vec<u32> {
-        let mut anew = Vec::new();
-        let since = Instant::now();
-        while !gated.is_empty() {
-            let mut waiting = Vec::new();
-            for (pane, run) in gated {
-                let wanted: &[&str] = if run { &["output", "gate"] } else { &["gate"] };
-                if !self.reading(pane, wanted) {
-                    waiting.push((pane, run));
-                } else if run {
-                    let _ = self.streams.open_gate(pane);
-                    anew.push(pane);
+    /// agent ended is closed, never run again. One not at its gate yet is
+    /// looked at again, and past [`AT_GATE_MOST`] (its program let run
+    /// before: this extension started again in a live session) left as it
+    /// is. One that runs anew has its time budget anew.
+    fn restored(&mut self) {
+        let left = self.gated_until.saturating_duration_since(Instant::now());
+        for gated in std::mem::take(&mut self.gated) {
+            // A transcript that does not come is not waited for to the end.
+            let wanted: &[&str] = if gated.run && gated.heard && left > AT_GATE_MOST / 2 {
+                &["output", "gate"]
+            } else {
+                &["gate"]
+            };
+            let pane = gated.pane;
+            let open = self.reading(pane, wanted);
+            let done = open
+                && if gated.run {
+                    self.streams.open_gate(pane).is_ok()
                 } else {
-                    let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                    self.session
+                        .call("pane.close", json!({ "pane": pane }))
+                        .is_ok()
+                };
+            if !done {
+                // The gate is found by the session's name, which may be new.
+                if open {
+                    self.follow_name();
+                }
+                if !left.is_zero() {
+                    self.gated.push(gated);
+                }
+            } else if gated.run {
+                for agent in self.known.values_mut().filter(|agent| agent.pane == pane) {
+                    agent.started = Instant::now();
                 }
             }
-            if since.elapsed() >= AT_GATE {
-                break;
-            }
-            gated = waiting;
-            if !gated.is_empty() {
-                std::thread::sleep(Duration::from_millis(20));
-            }
         }
-        anew
     }
 
     /// Whether every stream in `wanted` of pane `pane` has a reader: its
@@ -1263,6 +1319,7 @@ impl Agents {
             }
             if looked.elapsed() >= LOOK {
                 looked = Instant::now();
+                self.restored();
                 self.watch();
             }
             if refreshed.elapsed() >= REFRESH {
@@ -1339,7 +1396,18 @@ fn sweep_records(place: &Place, own: &str) {
 /// as it started, kept through renames. None from a build that does not
 /// say (its agents then kept by no record), or one not plainly an id.
 fn session_id(session: &mut Session) -> Option<String> {
-    let metrics = session.call("session.metrics", json!({})).ok()?;
+    let mut metrics = session.call("session.metrics", json!({}));
+    // Asked for again while it is slow to answer: busy starting.
+    for _ in 0..4 {
+        if metrics.is_ok() || session.gone() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        metrics = session.call("session.metrics", json!({}));
+    }
+    let metrics = metrics
+        .map_err(|err| eprintln!("imux agents: which session this is: {err}"))
+        .ok()?;
     let id = metrics["session_id"].as_str()?;
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
         .then(|| id.to_owned())
@@ -1544,6 +1612,8 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             next: 0,
             record,
             removed_tokens: 0,
+            gated: Vec::new(),
+            gated_until: Instant::now(),
         };
         agents.serve()
     };

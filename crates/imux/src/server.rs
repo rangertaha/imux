@@ -4239,6 +4239,13 @@ impl Session {
         if let Some(why) = to_files.taken(to) {
             return Err(why);
         }
+        // Kept nowhere, it would have a name whose saved layout is not its.
+        if state.is_none()
+            && let Ok(state) = crate::paths::state_dir()
+            && let Some(why) = crate::paths::Owned::of(&dir, Some(&state), to).taken(to)
+        {
+            return Err(why);
+        }
         // Each file moved never over one there: a name taken since the
         // check refuses the move, nothing written over.
         crate::paths::move_new(&self.socket, &to_files.socket).map_err(|err| match err.kind() {
@@ -5099,6 +5106,7 @@ impl Session {
             // Answered in `handle`, where a service's answer can wait.
             Control::Call { method, .. } => Err(format!("{method}: no answer here")),
             Control::Reload => Ok(json!({ "said": self.reload(true)? })),
+            Control::ReloadConfig => Ok(json!({ "said": self.reload(false)? })),
             // A plugin's service: started or stopped as `:services` does.
             Control::Run { name, on } if self.runs.plugins.iter().any(|def| def.name == name) => {
                 self.run_plugin(&name, on)

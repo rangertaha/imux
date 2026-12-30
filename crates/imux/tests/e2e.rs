@@ -462,6 +462,52 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
     assert_eq!(call["call"]["params"]["args"], "world");
 }
 
+/// An extension switched is, in every session running, and costs none of
+/// them its scripts or the programs they started.
+#[test]
+fn an_extension_switched_leaves_every_session_s_scripts_running() {
+    let session = with_plugin(
+        "switched",
+        r#"pub fn main() {
+    imux::spawn(#{ command: ["sh", "-c", "echo $$ >> spawned; exec sleep 300"] });
+}
+"#,
+    );
+    let config = session.dir.join("config/imux");
+    std::fs::create_dir_all(config.join("extensions")).unwrap();
+    std::fs::write(
+        config.join("extensions/idle.toml"),
+        "description = \"idle\"\ncommand = [\"sleep\", \"300\"]\n",
+    )
+    .unwrap();
+    let other = session.imux(&["new", "-s", "switched-too", "-d"]);
+    assert!(other.status.success(), "{other:?}");
+    let ran = config.join("plugins/spawned");
+    let programs = || -> Vec<String> { read(&ran).lines().map(str::to_owned).collect() };
+    wait_for("each session's program", || programs().len() == 2);
+    let disabled = session.imux(&["ext", "disable", "-t", "switched", "idle"]);
+    assert!(disabled.status.success(), "{disabled:?}");
+    assert!(disabled.stderr.is_empty(), "{disabled:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    let programs = programs();
+    assert_eq!(programs.len(), 2, "the scripts were run again");
+    for pid in &programs {
+        assert!(Path::new("/proc").join(pid).exists(), "{pid} runs on");
+    }
+    let there = session.imux(&["call", "-t", "switched-too", "kernel.services", "{}"]);
+    let there: serde_json::Value = serde_json::from_slice(&there.stdout).unwrap();
+    assert!(
+        there["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|found| found["name"] == "idle" && found["started"] == false),
+        "{there}"
+    );
+    let ended = session.imux(&["kill", "-t", "switched-too"]);
+    assert!(ended.status.success(), "{ended:?}");
+}
+
 #[test]
 fn contract_an_extension_runs_from_its_manifest_with_its_role() {
     let session_name = "ext";
@@ -7342,6 +7388,44 @@ fn a_view_only_followed_keeps_one_size() {
             .is_some_and(|size| !size.starts_with('3')),
         "the smaller's: {after}"
     );
+}
+
+/// A program that lets go of its terminal and runs on is not ended for
+/// it: its pane stays, and shows what it writes there when it comes back.
+#[test]
+fn a_program_that_leaves_its_terminal_runs_to_its_end() {
+    let session = Session::start("leaves");
+    let done = session.dir.join("done");
+    let line = format!(
+        "sleep 1; echo back again > $0; sleep 6; echo ran > {}",
+        done.display()
+    );
+    let line = format!("t=$(tty); exec setsid -w sh -c '{line}' $t >/dev/null 2>&1 </dev/null");
+    let params = serde_json::json!({ "command": ["sh", "-c", line] });
+    let pane = session.call("pane.open", &params.to_string())["pane"].clone();
+    std::thread::sleep(Duration::from_millis(5800));
+    let panes = session.call("pane.list", "{}");
+    assert!(
+        panes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|is| is["pane"] == pane),
+        "its pane is there: {panes}"
+    );
+    let read = session.call(
+        "pane.read",
+        &serde_json::json!({ "pane": pane }).to_string(),
+    );
+    assert!(
+        read["text"].as_str().unwrap().contains("back again"),
+        "{read}"
+    );
+    let since = Instant::now();
+    while !done.exists() {
+        assert!(since.elapsed() < Duration::from_secs(15), "it runs on");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]

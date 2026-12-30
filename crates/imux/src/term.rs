@@ -1531,15 +1531,35 @@ impl Terminal {
         Lines::new(&mut self.shared.parser()).line(line)
     }
 
+    /// What `read` makes of the lines, copy mode's places on the very
+    /// lines they were put on: output that came between the two is
+    /// followed first.
+    fn in_step<T>(&mut self, read: impl Fn(&mut Lines<'_, Events>, &Copy) -> T) -> T {
+        let mut tries = 0;
+        loop {
+            self.sync();
+            let mut parser = self.shared.parser();
+            let reset = parser.callbacks().resets;
+            let screen = parser.screen();
+            let still = screen.scrolled() == self.scrolled
+                && (reset, screen.epoch(), screen.alternate_screen()) == self.resets;
+            tries += 1;
+            if still || tries == 100 {
+                return read(&mut Lines::new(&mut parser), &self.copy);
+            }
+        }
+    }
+
     /// Copies the selection (the cursor's line when there is none) and
     /// leaves copy mode: to the clipboard and a new paste buffer.
     fn copy(&mut self, whole_line: bool, pane: &mut PaneCtx<'_>) -> Outcome {
-        let cursor = self.copy.cursor;
-        let (anchor, lines) = match self.copy.anchor {
-            Some(anchor) if !whole_line => (anchor, self.copy.lines),
-            _ => (cursor, true),
-        };
-        let text = Lines::new(&mut self.shared.parser()).between(anchor, cursor, lines);
+        let text = self.in_step(|shown, copy| {
+            let (anchor, lines) = match copy.anchor {
+                Some(anchor) if !whole_line => (anchor, copy.lines),
+                _ => (copy.cursor, true),
+            };
+            shown.between(anchor, copy.cursor, lines)
+        });
         self.set_scrolling(false, pane);
         if text.is_empty() {
             return Outcome::Handled;
@@ -1552,12 +1572,12 @@ impl Terminal {
     /// The selection (the line, with none) copied, and kept in the input
     /// history as a snippet, its lines and all, for `:input` to paste.
     fn keep_snippet(&mut self, pane: &mut PaneCtx<'_>) -> Outcome {
-        let cursor = self.copy.cursor;
-        let (anchor, lines) = self
-            .copy
-            .anchor
-            .map_or((cursor, true), |anchor| (anchor, self.copy.lines));
-        let text = Lines::new(&mut self.shared.parser()).between(anchor, cursor, lines);
+        let text = self.in_step(|shown, copy| {
+            let (anchor, lines) = copy
+                .anchor
+                .map_or((copy.cursor, true), |anchor| (anchor, copy.lines));
+            shown.between(anchor, copy.cursor, lines)
+        });
         self.set_scrolling(false, pane);
         let kept = self.shell.typed().snippet(Some(self.id), &text, now_ms());
         match kept {
@@ -1588,8 +1608,7 @@ impl Terminal {
         };
         last.marked = true;
         let (pattern, backward) = (last.pattern.clone(), last.backward != reverse);
-        let found =
-            Lines::new(&mut self.shared.parser()).search(&pattern, self.copy.cursor, backward);
+        let found = self.in_step(|shown, copy| shown.search(&pattern, copy.cursor, backward));
         match found {
             Some(at) => self.move_to(at),
             None => pane.say(format!("not found: {}", pattern.text())),
@@ -1600,13 +1619,12 @@ impl Terminal {
     /// Goes to the newest line that is `text` (a line the finder read,
     /// wrapped over rows or not), its first row the search for it.
     fn go_to_last(&mut self, text: &str) {
-        let found = {
-            let mut parser = self.shared.parser();
-            let mut lines = Lines::new(&mut parser);
-            newest_line(&mut lines, text).or_else(|| {
+        let cols = self.size.1;
+        let found = self.in_step(|lines, _| {
+            newest_line(lines, text).or_else(|| {
                 // Rows written wider than the pane is now were cut to its
                 // width: the line's first row is all there is to find.
-                let head = first_row(text, self.size.1);
+                let head = first_row(text, cols);
                 let whole = head.len() == text.len();
                 let from = At {
                     line: lines.last(),
@@ -1615,7 +1633,7 @@ impl Terminal {
                 let at = lines.search(&Pattern::row(head, whole)?, from, true)?;
                 Some((at, head.to_owned(), whole))
             })
-        };
+        });
         if let Some((at, head, whole)) = found {
             if let Some(pattern) = Pattern::row(&head, whole) {
                 self.copy.search = Some(LastSearch::new(pattern, true));
@@ -1964,12 +1982,15 @@ impl Terminal {
         }
     }
 
-    /// Reads `offset` lines back, as far as there are.
+    /// Reads `offset` lines back, as far as there are. In copy mode the
+    /// rows pushed since the lines were last followed stay unseen, for
+    /// [`Self::follow_lines`] to move the cursor and selection by.
     fn scroll_to(&mut self, offset: usize) {
         let mut parser = self.shared.parser();
-        parser.screen_mut().set_scrollback(offset);
-        self.offset = parser.screen().scrollback();
-        self.scrolled = parser.screen().scrolled();
+        if !self.scrolling {
+            self.scrolled = parser.screen().scrolled();
+        }
+        self.offset = scroll_back(parser.screen_mut(), offset, self.scrolled);
         self.shared.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -2105,11 +2126,36 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
         // Its error is how a terminal ends (EIO once its program goes):
         // not worth telling. A panic here is caught, so that how the
         // pane ended is told below whatever happened while it ran.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            read_chunks(&reading, &mut reader);
-        }));
-        pane_ended(reading);
+        let mut read = |reading: &Reader| {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                read_chunks(reading, &mut reader);
+            }));
+        };
+        read(&reading);
+        pane_ended(reading, read);
     });
+}
+
+/// Scrolls `screen` to `offset` lines back, counted when `seen` rows had
+/// been pushed: those pushed since are allowed for. The offset it got to,
+/// counted as `offset` is.
+fn scroll_back(screen: &mut vt100::Screen, offset: usize, seen: u64) -> usize {
+    #[allow(clippy::cast_possible_wrap, reason = "a count's change, either way")]
+    let came = if screen.alternate_screen() {
+        0
+    } else {
+        isize::try_from(screen.scrolled().wrapping_sub(seen) as i64).unwrap_or(0)
+    };
+    // The live screen is that, whatever came.
+    let to = if offset == 0 {
+        0
+    } else {
+        offset.saturating_add_signed(came)
+    };
+    screen.set_scrollback(to);
+    screen
+        .scrollback()
+        .saturating_add_signed(came.saturating_neg())
 }
 
 /// A fault in the terminal parser (any program's output might find
@@ -3032,11 +3078,15 @@ fn failed(reading: &Reader, code: u32, from: &str) {
 }
 
 /// How the pane's program ended, told: its code kept, its exit event
-/// and the end of its output sent, the session woken.
-fn pane_ended(reading: Reader) {
+/// and the end of its output sent, the session woken. Its terminal is
+/// `read` again while it runs on.
+fn pane_ended(reading: Reader, mut read: impl FnMut(&Reader)) {
     // How it ended: its output may end a moment before it does.
     let (mut code, mut signal) = (None, None);
-    for _ in 0..500 {
+    // One that let go of its terminal runs on (`exec >log 2>&1`): not
+    // ended until it is, however long that takes, looked at less often.
+    let since = std::time::Instant::now();
+    loop {
         let waited = {
             let mut child = lock(&reading.shared.child);
             let waited = child.try_wait();
@@ -3058,9 +3108,18 @@ fn pane_ended(reading: Reader) {
                         .and_then(signal_number)
                         .map_or(status.exit_code(), |n| 128 + n),
                 );
+                // What it wrote last, its terminal opened again.
+                read(&reading);
                 break;
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Ok(None) => {
+                let quick = since.elapsed() < std::time::Duration::from_secs(5);
+                let look = if quick { 10 } else { 250 };
+                std::thread::sleep(std::time::Duration::from_millis(look));
+                // It may open its terminal again (`/dev/tty`, to ask for
+                // a password): read on, until it lets go once more.
+                read(&reading);
+            }
             Err(_) => break,
         }
     }
@@ -5757,6 +5816,20 @@ mod tests {
         let before = text_key_of(4, parser.screen());
         parser.screen_mut().clear_scrollback();
         assert_ne!(text_key_of(4, parser.screen()), before);
+    }
+
+    #[test]
+    fn a_scroll_allows_for_the_rows_that_came_since_the_last_look() {
+        let mut parser = parser(2, 10, 100);
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        let seen = parser.screen().scrolled();
+        // Three back: 2 and 3 are shown, whatever came meanwhile.
+        parser.process(b"\r\n7\r\n8");
+        assert_eq!(scroll_back(parser.screen_mut(), 3, seen), 3);
+        assert_eq!(parser.screen().contents(), "2\n3");
+        // Back at the live screen, it is the newest that shows.
+        assert_eq!(scroll_back(parser.screen_mut(), 0, seen), 0);
+        assert_eq!(parser.screen().contents(), "7\n8");
     }
 
     #[test]

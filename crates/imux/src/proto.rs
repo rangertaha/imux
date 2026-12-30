@@ -341,8 +341,11 @@ pub(crate) enum Control {
         /// The layout, as `layout` names it: `cards`, `tabbed`, `splitv`.
         layout: String,
     },
-    /// Reads the config file again.
+    /// Reads the config file again, and runs the scripts again.
     Reload,
+    /// Reads the config file and the extensions' manifests again: the
+    /// scripts, and the programs they started, go on.
+    ReloadConfig,
     /// The views: names, their clients, who follows whom, their panes.
     Views,
     /// The kernel's services: names, topics, methods.
@@ -421,7 +424,7 @@ impl Control {
             Self::Call { method, .. } => {
                 crate::api::find(method).map_or(Role::Viewer, |found| found.role)
             }
-            Self::Reload | Self::Run { .. } | Self::Rename(_) => Role::Admin,
+            Self::Reload | Self::ReloadConfig | Self::Run { .. } | Self::Rename(_) => Role::Admin,
             // What was typed, passwords too: an operator's to read, as
             // `input.history` is ([`crate::api::PRIVATE_READS`]).
             Self::History { .. } => Role::Operator,
@@ -468,6 +471,7 @@ impl Control {
             | Self::Resize { .. }
             | Self::Layout { .. }
             | Self::Reload
+            | Self::ReloadConfig
             | Self::Run { .. }
             | Self::Rename(_)
             | Self::Pane { .. }

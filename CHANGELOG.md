@@ -229,6 +229,26 @@ version may break things).
 
 ### Fixed
 
+- An extension switched on or off no longer runs the scripts again, in this session or
+  the others: the programs they started go on.
+- `:fleet attach` works for a node reached over the mesh.
+- A fleet source that hangs no longer holds up the other nodes, and a node missing
+  because its source did not answer is said so.
+- `imux mesh accept` and `join` check the role, the name and the key before the code,
+  good once, is used.
+- A folder copied where one of its paths cannot be written lands all the rest.
+- A copy cut short twice goes on from all it had.
+- `pane.closed` shared over the mesh reaches the peers, and shared no more is still
+  heard by the node.
+- Agents and runs are found again in a session slow to start.
+- A pane whose program lets go of its terminal and runs on (`exec >build.log 2>&1`)
+  stays until the program ends: it was closed after five seconds, the program killed.
+- Agents brought back on a busy machine are let run once they are ready, not left
+  waiting.
+- What is copied while a pane writes is what was selected.
+- `imux ext enable` and `disable` reach every session running.
+- A session not kept is not renamed onto a name with a saved layout.
+- Two `imux` started at once both attach.
 - A node whose key is on a YubiKey renews on that one, whichever others are in, and
   tries a refused PIN once: `imux mesh unlock` takes another.
 - `imux mesh key new --yubikey --force` checks the PIN before the old key goes.

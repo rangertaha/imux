@@ -283,10 +283,9 @@ pub(super) fn copy(dir: &Path, args: &Value) -> Result<String, String> {
     if params::flag(args, "force")? {
         words.push("--force".to_owned());
     }
-    for node in args["also"].as_array().into_iter().flatten() {
-        let node = node.as_str().ok_or("also: nodes' names")?;
-        known_node(dir, args, node)?;
-        words.extend(["--from".to_owned(), node.to_owned()]);
+    for node in params::words(args, "also")? {
+        known_node(dir, args, &node)?;
+        words.extend(["--from".to_owned(), node]);
     }
     words.extend([from, to]);
     let imux = imux_kernel::process::program_path()?;

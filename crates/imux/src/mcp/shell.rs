@@ -394,7 +394,11 @@ fn written(control: &Control, writes: &mut Writes) {
         // moves the socket every claimer's command is waited on through;
         // a service started or stopped opens or closes its panes, a
         // reload restarts the scripts, which type into any.
-        Control::Trigger { .. } | Control::Rename(_) | Control::Run { .. } | Control::Reload => {
+        Control::Trigger { .. }
+        | Control::Rename(_)
+        | Control::Run { .. }
+        | Control::Reload
+        | Control::ReloadConfig => {
             writes.any = true;
         }
         _ => {}

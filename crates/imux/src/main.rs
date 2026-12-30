@@ -1855,10 +1855,10 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
             switch_own(dir, &extension, "disable", Some(name))
         }
         ExtAction::Enable { extension } => {
-            switch_extension_here(&folder, &socket, running.as_ref(), extension, true)
+            switch_extension_here(&folder, (dir, &name), running.as_ref(), &extension, true)
         }
         ExtAction::Disable { extension } => {
-            switch_extension_here(&folder, &socket, running.as_ref(), extension, false)
+            switch_extension_here(&folder, (dir, &name), running.as_ref(), &extension, false)
         }
         ExtAction::Logs { extension } => {
             // A manifest's or a config's exec-service line's: its log by
@@ -1986,7 +1986,7 @@ fn switch_extension(folder: &Path, socket: &Path, extension: &str, on: bool) -> 
     // The session reads the manifest at its reload: one that fails puts
     // it back as it was, so what is written is what runs.
     if running(socket)
-        && let Err(err) = client::control(socket, proto::Control::Reload)
+        && let Err(err) = client::control(socket, proto::Control::ReloadConfig)
     {
         let _ = ext::set_autostart(folder, extension, was);
         return Err(format!(
@@ -2652,8 +2652,15 @@ fn attach_first(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
         }
     } else {
         not_nested()?;
-        if let Some(note) = start(dir, name, &[], config, false, None, die_with_env())? {
-            eprintln!("imux: {note}");
+        match start(dir, name, &[], config, false, None, die_with_env()) {
+            Ok(note) => {
+                if let Some(note) = note {
+                    eprintln!("imux: {note}");
+                }
+            }
+            // Another `imux` started it a moment before.
+            Err(_) if config.is_none() && running(&socket) => {}
+            Err(why) => return Err(why),
         }
     }
     attach(&socket, name, false, None)
@@ -2882,17 +2889,20 @@ fn not_built(name: &str) -> ExitCode {
 /// started or stopped there before (as `imux NAME enable` does).
 fn switch_extension_here(
     folder: &Path,
-    socket: &Path,
+    (dir, session): (&Path, &str),
     running: Option<&serde_json::Value>,
-    extension: String,
+    extension: &str,
     on: bool,
 ) -> Result<(), String> {
-    switch_extension(folder, socket, &extension, on)?;
+    let socket = &paths::socket(dir, session);
+    switch_extension(folder, socket, extension, on)?;
+    // The others first: they take it whether or not this one answers.
+    switched_elsewhere(dir, session, extension);
     if running.is_some() {
         client::control(
             socket,
             proto::Control::Run {
-                name: extension,
+                name: extension.to_owned(),
                 on: None,
             },
         )?;
@@ -2908,7 +2918,8 @@ fn switched_elsewhere(dir: &Path, here: &str, name: &str) {
         if session == here || !running(&socket) {
             continue;
         }
-        let taken = client::control(&socket, proto::Control::Reload).and_then(|_| {
+        // Its scripts are not run again: what they started goes on.
+        let taken = client::control(&socket, proto::Control::ReloadConfig).and_then(|_| {
             client::control(
                 &socket,
                 proto::Control::Run {
@@ -2963,6 +2974,8 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
             let on = verb == "enable";
             ext::write_own(&folder, name)?;
             switch_extension(&folder, &socket, name, on)?;
+            // The others first: they take it whether or not this one answers.
+            switched_elsewhere(dir, &session, name);
             // As its manifest says from now, whatever was started or
             // stopped here before.
             if running(&socket) {
@@ -2972,7 +2985,6 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
                     eprintln!("imux {name}: but {why}");
                 }
             }
-            switched_elsewhere(dir, &session, name);
             Ok(())
         }
         "start" | "stop" => {

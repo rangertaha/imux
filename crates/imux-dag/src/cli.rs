@@ -1357,7 +1357,18 @@ const ENDED_MID_RUN: &str = "the dag extension ended mid-run";
 /// as it started, kept through renames. None from a build that does not
 /// say, or one that is not plainly an id.
 fn session_id(session: &mut Session) -> Option<String> {
-    let metrics = session.call("session.metrics", json!({})).ok()?;
+    let mut metrics = session.call("session.metrics", json!({}));
+    // Asked for again while it is slow to answer: busy starting.
+    for _ in 0..4 {
+        if metrics.is_ok() || session.gone() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        metrics = session.call("session.metrics", json!({}));
+    }
+    let metrics = metrics
+        .map_err(|err| eprintln!("imux dag: which session this is: {err}"))
+        .ok()?;
     let id = metrics["session_id"].as_str()?;
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
         .then(|| id.to_owned())
