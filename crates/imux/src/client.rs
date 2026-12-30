@@ -289,10 +289,14 @@ pub(crate) fn control_waiting(
     let (_, reply) = ask(socket, &request, Some(wait)).map_err(|err| absent(socket, &err))?;
     match reply {
         Ok(Some(Reply::Control(answer))) => answer,
-        Ok(_) => Err("the session gave no answer".to_owned()),
-        Err(err) => Err(format!("the session gave no answer: {err}")),
+        Ok(_) => Err(NO_ANSWER.to_owned()),
+        Err(err) => Err(format!("{NO_ANSWER}: {err}")),
     }
 }
+
+/// What is said of a session that closed the connection unanswered: one of
+/// an older imux does, to a request it does not know.
+pub(crate) const NO_ANSWER: &str = "the session gave no answer";
 
 /// Connects this program's stdin and stdout to stream `name` of pane
 /// `pane` in the session at `socket`, until either side ends: what the

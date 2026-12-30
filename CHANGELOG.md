@@ -229,6 +229,8 @@ version may break things).
 
 ### Fixed
 
+- A pane closed as `imux fleet run` opens the rest takes its own node out of the run,
+  not every node.
 - An extension switched on or off no longer runs the scripts again, in this session or
   the others: the programs they started go on.
 - `:fleet attach` works for a node reached over the mesh.

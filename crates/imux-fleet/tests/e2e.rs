@@ -247,6 +247,43 @@ fn more_nodes_than_cards_fit_all_open_and_all_run_once() {
     );
 }
 
+/// A pane closed as a run opens the rest costs its own node alone.
+#[test]
+fn a_pane_closed_as_a_run_opens_takes_only_its_node_out() {
+    let nodes = ["a", "b", "c", "d"].map(|n| format!("[node.{n}]\nssh = \"{n}\"\n"));
+    let fixture = Fixture::new("closed", &nodes.concat());
+    // Closed the moment it opens, before the next is asked for.
+    std::fs::write(
+        fixture.dir.join("config/imux/init.rn"),
+        r#"pub fn main() {
+    imux::listen("pane.opened", |e| {
+        if e.data.title == "b: true" {
+            imux::call("pane.close", #{ pane: e.data.pane }, |answer, error| {});
+        }
+    });
+}
+"#,
+    )
+    .unwrap();
+    assert!(fixture.run(&["reload", "-t", "fleet"]).status.success());
+    let started = fixture.fleet_run("all", "true");
+    let name = started["run"].as_str().unwrap();
+    let mut result = serde_json::Value::Null;
+    for _ in 0..100 {
+        result = fixture
+            .call("fleet.result", &serde_json::json!({ "run": name }))
+            .unwrap();
+        let nodes = result["nodes"].as_object().unwrap();
+        if nodes.values().all(|node| node["state"] != "running") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for (node, state) in [("a", "ok"), ("b", "failed"), ("c", "ok"), ("d", "ok")] {
+        assert_eq!(result["nodes"][node]["state"], state, "{node}: {result}");
+    }
+}
+
 #[test]
 fn a_node_whose_program_is_killed_is_said_killed_not_exit_137() {
     let fixture = Fixture::new("killed", "[node.web1]\nssh = \"web1\"\n");

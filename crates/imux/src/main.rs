@@ -1985,8 +1985,13 @@ fn switch_extension(folder: &Path, socket: &Path, extension: &str, on: bool) -> 
     ext::set_autostart(folder, extension, on)?;
     // The session reads the manifest at its reload: one that fails puts
     // it back as it was, so what is written is what runs.
+    let reload = || match client::control(socket, proto::Control::ReloadConfig) {
+        // An older imux's, running yet: as it knows it, its scripts run again.
+        Err(why) if why == client::NO_ANSWER => client::control(socket, proto::Control::Reload),
+        answer => answer,
+    };
     if running(socket)
-        && let Err(err) = client::control(socket, proto::Control::ReloadConfig)
+        && let Err(err) = reload()
     {
         let _ = ext::set_autostart(folder, extension, was);
         return Err(format!(
@@ -2929,7 +2934,14 @@ fn switched_elsewhere(dir: &Path, here: &str, name: &str) {
             )
         });
         if let Err(why) = taken {
-            eprintln!("imux {name}: session {session} goes on as it was: {why}");
+            let hint = if why == client::NO_ANSWER {
+                format!(
+                    " (an older imux's? imux reload -t {session} takes it, and runs its scripts again)"
+                )
+            } else {
+                String::new()
+            };
+            eprintln!("imux {name}: session {session} goes on as it was: {why}{hint}");
         }
     }
 }

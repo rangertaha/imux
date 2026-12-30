@@ -369,11 +369,21 @@ impl Extension {
         let number = next_run(self.runs.keys().next_back().copied());
         let run = run_name(number);
         let mut panes = BTreeMap::new();
-        let mut last = None;
+        // Those opened and there yet, the newest last.
+        let mut open: Vec<u32> = Vec::new();
         for (at, (name, ssh)) in commands.into_iter().enumerate() {
-            match self.run_pane(&ssh, &format!("{name}: {command}"), last) {
+            let title = format!("{name}: {command}");
+            let opened = loop {
+                match self.run_pane(&ssh, &title, open.last().copied()) {
+                    // Closed by hand meanwhile: its node alone is out, the
+                    // next beside the one before it.
+                    Err(err) if err.contains("beside: no pane") && open.pop().is_some() => {}
+                    opened => break opened,
+                }
+            };
+            match opened {
                 Ok(pane) => {
-                    last = Some(pane);
+                    open.push(pane);
                     panes.insert(name.clone(), (pane, Part::Running));
                 }
                 Err(err) => {
@@ -824,7 +834,12 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             asking: None,
         };
         extension.reload()?;
-        extension.serve()
+        let served = extension.serve();
+        // A source being asked is let end, or its program would outlive this.
+        if let Some(asking) = extension.asking.take() {
+            let _ = asking.recv_timeout(crate::SOURCE_WAIT + Duration::from_secs(2));
+        }
+        served
     };
     match run() {
         Ok(()) => ExitCode::SUCCESS,

@@ -1109,7 +1109,7 @@ fn store_copy() -> Option<imux_state::Slot> {
 }
 
 /// The store's inventory `text` kept as its copy ([`store_copy`]); none
-/// kept (`None`): the copy removed. Unasked only when it changed.
+/// kept (`None`): the copy removed. Written only when it changed.
 pub fn keep_store_copy(text: Option<&str>) -> Result<(), String> {
     let Some(slot) = store_copy() else {
         return Ok(());
@@ -1290,7 +1290,7 @@ mod tests {
         assert_eq!(after.failed, ["command.cloud"]);
         after.keep_from(before.clone());
         assert!(after.nodes.contains_key("a1"), "kept while it is down");
-        // Unasked anew, and not answering: not the last one's nodes.
+        // Written anew, and not answering: not the last one's nodes.
         let text = text.replace("list", "list2");
         let mut other = Fleet::read(&text).unwrap_or_else(|err| panic!("{err}"));
         other.find(None, &|_| Err("no route".to_owned()));

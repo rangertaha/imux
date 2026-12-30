@@ -1006,6 +1006,9 @@ struct Extension {
     /// changed, size), and when ([`Extension::watch_trust`]).
     trust_seen: Option<crate::records::Seen>,
     trust_looked: Instant,
+    /// Until when the revocations are left, a read or a write of them
+    /// having failed.
+    trust_rests: Option<Instant>,
     /// Why they could not be read, last: said once.
     trust_failed: Option<String>,
     /// Revocations the node holds that could not be kept yet.
@@ -1576,11 +1579,15 @@ impl Extension {
             return;
         };
         self.watch_config(&records);
+        if self.trust_rests.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        self.trust_rests = None;
         if let Some(owed) = self.trust_owed.take() {
             self.trust_owed = Some(Trust::default());
             self.keep_trust(owed);
             if self.trust_owed.is_some() {
-                self.trust_looked = Instant::now() + TRUST_AGAIN;
+                self.trust_rests = Some(Instant::now() + TRUST_AGAIN);
             }
         }
         let now = match records.seen() {
@@ -1607,7 +1614,7 @@ impl Extension {
                     eprintln!("imux mesh: the revocations read again: {err}");
                 }
                 self.trust_failed = Some(err);
-                self.trust_looked = Instant::now() + TRUST_AGAIN;
+                self.trust_rests = Some(Instant::now() + TRUST_AGAIN);
             }
         }
     }
@@ -2811,6 +2818,7 @@ fn extension(
         configured: None,
         trust_seen: None,
         trust_looked: Instant::now(),
+        trust_rests: None,
         trust_failed: None,
         trust_owed: None,
         config_seen: None,
