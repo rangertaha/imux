@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// This program's path, as it was when first asked: ask at startup
 /// ([`program_path`] in `main`), before anything can replace it.
@@ -162,6 +162,151 @@ pub fn group_runs(leader: u32) -> bool {
     }
 }
 
+/// Stops `child` at once, and every program it started, theirs too: for
+/// one that gives each a group of its own (nushell), which a signal to
+/// its group never reaches. They are asked to end (`SIGTERM`), and what
+/// is left after `grace` is stopped (`SIGKILL`), on a thread of its own.
+pub fn stop_tree(child: &mut Child, grace: std::time::Duration) {
+    // Found before it ends: after, they are no one's.
+    let started = started_by(child.id());
+    let _ = child.kill();
+    #[cfg(unix)]
+    {
+        let tell = |pid: u32, signal| {
+            if let Some(pid) = i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process(pid, signal);
+            }
+        };
+        if started.is_empty() {
+            return;
+        }
+        for one in &started {
+            tell(one.pid, rustix::process::Signal::TERM);
+        }
+        let ending = std::thread::Builder::new()
+            .name("imux-stop-tree".to_owned())
+            .spawn(move || {
+                let since = std::time::Instant::now();
+                while since.elapsed() < grace {
+                    if still(&started).is_empty() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                for pid in still(&started) {
+                    // What it started since it was asked, too.
+                    for one in started_by(pid) {
+                        tell(one.pid, rustix::process::Signal::KILL);
+                    }
+                    tell(pid, rustix::process::Signal::KILL);
+                }
+            });
+        if let Ok(ending) = ending {
+            let mut stopping = STOPPING.lock().unwrap_or_else(PoisonError::into_inner);
+            stopping.retain(|ending| !ending.is_finished());
+            stopping.push(ending);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (started, grace);
+}
+
+/// The trees being stopped ([`stop_tree`]).
+static STOPPING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Waits for the trees being stopped ([`stop_tree`]) to be, each its
+/// grace at most: before this program ends, which would leave them.
+pub fn trees_stopped() {
+    let stopping = std::mem::take(&mut *STOPPING.lock().unwrap_or_else(PoisonError::into_inner));
+    for ending in stopping {
+        let _ = ending.join();
+    }
+}
+
+/// Those of `started` that run still: the same ones, never another of
+/// the same number since.
+#[cfg(unix)]
+fn still(started: &[Process]) -> Vec<u32> {
+    let now = processes();
+    started
+        .iter()
+        .filter(|one| {
+            now.iter()
+                .any(|is| is.pid == one.pid && is.since == one.since)
+        })
+        .filter(|one| runs(one.pid) == Some(true))
+        .map(|one| one.pid)
+        .collect()
+}
+
+/// A process, as the system lists it: its parent, and when it started
+/// (as the system writes it: told apart from another of its number).
+struct Process {
+    pid: u32,
+    parent: u32,
+    since: String,
+}
+
+/// Every process `pid` started, and those started, on down.
+fn started_by(pid: u32) -> Vec<Process> {
+    let mut rest = processes();
+    let mut found: Vec<Process> = Vec::new();
+    let mut parents = vec![pid];
+    while let Some(parent) = parents.pop() {
+        let (its, others) = rest.into_iter().partition(|one| one.parent == parent);
+        rest = others;
+        let its: Vec<Process> = its;
+        parents.extend(its.iter().map(|one| one.pid));
+        found.extend(its);
+    }
+    found
+}
+
+/// The processes running; none where they cannot be listed.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<Process> {
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    all.flatten()
+        .filter_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // After the name in parentheses: the state, the parent, and
+            // the start the twentieth.
+            let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+            let parent = fields.nth(1)?.parse().ok()?;
+            let since = fields.nth(17)?.to_owned();
+            Some(Process { pid, parent, since })
+        })
+        .collect()
+}
+
+/// The processes running; none where they cannot be listed.
+#[cfg(not(target_os = "linux"))]
+fn processes() -> Vec<Process> {
+    let Ok(listed) = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,lstart="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_ascii_whitespace();
+            Some(Process {
+                pid: words.next()?.parse().ok()?,
+                parent: words.next()?.parse().ok()?,
+                since: words.collect::<Vec<_>>().join(" "),
+            })
+        })
+        .collect()
+}
+
 /// Whether process `pid` runs: one that ended and waits to be reaped (a
 /// zombie, on Linux) has ended. `None` where this cannot be told (not
 /// Unix), and for a `pid` no process can have (0, or past `i32`).
@@ -265,6 +410,34 @@ pub fn no_core_dump() -> bool {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt as _;
+
+    #[test]
+    fn a_tree_is_stopped_whatever_groups_its_programs_are_in() {
+        // Its own program in a group of its own (`set -m`), as nushell's.
+        let Ok(mut child) = Command::new("sh")
+            .args(["-c", "set -m; sleep 61 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return;
+        };
+        let mut said = String::new();
+        if let Some(out) = child.stdout.take() {
+            let mut out = std::io::BufReader::new(out);
+            let _ = std::io::BufRead::read_line(&mut out, &mut said);
+        }
+        let Ok(pid) = said.trim().parse::<u32>() else {
+            panic!("its program's number: {said:?}");
+        };
+        assert_eq!(runs(pid), Some(true));
+        stop_tree(&mut child, std::time::Duration::from_millis(200));
+        let _ = child.wait();
+        let since = std::time::Instant::now();
+        while runs(pid) == Some(true) && since.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(runs(pid), Some(false), "its program too");
+    }
 
     #[test]
     fn a_process_runs_until_it_ends_unreaped_or_not() {

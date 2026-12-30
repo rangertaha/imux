@@ -8853,6 +8853,7 @@ fn forget_records_once_ended(session: Session, shell: Arc<Shell>) {
     drop(session);
     // What would not end at a hang-up is killed before this program ends.
     shell.hung_up();
+    imux_kernel::process::trees_stopped();
     drop(shell);
     if !forgets {
         return;

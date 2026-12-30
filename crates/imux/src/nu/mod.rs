@@ -369,13 +369,18 @@ impl NuPane {
         self.picked = None;
     }
 
-    /// Whether a line runs.
+    /// Whether a line runs, its block cleared or not.
     fn running(&self) -> bool {
-        self.shared
-            .blocks()
-            .list
-            .iter()
-            .any(|block| matches!(block.shown, Shown::Running))
+        self.engine.running()
+    }
+
+    /// The line running stopped, if one is: with none, nushell is left
+    /// as it is, its variables kept.
+    fn stop(&self, pane: &mut PaneCtx<'_>) {
+        if self.running() {
+            self.engine.interrupt();
+            pane.say("stopped: nushell starts again, its variables gone");
+        }
     }
 
     /// Asks the session's FDC3 agent `method`, as this pane.
@@ -695,10 +700,7 @@ impl Component for NuPane {
             Did::CommandLine(typed) => Outcome::CommandLine(typed),
             Did::Bytes(_) => {
                 // Ctrl+C with nothing typed: the line running stopped.
-                if self.running() {
-                    self.engine.interrupt();
-                    pane.say("stopped: nushell starts again, its variables gone");
-                }
+                self.stop(pane);
                 Outcome::Handled
             }
             Did::Clear => {
@@ -882,7 +884,7 @@ impl Component for NuPane {
                 ));
             }
             "clear" => self.clear(),
-            "stop" => self.engine.interrupt(),
+            "stop" => self.stop(pane),
             _ => return Outcome::Ignored,
         }
         Outcome::Handled

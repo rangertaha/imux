@@ -229,6 +229,18 @@ version may break things).
 
 ### Fixed
 
+- A nushell pane shows values past 10 KiB: they were shown as nothing, as if the
+  line had none. A line that runs over two minutes is waited for, not told as failed.
+- Stopping a line in a nushell pane stops the programs it started, and closing the
+  pane runs none of the lines still waiting. `:stop` with nothing running leaves its
+  variables alone.
+- `imux mesh login` refuses a person's chain that has ended, and says how long the
+  session really lasts; `imux mesh ca sign` signs for no longer than its CA lasts.
+- A revocation list taken by another session, or named in `mesh.toml`, is told to the
+  peers connected already.
+- A peer's end is shown anew once its certificate is renewed.
+- A script's program that ended no longer counts as listening.
+- A forward whose mesh connection failed lets go of its place.
 - `imux mesh key rotate` keeps the new key when the node is slow to answer: the
   peers were handed a key that was then thrown away.
 - A revocation is told to be unsaved, and saved again until it is; one made in

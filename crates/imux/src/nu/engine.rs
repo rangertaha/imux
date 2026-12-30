@@ -12,8 +12,8 @@ use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -25,6 +25,14 @@ const BIGGEST_VALUE: usize = 16 << 20;
 /// The longest line of nushell's answers read: a value's base64 in
 /// its JSON, with room.
 const LONGEST_ANSWER: usize = 64 << 20;
+
+/// How long what a line stopped was running has to end by itself.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Set in each `nu`: a value answered whole (cut at 10 KiB, it comes
+/// back as nothing), and a line waited for however long it takes (after
+/// two minutes it goes on as a job, told as failed, its `let`s lost).
+const SETTINGS: &str = "$env.NU_MCP_OUTPUT_LIMIT = 0b; $env.NU_MCP_PROMOTE_AFTER = 3650day; null";
 
 /// A line for nushell, and the context it runs with.
 #[derive(Debug)]
@@ -65,7 +73,24 @@ pub(crate) struct Finished {
 /// to interrupt one.
 pub(crate) struct Engine {
     jobs: Sender<Job>,
-    child: Arc<Mutex<Option<Child>>>,
+    held: Arc<Mutex<Held>>,
+}
+
+/// What the pane and the engine's thread share.
+#[derive(Default)]
+struct Held {
+    /// The running `nu`.
+    child: Option<Child>,
+    /// The lines sent and not done.
+    waiting: usize,
+    /// The line begun is to stop, its `nu` started yet or not.
+    stopped: bool,
+    /// The pane closed: no line sent before runs any more.
+    closed: bool,
+}
+
+fn held(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Engine {
@@ -76,38 +101,45 @@ impl Engine {
         finished: impl Fn(Finished) + Send + 'static,
     ) -> Self {
         let (jobs, taken) = channel();
-        let child = Arc::new(Mutex::new(None));
-        let held = Arc::clone(&child);
+        let held = Arc::new(Mutex::new(Held::default()));
+        let shared = Arc::clone(&held);
         let _ = std::thread::Builder::new()
             .name("imux-nu".to_owned())
-            .spawn(move || work(cwd, &taken, &held, &finished));
-        Self { jobs, child }
+            .spawn(move || work(cwd, &taken, &shared, &finished));
+        Self { jobs, held }
     }
 
     /// `job` to run after those sent before.
     pub(crate) fn send(&self, job: Job) -> Result<(), String> {
-        self.jobs
-            .send(job)
-            .map_err(|_| "nushell's thread is gone".to_owned())
+        held(&self.held).waiting += 1;
+        self.jobs.send(job).map_err(|_| {
+            held(&self.held).waiting -= 1;
+            "nushell's thread is gone".to_owned()
+        })
     }
 
-    /// The line running stopped: its `nu` killed (a new one starts for
-    /// the next line, its variables gone).
+    /// Whether a line sent is not done, shown still or not.
+    pub(crate) fn running(&self) -> bool {
+        held(&self.held).waiting > 0
+    }
+
+    /// The line running stopped, the programs it started with it: its
+    /// `nu` killed (a new one starts for the next line, its variables
+    /// gone).
     pub(crate) fn interrupt(&self) {
-        if let Some(child) = self
-            .child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            let _ = child.kill();
+        let mut held = held(&self.held);
+        held.stopped = held.waiting > 0;
+        if let Some(child) = held.child.as_mut() {
+            imux_kernel::process::stop_tree(child, STOP_GRACE);
         }
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        // Its thread ends with the channel; its `nu` with it.
+        // Its thread ends with the channel, the lines still in it not
+        // run; its `nu` with it.
+        held(&self.held).closed = true;
         self.interrupt();
     }
 }
@@ -126,15 +158,23 @@ struct Nu {
 fn work(
     cwd: Option<PathBuf>,
     jobs: &Receiver<Job>,
-    child: &Mutex<Option<Child>>,
+    shared: &Mutex<Held>,
     finished: &dyn Fn(Finished),
 ) {
     let mut nu: Option<Nu> = None;
     let mut cwd = cwd;
     for job in jobs {
+        if held(shared).closed {
+            break;
+        }
         let started = Instant::now();
         let block = job.block;
         let done = |done: Done, cwd: Option<String>| {
+            {
+                let mut held = held(shared);
+                held.waiting = held.waiting.saturating_sub(1);
+                held.stopped = false;
+            }
             finished(Finished {
                 block,
                 done,
@@ -142,10 +182,19 @@ fn work(
                 took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             });
         };
+        // Ended since the last line, by itself or killed: another for it.
+        let ended = held(shared)
+            .child
+            .as_mut()
+            .is_none_or(|child| !matches!(child.try_wait(), Ok(None)));
+        if ended {
+            nu = None;
+        }
         if nu.is_none() {
-            match spawn(cwd.as_ref(), child) {
+            match spawn(cwd.as_ref(), shared) {
                 Ok(started) => nu = Some(started),
                 Err(why) => {
+                    end(shared);
                     done(Done::Failed(why), None);
                     continue;
                 }
@@ -164,15 +213,18 @@ fn work(
             Err(Gone(why)) => {
                 // Killed (interrupted) or ended: the next line starts one.
                 nu = None;
-                if let Some(mut child) = child.lock().unwrap_or_else(PoisonError::into_inner).take()
-                {
-                    let _ = child.wait();
-                }
+                end(shared);
                 done(Done::Failed(why), None);
             }
         }
     }
-    if let Some(mut child) = child.lock().unwrap_or_else(PoisonError::into_inner).take() {
+    end(shared);
+}
+
+/// The `nu` held ended, if it has not, and waited for.
+fn end(shared: &Mutex<Held>) {
+    let ended = held(shared).child.take();
+    if let Some(mut child) = ended {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -181,8 +233,8 @@ fn work(
 /// `nu` gone: why.
 struct Gone(String);
 
-/// `nu --mcp` started in `cwd` and greeted; its child kept in `child`.
-fn spawn(cwd: Option<&PathBuf>, child: &Mutex<Option<Child>>) -> Result<Nu, String> {
+/// `nu --mcp` started in `cwd` and greeted; its child kept in `shared`.
+fn spawn(cwd: Option<&PathBuf>, shared: &Mutex<Held>) -> Result<Nu, String> {
     let mut command = imux_kernel::process::command("nu");
     command
         .arg("--mcp")
@@ -199,7 +251,14 @@ fn spawn(cwd: Option<&PathBuf>, child: &Mutex<Option<Child>>) -> Result<Nu, Stri
         let _ = started.kill();
         return Err("nu --mcp has no pipes".to_owned());
     };
-    *child.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
+    {
+        let mut held = held(shared);
+        // Stopped or closed as it started, with no `nu` there to stop.
+        if held.stopped || held.closed {
+            let _ = started.kill();
+        }
+        held.child = Some(started);
+    }
     let mut nu = Nu {
         stdin,
         stdout: BufReader::new(stdout),
@@ -217,6 +276,8 @@ fn spawn(cwd: Option<&PathBuf>, child: &Mutex<Option<Child>>) -> Result<Nu, Stri
     .map_err(|Gone(why)| why)?;
     nu.notify("notifications/initialized")
         .map_err(|Gone(why)| why)?;
+    // One that does not know them does without.
+    let _ = nu.evaluate(SETTINGS).map_err(|Gone(why)| why)?;
     Ok(nu)
 }
 
@@ -231,9 +292,13 @@ impl Nu {
         loop {
             match imux_kernel::read::line(&mut self.stdout, &mut line, LONGEST_ANSWER) {
                 Ok(Some(true)) => {}
-                // Cut: its answer too big to take; the rest of it, read
-                // as lines of their own, passes by as nothing JSON.
+                // Cut: its answer too big to take; the rest of it passed
+                // by, never taken for the next line's.
                 Ok(Some(false)) => {
+                    while let Ok(Some(false)) =
+                        imux_kernel::read::line(&mut self.stdout, &mut line, LONGEST_ANSWER)
+                    {
+                    }
                     return Ok(json!({ "isError": true, "content": [{
                         "type": "text",
                         "text": format!("its answer is more than {} MiB", LONGEST_ANSWER >> 20),
@@ -325,7 +390,7 @@ fn run(nu: &mut Nu, job: &Job) -> Result<(Done, Option<String>), Gone> {
                 text.len() >> 20
             )),
             Some(text) => serde_json::from_str(&text).map_or(Done::Text(text), Done::Value),
-            None => Done::Value(Value::Null),
+            None => Done::Failed("nushell did not give its value back whole".to_owned()),
         }
     } else {
         // Not JSON (a closure): as nushell draws it.

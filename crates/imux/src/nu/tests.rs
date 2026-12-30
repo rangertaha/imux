@@ -105,3 +105,136 @@ fn a_date_is_shown_to_the_second_and_other_text_as_it_is() {
         assert_eq!(super::cell(&json!(text)), json!(text));
     }
 }
+
+/// Lines run in a real `nu`, when there is one that speaks MCP.
+#[cfg(unix)]
+#[test]
+fn a_big_value_comes_whole_and_a_closed_pane_runs_nothing_more() {
+    use super::engine::{Done, Engine, Job};
+    use std::time::{Duration, Instant};
+    let speaks = std::process::Command::new("nu")
+        .arg("--help")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("--mcp"));
+    if !speaks {
+        return;
+    }
+    let (told, done) = std::sync::mpsc::channel();
+    let engine = Engine::start(None, move |finished| {
+        let _ = told.send(finished);
+    });
+    let send = |block, line: &str| {
+        let job = Job {
+            block,
+            line: line.to_owned(),
+            context: None,
+            width: 80,
+        };
+        assert_eq!(engine.send(job), Ok(()));
+    };
+    let next = || done.recv_timeout(Duration::from_secs(20)).map(|f| f.done);
+    send(
+        1,
+        "let kept = 7; 1..3000 | each {|i| {a: $i, b: 'xxxxxxxx'}}",
+    );
+    let rows = match next() {
+        Ok(Done::Value(value)) => value.as_array().map(Vec::len),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(rows, Some(3000));
+    send(2, "$kept");
+    assert_eq!(next(), Ok(Done::Value(json!(7))));
+    // One running, one after it: neither goes on once it is closed.
+    let mark = std::env::temp_dir().join(format!("imux-nu-{}", std::process::id()));
+    let _ = std::fs::remove_file(&mark);
+    let pid = mark.with_extension("pid");
+    send(
+        3,
+        &format!("^sh -c 'echo $$ > {}; exec sleep 62'", pid.display()),
+    );
+    send(4, &format!("'ran' | save {}", mark.display()));
+    let since = Instant::now();
+    let running = loop {
+        let said = std::fs::read_to_string(&pid).unwrap_or_default();
+        if let Ok(pid) = said.trim().parse::<u32>() {
+            break pid;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "it starts");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(engine);
+    let since = Instant::now();
+    while imux_kernel::process::runs(running) == Some(true) {
+        assert!(since.elapsed() < Duration::from_secs(10), "it is stopped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The thread over: its sender dropped.
+    while done.recv_timeout(Duration::from_secs(20)).is_ok() {}
+    assert!(!mark.exists(), "the line after it is not run");
+    let _ = std::fs::remove_file(&pid);
+}
+
+/// A program that will not end by itself is stopped before the session
+/// is over, and what it says too big to take is not the next line's.
+#[cfg(unix)]
+#[test]
+fn a_line_stopped_and_an_answer_too_big_leave_the_next_line_alone() {
+    use super::engine::{Done, Engine, Job};
+    use std::time::{Duration, Instant};
+    let speaks = std::process::Command::new("nu")
+        .arg("--help")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("--mcp"));
+    if !speaks {
+        return;
+    }
+    let (told, done) = std::sync::mpsc::channel();
+    let engine = Engine::start(None, move |finished| {
+        let _ = told.send(finished);
+    });
+    let send = |block, line: String| {
+        let job = Job {
+            block,
+            line,
+            context: None,
+            width: 80,
+        };
+        assert_eq!(engine.send(job), Ok(()));
+    };
+    let next = || done.recv_timeout(Duration::from_secs(60)).map(|f| f.done);
+    send(1, "'' | fill -c x -w 80000000".to_owned());
+    assert!(matches!(next(), Ok(Done::Failed(_))));
+    send(2, "7".to_owned());
+    assert_eq!(next(), Ok(Done::Value(json!(7))));
+    assert!(!engine.running());
+    let pid = std::env::temp_dir().join(format!("imux-nu-stop-{}", std::process::id()));
+    let _ = std::fs::remove_file(&pid);
+    send(
+        3,
+        format!(
+            "^sh -c 'trap \"\" TERM; echo $$ > {}; while :; do sleep 1; done'",
+            pid.display()
+        ),
+    );
+    let since = Instant::now();
+    let running = loop {
+        let said = std::fs::read_to_string(&pid).unwrap_or_default();
+        if let Ok(pid) = said.trim().parse::<u32>() {
+            break pid;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "it starts");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(engine.running());
+    engine.interrupt();
+    assert!(matches!(next(), Ok(Done::Failed(_))));
+    imux_kernel::process::trees_stopped();
+    let since = Instant::now();
+    while imux_kernel::process::runs(running) == Some(true) {
+        assert!(since.elapsed() < Duration::from_secs(1), "it is killed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    send(4, "8".to_owned());
+    assert_eq!(next(), Ok(Done::Value(json!(8))));
+    let _ = std::fs::remove_file(&pid);
+}

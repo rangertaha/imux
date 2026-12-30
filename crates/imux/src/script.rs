@@ -3120,11 +3120,14 @@ fn program_said(
 
 /// Program `id` ended with `code` (none: by a signal, or ended by imux,
 /// told as -1):
-/// its tasks go, its `on_exit` (or `imux::run`'s function) told.
+/// its tasks and listeners go, its `on_exit` (or `imux::run`'s function) told.
 fn program_ended(id: u64, code: Option<i32>) {
     let Some(running) = with(|r| {
         let running = r.programs.remove(&id)?;
         r.tasks.retain(|task| task.program != Some(id));
+        // One started in its place listens for itself.
+        r.listeners
+            .retain(|listener| !matches!(listener.to, Target::Program(to) if to == id));
         Some(running)
     }) else {
         return;
