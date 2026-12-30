@@ -7945,3 +7945,68 @@ fn a_scripts_pane_is_drawn_again_by_a_reload_and_as_often_as_it_asks() {
     let is = drawn().unwrap_or_default();
     assert!(is >= was + 24, "60 asked for, 12 before: {}", is - was);
 }
+
+/// The bar's clock is the config's `timezone`'s, at once when it is set.
+#[test]
+fn the_bars_clock_is_the_timezones() {
+    let session = Session::start("zoned");
+    let client = Attached::to(&session, 20, 100);
+    client.shows("the session", |shown| shown.contains("Input"));
+    // Two zones a whole number of hours apart, neither likely the
+    // machine's: the clock moves by the hours between them.
+    let hour = || {
+        let shown = client.shown();
+        let top = shown.lines().next()?.trim_end().to_owned();
+        let clock = top
+            .rsplit_once(' ')
+            .map_or(top.as_str(), |(_, clock)| clock);
+        clock.split_once(':')?.0.parse::<u32>().ok()
+    };
+    let utc = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        u32::try_from(since.unwrap().as_secs() / 3600 % 24).unwrap()
+    };
+    for ahead in [5, 13] {
+        let line = format!("set timezone +{ahead:02}:00");
+        let out = session.imux(&["run", "-t", "zoned", &line]);
+        assert!(out.status.success(), "{out:?}");
+        let wanted = |hour: u32| hour == (utc() + ahead) % 24;
+        let since = Instant::now();
+        while !hour().is_some_and(wanted) {
+            assert!(
+                since.elapsed() < Duration::from_secs(5),
+                "{ahead}: {}",
+                client.shown()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// The wheel over a nushell pane reads its blocks back, focused or not.
+#[test]
+fn the_wheel_scrolls_a_nushell_pane_that_is_not_focused() {
+    if Command::new("nu").arg("--version").output().is_err() {
+        eprintln!("nushell is not installed: nothing to check");
+        return;
+    }
+    let session = Session::start("nuwheel");
+    let mut client = Attached::to(&session, 30, 200);
+    client.shows("the session", |shown| shown.contains("Input"));
+    let opened = session.call("pane.open", r#"{"kind":"nu","cwd":"/"}"#);
+    let nu = opened["pane"].as_u64().unwrap();
+    session.call(
+        "pane.run",
+        &format!(
+            r#"{{"pane":{nu},"line":"run 1..80 | each {{ $\"row-($in)\" }} | str join (char nl)"}}"#
+        ),
+    );
+    client.shows("its last rows", |shown| shown.contains("row-80"));
+    session.call("pane.focus", r#"{"pane":1}"#);
+    for _ in 0..20 {
+        client.type_in("\x1b[<64;150;10M");
+    }
+    client.shows("rows further back", |shown| {
+        shown.contains("row-20") && !shown.contains("row-80")
+    });
+}

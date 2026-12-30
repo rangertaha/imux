@@ -870,11 +870,7 @@ impl ChatPane {
     ) -> Vec<Vec<(String, Style)>> {
         let time =
             chrono::DateTime::from_timestamp_millis(i64::try_from(message.at_ms).unwrap_or(0))
-                .map(|at| {
-                    at.with_timezone(&chrono::Local)
-                        .format("%H:%M ")
-                        .to_string()
-                })
+                .map(|at| theme.zone.of(at).format("%H:%M ").to_string())
                 .unwrap_or_default();
         let dim = theme.dim();
         let who = style_of(&message.name, theme).add_modifier(Modifier::BOLD);

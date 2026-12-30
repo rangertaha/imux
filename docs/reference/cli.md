@@ -979,7 +979,7 @@ Searches the input history: what you typed and pasted, the commands your shell r
 Usage: imux history [OPTIONS] [WORDS]...
 
 Arguments:
-  [WORDS]...  Words each entry holds
+  [WORDS]...  Words each entry holds, the options before them
 
 Options:
       --config <FILE>  A config in i3's grammar, read over the defaults when a session starts

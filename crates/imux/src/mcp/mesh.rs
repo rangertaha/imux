@@ -273,7 +273,7 @@ pub(super) fn copy(dir: &Path, args: &Value) -> Result<String, String> {
         known_node(dir, args, node)?;
     }
     let timeout = Duration::from_millis(params::count(args, "timeout_ms")?.unwrap_or(600_000))
-        .min(super::LONGEST);
+        .min(LONGEST_COPY);
     let session = super::socket(dir, args)?
         .file_stem()
         .and_then(|name| name.to_str())
@@ -344,6 +344,10 @@ fn wait(
         std::thread::sleep(super::POLL);
     }
 }
+
+/// The longest a copy may be asked to take: a big folder over a slow link
+/// is more than a wait on a pane.
+const LONGEST_COPY: Duration = Duration::from_secs(3600);
 
 /// How long `imux mesh run`, sent a signal, is given to close its pane
 /// on the node before it is killed.

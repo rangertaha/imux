@@ -551,7 +551,7 @@ enum Command {
         /// Print each entry as JSON, with its time, pane and status
         #[arg(long)]
         json: bool,
-        /// Words each entry holds
+        /// Words each entry holds, the options before them
         #[arg(trailing_var_arg = true)]
         words: Vec<String>,
     },

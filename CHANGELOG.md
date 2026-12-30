@@ -242,6 +242,10 @@ version may break things).
 - `imux attach --view NAME` made a view of that name in each session switched to.
 - Charts: `"clear": false` cleared, a candle whose high and low don't hold its
   open and close was drawn, and a ladder's side took any number of levels.
+- `mesh_copy` for agents was stopped at five minutes, whatever `timeout_ms`
+  said: it has its ten, and up to an hour when asked.
+- `timezone` was not the bar's clock's nor the chat's.
+- The wheel did nothing over a nushell pane that was not focused.
 - In the nushell plugin, `imux keys` and `imux read` with no `-p` meant the
   pane nushell runs in, not the focused one as `imux send` does.
 - A script's pane open while the scripts ran again (`:reload`) kept what the

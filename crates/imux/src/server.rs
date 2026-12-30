@@ -6943,12 +6943,16 @@ impl Session {
     }
 
     /// The bar's clock, read when its minute has turned (`next`, then
-    /// moved to the next one): whether it changed.
-    fn clock_turn(&mut self, next: &mut Instant) -> bool {
-        if Instant::now() < *next {
+    /// moved to the next one) or the config's `timezone` is another than
+    /// the one it was read in: whether it changed.
+    fn clock_turn(&mut self, (next, read_in): &mut (Instant, String)) -> bool {
+        let zone = self.manager.config().timezone;
+        let name = zone.name();
+        if Instant::now() < *next && *read_in == name {
             return false;
         }
-        let now = chrono::Local::now();
+        *read_in = name;
+        let now = zone.now();
         let left = 60 - u64::from(chrono::Timelike::second(&now).min(59));
         *next = Instant::now() + Duration::from_secs(left);
         let clock = now.format("%H:%M").to_string();
@@ -8881,7 +8885,7 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
     let mut dirty = true;
     let mut drawn_at: Option<Instant> = None;
     // The clock read when its minute turns, not each turn of the loop.
-    let mut next_minute = Instant::now();
+    let mut next_minute = (Instant::now(), String::new());
     let mut saved_at = Instant::now();
     let mut profiled_at = Instant::now();
     while session.ending.is_none() {

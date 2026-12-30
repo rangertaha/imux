@@ -810,15 +810,15 @@ impl Component for NuPane {
         self.shared.dirty.store(true, Ordering::Release);
     }
 
-    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        use ratatui::crossterm::event::MouseEventKind;
-        match mouse.kind {
-            MouseEventKind::ScrollUp => self.back = self.back.saturating_add(3),
-            MouseEventKind::ScrollDown => self.back = self.back.saturating_sub(3),
-            _ => return false,
-        }
+    /// The wheel over it, focused or not: its blocks read back.
+    fn scroll(&mut self, down: bool, lines: usize, _: &mut PaneCtx<'_>) -> Outcome {
+        self.back = if down {
+            self.back.saturating_sub(lines)
+        } else {
+            self.back.saturating_add(lines)
+        };
         self.shared.dirty.store(true, Ordering::Release);
-        true
+        Outcome::Handled
     }
 
     fn stale(&self) -> bool {
