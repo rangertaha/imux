@@ -308,8 +308,7 @@ $ imux call panelog.count          # {"closed":0,"opened":3}
 $ imux subscribe panelog.changed   # each change
 ```
 
-`imux NAME stop` and `imux NAME start` stop and start it, as does
-Enter on its row in `:services`. Its methods cannot use the session's
+Enter on its row in `:services` stops and starts it. Its methods cannot use the session's
 own namespaces (`pane.`, `mesh.`, `store.`).
 
 ## 14. A helper program

@@ -89,12 +89,70 @@ fn read(state: &State, path: &Path) -> io::Result<Loaded> {
 #[cfg(feature = "store")]
 fn move_in(state: &State, path: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    keep_other(state, path, &text)?;
     put(state, path, &text)?;
     match state.get(KIND, &name(path))? {
         Some(kept) if kept.text == text => {
             crate::kept::set_aside(path).map_err(|err| err.to_string())
         }
         _ => Err("the database did not give it back as it was".to_owned()),
+    }
+}
+
+/// With a file at `path` and a layout in the database by its name, the
+/// database's kept under a name of its own when it is another session's
+/// than `text`, about to take the name: an older imux, which sees files
+/// alone, took it since.
+#[cfg(feature = "store")]
+fn keep_other(state: &State, path: &Path, text: &str) -> Result<(), String> {
+    if !path.exists() || !mark(path).exists() {
+        return Ok(());
+    }
+    let Some(there) = state.get(KIND, &name(path))? else {
+        return Ok(());
+    };
+    let same = there.text == text || id_in(&there.text).is_some_and(|id| id_in(text) == Some(id));
+    if same {
+        return Ok(());
+    }
+    let to = beside(state, path, &there.text)?;
+    put(state, &to, &there.text)?;
+    eprintln!(
+        "imux: an older imux used the name {} since: the layout saved by it before is {} now",
+        name(path),
+        name(&to)
+    );
+    Ok(())
+}
+
+/// A name for layout `text`, after `path`'s and no longer than a name may
+/// be: `NAME-before`, `NAME-before-2`. One no layout has, or that has this
+/// very one (kept so already, and cut off there).
+#[cfg(feature = "store")]
+fn beside(state: &State, path: &Path, text: &str) -> Result<PathBuf, String> {
+    let name = name(path);
+    let mut n = 1;
+    loop {
+        let end = if n == 1 {
+            "-before".to_owned()
+        } else {
+            format!("-before-{n}")
+        };
+        // A name is ASCII: cut anywhere.
+        let most = crate::paths::LONGEST_NAME - end.len();
+        let base = name.get(..most).unwrap_or(&name);
+        let to = path.with_file_name(format!("{base}{end}.json"));
+        if !exists(&to) {
+            return Ok(to);
+        }
+        if !to.exists()
+            && state
+                .get(KIND, &self::name(&to))?
+                .is_some_and(|kept| kept.text == text)
+        {
+            return Ok(to);
+        }
+        n += 1;
     }
 }
 
@@ -119,6 +177,7 @@ pub(crate) fn save(path: &Path, text: &str) -> Result<(), String> {
     match state(path) {
         Ok(None) => file(),
         Ok(Some(state)) => {
+            keep_other(&state, path, text)?;
             put(&state, path, text)?;
             // A file from before: older than what is kept now.
             if path.exists() {
@@ -140,6 +199,14 @@ pub(crate) fn remove(path: &Path) -> Result<(), String> {
         }
         _ => Ok(()),
     };
+    if path.exists()
+        && mark(path).exists()
+        && let Some(state) = state(path)?
+    {
+        // The file's is the one its name is known by: the other stays.
+        let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+        keep_other(&state, path, &text)?;
+    }
     gone(path)?;
     if mark(path).exists() {
         if let Some(state) = state(path)? {
@@ -187,6 +254,9 @@ mod without {
     pub(super) fn move_in(state: &State, _: &Path) -> Result<(), String> {
         match *state {}
     }
+    pub(super) fn keep_other(state: &State, _: &Path, _: &str) -> Result<(), String> {
+        match *state {}
+    }
     pub(super) fn put(state: &State, _: &Path, _: &str) -> Result<(), String> {
         match *state {}
     }
@@ -198,7 +268,7 @@ mod without {
     }
 }
 #[cfg(not(feature = "store"))]
-use without::{copy, delete, move_in, put, read};
+use without::{copy, delete, keep_other, move_in, put, read};
 
 #[cfg(all(test, feature = "store"))]
 mod tests {
@@ -253,6 +323,59 @@ mod tests {
         remove(&to).unwrap();
         assert!(!exists(&to) && loaded(&to).is_none());
         assert!(imux_kernel::kept::may_forget(&dir, "two", true));
+        crate::kept::close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_an_older_imux_took_costs_no_layout_saved_by_it() {
+        let dir = folder("taken", true);
+        let path = dir.join("work.json");
+        for (n, id) in ["one", "two", "three"].into_iter().enumerate() {
+            if n == 0 {
+                save(&path, &layout(id)).unwrap();
+            } else {
+                // Which looks for the file alone, and finds the name free.
+                std::fs::write(&path, layout(id)).unwrap();
+            }
+            assert_eq!(loaded(&path).as_deref(), Some(id));
+        }
+        let before = |name: &str| loaded(&dir.join(name));
+        assert_eq!(before("work-before.json").as_deref(), Some("one"));
+        assert_eq!(before("work-before-2.json").as_deref(), Some("two"));
+        // The same session's, written by it since: the newer one, no copy.
+        std::fs::write(&path, layout("three")).unwrap();
+        assert_eq!(loaded(&path).as_deref(), Some("three"));
+        assert!(!exists(&dir.join("work-before-3.json")));
+        // Not moved in as it started (the keychain locked then): saved over.
+        std::fs::write(&path, layout("four")).unwrap();
+        save(&path, &layout("four")).unwrap();
+        assert_eq!(before("work-before-3.json").as_deref(), Some("three"));
+        assert_eq!(loaded(&path).as_deref(), Some("four"));
+        // The name forgotten: the one an older imux left goes, no other.
+        std::fs::write(&path, layout("five")).unwrap();
+        remove(&path).unwrap();
+        assert!(!exists(&path));
+        assert_eq!(before("work-before-4.json").as_deref(), Some("four"));
+        // Cut off after the copy: found again, not copied anew.
+        save(&path, &layout("four")).unwrap();
+        std::fs::write(&path, layout("six")).unwrap();
+        assert_eq!(loaded(&path).as_deref(), Some("six"));
+        assert!(!exists(&dir.join("work-before-5.json")));
+        // A name as long as they go: the other's is no longer.
+        let long = dir.join(format!("{}.json", "n".repeat(crate::paths::LONGEST_NAME)));
+        save(&long, &layout("seven")).unwrap();
+        std::fs::write(&long, layout("eight")).unwrap();
+        assert_eq!(loaded(&long).as_deref(), Some("eight"));
+        let kept = crate::paths::saved_sessions(&dir);
+        assert!(
+            kept.iter().all(|name| crate::paths::valid_name(name)),
+            "{kept:?}"
+        );
+        assert!(
+            kept.iter().any(|name| name.ends_with("n-before")),
+            "{kept:?}"
+        );
         crate::kept::close();
         std::fs::remove_dir_all(&dir).unwrap();
     }

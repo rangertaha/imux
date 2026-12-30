@@ -25,7 +25,7 @@ timers are what they define now, and what they held before is let go:
 their progress rows go, and the programs they started are ended. A
 changed config file or `:set` reads the config alone: the scripts go on.
 A script pane open stays open, drawn by the pane of its name the scripts define now, or saying none
-does. A plugin's service stopped (`imux NAME stop`) stays stopped.
+does. A plugin's service stopped (Enter on its row in `:services`) stays stopped.
 
 What else is bounded, each failing the script that went past it, said,
 never the session:

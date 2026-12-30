@@ -178,7 +178,9 @@ a saved session's id, nothing of its layout. [Back it up](backup.md) with
   renamed to `NAME.json.moved` or `ID.md.moved`. Those are still readable:
   once you have seen your panes and notes, `imux state clean` lists them
   and deletes them when you say so. An older imux does not see what has
-  moved.
+  moved, so end its sessions as you upgrade. A layout one saves under a
+  name already kept takes that name, and the one before it is kept as
+  `NAME-before`.
 - **No keychain** (most servers and containers): layouts and notes are
   files, as before, unless systemd gives a key
   (`LoadCredentialEncrypted=imux-store`).

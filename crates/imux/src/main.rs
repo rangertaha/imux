@@ -2273,6 +2273,24 @@ fn notify(dir: &Path, command: Command) -> Result<(), String> {
     .map(drop)
 }
 
+/// `imux rename`: session `name` named `to`. A saved layout's name is
+/// refused here too: an older imux's session sees none kept in the
+/// database, and would take it.
+fn rename(dir: &Path, name: &str, to: String) -> Result<(), String> {
+    if to != name
+        && paths::valid_name(&to)
+        // One running too: the session says so itself.
+        && !running(&paths::socket(dir, &to))
+        && let Ok(state) = paths::state_dir()
+        && layouts::exists(&paths::saved(&state, &to))
+    {
+        return Err(format!(
+            "there is a saved session {to} (imux new -s {to} restores it)"
+        ));
+    }
+    told(&paths::socket(dir, name), proto::Control::Rename(to))
+}
+
 fn remote(dir: &Path, command: Command) -> Result<(), String> {
     match command {
         Command::SendKeys { at, literal, keys } => {
@@ -2355,10 +2373,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
                 },
             )
         }
-        Command::Rename { name, to } => {
-            let socket = paths::socket(dir, &target(name)?);
-            told(&socket, proto::Control::Rename(to))
-        }
+        Command::Rename { name, to } => rename(dir, &target(name)?, to),
         Command::Reload { name } => {
             let socket = paths::socket(dir, &target(name)?);
             told(&socket, proto::Control::Reload)

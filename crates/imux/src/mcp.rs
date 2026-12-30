@@ -656,13 +656,13 @@ fn method_tools(session: &Value) -> Vec<Value> {
         ),
         tool(
             "start_service",
-            "Starts a service in this session, until it ends (imux NAME start)",
+            "Starts a service in this session, until it ends (as Enter on its row in :services does)",
             &json!({ "session": session, "name": name }),
             &["name"],
         ),
         tool(
             "stop_service",
-            "Stops a service in this session, until it ends (imux NAME stop)",
+            "Stops a service in this session, until it ends (as Enter on its row in :services does)",
             &json!({ "session": session, "name": name }),
             &["name"],
         ),

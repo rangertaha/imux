@@ -14,8 +14,8 @@ what each part is for, is in [MCP](../mcp.md).
 | `list_methods` | Every method there is to call: the session's own (each with the role it needs, its parameters and what it answers) and each service's | `session?` |
 | `call_method` | Calls a method, the session's or a service's (list_methods), as `imux call` does: its answer as JSON | `session?`, `method`, `params?` |
 | `list_services` | The services: imux's own (mesh, store, fleet, dag, agents, search), other extensions and the Rune plugins': whether each is enabled, started and running, and what the kernel measured of it (messages and bytes each way, events, calls served, errors, latency) | `session?` |
-| `start_service` | Starts a service in this session, until it ends (imux NAME start) | `session?`, `name` |
-| `stop_service` | Stops a service in this session, until it ends (imux NAME stop) | `session?`, `name` |
+| `start_service` | Starts a service in this session, until it ends (as Enter on its row in :services does) | `session?`, `name` |
+| `stop_service` | Stops a service in this session, until it ends (as Enter on its row in :services does) | `session?`, `name` |
 | `list_sessions` | The sessions running: their names, panes, attached clients |  |
 | `start_session` | Starts a session in the background; the person can attach to it | `session?`, `command?`, `cwd?`, `fresh?` |
 | `kill_session` | Ends a session and every program in it; its saved layout kept for start_session to bring back, or forgotten, as `layout` says | `session`, `layout` |

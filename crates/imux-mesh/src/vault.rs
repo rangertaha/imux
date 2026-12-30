@@ -440,7 +440,7 @@ impl Place {
                 let other = filed.public().to_peer_id();
                 if other != id {
                     return Err(format!(
-                        "{}: another key ({other}) than the node's in the keychain ({id}): `imux mesh key import {0}` makes it the node's, or remove it to keep the keychain's",
+                        "{}: another key ({other}) than the node's in the keychain ({id}): an imux of 0.0.5 or before makes one when it runs the mesh after this one. Remove the file to keep the node's own, the one its peers know; `imux mesh key import {0}` makes the file's the node's instead",
                         open.display(),
                     ));
                 }
@@ -674,7 +674,7 @@ impl Place {
             return std::fs::remove_file(&open).map_err(|err| format!("{}: {err}", open.display()));
         }
         Err(format!(
-            "{}: another key ({}) than the node's sealed one ({}): `imux mesh key import {0}` makes it the node's, or remove it to keep the sealed one",
+            "{}: another key ({}) than the node's sealed one ({}): remove the file to keep the sealed one, the one its peers know; `imux mesh key import {0}` makes the file's the node's instead",
             open.display(),
             other.public().to_peer_id(),
             key.public().to_peer_id(),

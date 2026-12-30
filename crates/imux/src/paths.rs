@@ -41,11 +41,14 @@ pub(crate) fn saved_sessions(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The most bytes a session's name may have.
+pub(crate) const LONGEST_NAME: usize = 64;
+
 /// Whether `name` can name a session: a file name's worth of letters,
 /// digits, `-`, `_` and `.`, not starting with `.`.
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 64
+        && name.len() <= LONGEST_NAME
         && !name.starts_with('.')
         && name
             .chars()

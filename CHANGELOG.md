@@ -17,6 +17,9 @@ version may break things).
   Shells, `:forward` and `:proxy` come back as they did.
 - `pane.open` beside a pane that has gone is an error. It opened beside the
   focused one.
+- End the sessions of an older imux as you upgrade (`imux kill --keep`). One
+  left running sees neither the layouts nor the mesh key this release keeps
+  in its database and the keychain, and may make its own in their place.
 - The mesh goes over WireGuard, and libp2p is gone. A node of this release
   and one of 0.0.5 or before cannot reach each other: upgrade every node
   together, relays and bootstrap nodes first, and not over the mesh itself.
@@ -229,6 +232,8 @@ version may break things).
 
 ### Fixed
 
+- A layout saved under a name an older imux takes since is kept, as `NAME-before`: it was
+  written over.
 - The container image keeps notes in a volume of their own,
   `/home/imux/.local/share/imux`: they went with the container.
 - A pane closed as `imux fleet run` opens the rest takes its own node out of the run,

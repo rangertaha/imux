@@ -14,7 +14,7 @@ each, nothing fetched) and fills tables from it:
 ```sh
 examples/market/market.py quotes book positions &   # three tables
 examples/market/market.py chart ladder &            # the book's instrument
-examples/market/market.py &                         # all eight
+examples/market/market.py &                         # all ten
 ```
 
 Each name opens a pane of its own beside the focused one. Where there
