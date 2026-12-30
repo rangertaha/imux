@@ -206,7 +206,12 @@ impl Door {
                 .map_err(|err| format!("{}: {err}", path.display()))?
         };
         let accepting = runtime.spawn(async move {
-            while let Ok((conn, _)) = listener.accept().await {
+            loop {
+                // One that fails (too many files open) is not the last.
+                let Ok((conn, _)) = listener.accept().await else {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                };
                 tokio::spawn(answer(
                     conn,
                     asks.clone(),

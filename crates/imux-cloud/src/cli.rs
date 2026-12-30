@@ -216,8 +216,9 @@ impl Mesh<'_> {
     }
 
     /// The addresses in `relays` named in the session's mesh.toml, those
-    /// of the nodes `were` in place of what it had for them.
-    fn learns(&self, relays: &[String], were: &[String]) -> Result<(), String> {
+    /// of the nodes `were` in place of what it had for them: whether its
+    /// node takes them only at its next start.
+    fn learns(&self, relays: &[String], were: &[String]) -> Result<bool, String> {
         let mut config = self.config()?;
         let kept = config["relays"]
             .as_array()
@@ -228,16 +229,20 @@ impl Mesh<'_> {
             .map(str::to_owned);
         let now: Vec<String> = kept.chain(relays.iter().cloned()).collect();
         if config["relays"].as_array().into_iter().flatten().eq(&now) {
-            return Ok(());
+            return Ok(false);
         }
         config
             .as_object_mut()
             .ok_or("the session's mesh is not set up")?
             .insert("relays".to_owned(), json!(now));
         self.call("mesh.configure", &json!({ "config": config }))
-            .map(drop)
+            .map(|said| !said["restart"].is_null())
     }
 }
+
+/// What to do for the session's node to take its relays.
+const RESTART: &str =
+    "This session's node takes that at its next start: imux mesh stop; imux mesh start";
 
 /// One `imux cloud` at work: no other meanwhile.
 struct Work {
@@ -477,7 +482,7 @@ fn add(cli: &Cli, places: &[String], yes: bool) -> Result<(), String> {
     }
     let ids: Vec<String> = relays.iter().map(|(_, relay)| relay.id.clone()).collect();
     let at = addresses(&tofu.output()?, &relays);
-    Mesh(cli).learns(&at, &ids).map_err(|why| {
+    let restart = Mesh(cli).learns(&at, &ids).map_err(|why| {
         format!("the relays are made, but this session did not learn them (run it again): {why}")
     })?;
     println!("\nThis session's mesh.toml names them. On each other node:\n\nrelays = [");
@@ -485,6 +490,9 @@ fn add(cli: &Cli, places: &[String], yes: bool) -> Result<(), String> {
         println!("  \"{at}\",");
     }
     println!("]\n\nA relay takes a few minutes to start the first time.");
+    if restart {
+        println!("{RESTART}");
+    }
     Ok(())
 }
 
@@ -536,9 +544,13 @@ fn remove(cli: &Cli, names: Option<&[String]>, yes: bool) -> Result<(), String> 
     }
     println!("gone from Google Cloud");
     let ids: Vec<String> = gone.into_iter().map(|(_, relay)| relay.id).collect();
-    Mesh(cli)
+    let restart = Mesh(cli)
         .learns(&[], &ids)
-        .map_err(|why| format!("this session's mesh.toml still names them: {why}"))
+        .map_err(|why| format!("this session's mesh.toml still names them: {why}"))?;
+    if restart {
+        println!("{RESTART}");
+    }
+    Ok(())
 }
 
 fn run(cli: &Cli) -> Result<(), String> {

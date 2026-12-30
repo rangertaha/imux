@@ -46,7 +46,8 @@ pub const CHUNKS: u8 = 2;
 pub const WANT: u8 = 3;
 /// A wanted chunk: its hash, then its bytes.
 pub const DATA: u8 = 4;
-/// The sender's last frame: `{"files", "bytes"}`.
+/// The sender's last frame: `{"files", "bytes", "refused",
+/// "refused_more"}`, the last two what it could not send ([`Done`]).
 pub const END: u8 = 5;
 /// The receiver's last frame: what it took ([`Done`]).
 pub const DONE: u8 = 6;
@@ -129,8 +130,9 @@ fn tally_set(tally: &Tallied, done: u64) {
     }
 }
 
-/// The most hashes one round asks for.
-const MOST_ROUND: usize = 1 << 20;
+/// The most hashes one round asks for: a file's wants past it come in more
+/// rounds (few in tests, for them to).
+const MOST_ROUND: usize = if cfg!(test) { 64 } else { 1 << 20 };
 
 /// What each entry landed counts against a transfer's most bytes, besides
 /// its content: a block on the disk.
@@ -301,8 +303,9 @@ fn unhex(text: &str) -> Option<Hash> {
     Some(hash)
 }
 
-impl Index for StoreIndex {
-    fn find(&self, hashes: &[Hash]) -> Vec<(Hash, Place)> {
+impl StoreIndex {
+    /// Where each of `hashes`, one call's, is.
+    fn find_some(&self, hashes: &[Hash]) -> Vec<(Hash, Place)> {
         let asked: Vec<String> = hashes.iter().map(hex).collect();
         let Some(answer) = self.call("store.chunks.find", &json!({ "hashes": asked })) else {
             return Vec::new();
@@ -344,6 +347,16 @@ impl Index for StoreIndex {
             ));
         }
         found
+    }
+}
+
+impl Index for StoreIndex {
+    fn find(&self, hashes: &[Hash]) -> Vec<(Hash, Place)> {
+        // The store takes so many a call.
+        hashes
+            .chunks(32 * 1024)
+            .flat_map(|some| self.find_some(some))
+            .collect()
     }
 
     fn keep(&self, path: &Path, stamp: Stamp, chunks: &[Chunk]) {
@@ -809,6 +822,10 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?;
     tally_total(tally, size);
+    let mut unsent = Done::default();
+    for why in skipped {
+        unsent.refuse(why);
+    }
     let (mut files, mut total, mut covered) = (0u64, 0u64, 0u64);
     for (entry, path) in entries {
         let text = serde_json::to_vec(&entry).map_err(|err| err.to_string())?;
@@ -859,19 +876,20 @@ async fn sending<S: AsyncRead + AsyncWrite + Unpin>(
     send(
         io,
         END,
-        json!({ "files": files, "bytes": total })
-            .to_string()
-            .as_bytes(),
+        json!({
+            "files": files,
+            "bytes": total,
+            "refused": unsent.refused,
+            "refused_more": unsent.refused_more,
+        })
+        .to_string()
+        .as_bytes(),
     )
     .await?;
     match next(io).await? {
-        (DONE, said) => {
-            let mut done: Done = serde_json::from_slice(&said).map_err(|err| err.to_string())?;
-            for why in skipped {
-                done.refuse(why);
-            }
-            Ok(done)
-        }
+        // What was not sent among it: whichever side asked for the copy
+        // is told.
+        (DONE, said) => serde_json::from_slice(&said).map_err(|err| err.to_string()),
         (tag, _) => Err(format!("a frame {tag} where the end was")),
     }
 }
@@ -1087,7 +1105,15 @@ async fn receiving<S: AsyncRead + AsyncWrite + Unpin>(
     loop {
         let (tag, frame) = next(io).await?;
         match tag {
-            END => return Ok(done),
+            END => {
+                // What the side that sends left out is said on both.
+                let end: Value = serde_json::from_slice(&frame).unwrap_or_default();
+                for why in end["refused"].as_array().into_iter().flatten() {
+                    done.refuse(why.as_str().unwrap_or_default().to_owned());
+                }
+                done.refused_more += end["refused_more"].as_u64().unwrap_or(0);
+                return Ok(done);
+            }
             ENTRY => {}
             SIZE => {
                 let size: Value = serde_json::from_slice(&frame).unwrap_or_default();
@@ -1481,8 +1507,8 @@ async fn ask<W: AsyncWrite + Unpin>(io: &mut W, hashes: &[Hash]) -> Result<(), S
     send(io, WANT, &[]).await
 }
 
-/// One round of `hashes` asked of the side that sends, each written as
-/// it comes: their bytes.
+/// `hashes` asked of the side that sends, [`MOST_ROUND`] a round, each
+/// written as it comes: their bytes.
 async fn round<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     out: &std::sync::Arc<std::fs::File>,
@@ -1490,14 +1516,16 @@ async fn round<S: AsyncRead + AsyncWrite + Unpin>(
     tally: &Tallied,
     hashes: Vec<Hash>,
 ) -> Result<u64, String> {
-    ask(io, &hashes).await?;
     let mut sent = 0;
-    for hash in hashes {
-        let (tag, framed) = next(io).await?;
-        if tag != DATA || framed.len() < 32 || framed[..32] != hash {
-            return Err("a chunk not the one wanted".to_owned());
+    for asked in hashes.chunks(MOST_ROUND) {
+        ask(io, asked).await?;
+        for hash in asked {
+            let (tag, framed) = next(io).await?;
+            if tag != DATA || framed.len() < 32 || framed[..32] != *hash {
+                return Err("a chunk not the one wanted".to_owned());
+            }
+            sent += put(out, spots, tally, *hash, framed[32..].to_vec()).await?;
         }
-        sent += put(out, spots, tally, hash, framed[32..].to_vec()).await?;
     }
     Ok(sent)
 }
@@ -1516,26 +1544,27 @@ async fn from_other(
     };
     let mut given = 0;
     let mut lacked = Vec::new();
-    let asked = ask(io, &hashes).await;
     let mut at = 0;
-    if asked.is_ok() {
-        while at < hashes.len() {
-            let hash = hashes[at];
+    'rounds: for asked in hashes.chunks(MOST_ROUND) {
+        if ask(io, asked).await.is_err() {
+            break;
+        }
+        for hash in asked {
             let got = match next(io).await {
-                Ok((NONE, framed)) if framed[..] == hash => {
-                    lacked.push(hash);
+                Ok((NONE, framed)) if framed[..] == *hash => {
+                    lacked.push(*hash);
                     at += 1;
                     continue;
                 }
-                Ok((DATA, framed)) if framed.len() >= 32 && framed[..32] == hash => {
-                    put(out, spots, tally, hash, framed[32..].to_vec()).await
+                Ok((DATA, framed)) if framed.len() >= 32 && framed[..32] == *hash => {
+                    put(out, spots, tally, *hash, framed[32..].to_vec()).await
                 }
                 Ok((tag, _)) => Err(format!("a frame {tag} where a chunk was")),
                 Err(why) => Err(why),
             };
             match got {
                 Ok(bytes) => given += bytes,
-                Err(_) => break,
+                Err(_) => break 'rounds,
             }
             at += 1;
         }
@@ -1870,6 +1899,14 @@ pub struct Shares {
     pub role: imux_kernel::Role,
     /// The most bytes one transfer brings here.
     pub most: Option<u64>,
+}
+
+impl Shares {
+    /// Whether `now` lets a peer do less than this.
+    #[must_use]
+    pub fn narrowed_to(&self, now: &Self) -> bool {
+        self.folders.iter().any(|was| !now.folders.contains(was)) || self.role < now.role
+    }
 }
 
 impl Default for Shares {
@@ -2650,6 +2687,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_of_more_chunks_than_a_round_comes_whole() {
+        let dir = std::env::temp_dir().join(format!("imux-files-rounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // No two chunks alike: MOST_ROUND here, at the largest each.
+        let blocks = MOST_ROUND * MAX as usize * 2 / 64;
+        let content: Vec<u8> = (0..blocks)
+            .flat_map(|at| *blake3::hash(&at.to_le_bytes()).as_bytes())
+            .collect();
+        write(&dir.join("big"), &content);
+        let landing = Landing {
+            dest: dir.join("dest"),
+            force: false,
+            most: None,
+            index: None,
+            tally: None,
+        };
+        let (sent, took) = copy(dir.join("big"), landing).await;
+        assert!(sent.is_ok(), "{sent:?}");
+        assert!(took.is_ok(), "{took:?}");
+        assert!(std::fs::read(dir.join("dest")).is_ok_and(|came| came == content));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_name_that_cannot_be_sent_is_said_not_left_out() {
@@ -2657,7 +2718,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         write(&dir.join("logs/plain.log"), b"a");
         write(&dir.join("logs/at-10:00.log"), b"b");
-        let (sent, _) = copy(
+        let (sent, took) = copy(
             dir.join("logs"),
             Landing {
                 dest: dir.join("dest"),
@@ -2668,12 +2729,15 @@ mod tests {
             },
         )
         .await;
-        let sent = sent.unwrap_or_else(|why| panic!("{why}"));
-        assert_eq!(sent.files, 1);
-        assert!(
-            sent.refused.iter().any(|why| why.contains("at-10:00.log")),
-            "{sent:?}"
-        );
+        // On the side that sends and the side that takes: either may be
+        // the person's.
+        for done in [sent, took] {
+            let done = done.unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!(done.files, 1);
+            let said = done.refused.iter();
+            let said = said.filter(|why| why.contains("at-10:00.log")).count();
+            assert_eq!(said, 1, "{done:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

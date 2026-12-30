@@ -428,8 +428,9 @@ const PERSONAL: [&str; 8] = [
 ];
 
 /// The topics the session tells the person's own records on, kept by
-/// the store as events: what they did, what they typed, their notes.
-const PERSONAL_TOPICS: [&str; 3] = ["operator.", "input.", "note."];
+/// the store as events: what they did, what they typed, their notes, and
+/// what each peer did here (as `mesh.audit` itself, an admin's).
+const PERSONAL_TOPICS: [&str; 4] = ["operator.", "input.", "note.", "mesh.audit"];
 
 /// Whether `method` reads the person's own records ([`PERSONAL`]): one
 /// of them, or the store's events of a topic that can be one of theirs
@@ -792,6 +793,7 @@ mod tests {
             Some("op"),
             Some("input."),
             Some("note"),
+            Some("mesh.audit"),
         ] {
             assert!(events(&mut guard, &viewer, topic).is_err(), "{topic:?}");
             assert!(events(&mut guard, &admin, topic).is_ok(), "{topic:?}");

@@ -446,8 +446,8 @@ fn serial_of(hex: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// The certificate (as text) of the CA in `dir` that signs and revokes
-/// by hand: the fleet's, never an issuing CA's. An issuing CA's key is a
+/// The certificate (as text), valid now, of the CA in `dir` that signs
+/// and revokes by hand: the fleet's, never an issuing CA's. An issuing CA's key is a
 /// file on a machine online; what it signs comes by enrollment alone, to
 /// a node's own key, and it revokes nothing (nodes take no list it signs:
 /// one taken from it could bar the whole fleet for good).
@@ -458,7 +458,15 @@ fn by_hand(dir: &Path) -> Result<String, String> {
             dir.join("ca.cert").display()
         )
     })?;
-    if Cert::from_text(&text)?.body()?.name == crate::enroll::ISSUING {
+    let body = Cert::from_text(&text)?.body()?;
+    if now() < body.not_before || now() > body.not_after {
+        return Err(format!(
+            "{}: the CA's certificate is not valid now, and no node takes what it signs: \
+             make the next (ca init, with this root's key)",
+            dir.display()
+        ));
+    }
+    if body.name == crate::enroll::ISSUING {
         return Err(format!(
             "{}: an issuing CA signs by enrollment only (ca enroll), and revokes nothing: the fleet's CA does",
             dir.display()

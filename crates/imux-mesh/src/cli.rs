@@ -508,6 +508,8 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
     let key = node_key(cli)?;
     let imux = imux_program(cli.imux.clone());
     let session = cli.session.clone();
+    // Before the code is used, which it is once: a session to join.
+    stored::call(&imux, session.as_deref(), "mesh.config", &json!({}))?;
     let throwaway = crate::invite::throwaway(code.seed)?;
     let params = crate::invite::accepted_under(
         crate::invite::ENROLLED,
@@ -566,7 +568,19 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
         "mesh.join",
         &joined,
         edit::CHANGE_WAIT,
-    )?;
+    )
+    .map_err(|why| {
+        // The code is used: what it gave is kept, to join with later.
+        let kept = dir.join(format!("enrolled-{}.json", std::process::id()));
+        match config::write_private(&kept, joined.to_string().as_bytes()) {
+            Ok(()) => format!(
+                "{why}\nThe code is used, and what it gave kept. Once that is put right: \
+                 imux call mesh.join - < {file}; then delete the file",
+                file = kept.display()
+            ),
+            Err(err) => format!("{why} (and {}: {err})", kept.display()),
+        }
+    })?;
     let body = crate::cert::chain_from_text(chain)?
         .first()
         .ok_or("an empty chain")?
@@ -622,6 +636,11 @@ fn node_keys(cli: &Cli, what: &pki::Keys, token: &pki::TokenArgs) -> Result<Stri
                 .to_string())
         }
         pki::Keys::Import { file } => {
+            // Refused as a rotation is: the token's is the one used, and
+            // the key taken in would never be.
+            if cli.key.is_none() && crate::tokenkey::Where::read(&place.dir)?.is_some() {
+                node_key(cli)?;
+            }
             let key = match file {
                 Some(file) => config::existing_key(file)?,
                 None => place.next()?,

@@ -20,6 +20,48 @@ fn mesh(args: &[&str], state: &std::path::Path) -> String {
 }
 
 #[test]
+fn a_ca_past_its_days_signs_and_revokes_nothing() {
+    let dir = std::env::temp_dir().join(format!("imux-mesh-pki-past-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = dir.join("ca");
+    let ca = ca.to_str().unwrap();
+    mesh(&["ca", "init", "--dir", ca], &dir);
+    // Its certificate as it is once its days are over.
+    let file = dir.join("ca/ca.cert");
+    let cert = imux_mesh::cert::Cert::from_text(&std::fs::read_to_string(&file).unwrap());
+    let mut body = cert.unwrap().body().unwrap();
+    (body.not_before, body.not_after) = (1, 2);
+    let key = imux_mesh::config::existing_key(&dir.join("ca/ca.key")).unwrap();
+    let past = imux_mesh::cert::Cert::sign(&body, &key).unwrap();
+    std::fs::write(&file, past.to_text()).unwrap();
+    let peer = mesh(&["id"], &dir);
+    for args in [
+        vec!["ca", "revoke", "--dir", ca, peer.trim()],
+        vec![
+            "ca",
+            "sign",
+            "--dir",
+            ca,
+            "node",
+            "web1",
+            "--key",
+            peer.trim(),
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
+            .args(&args)
+            .env("XDG_STATE_HOME", &dir)
+            .env("IMUX_KEYCHAIN_DIR", dir.join("keychain"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        assert!(said.contains("not valid now"), "{said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_ca_signs_a_node_whose_chain_checks_out() {
     let dir = std::env::temp_dir().join(format!("imux-mesh-pki-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

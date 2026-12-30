@@ -2748,9 +2748,10 @@ impl Node {
         // A peer whose grant changed is disconnected too: what it opened
         // (a stream into a pane, a channel) was let in by the old grant,
         // checked once, at its opening; it opens again under the new.
-        // So is every one when `[forward]` lets them less: a forward was
-        // checked as it was opened too.
-        let narrowed = self.config.forward.narrowed_to(&config.forward);
+        // So is every one when `[forward]` or `[files]` lets them less: a
+        // forward and a transfer were checked as they were opened too.
+        let narrowed = self.config.forward.narrowed_to(&config.forward)
+            || self.config.files.narrowed_to(&config.files);
         let changed: Vec<PeerId> = self
             .config
             .peers
