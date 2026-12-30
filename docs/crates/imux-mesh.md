@@ -469,7 +469,7 @@ To its session, as `imux call METHOD PARAMS` or from a service:
 | `mesh.peers` | viewer | | this node's ID, where it listens, each peer (name, ID, role, tags, addresses, connected), and each hub (`hubs`: ID, connected, whether it `relays`, or `why` it is not joined); `off` when off |
 | `mesh.call` | viewer | `node, method, params?, role?` | a method of another node, with at most the caller's role |
 | `mesh.publish` | operator | `topic, data` | an event on the mesh, signed by this node; not `revoke` or `revocations` |
-| `mesh.say` | operator | `text` | a message every node's bar shows (topic `message`) |
+| `mesh.say` | operator | `text` | a message, a notice on every node that subscribes to topic `message` |
 | `mesh.config` | operator | | the configuration: `config` (JSON), `toml`, and where it is `kept` |
 | `mesh.configure` | admin | `config` or `toml` | checked, kept, taken |
 | `mesh.peer` | admin | `name, id?, role?, addr?, tags?` or `name, rm: true` | a peer added, changed or taken away |
@@ -511,9 +511,9 @@ The agents' MCP tools reach these through imux: `mesh_status`,
 | `mesh.peer` | a peer's state changed | `name, id, connected, addr, until, at_ms` |
 | `mesh.event.TOPIC` | an event from the mesh, its author allowed to publish it | `from, id, data` |
 
-The bar shows `⌨ PEER → pane N` while a peer types (10 seconds), and
-`✉ FROM: TEXT` for a `message` (30 seconds). A node joined by invitation
-is a notice.
+Notices tell the person: `mesh: PEER types into pane N` as a peer begins
+to type there (again only after five minutes of quiet), `mesh: FROM says:
+TEXT` for a `message`, and a node joined by invitation.
 
 ## Between nodes
 

@@ -190,7 +190,7 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
     );
 
     // An operator narrowed to `make`: opens with it, types only into
-    // what it opened; the bar is told who typed.
+    // what it opened; the session is told who typed.
     let build = caller(builder, &home).await;
     assert!(
         call(&build, "pane.open", json!({"command": ["sh"]}), None)

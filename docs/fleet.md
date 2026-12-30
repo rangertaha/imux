@@ -40,7 +40,7 @@ imux fleet enable      # with every session from now (imux fleet start: this one
 ```
 
 ```console
-:fleet run tag:web uptime           # a pane a web node, as cards; bar: fleet run: 3/3 ok
+:fleet run tag:web uptime           # a pane a web node, as cards; a notice at the end: 3/3 ok
 :fleet run web1,db1 df -h
 :fleet open db1                     # a shell there
 :fleet attach web1 work             # web1's imux session work, in a pane

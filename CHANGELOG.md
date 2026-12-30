@@ -234,6 +234,8 @@ version may break things).
 - `imux run undo` with nothing to undo fails. It said it went well.
 - The end of a `:dag` run, and an agent that needs you, are notices. They
   went to the bar, which shows no such thing.
+- So are the end of a fleet run, naming the nodes that failed, a message
+  from another node (`mesh.say`), and a peer that begins to type into a pane.
 - `--event-days 0`, and the store's other limits, keep everything. They
   deleted it all.
 - An unknown `/command` in the chat's pane is refused: `/mgs bob …` was

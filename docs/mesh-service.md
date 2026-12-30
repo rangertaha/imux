@@ -53,8 +53,9 @@ and nothing more; `cargo *`: cargo with any arguments, which can make a
 program run anything, so it is said; a program by name, not a path),
 with no `cwd`, `env` or other parameter that changes what runs, and then it may type only into the panes it opened and do
 nothing else an operator may. What a peer types is held to `typing`
-bytes a second (default 4096), and the session's bar shows who is
-typing where (`⌨ ci → pane 4`). Every request answered is published as
+bytes a second (default 4096), and a notice says who is
+typing where (`mesh: ci types into pane 4`), again only after five
+minutes of quiet there. Every request answered is published as
 `mesh.audit` (which `imux store` keeps a copy of), and always kept in
 imux's own encrypted database, its last 32 MiB (`imux mesh audit -n 50`
 prints its last lines): who, which method, which pane, how it went, never what was
@@ -143,7 +144,7 @@ publish = ["message", "revoke"]         # what it may publish here
 ```
 
 ```sh
-imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
+imux call mesh.say '{"text":"deploying at 5"}'     # a notice on each node that takes `message`
 imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
 imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
 imux call mesh.reload                               # the configuration read again

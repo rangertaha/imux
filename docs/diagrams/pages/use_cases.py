@@ -93,7 +93,7 @@ def u4_agents():
 
 
 def u5_fleet_run():
-    s = Svg(820, 270, "One command on every web node, a pane each; the bar sums them up: 3 of 3 ok")
+    s = Svg(820, 270, "One command on every web node, a pane each; a notice sums them up: 3 of 3 ok")
     s.text(410, 34, "A command on every node of a tag", size=17, weight=650)
     s.box(20, 110, 240, 52, "", "", size=13)
     s.text(140, 141, ":fleet run tag:web uptime", size=12, mono=True, fill=TEAL)
@@ -103,14 +103,14 @@ def u5_fleet_run():
         s.arrow([(262, 136), (338, y + 24)], color=TEAL)
         s.arrow([(502, y + 24), (578, 136)], color=TEAL)
     s.box(580, 110, 220, 52, "", "", size=14)
-    s.text(690, 131, "the bar", size=14, weight=600)
-    s.text(690, 151, "fleet run: 3/3 ok", size=11, mono=True, fill=GREEN)
+    s.text(690, 131, "a notice", size=14, weight=600)
+    s.text(690, 151, "uptime: 3/3 ok", size=11, mono=True, fill=GREEN)
     s.text(410, 256, "a pane a node, as cards, each command waiting at a gate until all are open", size=12, fill=DIM)
     s.write("use-case-u5-fleet-run")
 
 
 def u6_logs():
-    s = Svg(820, 370, "Two log panes filtered into one; a message said on the mesh reaches every node's bar, signed")
+    s = Svg(820, 370, "Two log panes filtered into one; a message said on the mesh is a notice on every node, signed")
     s.text(410, 34, "Logs gathered here, a word sent everywhere", size=17, weight=650)
     group(s, 20, 54, 520, 152, "your session", edge=TEAL)
     s.box(40, 84, 190, 46, "api logs", "a pane", size=13)
@@ -120,8 +120,8 @@ def u6_logs():
     s.arrow([(232, 167), (328, 146)], color=TEAL)
     label(s, 280, 104, "output")
     s.box(40, 266, 200, 54, "you", "mesh.say", size=14, edge=TEAL)
-    s.box(460, 236, 200, 48, "web1", "its bar shows it", size=14)
-    s.box(460, 302, 200, 48, "web2", "its bar shows it", size=14)
+    s.box(460, 236, 200, 48, "web1", "a notice there", size=14)
+    s.box(460, 302, 200, 48, "web2", "a notice there", size=14)
     s.arrow([(242, 290), (458, 260)], color=TEAL)
     s.arrow([(242, 296), (458, 326)], color=TEAL)
     label(s, 350, 268, "signed gossip")

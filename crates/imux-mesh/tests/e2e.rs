@@ -200,7 +200,7 @@ fn two_sessions_call_each_other_within_their_roles() {
     std::fs::write(
         b.dir.join("config/imux/mesh.toml"),
         format!(
-            "listen = [\"{}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"operator\"\naddr = [\"{}\"]\n",
+            "listen = [\"{}\"]\nsubscribe = [\"message\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"operator\"\npublish = [\"message\"]\naddr = [\"{}\"]\n",
             addr(b_port),
             addr(a_port)
         ),
@@ -320,6 +320,27 @@ fn two_sessions_call_each_other_within_their_roles() {
         },
     )
     .unwrap();
+
+    // b's person is told of a's typing, once for the pane however it came,
+    // and of what a says to every node.
+    a.call("mesh.say", r#"{"text":"deploying at 5"}"#).unwrap();
+    let listed = b.until("notice.list", "{}", |listed| {
+        listed
+            .as_ref()
+            .is_ok_and(|listed| listed.to_string().contains("mesh: a says: deploying at 5"))
+    });
+    let listed = listed.unwrap();
+    let typing: Vec<&Value> = listed["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|notice| notice["text"].as_str().unwrap().contains("types into"))
+        .collect();
+    assert_eq!(typing.len(), 1, "{listed}");
+    assert_eq!(
+        typing[0]["text"],
+        format!("mesh: a types into pane {}", pane_b(&b))
+    );
 
     // A command run there as ssh runs one: its output here, its code.
     let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));

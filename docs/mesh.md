@@ -162,8 +162,7 @@ stranger (a key no peer entry nor certificate lets in) refused for
 presenting no certificate is a line a minute, its refused calls and
 streams another line a minute, and at most 30 such lines a minute,
 each saying how many refusals before it were not written. Typing into a pane from the mesh
-shows on the bar's `mesh` segment (who types where), so a person
-watching sees it.
+is a notice (who types where), so a person is told, watching or not.
 
 **T10. Secrets in output travel.** Answer: this is the purpose (reading
 output remotely), so it is bounded: viewers see only what roles allow,
@@ -250,7 +249,7 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    `*`; no `env`, terminals only), type
    into, close and focus only the panes it opened (forgotten when they
    close), and call anything else as a viewer. Typing has a rate of its
-   own (`typing`, bytes a second), and the bar shows who types where
+   own (`typing`, bytes a second), and a notice says who types where
    (T9). Streams (`imux mesh stream NODE [-p PANE] output|events|input|gate`)
    travel on `/imux/mesh/stream/KIND/1`, one protocol a kind
    (`/imux/mesh/stream/0`, the older one shared by all, still taken): a header (a request, checked by the
@@ -288,8 +287,8 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    is a peer allowed to `publish` its topic here, and the
    node `subscribe`s to it; else it is dropped, and audited.
    Taken events are published in the
-   session as `mesh.event.TOPIC` with who sent them; `message` shows in
-   the bar (`mesh.say`). `share` sends a session's events out.
+   session as `mesh.event.TOPIC` with who sent them; `message` is
+   a notice (`mesh.say`). `share` sends a session's events out.
    `mesh.revoke` revokes a peer here (closed at once, kept across
    restarts, in imux's own database and in imux store's
    too, over whatever the configuration says: as a peer or a hub; no

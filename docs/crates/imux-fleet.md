@@ -167,7 +167,7 @@ its spacing kept.
 | `:fleet nodes` | every node and its tags, on one line |
 
 ```console
-:fleet run tag:web uptime          # bar: fleet run: 3/3 ok
+:fleet run tag:web uptime          # a notice: fleet run uptime: 3/3 ok
 :fleet run web1, db1 df -h
 :fleet open "my host"
 :fleet attach web1 work
@@ -215,9 +215,9 @@ as ended, its code unknown, so the run still finishes.
 
 A run is named `run-` and the milliseconds it began, one more when two
 begin within one, so a name never comes twice across restarts. The last
-100 runs are kept for `fleet.result`. The bar's `fleet` segment shows
-the last run: `fleet run: 2/3 done`, then `fleet run: 3/3 ok`, or
-`fleet run: 2/3 ok, 1 FAILED`.
+100 runs are kept for `fleet.result`. A run's end is a
+notice: `fleet run uptime: 3/3 ok`, or a warning naming the nodes that
+failed, `fleet run uptime: 2/3 ok, failed: web2 (exit 3)`.
 
 ## The library
 

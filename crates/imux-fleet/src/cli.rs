@@ -204,7 +204,45 @@ impl Run {
             .saturating_duration_since(self.started)
             .as_secs()
     }
+
+    /// What became of it, as a notice: its level, and its text naming the
+    /// nodes that failed (the first [`MOST_NAMED`]).
+    fn outcome(&self) -> (&'static str, String) {
+        let failed: Vec<String> = self
+            .nodes
+            .iter()
+            .filter_map(|(node, (_, part))| match part {
+                Part::Running | Part::Ended(Some(0), None) => None,
+                Part::Ended(_, Some(signal)) => Some(format!("{node} (killed: {signal})")),
+                Part::Ended(Some(code), None) => Some(format!("{node} (exit {code})")),
+                Part::Ended(None, None) => Some(format!("{node} (closed)")),
+            })
+            .collect();
+        let total = self.nodes.len();
+        let ok = total - failed.len();
+        let mut command: String = self.command.chars().take(MOST_COMMAND).collect();
+        if command.len() < self.command.len() {
+            command.push('…');
+        }
+        let text = format!("fleet run {command}: {ok}/{total} ok");
+        if failed.is_empty() {
+            return ("info", text);
+        }
+        let more = match failed.len().saturating_sub(MOST_NAMED) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let named = failed[..failed.len().min(MOST_NAMED)].join(", ");
+        ("warn", format!("{text}, failed: {named}{more}"))
+    }
 }
+
+/// The most failed nodes a run's notice names.
+const MOST_NAMED: usize = 5;
+
+/// The most of its command a run's notice says, in characters: how it
+/// went comes after.
+const MOST_COMMAND: usize = 60;
 
 /// The most runs kept for `fleet.result`.
 const MOST_RUNS: usize = 100;
@@ -374,7 +412,6 @@ impl Extension {
         for pane in shut {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
         }
-        self.bar();
         Ok(answer)
     }
 
@@ -552,45 +589,13 @@ impl Extension {
         for number in finished {
             if let Some(run) = self.runs.get(&number) {
                 let result = Self::result(&run_name(number), run);
+                let (level, text) = run.outcome();
                 let _ = self.session.publish("fleet.run.done", result);
+                let _ = self
+                    .session
+                    .call("notice.send", json!({ "level": level, "text": text }));
             }
         }
-        self.bar();
-    }
-
-    /// The bar's segment: the last run, how its nodes did.
-    fn bar(&mut self) {
-        let Some(run) = self.runs.values().next_back() else {
-            return;
-        };
-        let ok = run
-            .nodes
-            .values()
-            .filter(|(_, part)| *part == Part::Ended(Some(0), None))
-            .count();
-        let failed = run
-            .nodes
-            .values()
-            .filter(|(_, part)| {
-                matches!(part, Part::Ended(..)) && *part != Part::Ended(Some(0), None)
-            })
-            .count();
-        let total = run.nodes.len();
-        let text = if ok + failed == total {
-            format!(
-                "fleet run: {ok}/{total} ok{}",
-                if failed > 0 {
-                    format!(", {failed} FAILED")
-                } else {
-                    String::new()
-                }
-            )
-        } else {
-            format!("fleet run: {}/{total} done", ok + failed)
-        };
-        let _ = self
-            .session
-            .call("bar.set", json!({ "segment": "fleet", "text": text }));
     }
 
     /// Serves calls and hears panes end until the session ends.
@@ -746,6 +751,54 @@ mod tests {
         assert_eq!(result["nodes"]["b"]["state"], "failed");
         assert_eq!(result["nodes"]["b"]["exit_code"], 1);
         assert_eq!(result["nodes"]["c"]["state"], "ok");
+    }
+
+    #[test]
+    fn a_runs_notice_names_the_nodes_that_failed_and_how() {
+        let run = |command: &str, parts: Vec<(String, Part)>| Run {
+            command: command.to_owned(),
+            nodes: parts
+                .into_iter()
+                .map(|(node, part)| (node, (2, part)))
+                .collect(),
+            started: Instant::now(),
+            ended: Some(Instant::now()),
+            told: true,
+        };
+        let ended = |code, signal: Option<&str>| Part::Ended(code, signal.map(str::to_owned));
+        let all_well = run("uptime", vec![("a".to_owned(), ended(Some(0), None))]);
+        assert_eq!(
+            all_well.outcome(),
+            ("info", "fleet run uptime: 1/1 ok".to_owned())
+        );
+        let some = run(
+            "uptime",
+            vec![
+                ("a".to_owned(), ended(Some(0), None)),
+                ("b".to_owned(), ended(Some(3), None)),
+                ("c".to_owned(), ended(Some(137), Some("Killed"))),
+                ("d".to_owned(), ended(None, None)),
+            ],
+        );
+        assert_eq!(
+            some.outcome(),
+            (
+                "warn",
+                "fleet run uptime: 1/4 ok, failed: b (exit 3), c (killed: Killed), d (closed)"
+                    .to_owned()
+            )
+        );
+        // Many failed, of a long command: the first few named, the
+        // command cut.
+        let many = run(
+            &"é".repeat(200),
+            (0..9)
+                .map(|n| (format!("n{n}"), ended(Some(1), None)))
+                .collect(),
+        );
+        let (_, text) = many.outcome();
+        assert!(text.contains("é…: 0/9 ok"), "{text}");
+        assert!(text.ends_with("n4 (exit 1) and 4 more"), "{text}");
     }
 
     #[test]

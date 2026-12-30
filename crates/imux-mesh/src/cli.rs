@@ -870,10 +870,9 @@ struct Extension {
     id: String,
     runtime: tokio::runtime::Runtime,
     answers: (std_mpsc::Sender<Answered>, std_mpsc::Receiver<Answered>),
-    /// When the bar last said a peer typed: cleared a while after.
-    typed: Option<Instant>,
-    /// When the bar last showed a message from the mesh.
-    said: Option<Instant>,
+    /// When each peer last typed into each pane: told of once, and again
+    /// only after [`TYPED_QUIET`].
+    typed: HashMap<(String, Option<u64>), Instant>,
     /// The configuration's place, read again by `mesh.reload`.
     path: PathBuf,
     /// This session's events sent to the mesh.
@@ -956,10 +955,9 @@ fn give(node: &mpsc::Sender<Ask>, trust: Trust) -> Given {
 /// A node's panes, as it answered: for the tree.
 type Fetched = (String, Result<Value, String>);
 
-/// How long the bar says a peer typed.
-const TYPED_SHOWN: Duration = Duration::from_secs(10);
-/// How long the bar shows a message from the mesh.
-const SAID_SHOWN: Duration = Duration::from_secs(30);
+/// How long a peer types nothing into a pane before its typing there is
+/// told of again.
+const TYPED_QUIET: Duration = Duration::from_mins(5);
 /// How often the state folder's revocations are looked at for another
 /// session's.
 const TRUST_LOOK: Duration = Duration::from_secs(1);
@@ -2144,7 +2142,7 @@ impl Extension {
     }
 
     /// What the node asks of the session: peers' calls made with their
-    /// roles, audit entries and events published, the bar told.
+    /// roles, audit entries and events published, the person told.
     fn local(&mut self, asked: Local) -> Result<(), String> {
         match asked {
             Local::Call {
@@ -2184,28 +2182,28 @@ impl Extension {
                 }
             }
             Local::Typed { peer, pane } => {
-                // A person watching sees who types, and where.
-                let text = format!("⌨ {peer} → pane {pane}");
-                let _ = self
-                    .session
-                    .call("bar.set", json!({"segment": "mesh", "text": text}));
-                self.typed = Some(Instant::now());
+                // The person is told who types, and where.
+                let pane = pane.as_u64();
+                let text = match pane {
+                    Some(pane) => format!("mesh: {peer} types into pane {pane}"),
+                    None => format!("mesh: {peer} types into a pane"),
+                };
+                let last = self.typed.insert((peer, pane), Instant::now());
+                if last.is_none_or(|at| at.elapsed() >= TYPED_QUIET) {
+                    let about = json!({ "text": text, "pane": pane });
+                    if self.session.call("notice.send", about).is_err() {
+                        // The pane closed since: told all the same.
+                        let _ = self.session.call("notice.send", json!({ "text": text }));
+                    }
+                }
             }
             Local::Event { topic, data } => {
                 if topic == "message" {
-                    // A message to every node (U6): in the bar.
-                    let said: String = data["data"]["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(80)
-                        .collect();
+                    // A message to every node (U6): a notice.
+                    let said = data["data"]["text"].as_str().unwrap_or_default();
                     let from = data["from"].as_str().unwrap_or("?");
-                    let text = format!("✉ {from}: {said}");
-                    let _ = self
-                        .session
-                        .call("bar.set", json!({"segment": "mesh-message", "text": text}));
-                    self.said = Some(Instant::now());
+                    let text = format!("mesh: {from} says: {said}");
+                    let _ = self.session.call("notice.send", json!({ "text": text }));
                 }
                 self.events.add(&topic, &data, crate::node::now_ms());
                 self.session.publish(&format!("mesh.event.{topic}"), data)?;
@@ -2217,21 +2215,10 @@ impl Extension {
         Ok(())
     }
 
-    /// What has had its time: the bar's word of a message or of typing
-    /// cleared; a peer's call the session never answered, failed.
+    /// What has had its time: typing long quiet forgotten; a peer's call
+    /// the session never answered, failed.
     fn expire(&mut self) {
-        if self.said.is_some_and(|at| at.elapsed() >= SAID_SHOWN) {
-            let _ = self
-                .session
-                .call("bar.set", json!({"segment": "mesh-message", "text": ""}));
-            self.said = None;
-        }
-        if self.typed.is_some_and(|at| at.elapsed() >= TYPED_SHOWN) {
-            let _ = self
-                .session
-                .call("bar.set", json!({"segment": "mesh", "text": ""}));
-            self.typed = None;
-        }
+        self.typed.retain(|_, at| at.elapsed() < TYPED_QUIET);
         // A peer's call the session never answered.
         let late: Vec<u64> = self
             .asked
@@ -2575,8 +2562,7 @@ fn extension(
         id,
         runtime,
         answers: std_mpsc::channel(),
-        typed: None,
-        said: None,
+        typed: HashMap::new(),
         path,
         share: Vec::new(),
         imux,

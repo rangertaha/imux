@@ -183,6 +183,28 @@ fn a_command_runs_across_tagged_nodes_and_their_exit_codes_are_summed_up() {
     }
     assert_eq!(result["nodes"]["web1"]["exit_code"], 0, "{result}");
     assert_eq!(result["nodes"]["web2"]["exit_code"], 3, "{result}");
+    // Its end is told, once, naming the node that failed.
+    let told = || -> Vec<serde_json::Value> {
+        let listed = fixture.call("notice.list", &serde_json::json!({})).unwrap();
+        let notices = listed["notices"].as_array().unwrap().iter();
+        notices
+            .filter(|notice| notice["text"].as_str().unwrap().starts_with("fleet run"))
+            .cloned()
+            .collect()
+    };
+    for _ in 0..100 {
+        if !told().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let told = told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["level"], "warn", "{told:?}");
+    assert_eq!(
+        told[0]["text"],
+        "fleet run echo hello: 1/2 ok, failed: web2 (exit 3)"
+    );
 }
 
 #[test]

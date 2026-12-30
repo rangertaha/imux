@@ -1,10 +1,10 @@
 # U5: one command across tagged servers, as cards
 
-![One command on every web node; the bar sums them up](../diagrams/use-case-u5-fleet-run.svg)
+![One command on every web node; a notice sums them up](../diagrams/use-case-u5-fleet-run.svg)
 
 A command across a selection of nodes (by name, by tag, `all`, tags
 joined with `+`) runs as a deck of held panes, one a node, each keeping
-its output and exit code; the bar sums them up, and `fleet.result` gives
+its output and exit code; a notice sums them up, and `fleet.result` gives
 each node's code.
 
 ```console
@@ -16,8 +16,9 @@ each node's code.
 ![imux: fleet, recorded](../casts/fleet.svg)
 
 Two fleet nodes reached over the mesh (`mesh = "b"`), a command on both,
-each a card; the bar: `fleet run: 2/2 ok` (the recording's build named
-runs `run1`; they are named by when they began now, `run-1765432100000`).
+each a card. The recording's build summed a run up on the bar and named it
+`run1`; now its end is a notice, and it is named by when it began,
+`run-1765432100000`.
 
 From a plan, a task with `node = "web1"` runs there; from scripts,
 `imux call fleet.run '{"nodes":"tag:web","command":"uptime"}'`.
