@@ -232,6 +232,11 @@ version may break things).
 
 ### Fixed
 
+- A search typed in what a held pane's ended program left closed the pane.
+- A table, candles or ladder pane fed with no one looking took more and more
+  memory.
+- A script's `imux::progress` named as its `imux::task` ends with the task's
+  program, and a script's program is answered when too many calls wait.
 - `imux cp --force` over a private file: others on the machine could read
   the new one as it was copied, and what was left of a copy cut short.
 - `imux cloud remove` cut short, or with no session to tell, is finished by

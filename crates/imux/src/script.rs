@@ -1639,7 +1639,8 @@ fn set_task(
         task.value = value;
         task.text = text;
         task.at = at;
-        task.program = program;
+        // Told of by name while its program runs: still that program's.
+        task.program = program.or(task.program);
         r.tasks_set += 1;
         return;
     }
@@ -1752,6 +1753,15 @@ fn queue_call(r: &mut Registry, method: &str, params: serde_json::Value, answer:
         r.errors.push(format!(
             "imux::call({method:?}): {MOST_WAITING} calls wait for their answers already"
         ));
+        // A program is told: it may wait on the number it gave.
+        if let Answer::Program { program, id } = answer
+            && let Some(running) = r.programs.get_mut(&program)
+        {
+            let why = Err("too many calls wait for their answers".to_owned());
+            running
+                .process
+                .write(crate::script_program::reply(&id, &why).into_bytes());
+        }
         return;
     }
     let id = next_id(r);
@@ -4683,6 +4693,20 @@ mod tests {
         assert_eq!(tasks().len(), 2, "kept while running");
         hear_programs_until("their end", || programs().is_empty());
         assert!(tasks().is_empty(), "gone with their programs");
+    }
+
+    #[test]
+    fn a_task_told_of_by_name_goes_with_its_program_still() {
+        run(r#"
+            pub fn main() {
+                imux::task(#{ name: "long", command: "sleep 1" });
+                imux::progress("long", #{ value: 40 });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(tasks().len(), 1);
+        hear_programs_until("its end", || programs().is_empty());
+        assert!(tasks().is_empty(), "gone with its program");
     }
 
     #[test]

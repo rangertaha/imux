@@ -1149,6 +1149,50 @@ fn a_server_whose_binary_was_replaced_still_opens_wrapped_panes() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn a_fed_pane_taken_in_unseen_leaves_what_the_bar_says() {
+    let session = Session::start("fed-said");
+    let _ = table_of_aapl(&session, "quotes");
+    let mut client = Attached::to(&session, 30, 100);
+    // Alt+Space, then `:`: the command line.
+    client.type_in("\x1b ");
+    client.type_in(":");
+    client.shows("the command line", |shown| shown.contains("Prompt"));
+    client.type_in("no-such-thing\r");
+    client.shows("what was said", |shown| shown.contains("no-such-thing"));
+    // Past the session's next look at what its panes were fed.
+    std::thread::sleep(Duration::from_secs(5));
+    client.shows("it still", |shown| shown.contains("no-such-thing"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_typed_in_a_held_pane_that_ended_leaves_it_open() {
+    let session = Session::start("held-search");
+    let held = session.call(
+        "pane.open",
+        r#"{"command": ["sh", "-c", "echo an error here"], "hold": true}"#,
+    )["pane"]
+        .as_u64()
+        .unwrap();
+    let mut client = Attached::to(&session, 30, 100);
+    client.shows("the held pane", |shown| shown.contains("an error here"));
+    let listed = || session.imux(&["panes", "-t", &session.name]).stdout;
+    wait_for("its end", || {
+        String::from_utf8_lossy(&listed()).contains("exited")
+    });
+    session.call("command.run", r#"{"line": "pane search"}"#);
+    client.type_in("error");
+    client.shows("the search as typed", |shown| shown.contains("?error"));
+    client.type_in("\r");
+    client.shows("the pane, searched", |shown| {
+        shown.contains("an error here") && !shown.contains("?error")
+    });
+    let listed = String::from_utf8_lossy(&listed()).into_owned();
+    assert!(listed.contains(&format!("{held}: ")), "{listed}");
+}
+
 #[test]
 fn failures_and_the_watch_weigh_a_pane_until_cleared() {
     let session = Session::start("weights");

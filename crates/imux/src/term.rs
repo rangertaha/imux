@@ -3803,7 +3803,13 @@ impl Component for Terminal {
             self.paint_matches(&pattern, -self.offset_signed(), area, buf);
             parser = self.shared.parser();
         }
-        if self.spawn.hold && self.shared.exited.load(Ordering::Acquire) && area.height > 0 {
+        // Not over a search being typed, on the same line.
+        let typing = self.scrolling && self.copy.typing.is_some();
+        if self.spawn.hold
+            && !typing
+            && self.shared.exited.load(Ordering::Acquire)
+            && area.height > 0
+        {
             let code = *self
                 .shared
                 .code
@@ -4013,8 +4019,10 @@ impl Component for Terminal {
     }
 
     fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
-        // A held pane whose program ended: a key closes it.
-        if self.shared.exited.load(Ordering::Acquire) {
+        // A held pane whose program ended: a key closes it, but one of a
+        // search typed in what it left.
+        let typing = self.scrolling && self.copy.typing.is_some();
+        if !typing && self.shared.exited.load(Ordering::Acquire) {
             if matches!(
                 chord.key,
                 i3tui_tiles::Key::Char('q') | i3tui_tiles::Key::Enter | i3tui_tiles::Key::Esc

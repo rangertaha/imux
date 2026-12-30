@@ -804,7 +804,7 @@ impl super::Session {
             }
             if report["fdc3"].as_bool() == Some(true) {
                 // Refused only by a pane that does not take it: told already.
-                let _ = self.manager.pane_run(id, &format!("fdc3 {event}"));
+                self.tell_pane(id, &format!("fdc3 {event}"));
             }
         }
         let topic = format!("fdc3.pane.{pane}");

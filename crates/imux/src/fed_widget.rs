@@ -568,6 +568,8 @@ pub(crate) struct FedPane<W> {
     told: Told,
     /// Its size as last drawn: a change is told to the source.
     size: (u16, u16),
+    /// How many lines had come as last taken in unseen.
+    taken: u64,
 }
 
 /// The candlestick chart pane.
@@ -614,6 +616,7 @@ impl<W: Fed> FedPane<W> {
             inner,
             told,
             size: (0, 0),
+            taken: 0,
         }
     }
 
@@ -623,6 +626,17 @@ impl<W: Fed> FedPane<W> {
         for event in &told {
             self.shell.streams.event(self.id, event);
         }
+    }
+
+    /// What came since it was last drawn taken in, with no client drawing
+    /// it: laid out at a terminal's usual size when it has none yet.
+    fn catch_up(&mut self) {
+        let (rows, cols) = match self.size {
+            (0, _) | (_, 0) => (24, 80),
+            size => size,
+        };
+        self.inner.draw_unseen(cols, rows);
+        self.tell_events();
     }
 
     /// Hands `chord` to the component, and what it doesn't take to the
@@ -695,8 +709,9 @@ impl<W: Fed> Component for FedPane<W> {
     }
 
     fn stale(&self) -> bool {
-        self.shared.dirty.load(Ordering::Acquire)
-            || <ComponentPane as Component>::stale(&self.inner)
+        // Asked first, always: out of sight, what came is taken there.
+        <ComponentPane as Component>::stale(&self.inner)
+            || self.shared.dirty.load(Ordering::Acquire)
     }
 
     fn due(&self) -> Option<std::time::Duration> {
@@ -758,6 +773,14 @@ impl<W: Fed> Component for FedPane<W> {
     }
 
     fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        if line == crate::table::TAKE_FED {
+            let lines = self.shared.state().lines;
+            if self.shared.dirty.load(Ordering::Acquire) && lines != self.taken {
+                self.taken = lines;
+                self.catch_up();
+            }
+            return Outcome::Handled;
+        }
         if let Some(keys) = line.trim().strip_prefix("key ") {
             for key in keys.split_whitespace() {
                 match key.parse::<Chord>() {

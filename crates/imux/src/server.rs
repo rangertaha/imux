@@ -3833,6 +3833,35 @@ impl Session {
             )
     }
 
+    /// Tells pane `id`'s component `line`, a word of the session's own to
+    /// it: no command of the person's, so what the bar says stays.
+    fn tell_pane(&mut self, id: i3tui_tiles::PaneId, line: &str) {
+        let said = self.manager.message().map(str::to_owned);
+        let _ = self.manager.pane_run(id, line);
+        if let Some(said) = said {
+            self.manager.say(said);
+        }
+    }
+
+    /// What came to the panes a source feeds taken in: a frame does it,
+    /// and with no client, or out of sight, they are given none.
+    fn take_fed(&mut self) {
+        for id in self.manager.all_panes() {
+            let fed = [
+                crate::table::NAME,
+                <crate::fed_widget::CandleFeed as crate::fed_widget::Fed>::NAME,
+                <crate::fed_widget::LadderFeed as crate::fed_widget::Fed>::NAME,
+            ];
+            if self
+                .manager
+                .pane_component(id)
+                .is_some_and(|name| fed.contains(&name))
+            {
+                self.tell_pane(id, crate::table::TAKE_FED);
+            }
+        }
+    }
+
     /// Closes the panes no view has shown for `$unshown_ttl`, warning of
     /// each a tenth of the time before (at least a minute), and forgets
     /// the views panes closed since were worked in last.
@@ -8792,6 +8821,7 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
             let _ = session.persist();
             session.watch();
             session.sweep();
+            session.take_fed();
             session.metrics.phases.add(phase);
         }
         dirty |= session.clock_turn(&mut next_minute);

@@ -32,6 +32,11 @@ use view::{Changes, Rows, TableView};
 /// The component's name, as `pane.open {"kind": "table"}` names it.
 pub(crate) const NAME: &str = "table";
 
+/// What the session runs in a pane a source feeds, now and then: the
+/// lines come since it was last drawn taken in, or they would pile up
+/// with no one looking.
+pub(crate) const TAKE_FED: &str = "take-fed";
+
 /// The longest line a source may write, in bytes: past it the line is
 /// dropped, and said.
 const LONGEST_LINE: usize = 4 << 20;
@@ -251,6 +256,8 @@ pub(crate) struct TablePane {
     table: TableView,
     /// Its size as last drawn: a change is told to the source.
     size: (u16, u16),
+    /// How many lines had come as last taken in unseen ([`TAKE_FED`]).
+    taken: u64,
     /// Who writes its `feed`, as its menu lists them, and when the
     /// session's senders last moved as looked.
     senders: (u64, Vec<Arc<Sender>>),
@@ -292,6 +299,7 @@ impl TablePane {
             shell: Arc::clone(shell),
             table,
             size: (0, 0),
+            taken: 0,
             senders: (u64::MAX, Vec::new()),
         }
     }
@@ -505,8 +513,9 @@ impl Component for TablePane {
     }
 
     fn stale(&self) -> bool {
-        self.shared.dirty.load(Ordering::Acquire)
-            || <ComponentPane as Component>::stale(&self.table.pane)
+        // Asked first, always: out of sight, what came is taken there.
+        <ComponentPane as Component>::stale(&self.table.pane)
+            || self.shared.dirty.load(Ordering::Acquire)
             || self.shell.streams.senders_moved() != self.senders.0
     }
 
@@ -589,6 +598,14 @@ impl Component for TablePane {
     }
 
     fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        if line == TAKE_FED {
+            let lines = self.shared.fed().lines;
+            if self.shared.dirty.load(Ordering::Acquire) && lines != self.taken {
+                self.taken = lines;
+                return self.catch_up().unwrap_or(Outcome::Handled);
+            }
+            return Outcome::Handled;
+        }
         if let Some(told) = line.strip_prefix("fdc3 ") {
             self.told_fdc3(told, pane.id.get());
             return Outcome::Handled;
