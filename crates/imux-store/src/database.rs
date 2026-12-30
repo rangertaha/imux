@@ -1625,6 +1625,36 @@ impl Database {
         });
     }
 
+    /// Everything kept of session `from` is session `to`'s: it was renamed.
+    pub(crate) fn rename_session(&self, from: &str, to: &str) {
+        use sea_orm::sea_query::Expr;
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.write("renamed session", |conn| async move {
+            let txn = conn.db.begin().await?;
+            archive::Entity::update_many()
+                .col_expr(archive::Column::Session, Expr::value(to.clone()))
+                .filter(archive::Column::Session.eq(from.clone()))
+                .exec(&txn)
+                .await?;
+            event::Entity::update_many()
+                .col_expr(event::Column::Session, Expr::value(to.clone()))
+                .filter(event::Column::Session.eq(from.clone()))
+                .exec(&txn)
+                .await?;
+            metric::Entity::update_many()
+                .col_expr(metric::Column::Session, Expr::value(to.clone()))
+                .filter(metric::Column::Session.eq(from.clone()))
+                .exec(&txn)
+                .await?;
+            typed::Entity::update_many()
+                .col_expr(typed::Column::Session, Expr::value(to))
+                .filter(typed::Column::Session.eq(from))
+                .exec(&txn)
+                .await?;
+            txn.commit().await
+        });
+    }
+
     /// Session `session`'s nodes' word on their peers forgotten.
     pub(crate) fn forget_peers(&self, session: &str) {
         let session = session.to_owned();

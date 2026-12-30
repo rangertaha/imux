@@ -411,3 +411,38 @@ fn a_fleet_changed_from_imux_is_the_stores_until_it_is_reset() {
     assert!(session.call("store.fleet", "{}").unwrap()["text"].is_null());
     session.until("fleet.nodes", "{}", |nodes| names(nodes).is_empty());
 }
+
+/// Renamed, a session keeps what was kept of it, and what it archives goes
+/// on being archived; its old name has none of it.
+#[test]
+fn a_renamed_session_takes_its_history_with_it() {
+    let session = session("renamed");
+    session.new_session("store");
+    session.until("store.events", "{}", serde_json::Value::is_array);
+    let go = session.dir.join("go");
+    let script = format!(
+        "echo said-before; until [ -e '{}' ]; do sleep 0.1; done; echo said-after; sleep 300",
+        go.display()
+    );
+    let opened = session.imux(&["open", "-t", "store", "--", "sh", "-c", &script]);
+    assert!(opened.status.success(), "{opened:?}");
+    let panes = session.call("pane.list", "{}").unwrap();
+    let pane = &panes.as_array().unwrap().last().unwrap()["pane"];
+    let watch = serde_json::json!({ "pane": pane }).to_string();
+    session.call("store.watch", &watch).unwrap();
+    // One that is not there is refused, never said to be watched.
+    let refused = session.call("store.watch", r#"{"pane":999}"#);
+    assert!(refused.is_err(), "{refused:?}");
+    let some = |hits: &serde_json::Value| hits.as_array().is_some_and(|hits| !hits.is_empty());
+    session.until("store.search", r#"{"text":"said-before"}"#, some);
+    let out = session.imux(&["rename", "-t", "store", "other"]);
+    assert!(out.status.success(), "{out:?}");
+    std::fs::write(&go, "").unwrap();
+    for text in ["said-before", "said-after"] {
+        let asked = serde_json::json!({ "text": text }).to_string();
+        session.until_in("other", "store.search", &asked, some);
+    }
+    let old = r#"{"text":"said-before","session":"store"}"#;
+    let left = session.call_in("other", "store.search", old);
+    assert_eq!(left, Ok(serde_json::json!([])));
+}

@@ -75,7 +75,8 @@ $ imux call store.mesh.config               # the mesh's configuration (store.me
 
 The archive, the events and the metrics are each session's: a call
 answers with this session's, or another's when it names one
-(`{"session":"work"}`), a pane's number being its session's own. The
+(`{"session":"work"}`), a pane's number being its session's own. A
+session renamed takes them with it. The
 input history (`store.typed`) is every session's unless one is named,
 and an operator's to read back (a viewer's call is refused), as
 `input.history` is: it holds passwords typed at a prompt too.

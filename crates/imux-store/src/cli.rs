@@ -45,12 +45,17 @@ use pane::{CHUNK, Flush, Pane, pieces};
 /// How many chunks of the watched panes' output wait for the store's
 /// loop at most.
 const FEED: usize = 256;
-/// The topics kept.
 /// The most rows a `store.*` query answers with: each is read into
 /// memory whole (an archive row up to 8 KiB).
 const MOST_ROWS: usize = 1000;
 
-const TOPICS: [&str; 20] = [
+/// The session renamed: `{"name"}`, its new name. Heard, this goes on as it
+/// is, what it archives with it, never started again.
+const RENAMED: &str = "session.renamed";
+
+/// The topics kept.
+const TOPICS: [&str; 21] = [
+    RENAMED,
     "fdc3.channels.saved",
     mesh::PEER_TOPIC,
     "perf.spans",
@@ -117,9 +122,14 @@ fn open_waiting(path: &std::path::Path) -> Result<database::Database, String> {
         match database::Database::open(path) {
             Err(err) if err.contains("locked") => {
                 if !said {
+                    let held = if err.contains("keychain") {
+                        ""
+                    } else {
+                        "another session's store holds it; "
+                    };
                     eprintln!(
-                        "imux store: {err}: another session's store holds it; \
-                         this session's waits for it (nothing is kept here until then)"
+                        "imux store: {err}: {held}this session's waits for it \
+                         (nothing is kept here until then)"
                     );
                     said = true;
                 }
@@ -293,6 +303,12 @@ impl Store {
             self.chat.wrote(&self.db);
             return;
         }
+        if topic == RENAMED {
+            if let Some(name) = data["name"].as_str().filter(|name| !name.is_empty()) {
+                self.renamed(name);
+            }
+            return;
+        }
         if topic == "input.history" {
             // Each entry a row of its own, by session and number: a
             // command's end fills in its row.
@@ -360,6 +376,15 @@ impl Store {
         }
     }
 
+    /// The session is `to` now: reached by it, and what was kept of it by
+    /// its old name with it, never left for another session of that name.
+    fn renamed(&mut self, to: &str) {
+        let from = std::mem::replace(&mut self.session.name, to.to_owned());
+        self.target = Some(to.to_owned());
+        mesh::forget_peers(&self.db, &from);
+        self.db.rename_session(&from, to);
+    }
+
     /// A plan's run as a graph: the run, its tasks, `needs` and `pipe`
     /// edges.
     fn run_graph(&self, data: &Value) {
@@ -405,6 +430,8 @@ impl Store {
         if self.watched.contains_key(&pane) {
             return Ok(());
         }
+        // One that is not there, or is no terminal, has no streams.
+        self.session.call("pane.streams", json!({ "pane": pane }))?;
         let (mut child, mut out) =
             imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref())
                 .read(pane, "output")?;
