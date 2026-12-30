@@ -25,8 +25,10 @@ const AGAIN: Duration = Duration::from_secs(20);
 /// A database asked for.
 enum Asked {
     Open(Arc<State>),
-    /// No keychain here: files.
+    /// Files are kept here, never a database.
     Files,
+    /// No keychain, and no database made yet: files, until one is.
+    FilesYet,
     /// Why not, and when it was last tried.
     Not(String, Instant),
 }
@@ -51,9 +53,14 @@ pub fn state(
     if !all.contains_key(folder) {
         all.insert(folder.to_owned(), open(folder, keychain));
     }
+    // Another session, with a keychain, made one since and moved the files
+    // into it: their being gone is no news of what they held.
+    if matches!(all.get(folder), Some(Asked::FilesYet)) && folder.join(FOLDER).join(FILE).exists() {
+        all.insert(folder.to_owned(), open(folder, keychain));
+    }
     match all.get_mut(folder) {
         Some(Asked::Open(state)) => Ok(Some(Arc::clone(state))),
-        Some(Asked::Files) | None => Ok(None),
+        Some(Asked::Files | Asked::FilesYet) | None => Ok(None),
         Some(Asked::Not(why, at)) => {
             if at.elapsed() >= AGAIN {
                 *at = Instant::now();
@@ -85,8 +92,35 @@ fn open(folder: &Path, keychain: fn(&Path) -> Option<Keychain>) -> Asked {
         // None ever made here: files, as before. One there is not left
         // for files that know nothing of what is in it.
         Err(why) if why.contains(imux_kernel::keychain::NONE) && !kept.join(FILE).exists() => {
-            Asked::Files
+            Asked::FilesYet
         }
         Err(why) => Asked::Not(why, Instant::now()),
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    /// A session begun before any keychain keeps files; the database
+    /// another with one makes since is its own from then on.
+    #[test]
+    fn files_are_left_for_the_database_another_session_makes() {
+        let dir = std::env::temp_dir().join(format!("imux-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keys = dir.join("keychain");
+        assert!(std::fs::create_dir_all(&keys).is_ok());
+        assert!(std::fs::write(keys.join("NONE"), "").is_ok());
+        let keychain: fn(&Path) -> Option<Keychain> =
+            |folder| Some(Keychain::Folder(folder.join("keychain")));
+        assert!(matches!(state(&dir, keychain), Ok(None)), "files");
+        // The other session's, with its keychain.
+        assert!(std::fs::remove_file(keys.join("NONE")).is_ok());
+        let kept = dir.join(FOLDER);
+        let made = State::open(&kept, &Keychain::Folder(keys), WAIT);
+        assert!(made.is_ok(), "{:?}", made.err());
+        assert!(matches!(state(&dir, keychain), Ok(Some(_))), "its database");
+        drop(made);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
