@@ -2748,15 +2748,19 @@ impl Node {
         // A peer whose grant changed is disconnected too: what it opened
         // (a stream into a pane, a channel) was let in by the old grant,
         // checked once, at its opening; it opens again under the new.
+        // So is every one when `[forward]` lets them less: a forward was
+        // checked as it was opened too.
+        let narrowed = self.config.forward.narrowed_to(&config.forward);
         let changed: Vec<PeerId> = self
             .config
             .peers
             .values()
             .filter(|was| {
-                config
-                    .peers
-                    .values()
-                    .any(|now| now.id == was.id && !now.same_grant(was))
+                narrowed
+                    || config
+                        .peers
+                        .values()
+                        .any(|now| now.id == was.id && !now.same_grant(was))
             })
             .map(|was| was.id)
             .filter(|was| Some(*was) != admitting)
@@ -2780,6 +2784,7 @@ impl Node {
             self.net.wg.disconnect(peer);
         }
         for peer in changed {
+            self.guard.cut(&peer);
             self.net.wg.disconnect(&peer);
         }
         gone
@@ -3585,12 +3590,15 @@ impl Node {
                 entry["status"] = "ok".into();
                 entry["role"] = lets.role.name().into();
                 self.audited(entry);
-                if lets.typed {
-                    self.tell(Local::Typed {
-                        peer: lets.peer,
+                // Told as it types, not as it opens: again after a quiet
+                // while, never of a stream that carries nothing.
+                let local = self.local.clone();
+                let typed = move || {
+                    let _ = local.try_send(Local::Typed {
+                        peer: lets.peer.clone(),
                         pane: pane.map_or(Value::Null, Value::from),
                     });
-                }
+                };
                 // The peer's own allowance, which its typed calls take
                 // from too: every byte it pipes in is charged to it.
                 let Some(typing) = self.guard.typing(&peer) else {
@@ -3599,7 +3607,9 @@ impl Node {
                 let session = self.here.session.clone();
                 tokio::spawn(async move {
                     let _open = open;
-                    if let Err(err) = pipe(&imux, &session, pane, &kind, typing, stream).await {
+                    if let Err(err) =
+                        pipe(&imux, &session, pane, &kind, (typing, typed), stream).await
+                    {
                         eprintln!("imux mesh: a peer's {kind} stream: {err}");
                     }
                 });
@@ -4777,7 +4787,8 @@ impl Ran {
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
                 }
-                if to.write_all(&bytes).await.is_err() {
+                // Cut off while it waited, or gone.
+                if typing.is_over() || to.write_all(&bytes).await.is_err() {
                     break;
                 }
             }
@@ -4850,6 +4861,10 @@ struct RunStarted {
     input: Option<tokio::process::Child>,
 }
 
+/// How often a stream that goes on typing says so to the session, which
+/// tells the person when it was quiet before.
+const TYPED_AGAIN: Duration = Duration::from_secs(10);
+
 /// Pipes pane `pane`'s stream `kind` of session `session` and a peer's
 /// `stream`, through `imux stream`: output and events to the peer; input
 /// from it, each chunk charged to its `typing` allowance (shared with its
@@ -4859,7 +4874,7 @@ async fn pipe(
     session: &str,
     pane: Option<u64>,
     kind: &str,
-    typing: crate::guard::Typing,
+    (typing, typed): (crate::guard::Typing, impl Fn()),
     mut stream: Stream,
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -4893,6 +4908,7 @@ async fn pipe(
     let mut buffer = vec![0; 16 * 1024];
     if input {
         let mut to = child.stdin.take().ok_or("no way into the stream")?;
+        let mut told: Option<Instant> = None;
         loop {
             let read = stream
                 .read(&mut buffer)
@@ -4904,6 +4920,14 @@ async fn pipe(
             let wait = typing.charge(read, now_ms());
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
+            }
+            // Revoked, or an operator no longer, while it waited.
+            if typing.is_over() {
+                return Err("it may type no longer: what waited is dropped".to_owned());
+            }
+            if told.is_none_or(|at| at.elapsed() >= TYPED_AGAIN) {
+                told = Some(Instant::now());
+                typed();
             }
             to.write_all(&buffer[..read])
                 .await

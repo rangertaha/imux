@@ -244,7 +244,7 @@ const MOST_NAMED: usize = 5;
 /// went comes after.
 const MOST_COMMAND: usize = 60;
 
-/// The most runs kept for `fleet.result`.
+/// The most runs kept for `fleet.result`, but for those still running.
 const MOST_RUNS: usize = 100;
 
 /// The name of the run that began at `millis` (since 1970): unique
@@ -269,6 +269,9 @@ fn next_run(last: Option<u64>) -> u64 {
     last.map_or(now, |last| now.max(last.saturating_add(1)))
 }
 
+/// The session renamed: `{"name"}`, its new name.
+const RENAMED: &str = "session.renamed";
+
 /// How many gates are opened at once (each a short `imux stream`).
 const GATES_AT_ONCE: usize = 16;
 
@@ -285,6 +288,8 @@ struct Extension {
     runs: BTreeMap<u64, Run>,
     /// The imux program and the session: what gates are opened with.
     streams: imux_kernel::stream::Streams,
+    /// The imux program.
+    imux: PathBuf,
 }
 
 impl Extension {
@@ -375,9 +380,7 @@ impl Extension {
             .collect();
         let answer = json!({ "run": run, "panes": shown });
         let gates: Vec<u32> = panes.values().map(|(pane, _)| *pane).collect();
-        while self.runs.len() >= MOST_RUNS {
-            self.runs.pop_first();
-        }
+        self.make_room();
         self.runs.insert(
             number,
             Run {
@@ -413,6 +416,18 @@ impl Extension {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
         }
         Ok(answer)
+    }
+
+    /// Room for a run more: the oldest that ended let go, never one whose
+    /// end is still to be told.
+    fn make_room(&mut self) {
+        while self.runs.len() >= MOST_RUNS {
+            let Some(oldest) = self.runs.iter().find(|(_, run)| run.told) else {
+                return;
+            };
+            let number = *oldest.0;
+            self.runs.remove(&number);
+        }
     }
 
     /// A run as `fleet.result` gives it.
@@ -469,8 +484,12 @@ impl Extension {
             && let Ok(copy) = crate::read_store_copy()
             && copy != self.copy_seen
         {
-            self.copy_seen = copy;
-            self.reload()?;
+            // Seen once it is read: a reading that failed is done again,
+            // the inventory before in use until one reads.
+            match self.reload() {
+                Ok(_) => self.copy_seen = copy,
+                Err(err) => eprintln!("imux fleet: the inventory: {err}"),
+            }
         }
         let text = |key: &str| given(params, key).map(Option::unwrap_or_default);
         match method {
@@ -646,6 +665,13 @@ impl Extension {
                         self.exited(pane, None, None);
                     }
                 }
+                // Renamed: gates are opened by the new name. Heard, this goes
+                // on with its runs, never started again.
+                Some(FromKernel::Event { topic, data }) if topic == RENAMED => {
+                    if let Some(name) = data["name"].as_str().filter(|name| !name.is_empty()) {
+                        self.streams = imux_kernel::stream::Streams::new(&self.imux, Some(name));
+                    }
+                }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.exited" => {
                     if let Some(pane) = data["pane"]
                         .as_u64()
@@ -682,7 +708,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             &imux_program(cli.imux.clone()),
             target.as_deref(),
             "fleet",
-            &["pane.exited", "pane.closed", "fleet.changed"],
+            &["pane.exited", "pane.closed", "fleet.changed", RENAMED],
         )?;
         let streams =
             imux_kernel::stream::Streams::new(&imux_program(cli.imux.clone()), target.as_deref());
@@ -696,6 +722,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             copy_seen: crate::read_store_copy().ok().flatten(),
             runs: BTreeMap::new(),
             streams,
+            imux: imux_program(cli.imux.clone()),
         };
         extension.reload()?;
         extension.serve()

@@ -101,18 +101,33 @@ impl Bucket {
 /// past it) and its input streams (charged each chunk they carry, made
 /// to wait past it), so no way of typing escapes the rate.
 #[derive(Debug, Clone)]
-pub struct Typing(std::sync::Arc<std::sync::Mutex<Bucket>>);
+pub struct Typing {
+    bucket: std::sync::Arc<std::sync::Mutex<Bucket>>,
+    /// Set once the peer may type no longer: what waits to be typed is
+    /// dropped.
+    over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Typing {
     fn new(typing: f64) -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(Bucket::new(
-            typing,
-            typing * 16.0,
-        ))))
+        Self {
+            bucket: std::sync::Arc::new(std::sync::Mutex::new(Bucket::new(typing, typing * 16.0))),
+            over: std::sync::Arc::default(),
+        }
+    }
+
+    /// Whether the peer it was given to may type no longer.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.over.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn end(&self) {
+        self.over.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn bucket(&self) -> std::sync::MutexGuard<'_, Bucket> {
-        self.0
+        self.bucket
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -239,14 +254,33 @@ impl Guard {
                 // What it spent is kept; its allowance is the new config's.
                 allowed.bucket.spent(&known.bucket);
                 allowed.reads.spent(&known.reads);
-                // The same allowance (its streams hold it), at the new rate.
+                // The same allowance (its streams hold it), at the new rate;
+                // over for one that typed and may no longer.
+                if known.role >= Some(Role::Operator) && allowed.role < Some(Role::Operator) {
+                    known.typing.end();
+                    continue;
+                }
                 known.typing.retune(&allowed.typing);
                 allowed.typing = known.typing;
             }
         }
+        // Those left are let in no longer.
+        for gone in self.peers.values() {
+            gone.typing.end();
+        }
         self.peers = fresh.peers;
         self.seen
             .retain(|(peer, _), _| self.peers.contains_key(peer));
+    }
+
+    /// What `peer` sent and still waits to be typed is dropped: it is
+    /// disconnected. What it types when it is back is held to what is left
+    /// of the same allowance.
+    pub fn cut(&mut self, peer: &PeerId) {
+        if let Some(allowed) = self.peers.get_mut(peer) {
+            allowed.typing.end();
+            allowed.typing.over = std::sync::Arc::default();
+        }
     }
 
     /// What `request` from `peer` (its parameters `params`) may do at
@@ -329,8 +363,13 @@ impl Guard {
                 "{method}: the person's own records (what they typed, their notes): an admin's from a peer"
             ));
         }
-        let typed = role >= Role::Operator && TYPING.contains(&method);
-        if typed && !allowed.typing.take(typed_bytes(method, params)?, now_ms) {
+        // A command line may type (`pane send`): each is charged as typing,
+        // one that does told of as typing too.
+        let line = method == "command.run";
+        let typed = role >= Role::Operator
+            && (TYPING.contains(&method) || (line && line_types(params["line"].as_str())));
+        let charged = typed || (line && role >= Role::Operator);
+        if charged && !allowed.typing.take(typed_bytes(method, params)?, now_ms) {
             return Err("typing too fast: wait, or send less at once".to_owned());
         }
         Ok(Let {
@@ -527,6 +566,14 @@ fn narrowed(
     }
 }
 
+/// Whether a command line has a word that types into a pane (`pane send`,
+/// `key`, `paste`), wherever in it: told of once too often, never missed.
+fn line_types(line: Option<&str>) -> bool {
+    line.unwrap_or_default()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| ["send", "key", "paste"].contains(&word))
+}
+
 /// How much `method` types: bytes of text, or keys. What it types given
 /// as the wrong type is refused, never charged as nothing.
 fn typed_bytes(method: &str, params: &Value) -> Result<f64, String> {
@@ -535,7 +582,7 @@ fn typed_bytes(method: &str, params: &Value) -> Result<f64, String> {
         "pane.type" => imux_kernel::params::text(params, "text")
             .map_err(wrong)?
             .map_or(0, |text| text.len()),
-        "pane.run" => {
+        "pane.run" | "command.run" => {
             imux_kernel::params::text(params, "line")
                 .map_err(wrong)?
                 .map_or(0, |line| line.len())
@@ -560,6 +607,52 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_800_000_000_000;
+
+    #[test]
+    fn a_command_line_that_types_is_typing_and_its_end_stops_what_waits() {
+        let peer = Keypair::generate_ed25519().public().to_peer_id();
+        let config = |role: &str| {
+            Config::parse(&format!(
+                "[peer.a]\nid = \"{peer}\"\nrole = \"{role}\"\ntyping = 4\n"
+            ))
+            .unwrap()
+        };
+        let mut guard = Guard::new(&config("operator"), "main");
+        let run = |guard: &mut Guard, line: &str, id: u8| {
+            let params = json!({ "line": line });
+            let request = Request {
+                id: vec![id; 16],
+                at_ms: NOW,
+                method: "command.run".to_owned(),
+                params: params.to_string(),
+                role: String::new(),
+            };
+            guard.check(&peer, &request, &params, NOW)
+        };
+        assert!(!run(&mut guard, "workspace 2", 1).unwrap().typed);
+        assert!(run(&mut guard, "pane send echo hi", 2).unwrap().typed);
+        // Past its sixteen seconds' worth: refused, as pane.type is.
+        let long = format!("pane send {}", "x".repeat(60));
+        let refused = run(&mut guard, &long, 3).map(|lets| lets.typed);
+        assert!(refused.unwrap_err().contains("too fast"));
+        // Its streams go on over a reload that leaves it an operator, and
+        // no further once it is not, or is gone.
+        let typing = guard.typing(&peer).unwrap();
+        guard.reload(&config("operator"));
+        assert!(!typing.is_over());
+        guard.reload(&config("viewer"));
+        assert!(typing.is_over());
+        guard.reload(&config("operator"));
+        let typing = guard.typing(&peer).unwrap();
+        assert!(!typing.is_over());
+        // So is what one disconnected had waiting, not what it types next.
+        guard.cut(&peer);
+        assert!(typing.is_over());
+        let typing = guard.typing(&peer).unwrap();
+        assert!(!typing.is_over());
+        guard.reload(&Config::parse("").unwrap());
+        assert!(typing.is_over());
+    }
 
     fn check(
         guard: &mut Guard,

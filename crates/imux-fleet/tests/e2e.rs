@@ -399,3 +399,35 @@ fn a_run_leaves_a_pane_shown_fullscreen_so_and_focused() {
     assert_eq!(parent_of(run_panes[0]), parent_of(run_panes[1]));
     assert_ne!(parent_of(full), parent_of(run_panes[0]), "{layout}");
 }
+
+/// Renamed, the session's fleet goes on: the run begun before still has
+/// its result, and one after opens its gates by the new name.
+#[test]
+fn a_run_is_kept_when_the_session_is_renamed() {
+    let session = Fixture::new("renamed", "[node.here]\nssh = \"here\"\n");
+    let first = session.fleet_run("all", "sleep 2");
+    let renamed = session.run(&["rename", "-t", "fleet", "fleet2"]);
+    assert!(renamed.status.success(), "{renamed:?}");
+    let call = |method: &str, params: serde_json::Value| -> Option<serde_json::Value> {
+        let out = session.run(&["call", "-t", "fleet2", method, &params.to_string()]);
+        serde_json::from_slice(&out.stdout).ok()
+    };
+    let result = |run: &serde_json::Value| {
+        for _ in 0..200 {
+            let found = call("fleet.result", serde_json::json!({ "run": run["run"] }));
+            if let Some(found) = found.filter(|found| found["nodes"]["here"]["state"] == "ok") {
+                return found;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("no result of {run}");
+    };
+    let second = call(
+        "fleet.run",
+        serde_json::json!({ "nodes": "all", "command": "true" }),
+    )
+    .unwrap();
+    result(&second);
+    result(&first);
+    session.run(&["kill", "-t", "fleet2"]);
+}

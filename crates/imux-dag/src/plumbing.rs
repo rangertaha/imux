@@ -203,7 +203,11 @@ impl Plumbing {
 
     /// `imux stream` on `target`'s pane `pane`, stream `name`.
     fn stream(imux: &Path, target: Option<&str>, pane: u32, name: &str, send: bool) -> Command {
-        imux_kernel::stream::Streams::new(imux, target).command(pane, name, send)
+        let mut command = imux_kernel::stream::Streams::new(imux, target).command(pane, name, send);
+        // Not in the terminal's group: a Ctrl+C there stops the tasks, and
+        // these carry what they write as they end.
+        imux_kernel::process::own_group(&mut command);
+        command
     }
 
     /// Opens target `to` (the task's pane and stream in `end`, for a

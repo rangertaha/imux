@@ -174,6 +174,15 @@ fn stop(session: &mut Session, agent: &mut Agent) {
     }
 }
 
+/// Now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 /// The budget agent `agent` went past, if any: its time (`budget`), its
 /// tokens (`token_budget`), or all the agents' tokens together
 /// (`over_total`).
@@ -968,6 +977,9 @@ impl Agents {
                     "state": agent.state.name(),
                     "because": agent.because,
                     "ended": agent.exit.is_some(),
+                    "started_ms": now_ms().saturating_sub(
+                        u64::try_from(agent.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    ),
                     "exit_code": agent.exit.and_then(|Exit(code)| code),
                     "tokens": agent.tokens.tokens().total(),
                 })
@@ -1049,7 +1061,9 @@ impl Agents {
             } else if left.exit.is_none() && self.transcribe(left.pane, &transcript).is_ok() {
                 gated.push((left.pane, true));
             }
+            // Past its budget as this ended: failed, and still to be ended.
             let state = left.state.unwrap_or(match left.exit {
+                None if stopped_by_budget(left.because.as_deref()) => State::Failed,
                 None => State::Working,
                 Some(Exit(Some(0))) => State::Done,
                 Some(_) => State::Failed,
@@ -1063,7 +1077,7 @@ impl Agents {
                     prompt: left.prompt,
                     pane: left.pane,
                     worktree: left.worktree,
-                    started: Instant::now(),
+                    started: left.started,
                     state,
                     because: left.because,
                     exit: left.exit,
@@ -1076,7 +1090,12 @@ impl Agents {
                 },
             );
         }
-        self.restored(gated);
+        // One that runs anew has its time budget anew.
+        for pane in self.restored(gated) {
+            for agent in self.known.values_mut().filter(|agent| agent.pane == pane) {
+                agent.started = Instant::now();
+            }
+        }
         // What was not taken (its pane gone) is forgotten.
         self.write_record();
     }
@@ -1089,7 +1108,9 @@ impl Agents {
     /// agent ended is closed, never run again. A pane not at its gate
     /// within [`AT_GATE`] (its program let run before: this extension
     /// started again in a live session) is left as it is.
-    fn restored(&mut self, mut gated: Vec<(u32, bool)>) {
+    /// The panes let run.
+    fn restored(&mut self, mut gated: Vec<(u32, bool)>) -> Vec<u32> {
+        let mut anew = Vec::new();
         let since = Instant::now();
         while !gated.is_empty() {
             let mut waiting = Vec::new();
@@ -1099,18 +1120,20 @@ impl Agents {
                     waiting.push((pane, run));
                 } else if run {
                     let _ = self.streams.open_gate(pane);
+                    anew.push(pane);
                 } else {
                     let _ = self.session.call("pane.close", json!({ "pane": pane }));
                 }
             }
             if since.elapsed() >= AT_GATE {
-                return;
+                break;
             }
             gated = waiting;
             if !gated.is_empty() {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        anew
     }
 
     /// Whether every stream in `wanted` of pane `pane` has a reader: its
@@ -1325,6 +1348,8 @@ struct Recorded {
     exit: Option<Exit>,
     /// The record says it ended: never run again.
     ended: bool,
+    /// When it started, as far as this program can tell time back.
+    started: Instant,
     /// Its state and why, as recorded when it ended.
     state: Option<State>,
     because: Option<String>,
@@ -1370,6 +1395,11 @@ fn recorded(record: &Value, listed: &[Value]) -> Vec<Recorded> {
         // One that ended is kept, its pane there or not: its end is the
         // record's, never a pane's brought back that has not run it.
         let ended = agent["ended"] == true;
+        let started = agent["started_ms"]
+            .as_u64()
+            .map(|at| Duration::from_millis(now_ms().saturating_sub(at)))
+            .and_then(|ago| Instant::now().checked_sub(ago))
+            .unwrap_or_else(Instant::now);
         if listed.is_none() && !ended {
             continue;
         }
@@ -1407,6 +1437,7 @@ fn recorded(record: &Value, listed: &[Value]) -> Vec<Recorded> {
             worktree,
             exit,
             ended,
+            started,
             state,
             because: agent["because"].as_str().map(str::to_owned),
             here: listed.is_some(),
@@ -1544,6 +1575,7 @@ mod tests {
                 "agent": "runs", "pane": 6, "title": "agent runs", "cli": "command",
                 "command": [], "waiting": [], "prompt": "p",
                 "state": "working", "ended": false, "exit_code": null,
+                "started_ms": now_ms() - 1500,
             }],
         });
         // Brought back: its pane a wrapper at its gate, not exited.
@@ -1565,6 +1597,8 @@ mod tests {
         assert_eq!(closed.because.as_deref(), Some("over its time budget"));
         let runs = &found[2];
         assert!(!runs.ended && runs.exit.is_none() && runs.state.is_none());
+        // Its time goes on from when it began.
+        assert!(runs.started.elapsed() >= Duration::from_millis(1500));
     }
 
     #[test]

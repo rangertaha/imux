@@ -305,6 +305,15 @@ pub struct Forwards {
     pub role: Role,
 }
 
+impl Forwards {
+    /// Whether `now` lets a peer do less than this.
+    #[must_use]
+    pub fn narrowed_to(&self, now: &Self) -> bool {
+        let lost = |was: &[Target], now: &[Target]| was.iter().any(|target| !now.contains(target));
+        lost(&self.allow, &now.allow) || lost(&self.listen, &now.listen) || self.role < now.role
+    }
+}
+
 impl Default for Forwards {
     fn default() -> Self {
         Self {
@@ -705,6 +714,25 @@ async fn copy_counted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_taken_out_or_a_higher_role_narrows_and_one_added_does_not() {
+        let target = |port| Target::Tcp {
+            host: "localhost".to_owned(),
+            port: Some(port),
+        };
+        let forwards = |allow: &[u16], listen: &[u16], role| Forwards {
+            allow: allow.iter().copied().map(target).collect(),
+            listen: listen.iter().copied().map(target).collect(),
+            role,
+        };
+        let was = forwards(&[80, 81], &[90], Role::Operator);
+        assert!(!was.narrowed_to(&was));
+        assert!(!was.narrowed_to(&forwards(&[82, 81, 80], &[90, 91], Role::Operator)));
+        assert!(was.narrowed_to(&forwards(&[80], &[90], Role::Operator)));
+        assert!(was.narrowed_to(&forwards(&[80, 81], &[], Role::Operator)));
+        assert!(was.narrowed_to(&forwards(&[80, 81], &[90], Role::Admin)));
+    }
 
     /// A socket a forward left (its pane closed, it killed) is listened
     /// on again; a socket someone listens on, or any other file, never.

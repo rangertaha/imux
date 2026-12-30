@@ -986,6 +986,8 @@ impl Run {
         loop {
             self.stop_if_told();
             if self.stopping && self.scheduler.running() == 0 {
+                // What the tasks wrote as they ended still arrives.
+                self.drain();
                 return Err("stopped".to_owned());
             }
             // One group at a time, what is ready read again after each:
@@ -1045,7 +1047,9 @@ impl Run {
                             // never tried again.
                             self.scheduler.stopped_by_hand(pane);
                             self.closed(pane);
-                        } else {
+                        } else if !self.stopping {
+                            // Told to stop, this closed it: nobody refused,
+                            // the task is skipped with the rest.
                             self.decided(pane, false);
                         }
                         // A finished task's kept pane closed while the run
@@ -1088,11 +1092,15 @@ impl Run {
                 plumbing.settle(self.scheduler.states());
             }
         }
-        // What the pipes carry arrives before the run is over.
+        self.drain();
+        Ok(self.scheduler.succeeded())
+    }
+
+    /// What the pipes carry arrives before the run is over.
+    fn drain(&mut self) {
         for plumbing in &mut self.plumbing {
             plumbing.finish(GRACE, self.scheduler.states());
         }
-        Ok(self.scheduler.succeeded())
     }
 
     /// The run's end, a line a task.
@@ -1134,6 +1142,21 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
     run_plan_recorded(plan, title, imux, target, None)
 }
 
+/// Whether this program was started ignoring a hangup, as `nohup` starts
+/// one: false where the system does not tell (all but Linux).
+#[cfg(unix)]
+fn hangup_ignored() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let mask = status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigIgn:"))?;
+            u64::from_str_radix(mask.trim(), 16).ok()
+        })
+        .is_some_and(|ignored| ignored & (1 << (signal_hook::consts::SIGHUP - 1)) != 0)
+}
+
 /// Set each time this program is told to end (Ctrl+C, a hangup, a
 /// `SIGTERM`).
 fn told_to_stop() -> Result<Arc<AtomicBool>, String> {
@@ -1145,6 +1168,12 @@ fn told_to_stop() -> Result<Arc<AtomicBool>, String> {
         signal_hook::consts::SIGHUP,
     ];
     for signal in signals {
+        // Ignored from the start, it stays so: `nohup imux dag` outlives
+        // its terminal.
+        #[cfg(unix)]
+        if signal == signal_hook::consts::SIGHUP && hangup_ignored() {
+            continue;
+        }
         signal_hook::flag::register(signal, Arc::clone(&told))
             .map_err(|err| format!("signal {signal}: {err}"))?;
     }

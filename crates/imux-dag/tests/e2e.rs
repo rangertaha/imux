@@ -1371,3 +1371,83 @@ fn a_task_whose_neighbour_s_pane_closed_still_opens() {
     );
     assert!(out.status.success(), "{out:?}");
 }
+
+/// A plan told to stop: what its tasks write as they end still goes
+/// through their pipes.
+#[test]
+fn ctrl_c_on_a_plan_keeps_what_its_tasks_write_as_they_end() {
+    let session = Session::start("dag-last");
+    let begun = session.dir.join("begun");
+    let child = at_a_terminal(
+        &session,
+        &format!(
+            "[task.a]\nrun = \"trap 'echo last-words; exit 1' INT; touch '{}'; while :; do sleep 0.1; done\"\n\
+             [[pipe]]\nfrom = \"a.stdout\"\nto = \"-\"\n",
+            begun.display()
+        ),
+        &begun,
+    );
+    interrupt(&child);
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.lines().any(|line| line == "last-words"), "{said}");
+}
+
+/// Told to stop while a person is asked: nobody refused it.
+#[test]
+fn ctrl_c_on_a_plan_skips_a_task_waiting_for_approval() {
+    let session = Session::start("dag-unasked");
+    let begun = session.dir.join("begun");
+    let child = at_a_terminal(
+        &session,
+        &format!(
+            "[task.a]\nrun = \"touch '{}'; sleep 63.1\"\n[task.b]\nrun = \"true\"\napprove = \"Sure?\"\n",
+            begun.display()
+        ),
+        &begun,
+    );
+    wait_for("it is asked", || session.panes().len() == 3);
+    interrupt(&child);
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("stopped"), "{said}");
+    assert!(!said.contains("refused"), "{said}");
+}
+
+/// Started ignoring hangups, as `nohup` starts it, a plan runs on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plan_started_with_hangups_ignored_outlives_one() {
+    let session = Session::start("dag-nohup");
+    let (begun, file) = (session.dir.join("begun"), session.dir.join("plan.toml"));
+    std::fs::write(
+        &file,
+        format!("[task.a]\nrun = \"touch '{}'; sleep 1\"\n", begun.display()),
+    )
+    .unwrap();
+    let child = Command::new("nohup")
+        .arg(env!("CARGO_BIN_EXE_imux-dag"))
+        .args(["-t", &session.name])
+        .arg(&file)
+        .env("IMUX_DIR", session.dir.join("run"))
+        .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env(
+            "IMUX_KEYCHAIN_DIR",
+            session.dir.join("state").join("keychain"),
+        )
+        .env("XDG_CONFIG_HOME", session.dir.join("config"))
+        .env("IMUX_BIN", imux_bin())
+        .env_remove("IMUX")
+        .env_remove("IMUX_SESSION")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for("the task runs", || begun.exists());
+    let sent = Command::new("kill")
+        .args(["-HUP", &child.id().to_string()])
+        .status();
+    assert!(sent.unwrap().success());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
