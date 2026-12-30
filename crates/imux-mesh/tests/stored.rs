@@ -137,6 +137,18 @@ fn another_session_follows(session: &Session, id: &str) {
     role(Some("viewer"));
     peer(&["rm", "guest"]);
     role(None);
+    // Changed there, where the store does not run (this session's holds
+    // the database): taken here.
+    let there = |args: &[&str]| {
+        let out = session.run("imux-mesh", &[&["-t", "other", "peer"][..], args].concat());
+        assert!(out.status.success(), "{out:?}");
+    };
+    there(&["add", "guest", "--id", id]);
+    session.until("mesh.peers", "{}", |peers| peers.to_string().contains(id));
+    there(&["rm", "guest"]);
+    session.until("mesh.peers", "{}", |peers| !peers.to_string().contains(id));
+    let kept = session.call("store.mesh.config", "{}").unwrap();
+    assert!(!kept.to_string().contains(id), "{kept}");
     let ended = session.run("imux", &["kill", "-t", "other"]);
     assert!(ended.status.success(), "{ended:?}");
 }
@@ -390,7 +402,8 @@ fn the_mesh_keeps_its_records_in_the_store() {
             .get("laptop")
             .is_none()
     );
-    let file = records.copy().unwrap().unwrap().to_string();
+    // (What mesh.toml said then is beside it, and counts for nothing.)
+    let file = records.copy().unwrap().unwrap()["config"].to_string();
     assert!(!file.contains(&laptop), "gone from the copy too: {file}");
     // Its key was revoked: never said to be a peer again.
     let again = session.run(

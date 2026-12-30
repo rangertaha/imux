@@ -853,9 +853,35 @@ fn rotate(cli: &Cli, place: &vault::Place, status: bool) -> Result<Value, String
         .map_or(0, |since| since.as_secs());
     let text = crate::handover::make(&old, &new, at_s)?;
     let import = keep_next(cli, place, &new)?;
-    if let Err(err) = stored::call(&imux, session, "mesh.rotate", &json!({ "text": text })) {
-        drop_next(cli, place);
-        return Err(err);
+    let handed = stored::call_waiting(
+        &imux,
+        session,
+        "mesh.rotate",
+        &json!({ "text": text }),
+        edit::CHANGE_WAIT,
+    );
+    if let Err(err) = handed {
+        // Refused, or not answered in time: the node says which. The new
+        // key goes only when no peer can have been told of it.
+        let id = new.public().to_peer_id().to_string();
+        let asked =
+            stored::call_waiting(&imux, session, "mesh.rotate", &json!({}), edit::CHANGE_WAIT);
+        match asked {
+            Ok(said) if said["new"] == id.as_str() => {}
+            Ok(_) => {
+                drop_next(cli, place);
+                return Err(err);
+            }
+            Err(why) if why.contains("no handover under way") => {
+                drop_next(cli, place);
+                return Err(err);
+            }
+            Err(_) => {
+                return Err(format!(
+                    "{err}; the peers may have been handed {id}, so its key is kept: {import}"
+                ));
+            }
+        }
     }
     if let Err(err) = put_node_key(cli, place, &new) {
         return Err(format!(
@@ -942,6 +968,10 @@ struct Extension {
     /// changed, size), and when ([`Extension::watch_trust`]).
     trust_seen: Option<crate::records::Seen>,
     trust_looked: Instant,
+    /// Why they could not be read, last: said once.
+    trust_failed: Option<String>,
+    /// Revocations the node holds that could not be kept yet.
+    trust_owed: Option<Trust>,
     /// The configuration's copy in this machine's records, as looked at
     /// last ([`Self::watch_config`]), and how many looks at it are left
     /// until it is what the node has.
@@ -963,13 +993,6 @@ enum Given {
     Busy,
     /// They could not be read, or the node stopped: why.
     Failed(String),
-}
-
-impl Given {
-    /// Whether nothing is left to try again until they change.
-    fn done(&self) -> bool {
-        *self != Self::Busy
-    }
 }
 
 /// `trust` given to `node`, without waiting.
@@ -995,6 +1018,10 @@ const BUSY: &str = "the node is busy or stopped";
 /// How often this machine's revocations and configuration are looked at
 /// for another session's.
 const TRUST_LOOK: Duration = Duration::from_secs(1);
+
+/// How long after they could not be read, or kept, the revocations are
+/// tried again.
+const TRUST_AGAIN: Duration = Duration::from_secs(10);
 
 /// The topics the node acts on itself (a peer revoked, a revocation
 /// list): told by its admin's methods alone.
@@ -1407,11 +1434,18 @@ impl Extension {
             None => Trust::default(),
         };
         if self.stored {
-            let kept = Trust::from_value(&self.session.call("store.mesh.trust", json!({}))?)?;
-            let had = kept.clone();
-            trust.join(kept);
-            if trust != had {
-                self.session.call("store.mesh.trusted", trust.to_value())?;
+            match self.session.call("store.mesh.trust", json!({})) {
+                Ok(kept) => {
+                    let kept = Trust::from_value(&kept)?;
+                    let had = kept.clone();
+                    trust.join(kept);
+                    if trust != had {
+                        self.session.call("store.mesh.trusted", trust.to_value())?;
+                    }
+                }
+                // Stopped since: this machine's alone, as with none.
+                Err(err) if stored::absent(&err) => self.stored = false,
+                Err(err) => return Err(err),
             }
         }
         match records {
@@ -1423,21 +1457,35 @@ impl Extension {
     /// The revocations the node holds now, kept: with this machine's
     /// records always (joined to what they have), and in the store while
     /// it runs.
-    fn keep_trust(&mut self, trust: &Trust) {
+    fn keep_trust(&mut self, mut trust: Trust) {
+        let first = self.trust_owed.is_none();
+        if let Some(owed) = self.trust_owed.take() {
+            trust.join(owed);
+        }
+        let mut not = None;
         match Records::here() {
-            Some(records) => {
-                if let Err(err) = records.join(trust) {
-                    eprintln!("imux mesh: keeping the revocations: {err}");
-                }
-            }
+            Some(records) => not = records.join(&trust).err(),
             None => eprintln!("imux mesh: no state folder: the revocations are not kept"),
         }
         if self.stored {
             match self.session.call("store.mesh.trusted", trust.to_value()) {
                 Ok(_) => {}
                 Err(err) if stored::absent(&err) => self.stored = false,
-                Err(err) => eprintln!("imux mesh: the store did not keep the revocations: {err}"),
+                Err(err) => not = Some(format!("the store: {err}")),
             }
+        }
+        // Not kept, they would be forgotten as the node ends: the person
+        // told, and they are kept as soon as they can be.
+        if let Some(why) = not {
+            if first {
+                eprintln!("imux mesh: the revocations are not kept yet: {why}");
+                let text = format!(
+                    "mesh: revoked, but not kept yet, tried again until it is (it holds till the mesh stops): {why}"
+                );
+                let about = json!({ "text": text, "level": "warn" });
+                let _ = self.session.call("notice.send", about);
+            }
+            self.trust_owed = Some(trust);
         }
     }
 
@@ -1460,7 +1508,13 @@ impl Extension {
         };
         match self.trust() {
             Ok(trust) => give(&node, trust),
-            Err(err) => Given::Failed(err),
+            // The store's not known: this machine's are given all the same.
+            Err(err) => {
+                if let Some(Ok(trust)) = Records::here().map(|records| records.trust()) {
+                    let _ = give(&node, trust);
+                }
+                Given::Failed(err)
+            }
         }
     }
 
@@ -1476,6 +1530,13 @@ impl Extension {
             return;
         };
         self.watch_config(&records);
+        if let Some(owed) = self.trust_owed.take() {
+            self.trust_owed = Some(Trust::default());
+            self.keep_trust(owed);
+            if self.trust_owed.is_some() {
+                self.trust_looked = Instant::now() + TRUST_AGAIN;
+            }
+        }
         let now = match records.seen() {
             Ok(now) => now,
             Err(err) => {
@@ -1486,15 +1547,22 @@ impl Extension {
         if self.trust_seen.as_ref() == Some(&now) {
             return;
         }
-        // Seen once the node took them, or they could not be read (read
-        // again when they change): a node busy now is given them at the
-        // next look, or a revocation would wait for the next change.
-        let given = self.give_trust();
-        if given.done() {
-            self.trust_seen = Some(now);
-        }
-        if let Given::Failed(err) = given {
-            eprintln!("imux mesh: the revocations read again: {err}");
+        // Seen once the node took them: one busy now is given them at the
+        // next look, and what could not be read is read again in a while,
+        // or a revocation would wait for the next change.
+        match self.give_trust() {
+            Given::Taken => {
+                self.trust_seen = Some(now);
+                self.trust_failed = None;
+            }
+            Given::Busy => {}
+            Given::Failed(err) => {
+                if self.trust_failed.as_ref() != Some(&err) {
+                    eprintln!("imux mesh: the revocations read again: {err}");
+                }
+                self.trust_failed = Some(err);
+                self.trust_looked = Instant::now() + TRUST_AGAIN;
+            }
         }
     }
 
@@ -1504,7 +1572,7 @@ impl Extension {
     /// takes it.
     fn watch_config(&mut self, records: &Records) {
         let copy = match records.copy() {
-            Ok(Some(copy)) => copy["config"].clone(),
+            Ok(Some(copy)) => json!([copy["config"], copy["changed"]]),
             Ok(None) => return,
             Err(err) => {
                 eprintln!("imux mesh: the configuration read again: {err}");
@@ -1531,7 +1599,7 @@ impl Extension {
         // Looked at again until the node has it: the copy is written before
         // the store, which may have answered with the one before. Not for
         // ever: another folder's mesh.toml is never what the copy says.
-        let left = if self.configured.as_ref() == Some(&copy) {
+        let left = if copy[1].is_null() && self.configured.as_ref() == Some(&copy[0]) {
             0
         } else if taken.is_err_and(|err| err == BUSY) {
             left
@@ -1834,7 +1902,12 @@ impl Extension {
             }
             Err(err) if stored::absent(&err) => {
                 self.stored = false;
-                self.keep_file(value)
+                self.keep_file(value)?;
+                // The session whose store holds it takes the file's.
+                if let Err(err) = stored::tell_changed(&records) {
+                    eprintln!("imux mesh: the other sessions are not told: {err}");
+                }
+                Ok(())
             }
             Err(err) => Err(err),
         }
@@ -2248,7 +2321,7 @@ impl Extension {
                 }
             },
             Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
-            Local::Trust(trust) => self.keep_trust(&trust),
+            Local::Trust(trust) => self.keep_trust(trust),
             Local::Peer(state) => {
                 self.session.publish("mesh.peer", state)?;
                 // A node come or gone: an open tree shows it at once,
@@ -2267,7 +2340,17 @@ impl Extension {
                         let text = format!("mesh: {name} joined by invitation");
                         let _ = self.session.call("notice.send", json!({ "text": text }));
                     }
-                    Err(err) => eprintln!("imux mesh: {name}, invited, not added: {err}"),
+                    Err(err) => {
+                        // The invitation is spent, and it was told it is in.
+                        eprintln!("imux mesh: {name}, invited, not added: {err}");
+                        let text = format!(
+                            "mesh: {name} accepted its invitation but is not added: {err}; imux mesh peer add {name} --id {} --role {} adds it",
+                            peer["id"].as_str().unwrap_or("?"),
+                            peer["role"].as_str().unwrap_or("viewer"),
+                        );
+                        let about = json!({ "text": text, "level": "warn" });
+                        let _ = self.session.call("notice.send", about);
+                    }
                 }
             }
             Local::Typed { peer, pane } => {
@@ -2672,6 +2755,8 @@ fn extension(
         configured: None,
         trust_seen: None,
         trust_looked: Instant::now(),
+        trust_failed: None,
+        trust_owed: None,
         config_seen: None,
         #[cfg(unix)]
         door: None,
@@ -3017,12 +3102,12 @@ mod tests {
         // Its queue full: not done, so the next look gives them again.
         let busy = give(&node, Trust::default());
         assert_eq!(busy, Given::Busy);
-        assert!(!busy.done());
+        assert_eq!(busy, Given::Busy);
         assert!(asked.try_recv().is_ok());
-        assert!(give(&node, Trust::default()).done());
+        assert_eq!(give(&node, Trust::default()), Given::Taken);
         drop(asked);
         let stopped = give(&node, Trust::default());
-        assert!(matches!(stopped, Given::Failed(_)) && stopped.done());
+        assert!(matches!(stopped, Given::Failed(_)));
     }
 
     #[test]

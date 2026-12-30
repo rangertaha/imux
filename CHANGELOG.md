@@ -229,6 +229,21 @@ version may break things).
 
 ### Fixed
 
+- `imux mesh key rotate` keeps the new key when the node is slow to answer: the
+  peers were handed a key that was then thrown away.
+- A revocation is told to be unsaved, and saved again until it is; one made in
+  another session is no longer missed when the store does not answer.
+- `imux mesh peer rm` in a session whose store is not the one running reaches the
+  session whose store is.
+- An invitation accepted by a node that could not then be added says so.
+- `imux stream --send feed` fails when the pane did not take every row.
+- An agent's transcript has no gaps when it writes faster than that is kept.
+- A session started before the keychain takes the database another made since: its
+  notes were said to be deleted.
+- Agents and plans running are kept when the session is slow to answer as their
+  extension starts again.
+- `imux notes-export` fails when a note could not be read.
+- `imux cp` without `--force` leaves a file made at its target meanwhile.
 - A mesh peer taken away, or its role lowered, in one session is so in every
   session of the machine: the others let it go on with its old rights until
   their mesh was reloaded.

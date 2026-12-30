@@ -1802,7 +1802,7 @@ async fn file<S: AsyncRead + AsyncWrite + Unpin>(
     // The empty round: the file's end.
     send(io, WANT, &[]).await?;
     let out = std::sync::Arc::try_unwrap(out).map_err(|_| "the file still in use".to_owned())?;
-    if let Err(why) = whole(out, exec, root, &part, path)? {
+    if let Err(why) = whole(out, (exec, landing.force), root, &part, path)? {
         done.refuse(format!("{}: {why}", path.display()));
         return Ok(());
     }
@@ -1819,10 +1819,10 @@ fn set_exec(path: &Path, exec: bool) -> Result<(), String> {
 
 /// File `out`, written whole at `part`, made to last and runnable or
 /// not, then renamed to `path`: refused (why) when a link is on its way
-/// there by now.
+/// there by now, or a file is and it is not to be replaced (`force`).
 fn whole(
     out: std::fs::File,
-    exec: bool,
+    (exec, force): (bool, bool),
     root: &Path,
     part: &Path,
     path: &Path,
@@ -1839,6 +1839,11 @@ fn whole(
     // as long as the side that sends liked.
     if let Err(why) = through_no_link(root, path) {
         return Ok(Err(why));
+    }
+    if !force && std::fs::symlink_metadata(path).is_ok() {
+        return Ok(Err(
+            "there by now, made as it was copied (--force to replace it)".to_owned(),
+        ));
     }
     std::fs::rename(part, path).map_err(|err| format!("{}: {err}", path.display()))?;
     Ok(Ok(()))

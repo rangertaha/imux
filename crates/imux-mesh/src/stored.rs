@@ -170,6 +170,17 @@ pub fn keep_copy(config: &Value, path: &Path, records: &Records) -> Result<(), S
     records.keep_copy(Some(&copy))
 }
 
+/// The copy in `records` marked: mesh.toml was changed with no store to
+/// keep it in here, for the session whose store does run to take
+/// ([`settle`], which keeps a copy anew, unmarked).
+pub fn tell_changed(records: &Records) -> Result<(), String> {
+    let Some(mut copy) = records.copy()? else {
+        return Ok(());
+    };
+    copy["changed"] = crate::node::now_ms().into();
+    records.keep_copy(Some(&copy))
+}
+
 /// Configuration `value` kept: its copy in `records` first,
 /// then in the store (`store`); when the store does not take it, the copy
 /// put back as it was, so it never names what the store does not hold
