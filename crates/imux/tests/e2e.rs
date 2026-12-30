@@ -4099,6 +4099,11 @@ struct Attached {
 
 impl Attached {
     fn to(session: &Session, rows: u16, cols: u16) -> Self {
+        Self::seeing(session, rows, cols, None)
+    }
+
+    /// Attached to `view`, its own.
+    fn seeing(session: &Session, rows: u16, cols: u16, view: Option<&str>) -> Self {
         use portable_pty::{CommandBuilder, PtySize, native_pty_system};
         use std::io::Read as _;
         let pair = native_pty_system()
@@ -4111,6 +4116,9 @@ impl Attached {
             .unwrap();
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_imux"));
         command.args(["attach", "-t", &session.name]);
+        if let Some(view) = view {
+            command.args(["--view", view]);
+        }
         command.env("IMUX_DIR", session.dir.join("run"));
         command.env("XDG_STATE_HOME", session.dir.join("state"));
         command.env(
@@ -7285,4 +7293,53 @@ fn an_iterm_on_a_shell_without_marks_hides_a_password_and_lets_a_program_have_th
     client.type_in("hunter4");
     client.shows("the box back", |shown| shown.contains("no command marks"));
     assert!(!client.shown().contains("hunter4"), "{}", client.shown());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_view_only_followed_keeps_one_size() {
+    let name = "followed";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(
+        dir.join("config/imux/config"),
+        "bindsym $mod+z host view follow first\n",
+    )
+    .unwrap();
+    let name = name.to_owned();
+    let session = Session { name, dir };
+    // It draws again at each new size, as an editor does.
+    let sizes = session.dir.join("sizes");
+    let program = format!(
+        "trap 'stty size | tee -a {}' WINCH; while :; do sleep 0.05; done",
+        sizes.display()
+    );
+    let out = session
+        .command(&["new", "-s", "followed", "-d", "--", "sh", "-c", &program])
+        .env("USER", "first")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let mut followers = [(24, 80, "ann"), (40, 120, "bob")]
+        .map(|(rows, cols, view)| Attached::seeing(&session, rows, cols, Some(view)));
+    for follower in &mut followers {
+        follower.shows("its own view", |shown| !shown.trim().is_empty());
+        follower.type_in("\x1bz");
+    }
+    let views =
+        || String::from_utf8_lossy(&session.imux(&["views", "-t", "followed"]).stdout).into_owned();
+    wait_for("the program sized", || !read(&sizes).is_empty());
+    std::thread::sleep(Duration::from_millis(800));
+    let before = read(&sizes).lines().count();
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = read(&sizes);
+    assert_eq!(after.lines().count(), before, "{}\n{after}", views());
+    assert!(
+        after
+            .lines()
+            .last()
+            .is_some_and(|size| !size.starts_with('3')),
+        "the smaller's: {after}"
+    );
 }

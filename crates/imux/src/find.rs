@@ -441,7 +441,11 @@ pub(crate) fn history_files() -> Vec<PathBuf> {
 fn command_of(line: &str) -> Option<&str> {
     let line = line.trim_end();
     if let Some(rest) = line.strip_prefix(": ")
-        && let Some((_, command)) = rest.split_once(';')
+        && let Some((when, command)) = rest.split_once(';')
+        && let Some((began, took)) = when.split_once(':')
+        && [began, took]
+            .iter()
+            .all(|part| part.trim().parse::<u64>().is_ok())
     {
         return Some(command);
     }
@@ -751,6 +755,9 @@ mod tests {
     #[test]
     fn history_lines_read_from_each_shell() {
         assert_eq!(command_of(": 1700000000:0;ls -la"), Some("ls -la"));
+        assert_eq!(command_of(":  1700000000:12;ls;pwd"), Some("ls;pwd"));
+        let kept = ": > app.log; ./run";
+        assert_eq!(command_of(kept), Some(kept), "no time: a command");
         assert_eq!(command_of("- cmd: git push"), Some("git push"));
         assert_eq!(command_of("  when: 1700000000"), None);
         assert_eq!(command_of("make test"), Some("make test"));

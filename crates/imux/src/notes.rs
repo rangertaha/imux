@@ -300,7 +300,11 @@ impl Notes {
             let path = to.join(format!("{}.md", note.id));
             let told = |err: std::io::Error| format!("{}: {err}", path.display());
             match imux_kernel::dirs::new_theirs(&path) {
-                Ok(mut file) => file.write_all(note.text.as_bytes()).map_err(told)?,
+                Ok(mut file) => file.write_all(note.text.as_bytes()).map_err(|err| {
+                    // A part of it would stop the next export here.
+                    let _ = std::fs::remove_file(&path);
+                    told(err)
+                })?,
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     if std::fs::read(&path).map_err(told)? != note.text.as_bytes() {
                         return Err(format!("{}: there already, and different", path.display()));

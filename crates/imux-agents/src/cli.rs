@@ -227,6 +227,24 @@ fn session_in(args: &[String]) -> Result<Option<String>, ()> {
     Ok(None)
 }
 
+/// `answer`, the settings' to what `screen` asks, when `agent` is still to
+/// be given it: once a screen, until its question is gone from it, however
+/// still that is (asked again just so, it is answered again).
+fn to_answer(
+    settings: &Settings,
+    agent: &mut Agent,
+    screen: &str,
+    answer: Option<String>,
+) -> Option<String> {
+    let asks = |agent: &Agent| look(settings, &agent.profile, screen, Duration::MAX, None).answer;
+    if agent.answered.is_some() && asks(agent).is_none() {
+        agent.answered = None;
+    }
+    let answer = answer.filter(|_| agent.answered.as_deref() != Some(screen))?;
+    agent.answered = Some(screen.to_owned());
+    Some(answer)
+}
+
 /// Whether `name` does for an agent: a folder's name and a branch's.
 fn check_name(name: &str) -> Result<(), String> {
     let fine = !name.is_empty()
@@ -624,19 +642,43 @@ impl Agents {
             || "repo".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let path = worktrees_dir()?.join(folder).join(name);
+        let folder = worktrees_dir()?.join(folder);
+        imux_kernel::dirs::private_dir(&folder)
+            .map_err(|err| format!("{}: {err}", folder.display()))?;
+        let path = folder.join(name);
+        // The folder made here claims the name: one spawn alone gets it, in
+        // whatever session, so what is cleaned up is never another's.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "in a private folder; git makes what is in it"
+        )]
+        std::fs::create_dir(&path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{} already exists", path.display()),
+            _ => format!("{}: {err}", path.display()),
+        })?;
         let branch = format!("imux/agent/{name}");
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                &branch,
-                &path.display().to_string(),
-                "HEAD",
-            ],
-        )?;
+        let head = format!("refs/heads/{branch}");
+        // The branch made here too, or the name is another's (a spawn from
+        // another worktree of this repository): never theirs taken away.
+        let mut ours = false;
+        let made = if git(&repo, &["rev-parse", "--verify", "--quiet", &head]).is_ok() {
+            Err(format!("a branch named {branch} already exists"))
+        } else {
+            git(&repo, &["branch", "--no-track", &branch, "HEAD"]).and_then(|_| {
+                ours = true;
+                let at = path.display().to_string();
+                git(&repo, &["worktree", "add", &at, &branch])
+            })
+        };
+        if let Err(why) = made {
+            // What a checkout cut short left (its branch stays) would have
+            // the name refused from then on.
+            if ours {
+                Self::drop_worktree(&repo, &path, name);
+            }
+            let _ = std::fs::remove_dir(&path);
+            return Err(why);
+        }
         Ok((path, repo, base))
     }
 
@@ -912,11 +954,8 @@ impl Agents {
                 }
                 continue;
             }
-            // Answered by the settings, once a screen.
-            if let Some(answer) = &seen.answer
-                && agent.answered.as_deref() != Some(screen.as_str())
-            {
-                agent.answered = Some(screen.clone());
+            let answer = to_answer(&self.settings, agent, &screen, seen.answer.clone());
+            if let Some(answer) = answer {
                 let _ = self.session.call(
                     "pane.type",
                     json!({ "pane": pane, "text": format!("{answer}\r") }),

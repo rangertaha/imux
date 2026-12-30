@@ -178,6 +178,38 @@ fn setup_as(name: &str, settings: &str) -> (Session, PathBuf, String, String) {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_name_whose_worktree_could_not_be_made_is_free_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let (session, repo, agent, _) = setup_as("again", "");
+    // The checkout done, but failed by the repository's own hook.
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho no-room >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spawn = || {
+        let asked = serde_json::json!({
+            "prompt": "x", "command": [agent, "{prompt}"],
+            "cwd": repo.display().to_string(), "name": "again",
+        });
+        session.call("agent.spawn", &asked.to_string())
+    };
+    let refused = (0..100)
+        .find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            spawn().err().filter(|why| why.contains("no-room"))
+        })
+        .unwrap();
+    assert!(refused.contains("no-room"), "{refused}");
+    std::fs::remove_file(&hook).unwrap();
+    let spawned = spawn();
+    assert!(spawned.is_ok(), "{spawned:?}");
+}
+
+#[test]
 fn an_agent_works_in_its_worktree_waits_is_answered_and_its_diff_is_kept() {
     if Command::new("git").arg("--version").output().is_err() {
         return;

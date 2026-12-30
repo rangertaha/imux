@@ -1741,9 +1741,18 @@ impl Session {
     /// A client that only watches (`attach -r`, a viewer's extension)
     /// sizes nothing while one that takes part is there: it sees the
     /// view cropped, as a follower does, never shrinking the person's
-    /// panes.
+    /// panes. A view with none of its own there is its followers', all of
+    /// them: never each one's in turn, its panes resized at every frame.
     fn agreed(&self, view: &str) -> Option<Rect> {
-        let on = |client: &&Client| client.view == view && client.following.is_none();
+        let own = |client: &Client| client.view == view && client.following.is_none();
+        let theirs = self.clients.values().any(own);
+        let on = |client: &&Client| {
+            if theirs {
+                own(client)
+            } else {
+                client.shown() == view
+            }
+        };
         let watching_only = !self
             .clients
             .values()
@@ -1765,8 +1774,7 @@ impl Session {
         let views: std::collections::BTreeSet<String> = self
             .clients
             .values()
-            .filter(|client| client.following.is_none())
-            .map(|client| client.view.clone())
+            .map(|client| client.shown().to_owned())
             .collect();
         self.areas.retain(|view, _| views.contains(view));
         for view in views {
