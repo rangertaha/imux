@@ -7318,7 +7318,7 @@ fn terminal_of(
     })
 }
 
-/// Sent to a writer of a pane's `input` once it has sent all it had, and
+/// Sent to a writer of a pane's `input` or `feed` once it has sent all it had, and
 /// all of it was taken.
 pub(crate) const TAKEN: &[u8] = b"\x06";
 
@@ -7365,10 +7365,11 @@ fn connect_stream(
     // and the claim is lost, nor the stream's end.
     let subscribed =
         (name != crate::streams::INPUT && !send).then(|| streams.subscribe(terminal, name));
+    let typed = matches!(name, crate::streams::INPUT | "feed");
     let hello = serde_json::json!({
         "pane": pane, "terminal": terminal, "stream": name,
         // Told at its end whether all of it was taken ([`TAKEN`]).
-        "says_taken": name == crate::streams::INPUT,
+        "says_taken": typed,
     });
     if proto::send_reply(&mut writer, &Reply::Control(Ok(hello))).is_err() {
         return;
@@ -7396,6 +7397,7 @@ fn connect_stream(
     // Listed on its table's menu while it writes.
     let _sending =
         feeding.map(|pid| streams.sending(terminal, crate::streams::senders::Sender::of(pid)));
+    let left = typed.then(|| streams.input_left(terminal)).flatten();
     let mut reader = stream;
     let mut taken = true;
     let read = imux_kernel::read::each_chunk(&mut reader, 16 * 1024, |chunk| {
@@ -7418,9 +7420,13 @@ fn connect_stream(
         }
         // A split stream's writer is read to its end, and what is typed
         // until some is not taken; the rest stop with their pane.
-        writing.is_some() || name == crate::streams::INPUT || streams.has(terminal)
+        writing.is_some() || typed || streams.has(terminal)
     });
-    if name == crate::streams::INPUT && taken && read.is_ok() {
+    if typed
+        && taken
+        && read.is_ok()
+        && left.is_none_or(|left| streams.input_taken(terminal, &left))
+    {
         let _ = reader.write_all(TAKEN);
     }
     // A read-only stream's reader never closes its side while it reads:

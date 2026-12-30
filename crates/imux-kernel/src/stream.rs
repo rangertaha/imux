@@ -12,6 +12,10 @@ use serde_json::json;
 
 use crate::client::Session;
 
+/// Said by `imux stream` when a pane's program ended with input it was
+/// sent still to be read.
+pub const UNTAKEN: &str = "the pane did not take all of it";
+
 /// The streams of a session's panes: the `imux` program and the session
 /// (none: the one `imux` finds).
 #[derive(Debug, Clone)]

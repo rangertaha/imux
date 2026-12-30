@@ -858,9 +858,10 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         let target = cli.session.clone();
         let imux = imux_program(cli.imux.clone());
         let session = Session::join(&imux, target.as_deref(), "store", &TOPICS)?;
-        // Bounded: a store held up (a long query, a database failing) has
-        // the panes' streams wait on it, never grows without end; 256
-        // chunks of 16 KiB at most.
+        // Bounded: a store held up (a long query, a database failing)
+        // never grows without end; 256 chunks of 16 KiB at most. Its panes
+        // are never held back by it: one that writes on past what its
+        // stream keeps for a reader behind has a gap in the archive.
         let (feed, text) = mpsc::sync_channel(FEED);
         // Asked to end, it ends at its next turn (half a second at most),
         // what it holds written, rather than at once with it lost.

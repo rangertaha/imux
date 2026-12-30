@@ -1568,7 +1568,12 @@ fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
     if recorded.is_empty() {
         return said;
     }
-    let panes = session.call("pane.list", json!({})).unwrap_or_default();
+    // Not known, they are never taken for gone: the runs are left for the
+    // next dag extension.
+    let panes = match session.call("pane.list", json!({})) {
+        Ok(panes) => panes,
+        Err(why) => return vec![format!("dag: the runs left are not ended: {why}")],
+    };
     let listed: Vec<&Value> = panes.as_array().into_iter().flatten().collect();
     let records: Vec<(String, bool)> = recorded
         .into_iter()

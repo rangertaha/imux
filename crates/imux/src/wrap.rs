@@ -191,6 +191,20 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
     if gate && !opened(here.as_ref()) {
         return ExitCode::FAILURE;
     }
+    // Its streams first: a program whose output reaches no one who reads
+    // it is not run as if it did.
+    let mut streams = Vec::new();
+    if let (true, Some((socket, terminal))) = (split, here.as_ref()) {
+        for name in ["stdout", "stderr"] {
+            match client::terminal_stream(socket, *terminal, name, true) {
+                Ok(stream) => streams.push((name, stream)),
+                Err(err) => {
+                    eprintln!("imux task-wrap: its {name}: {err}: not run");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
     let mut child = Command::new(program);
     child.args(args);
     if split {
@@ -205,9 +219,8 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
     };
     let copies = if split {
         let stream = |name: &str| {
-            here.as_ref().and_then(|(socket, terminal)| {
-                client::terminal_stream(socket, *terminal, name, true).ok()
-            })
+            let at = streams.iter().position(|(is, _)| *is == name)?;
+            Some(streams.swap_remove(at).1)
         };
         copy_split(&mut child, stream)
     } else {
@@ -274,7 +287,7 @@ impl Copies {
 /// thread of its own.
 fn copy_split(
     child: &mut std::process::Child,
-    stream: impl Fn(&str) -> Option<crate::transport::Stream>,
+    mut stream: impl FnMut(&str) -> Option<crate::transport::Stream>,
 ) -> Copies {
     let turn = Arc::new(Mutex::new(()));
     let moved: [Arc<AtomicU64>; 2] = Default::default();

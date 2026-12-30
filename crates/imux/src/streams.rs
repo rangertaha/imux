@@ -81,9 +81,37 @@ pub(crate) trait Input: Write + Send {
     fn ended(&mut self, from: u64) {
         let _ = from;
     }
+
+    /// What tells how much of what was written its program is still to be
+    /// given; none for a pane that reads its input itself, at once.
+    fn left(&self) -> Option<Left> {
+        None
+    }
 }
 
-impl Input for Queued {}
+/// How much of a [`Queued`] input is still to be given to its program,
+/// told after the terminal is gone too (its input not kept open by it).
+pub(crate) struct Left {
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
+    gone: Arc<AtomicBool>,
+}
+
+impl Left {
+    /// None once the program takes no more, what was left lost.
+    fn now(&self) -> Option<usize> {
+        let waiting = self.waiting.load(Ordering::Acquire);
+        (!self.gone.load(Ordering::Acquire)).then_some(waiting)
+    }
+}
+
+impl Input for Queued {
+    fn left(&self) -> Option<Left> {
+        Some(Left {
+            waiting: Arc::clone(&self.waiting),
+            gone: Arc::clone(&self.gone),
+        })
+    }
+}
 impl Input for Vec<u8> {}
 impl Input for std::io::Sink {}
 
@@ -91,6 +119,10 @@ impl Input for std::io::Sink {}
 /// before the program is taken for one not reading it: the connection
 /// closed, the rest not written.
 const STALLED: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the end of a writer's input waits for a program that takes
+/// none of it before it is left to be read later.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The most input queued for a program that is not reading it.
 const QUEUED_MOST: usize = 4 * 1024 * 1024;
@@ -125,7 +157,8 @@ impl Queued {
                 {
                     ended.store(true, Ordering::Release);
                 }
-                left.fetch_sub(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+                // After `ended`: what was dropped is never taken for given.
+                left.fetch_sub(bytes.len(), std::sync::atomic::Ordering::Release);
             }
         });
         Self {
@@ -681,6 +714,39 @@ impl Hub {
         let mut line = event.to_string();
         line.push('\n');
         self.publish(term, EVENTS, line.as_bytes(), None);
+    }
+
+    /// What tells how much of terminal `term`'s input is left to be given
+    /// ([`Self::input_taken`]).
+    pub(crate) fn input_left(&self, term: u64) -> Option<Left> {
+        let inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        let writer = Arc::clone(inputs.get(&term)?);
+        drop(inputs);
+        let writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.left()
+    }
+
+    /// Waits for terminal `term`'s program to be given all that is queued
+    /// for it, as `left` tells: false when it ended first, the rest lost.
+    /// One that reads none for [`SETTLED`] still has it to read.
+    pub(crate) fn input_taken(&self, term: u64, left: &Left) -> bool {
+        let mut last = usize::MAX;
+        let mut since = std::time::Instant::now();
+        loop {
+            match left.now() {
+                None => return false,
+                Some(0) => return true,
+                // A terminal closed says nothing to a write under way.
+                Some(_) if !self.has(term) => return false,
+                Some(left) if left < last => {
+                    last = left;
+                    since = std::time::Instant::now();
+                }
+                Some(_) if since.elapsed() >= SETTLED => return true,
+                Some(_) => {}
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// Writes `bytes` to terminal `term`'s program, as typed (false when

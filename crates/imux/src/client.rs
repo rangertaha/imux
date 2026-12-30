@@ -330,7 +330,7 @@ pub(crate) fn stream(
             let _ = stream.shutdown(std::net::Shutdown::Write);
             let mut said = [0; crate::server::TAKEN.len()];
             if io::Read::read_exact(&mut stream, &mut said).is_err() {
-                return Err("the pane did not take all of it".to_owned());
+                return Err(imux_kernel::stream::UNTAKEN.to_owned());
             }
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);

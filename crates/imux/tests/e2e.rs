@@ -7378,12 +7378,15 @@ fn input_a_pane_did_not_take_is_never_said_to_be_sent() {
     let reads = open("stty -echo; cat >/dev/null");
     let out = send(reads, b"all of it\n".to_vec());
     assert!(out.status.success(), "{out:?}");
-    // More than its queue holds, and it goes before it reads any.
-    let goes = open("stty -echo; sleep 2");
-    let out = send(goes, b"a line\n".repeat(1_500_000));
-    let why = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success() && why.contains("did not take all"),
-        "{out:?}"
-    );
+    // It goes before it reads any: of more than its queue holds, and of
+    // what waits in it.
+    for lines in [1_500_000, 30_000] {
+        let goes = open("stty -echo; sleep 2");
+        let out = send(goes, b"a line\n".repeat(lines));
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && why.contains("did not take all"),
+            "{lines}: {out:?}"
+        );
+    }
 }

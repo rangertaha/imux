@@ -227,6 +227,14 @@ fn session_in(args: &[String]) -> Result<Option<String>, ()> {
     Ok(None)
 }
 
+/// `answer` typed to `agent`; not typed, given again at the next look.
+fn type_answer(session: &mut Session, agent: &mut Agent, answer: &str) {
+    let params = json!({ "pane": agent.pane, "text": format!("{answer}\r") });
+    if session.call("pane.type", params).is_err() {
+        agent.answered = None;
+    }
+}
+
 /// `answer`, the settings' to what `screen` asks, when `agent` is still to
 /// be given it: once a screen, until its question is gone from it, however
 /// still that is (asked again just so, it is answered again).
@@ -619,7 +627,7 @@ impl Agents {
     /// Keeps what pane `pane` writes in `transcript`, as text, on a
     /// thread of its own till the pane's output ends.
     fn transcribe(&self, pane: u32, transcript: &Arc<Mutex<Plain>>) -> Result<(), String> {
-        let (mut child, mut out) = self.streams.read(pane, "output")?;
+        let (mut child, mut out) = self.streams.read(pane, "output:wait")?;
         let transcript = Arc::clone(transcript);
         std::thread::spawn(move || {
             let _ = imux_kernel::read::each_chunk(&mut out, 16 * 1024, |chunk| {
@@ -956,10 +964,7 @@ impl Agents {
             }
             let answer = to_answer(&self.settings, agent, &screen, seen.answer.clone());
             if let Some(answer) = answer {
-                let _ = self.session.call(
-                    "pane.type",
-                    json!({ "pane": pane, "text": format!("{answer}\r") }),
-                );
+                type_answer(&mut self.session, agent, &answer);
                 continue;
             }
             if seen.state != agent.state {
@@ -1054,10 +1059,23 @@ impl Agents {
             }
             None => Value::Null,
         };
-        let panes = self
-            .session
-            .call("pane.list", json!({}))
-            .unwrap_or_default();
+        let mut panes = self.session.call("pane.list", json!({}));
+        for _ in 0..4 {
+            if panes.is_err() {
+                std::thread::sleep(Duration::from_secs(2));
+                panes = self.session.call("pane.list", json!({}));
+            }
+        }
+        let panes = match panes {
+            Ok(panes) => panes,
+            // Which of them are there still is not known: their record is
+            // left as it is, for when this starts again.
+            Err(err) => {
+                eprintln!("imux agents: the agents left are not taken on: {err}");
+                self.record = None;
+                return;
+            }
+        };
         let listed: Vec<Value> = panes.as_array().cloned().unwrap_or_default();
         let mut gated = Vec::new();
         self.removed_tokens = self

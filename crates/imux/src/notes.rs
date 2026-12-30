@@ -240,7 +240,7 @@ impl Notes {
         self.state()?;
         let mut notes: Vec<Note> = self
             .times()
-            .unwrap_or_default()
+            .ok_or("the notes could not be read")?
             .into_iter()
             .filter_map(|(id, _)| self.read(&id).ok())
             .collect();
@@ -295,6 +295,7 @@ impl Notes {
     pub(crate) fn export(&self, to: &Path) -> Result<usize, String> {
         use std::io::Write as _;
         let notes = self.all()?;
+        let every = self.all_ids().ok_or("the notes could not be read")?;
         imux_kernel::dirs::their_dir(to).map_err(|err| format!("{}: {err}", to.display()))?;
         for note in &notes {
             let path = to.join(format!("{}.md", note.id));
@@ -313,7 +314,17 @@ impl Notes {
                 Err(err) => return Err(told(err)),
             }
         }
-        Ok(notes.len())
+        let unread: Vec<String> = every
+            .into_iter()
+            .filter(|id| !notes.iter().any(|note| note.id == *id))
+            .filter_map(|id| self.read(&id).err())
+            .collect();
+        if unread.is_empty() {
+            Ok(notes.len())
+        } else {
+            let why = unread.join("; ");
+            Err(format!("{} written, but not all: {why}", notes.len()))
+        }
     }
 }
 

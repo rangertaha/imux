@@ -396,11 +396,21 @@ impl Plumbing {
                 let mut child = Self::stream(imux, target, *pane, stream, true)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
-                    // A task may end having read what it wanted: no error.
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::piped())
                     .spawn()
                     .map_err(|err| format!("{}: {err}", imux.display()))?;
                 let stdin = child.stdin.take().ok_or("no way into the pipe")?;
+                if let Some(said) = child.stderr.take() {
+                    std::thread::spawn(move || {
+                        // A task may end having read what it wanted: no error.
+                        for line in std::io::BufRead::lines(BufReader::new(said))
+                            .map_while(Result::ok)
+                            .filter(|line| !line.contains(imux_kernel::stream::UNTAKEN))
+                        {
+                            eprintln!("{line}");
+                        }
+                    });
+                }
                 self.children.push(child);
                 (Box::new(stdin), stream == "input")
             }
