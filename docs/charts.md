@@ -39,7 +39,7 @@ What the source writes, one JSON object a line, every field optional:
 | field | is |
 |-------|----|
 | `candles` | every candle, oldest first: these replace what was there |
-| `candle` | one candle: replaces the newest if it has the same `time`, else is added after it |
+| `candle` | one candle: replaces the newest if it has the same `time`, or an earlier one of the same full date and time; else is added after the newest |
 | `last` | the last price, for the dashed line (else the newest close) |
 | `title` | the pane's title and the readout's start |
 | `decimals` | places a price is said with (else from the prices' size) |
@@ -50,7 +50,8 @@ A candle is `{"time": "09:30", "open": 1, "high": 2, "low": 0.5,
 "close": 1.5, "volume": 1200}` (`t o h l c v` for short), or
 `["09:30", 1, 2, 0.5, 1.5, 1200]`. Its time is any text (or a number),
 shown as it is. Its high and low must hold its open and close, or the
-line is refused. Volume is optional. The chart keeps the newest 20,000.
+line is refused. Volume is optional. The chart keeps the newest 2,000.
+A time of day before the newest candle's is the next day's.
 
 ```json
 {"title": "AAPL 1m", "candles": [["09:30", 190.1, 190.6, 189.9, 190.4, 12000], ["09:31", 190.4, 190.9, 190.2, 190.8, 9000]]}

@@ -120,7 +120,7 @@ fn a_big_value_comes_whole_and_a_closed_pane_runs_nothing_more() {
         return;
     }
     let (told, done) = std::sync::mpsc::channel();
-    let engine = Engine::start(None, move |finished| {
+    let engine = Engine::start(None, Vec::new, move |finished| {
         let _ = told.send(finished);
     });
     let send = |block, line: &str| {
@@ -189,7 +189,7 @@ fn a_line_stopped_and_an_answer_too_big_leave_the_next_line_alone() {
         return;
     }
     let (told, done) = std::sync::mpsc::channel();
-    let engine = Engine::start(None, move |finished| {
+    let engine = Engine::start(None, Vec::new, move |finished| {
         let _ = told.send(finished);
     });
     let send = |block, line: String| {

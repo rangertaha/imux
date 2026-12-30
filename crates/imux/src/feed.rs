@@ -129,13 +129,17 @@ impl Component for Feed {
         Cow::Borrowed(&self.name)
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _: &PaneView<'_>) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, view: &PaneView<'_>) {
         let mut parser = self
             .screen
             .parser
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if (area.height, area.width) != self.size && area.height > 0 && area.width > 0 {
+        // Drawn elsewhere too (another view, the map's preview), it keeps the
+        // size it has: cut to another, what was past its edge is lost, and
+        // its extension would be told of two sizes in turn.
+        let resized = (area.height, area.width) != self.size;
+        if view.sizes && resized && area.height > 0 && area.width > 0 {
             self.size = (area.height, area.width);
             let rows = std::num::NonZeroU16::MIN.saturating_add(area.height - 1);
             let cols = std::num::NonZeroU16::MIN.saturating_add(area.width.max(LEAST_COLS) - 1);

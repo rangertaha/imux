@@ -11,13 +11,14 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use i3tui_components::ComponentEvent;
 use i3tui_components::ladder::{OrderCancelRequested, OrderRequested, PricePicked};
 use i3tui_components::{Candles, Feed, FeedSender, FeedStream, Ladder, feed_channel};
@@ -52,6 +53,10 @@ pub(crate) trait Fed: Send + 'static {
     fn text(&self) -> String;
     /// What `pane.list` says of it, past its kind and title.
     fn report(&self) -> Value;
+    /// `event`, done in the component, as its source is to hear it.
+    fn told(&self, event: &mut Value) {
+        let _ = event;
+    }
     /// Its pane's commands, past `key KEYS`.
     fn commands() -> Vec<(String, String)>;
     /// The key one of its commands presses.
@@ -112,49 +117,99 @@ fn candle_of(value: &Value) -> Result<Candle, String> {
 /// The candles of a `candles` pane, as its source sent them, oldest
 /// first.
 pub(crate) struct CandleFeed {
-    candles: VecDeque<Candle>,
+    candles: VecDeque<Placed>,
     last: Option<f64>,
     title: Option<String>,
-    /// The time each period is drawn at, by its name: the name read as a
-    /// time when it is one, else the next minute after the last.
-    times: HashMap<String, String>,
-    next: u32,
+    /// How many candles were ever added: the newest one's key.
+    added: u64,
 }
+
+/// A candle where the chart has it.
+#[derive(Clone, Debug)]
+struct Placed {
+    candle: Candle,
+    /// Its row's key: two days' `09:30` are two candles.
+    key: u64,
+    /// Where it goes along the time axis ([`placed_at`]).
+    at: NaiveDateTime,
+}
+
+impl Placed {
+    /// It as the chart's row.
+    fn row(&self) -> Value {
+        let c = &self.candle;
+        json!({"key": self.key.to_string(), "time": self.at.format(AXIS).to_string(),
+               "open": c.open, "high": c.high, "low": c.low, "close": c.close,
+               "volume": c.volume})
+    }
+}
+
+/// How the chart reads and says a time.
+const AXIS: &str = "%Y-%m-%dT%H:%M:%S";
 
 impl CandleFeed {
-    /// Where period `name` goes along the time axis.
-    fn time_of(&mut self, name: &str) -> String {
-        if let Some(time) = self.times.get(name) {
-            return time.clone();
-        }
-        let time = read_time(name).unwrap_or_else(|| {
-            self.next += 1;
-            let minutes = self.next;
-            format!(
-                "2000-01-01T{:02}:{:02}:00",
-                (minutes / 60) % 24,
-                minutes % 60
-            )
-        });
-        if self.times.len() > MOST_CANDLES * 2 {
-            self.times.clear();
-        }
-        self.times.insert(name.to_owned(), time.clone());
-        time
+    /// `one` in place of the candle it is: the newest, still forming, or
+    /// one before it whose name is a full date and time. A time of day
+    /// before the newest's is the next day's. Its row, if it was here.
+    fn replace(&mut self, one: &Candle) -> Option<Value> {
+        let newest = self.candles.len().checked_sub(1)?;
+        let at = if self.candles[newest].candle.time == one.time {
+            newest
+        } else {
+            let at = read_time(&one.time)?;
+            self.candles.iter().rposition(|placed| placed.at == at)?
+        };
+        self.candles[at].candle = one.clone();
+        Some(self.candles[at].row())
     }
 
-    /// A candle as the chart's row.
-    fn row(&mut self, c: &Candle) -> Value {
-        let time = self.time_of(&c.time);
-        json!({"key": c.time, "time": time, "open": c.open, "high": c.high,
-               "low": c.low, "close": c.close, "volume": c.volume})
+    /// `candle` added after the newest, the oldest let go past
+    /// [`MOST_CANDLES`]: its key, for the chart to let go too.
+    fn add(&mut self, candle: Candle) -> Option<u64> {
+        let at = placed_at(&candle.time, self.candles.back().map(|last| last.at));
+        self.added += 1;
+        self.candles.push_back(Placed {
+            candle,
+            key: self.added,
+            at,
+        });
+        if self.candles.len() > MOST_CANDLES {
+            return self.candles.pop_front().map(|oldest| oldest.key);
+        }
+        None
     }
 }
 
-/// A period's name as a time the chart orders by: a date and time, a
-/// date (its midnight), or a time of day (today's).
-fn read_time(name: &str) -> Option<String> {
-    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+/// Where a period named `name` goes along the time axis, after the
+/// candle at `last`: at the date and time it names, or its date's
+/// midnight; a time of day at the first one after `last` (today's for a
+/// first candle), so a night's `00:00` follows its `23:59`; any other
+/// name a minute after `last`.
+fn placed_at(name: &str, last: Option<NaiveDateTime>) -> NaiveDateTime {
+    if let Some(at) = read_time(name) {
+        return at;
+    }
+    let today = chrono::Local::now().date_naive();
+    let of_day = ["%H:%M:%S", "%H:%M"]
+        .iter()
+        .find_map(|format| NaiveTime::parse_from_str(name.trim(), format).ok());
+    match (of_day, last) {
+        (Some(time), None) => today.and_time(time),
+        (Some(time), Some(last)) => {
+            let at = last.date().and_time(time);
+            if at > last {
+                at
+            } else {
+                at + chrono::Duration::days(1)
+            }
+        }
+        (None, None) => today.and_time(NaiveTime::MIN),
+        (None, Some(last)) => last + chrono::Duration::minutes(1),
+    }
+}
+
+/// The date and time `name` is, or its date's midnight.
+fn read_time(name: &str) -> Option<NaiveDateTime> {
     let name = name.trim();
     for format in [
         "%Y-%m-%dT%H:%M:%S",
@@ -163,17 +218,11 @@ fn read_time(name: &str) -> Option<String> {
         "%Y-%m-%d %H:%M",
     ] {
         if let Ok(at) = NaiveDateTime::parse_from_str(name, format) {
-            return Some(at.format("%Y-%m-%dT%H:%M:%S").to_string());
+            return Some(at);
         }
     }
-    if let Ok(day) = NaiveDate::parse_from_str(name, "%Y-%m-%d") {
-        return Some(format!("{day}T00:00:00"));
-    }
-    let today = chrono::Local::now().date_naive();
-    ["%H:%M:%S", "%H:%M"]
-        .iter()
-        .find_map(|format| NaiveTime::parse_from_str(name, format).ok())
-        .map(|time| today.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string())
+    let day = NaiveDate::parse_from_str(name, "%Y-%m-%d").ok()?;
+    Some(day.and_time(NaiveTime::MIN))
 }
 
 impl Fed for CandleFeed {
@@ -184,8 +233,7 @@ impl Fed for CandleFeed {
             candles: VecDeque::new(),
             last: None,
             title: None,
-            times: HashMap::new(),
-            next: 0,
+            added: 0,
         }
     }
 
@@ -204,26 +252,27 @@ impl Fed for CandleFeed {
         if let Some(all) = fields.get("candles") {
             let all = all.as_array().ok_or("candles is a list")?;
             let read: Vec<Candle> = all.iter().map(candle_of).collect::<Result<_, _>>()?;
-            self.candles = read.into_iter().collect();
-            while self.candles.len() > MOST_CANDLES {
-                self.candles.pop_front();
+            self.candles.clear();
+            for candle in read {
+                if self.replace(&candle).is_none() {
+                    self.add(candle);
+                }
             }
-            let candles: Vec<Candle> = self.candles.iter().cloned().collect();
-            let rows: Vec<Value> = candles.iter().map(|c| self.row(c)).collect();
+            let rows: Vec<Value> = self.candles.iter().map(Placed::row).collect();
             out.send(json!({ "rows": rows }));
         }
         if let Some(one) = fields.get("candle") {
             let one = candle_of(one)?;
-            match self.candles.back_mut() {
-                // The same period again: the one still forming.
-                Some(newest) if newest.time == one.time => *newest = one.clone(),
-                _ => self.candles.push_back(one.clone()),
+            if let Some(row) = self.replace(&one) {
+                out.send(json!({ "upsert": [row] }));
+            } else {
+                if let Some(gone) = self.add(one) {
+                    out.send(json!({ "remove": [gone.to_string()] }));
+                }
+                if let Some(newest) = self.candles.back() {
+                    out.send(json!({ "upsert": [newest.row()] }));
+                }
             }
-            if self.candles.len() > MOST_CANDLES {
-                self.candles.pop_front();
-            }
-            let row = self.row(&one);
-            out.send(json!({ "upsert": [row] }));
         }
         if let Some(last) = fields.get("last") {
             self.last = number(Some(last));
@@ -256,12 +305,12 @@ impl Fed for CandleFeed {
         let title = self.title.as_deref().unwrap_or("");
         let mut text = match self.candles.back() {
             None => format!("{title}  waiting for candles"),
-            Some(c) => format!(
+            Some(Placed { candle: c, .. }) => format!(
                 "{title}  {}  O {} H {} L {} C {}",
                 c.time, c.open, c.high, c.low, c.close
             ),
         };
-        for c in &self.candles {
+        for Placed { candle: c, .. } in &self.candles {
             let _ = write!(
                 text,
                 "\n{}\t{}\t{}\t{}\t{}\t{}",
@@ -272,8 +321,22 @@ impl Fed for CandleFeed {
     }
 
     fn report(&self) -> Value {
-        let last = self.last.or_else(|| self.candles.back().map(|c| c.close));
+        let last = self
+            .last
+            .or_else(|| self.candles.back().map(|c| c.candle.close));
         json!({ "candles": self.candles.len(), "last": last })
+    }
+
+    /// A pick says the candle's time as its source does, not where the
+    /// chart has it.
+    fn told(&self, event: &mut Value) {
+        let picked = event["time"]
+            .as_str()
+            .and_then(|at| NaiveDateTime::parse_from_str(at, AXIS).ok())
+            .and_then(|at| self.candles.iter().rev().find(|placed| placed.at == at));
+        if let Some(placed) = picked {
+            event["time"] = json!(placed.candle.time);
+        }
     }
 
     fn commands() -> Vec<(String, String)> {
@@ -623,8 +686,9 @@ impl<W: Fed> FedPane<W> {
     /// Tells the source of what the component did.
     fn tell_events(&self) {
         let told = std::mem::take(&mut *self.told.borrow_mut());
-        for event in &told {
-            self.shell.streams.event(self.id, event);
+        for mut event in told {
+            self.shared.state().widget.told(&mut event);
+            self.shell.streams.event(self.id, &event);
         }
     }
 
@@ -670,7 +734,7 @@ impl<W: Fed> Component for FedPane<W> {
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &PaneView<'_>) {
         self.shared.dirty.store(false, Ordering::Release);
-        if (area.height, area.width) != self.size && !area.is_empty() {
+        if view.sizes && (area.height, area.width) != self.size && !area.is_empty() {
             self.size = (area.height, area.width);
             self.shell.streams.event(
                 self.id,
@@ -830,5 +894,55 @@ mod tests {
         assert_eq!(chart.report()["candles"], 1);
         assert_eq!(chart.report()["last"], 3.0);
         assert!(chart.apply(&json!({"candle": {"o": 1}}), &out).is_err());
+    }
+
+    /// The candles `times` name, one a line, as the chart orders them.
+    fn placed(times: &[&str]) -> CandleFeed {
+        let (out, _changes) = feed_channel();
+        let mut chart = CandleFeed::new();
+        for time in times {
+            let line = json!({"candle": [time, 1, 2, 1, 2]});
+            assert_eq!(chart.apply(&line, &out), Ok(()));
+        }
+        chart
+    }
+
+    #[test]
+    fn candles_past_midnight_follow_the_night_s() {
+        let chart = placed(&["23:58", "23:59", "00:00", "00:01", "23:58"]);
+        assert!(chart.candles.iter().is_sorted_by(|a, b| a.at < b.at));
+        assert_eq!(chart.report()["candles"], 5, "two 23:58s, a day apart");
+    }
+
+    #[test]
+    fn a_period_twice_in_a_history_is_one_candle() {
+        let (out, _changes) = feed_channel();
+        let mut chart = CandleFeed::new();
+        let line = json!({"candles": [["09:30", 1, 2, 1, 2], ["09:31", 1, 2, 1, 2], ["09:31", 1, 3, 1, 3]]});
+        assert_eq!(chart.apply(&line, &out), Ok(()));
+        assert_eq!(chart.report()["candles"], 2);
+        assert_eq!(chart.report()["last"], 3.0);
+    }
+
+    #[test]
+    fn a_dated_candle_said_again_is_corrected_where_it_is() {
+        let mut chart = placed(&["2026-12-19T09:30", "2026-12-19T09:31"]);
+        let (out, _changes) = feed_channel();
+        let line = json!({"candle": ["2026-12-19T09:30", 1, 9, 1, 2]});
+        assert_eq!(chart.apply(&line, &out), Ok(()));
+        assert_eq!(chart.report()["candles"], 2);
+        assert!((chart.candles[0].candle.high - 9.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn numbered_candles_stay_in_order_past_a_day_of_them() {
+        let names: Vec<String> = (0..1500).map(|n| n.to_string()).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let chart = placed(&names);
+        assert!(chart.candles.iter().is_sorted_by(|a, b| a.at < b.at));
+        // Picked, a candle is said by its source's name for it.
+        let mut event = json!({"event": "pick", "time": chart.candles[7].row()["time"]});
+        chart.told(&mut event);
+        assert_eq!(event["time"], "7");
     }
 }

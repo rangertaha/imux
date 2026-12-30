@@ -232,6 +232,16 @@ version may break things).
 
 ### Fixed
 
+- Candles named by a time of day or a number: a night's `00:00` went before
+  its evening, a second day's `09:30` over the first's, and past a day of
+  numbers they were out of order. A pick says the time as the source does.
+- A feed pane drawn at two sizes (two views, the map's preview) lost what was
+  past the smaller one's edge.
+- An `imux` run in a nu pane was about session 0 and its focused pane, not
+  about the pane it runs in.
+- A nu pane following a channel missed a context that came while its line ran.
+- `r` on an iterm block typed its command into the program running.
+- A nu pane's wheel turned past the first line had it all to turn back.
 - A search typed in what a held pane's ended program left closed the pane.
 - A table, candles or ladder pane fed with no one looking took more and more
   memory.

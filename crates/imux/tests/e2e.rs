@@ -5452,6 +5452,68 @@ fn read_pane(session: &Session, pane: u64) -> String {
         .to_owned()
 }
 
+/// A nu pane following its channel: a context that comes while its line
+/// runs is run for once that is done, and one the line itself broadcasts
+/// (an `imux` in it is about its own pane) runs nothing again.
+#[test]
+fn a_nushell_pane_s_line_runs_for_a_context_that_came_meanwhile_never_for_its_own() {
+    if Command::new("nu").arg("--version").output().is_err() {
+        eprintln!("nushell is not installed: nothing to check");
+        return;
+    }
+    let session = Session::start("nufollow");
+    let nu = session.call("pane.open", r#"{"kind":"nu","cwd":"/"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let run = |line: &str| {
+        session.call(
+            "pane.run",
+            &serde_json::json!({ "pane": nu, "line": line }).to_string(),
+        )
+    };
+    let red = session.call("fdc3.channels", "{}")["channels"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    session.call(
+        "fdc3.join",
+        &format!(r#"{{"pane":{nu},"channel":"{red}"}}"#),
+    );
+    let broadcast = |ticker: &str| {
+        session.call(
+            "fdc3.broadcast",
+            &format!(
+                r#"{{"channel":"{red}","context":{{"type":"fdc3.instrument","id":{{"ticker":"{ticker}"}}}}}}"#
+            ),
+        )
+    };
+    run("follow on");
+    run("run sleep 2sec; $'is ($env.CONTEXT?.id?.ticker?)'");
+    wait_for("the line running", || {
+        status_of(&session, nu)["running"] == true
+    });
+    broadcast("NVDA");
+    wait_for("the line run again for it", || {
+        read_pane(&session, nu).contains("is NVDA")
+    });
+    // Its own broadcast, by the imux its programs are given.
+    let imux = env!("CARGO_BIN_EXE_imux");
+    run(&format!(
+        r#"run ^{imux} fdc3 broadcast --channel {red} '{{"type":"own","id":{{"n":"1"}}}}'; "said""#
+    ));
+    wait_for("the broadcast made", || {
+        status_of(&session, nu)["running"] == false && read_pane(&session, nu).ends_with("said\n")
+    });
+    let blocks = status_of(&session, nu)["blocks"].clone();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        status_of(&session, nu)["blocks"],
+        blocks,
+        "{}",
+        read_pane(&session, nu)
+    );
+}
+
 #[test]
 fn contract_a_nushell_pane_shows_values_as_tables_keeps_its_state_and_takes_part_in_fdc3() {
     if Command::new("nu").arg("--version").output().is_err() {

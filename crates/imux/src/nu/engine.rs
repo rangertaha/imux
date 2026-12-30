@@ -98,6 +98,7 @@ impl Engine {
     /// is called with each line done, from that thread.
     pub(crate) fn start(
         cwd: Option<PathBuf>,
+        env: impl Fn() -> Vec<(String, String)> + Send + 'static,
         finished: impl Fn(Finished) + Send + 'static,
     ) -> Self {
         let (jobs, taken) = channel();
@@ -105,7 +106,7 @@ impl Engine {
         let shared = Arc::clone(&held);
         let _ = std::thread::Builder::new()
             .name("imux-nu".to_owned())
-            .spawn(move || work(cwd, &taken, &shared, &finished));
+            .spawn(move || work(cwd, &env, &taken, &shared, &finished));
         Self { jobs, held }
     }
 
@@ -157,6 +158,7 @@ struct Nu {
 /// there is none.
 fn work(
     cwd: Option<PathBuf>,
+    env: &dyn Fn() -> Vec<(String, String)>,
     jobs: &Receiver<Job>,
     shared: &Mutex<Held>,
     finished: &dyn Fn(Finished),
@@ -191,7 +193,7 @@ fn work(
             nu = None;
         }
         if nu.is_none() {
-            match spawn(cwd.as_ref(), shared) {
+            match spawn(cwd.as_ref(), env(), shared) {
                 Ok(started) => nu = Some(started),
                 Err(why) => {
                     end(shared);
@@ -234,10 +236,15 @@ fn end(shared: &Mutex<Held>) {
 struct Gone(String);
 
 /// `nu --mcp` started in `cwd` and greeted; its child kept in `shared`.
-fn spawn(cwd: Option<&PathBuf>, shared: &Mutex<Held>) -> Result<Nu, String> {
+fn spawn(
+    cwd: Option<&PathBuf>,
+    env: Vec<(String, String)>,
+    shared: &Mutex<Held>,
+) -> Result<Nu, String> {
     let mut command = imux_kernel::process::command("nu");
     command
         .arg("--mcp")
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

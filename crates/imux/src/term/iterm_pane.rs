@@ -1074,6 +1074,11 @@ impl Terminal {
                     ctx.say("its command was not said: nothing to run again");
                     return Outcome::Handled;
                 };
+                // Typed now it would go to the program running.
+                if self.unseen_now(pane) || self.command_runs() {
+                    ctx.say("a command runs: run it again once that is done");
+                    return Outcome::Handled;
+                }
                 pane.edit.block = None;
                 self.run_line(pane, &command);
             }

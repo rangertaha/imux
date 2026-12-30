@@ -717,7 +717,7 @@ impl super::Session {
         let line = format!("view {view}");
         for pane in views {
             // Refused only by a pane gone since.
-            let _ = self.manager.pane_run(pane, &line);
+            self.tell_pane(pane, &line);
         }
     }
 

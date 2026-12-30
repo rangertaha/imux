@@ -238,8 +238,18 @@ impl Shared {
     }
 }
 
+/// What the programs in a pane know it by (`IMUX_TERMINAL`), as its
+/// `report` says: its terminal, or a nu pane's own number.
+pub(crate) fn runs_as(report: &Value) -> Option<u64> {
+    report["terminal"]
+        .as_u64()
+        .or_else(|| report["runs_as"].as_u64())
+}
+
 /// The nushell pane.
 pub(crate) struct NuPane {
+    /// What its programs know it by (`IMUX_TERMINAL`), as a terminal's.
+    id: u64,
     clock: Clock,
     name: String,
     shared: Arc<Shared>,
@@ -257,6 +267,9 @@ pub(crate) struct NuPane {
     context: Option<Value>,
     /// Whether a context told it runs the last line again.
     follow: bool,
+    /// A context came while a line ran: the last line runs again once it
+    /// is done, for the newest one.
+    again: bool,
     last_line: Option<String>,
     /// Its pane's number, as last drawn or typed in.
     pane: u32,
@@ -294,7 +307,20 @@ impl NuPane {
         });
         let told = Arc::clone(&shared);
         let waker = shell.waker.clone();
-        let engine = Engine::start(cwd.map(Into::into), move |finished| {
+        // As a terminal's program has them: an `imux` it runs is about this
+        // session and pane.
+        let id = shell.next_id();
+        let of = Arc::clone(shell);
+        let env = move || {
+            let mut env = of
+                .env
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            env.push(("IMUX_TERMINAL".to_owned(), id.to_string()));
+            env
+        };
+        let engine = Engine::start(cwd.map(Into::into), env, move |finished| {
             told.blocks().finish(finished);
             told.dirty.store(true, Ordering::Release);
             waker.wake();
@@ -317,11 +343,24 @@ impl NuPane {
             back: 0,
             context: None,
             follow: saved.is_some_and(|saved| saved["follow"].as_bool() == Some(true)),
+            again: false,
+            id,
             last_line: None,
             pane: 0,
             width: 80,
             out_rows: 0,
             cursor: None,
+        }
+    }
+
+    /// Runs the last line again for a context that came while a line ran,
+    /// now that none does.
+    fn run_again(&mut self) {
+        if self.again && !self.running() {
+            self.again = false;
+            if let Some(line) = self.last_line.clone().filter(|_| self.follow) {
+                self.submit(&line);
+            }
         }
     }
 
@@ -345,6 +384,8 @@ impl NuPane {
             self.views.keep(&blocks);
         }
         self.last_line = Some(line.to_owned());
+        // It has the newest context: none waits for it.
+        self.again = false;
         self.back = 0;
         let job = Job {
             block: id,
@@ -376,7 +417,9 @@ impl NuPane {
 
     /// The line running stopped, if one is: with none, nushell is left
     /// as it is, its variables kept.
-    fn stop(&self, pane: &mut PaneCtx<'_>) {
+    fn stop(&mut self, pane: &mut PaneCtx<'_>) {
+        // Nor started again for a context that came meanwhile.
+        self.again = false;
         if self.running() {
             self.engine.interrupt();
             pane.say("stopped: nushell starts again, its variables gone");
@@ -472,7 +515,10 @@ impl NuPane {
                 "{}: $env.CONTEXT is the {kind}",
                 told["intent"].as_str().unwrap_or("an intent")
             )),
-            (_, true, Some(line)) if !self.running() => self.submit(&line),
+            (_, true, Some(_)) => {
+                self.again = true;
+                self.run_again();
+            }
             _ => {}
         }
         self.shared.dirty.store(true, Ordering::Release);
@@ -653,9 +699,16 @@ impl Component for NuPane {
         let box_rows = iterm::box_rows(self.edit.line.text(), area.height);
         let out_rows = area.height - box_rows - 1;
         self.out_rows = out_rows;
+        self.run_again();
         self.clock.drawn(self.running());
         let mut shown = self.shared.blocks();
         let border = border_text(&shown, self.picked.is_some(), self.follow);
+        // Held to the first row: turned past it, the wheel would have all of
+        // that to turn back first.
+        if view.sizes {
+            let most = height_of(&shown, self.picked).saturating_sub(usize::from(out_rows));
+            self.back = self.back.min(most);
+        }
         draw_blocks(
             &mut shown,
             &mut self.views,
@@ -795,6 +848,7 @@ impl Component for NuPane {
         let blocks = self.shared.blocks();
         Some(json!({
             "kind": NAME,
+            "runs_as": self.id,
             "fdc3": true,
             "blocks": blocks.list.len(),
             "running": blocks.list.iter().any(|block| matches!(block.shown, Shown::Running)),
@@ -829,6 +883,10 @@ impl Component for NuPane {
 
     fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
         self.pane = pane.id.get();
+        if line == crate::table::TAKE_FED {
+            self.run_again();
+            return Outcome::Handled;
+        }
         self.shared.dirty.store(true, Ordering::Release);
         let line = line.trim();
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -939,6 +997,13 @@ fn as_text(blocks: &mut Blocks) -> String {
         }
     }
     text
+}
+
+/// How many rows `blocks` take, `picked` open.
+fn height_of(blocks: &Blocks, picked: Option<u64>) -> usize {
+    let rows = blocks.list.iter();
+    rows.map(|block| block.height(Some(block.id) == picked))
+        .sum()
 }
 
 /// The blocks, the newest last at the bottom of `area`, `back` rows

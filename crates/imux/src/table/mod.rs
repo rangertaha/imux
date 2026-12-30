@@ -473,7 +473,7 @@ impl Component for TablePane {
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &PaneView<'_>) {
         self.shared.dirty.store(false, Ordering::Release);
-        if (area.height, area.width) != self.size && !area.is_empty() {
+        if view.sizes && (area.height, area.width) != self.size && !area.is_empty() {
             self.size = (area.height, area.width);
             self.tell(&json!({ "event": "resize", "cols": area.width, "rows": area.height }));
         }

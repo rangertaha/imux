@@ -759,7 +759,7 @@ impl At {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|pane| pane["status"]["terminal"].as_u64() == Some(terminal))
+            .find(|pane| nu::runs_as(&pane["status"]) == Some(terminal))
             .and_then(|pane| u32::try_from(pane["pane"].as_u64()?).ok())
             .ok_or("the pane this runs in is closed: name one with -p")?;
         Ok((socket, Some(pane)))

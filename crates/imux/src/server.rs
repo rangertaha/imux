@@ -3022,7 +3022,7 @@ impl Session {
     fn tutor_shows(&mut self, pane: i3tui_tiles::PaneId) {
         if let Some((_, tutor)) = &self.tutor {
             let line = tutor.line(&self.manager, &self.name);
-            let _ = self.manager.pane_run(pane, &line);
+            self.tell_pane(pane, &line);
         }
     }
 
@@ -3851,6 +3851,8 @@ impl Session {
                 crate::table::NAME,
                 <crate::fed_widget::CandleFeed as crate::fed_widget::Fed>::NAME,
                 <crate::fed_widget::LadderFeed as crate::fed_widget::Fed>::NAME,
+                // Its line run again for a context that came meanwhile.
+                crate::nu::NAME,
             ];
             if self
                 .manager
@@ -6264,7 +6266,7 @@ impl Session {
         self.manager.all_panes().into_iter().find(|pane| {
             self.manager
                 .pane_report(*pane)
-                .is_some_and(|report| report["terminal"].as_u64() == Some(id))
+                .is_some_and(|report| crate::nu::runs_as(&report) == Some(id))
         })
     }
 
@@ -7775,7 +7777,7 @@ fn panes_of_terminals(manager: &Manager) -> HashMap<u64, i3tui_tiles::PaneId> {
         .all_panes()
         .into_iter()
         .filter_map(|pane| {
-            let terminal = manager.pane_report(pane)?["terminal"].as_u64()?;
+            let terminal = crate::nu::runs_as(&manager.pane_report(pane)?)?;
             Some((terminal, pane))
         })
         .collect()
