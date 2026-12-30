@@ -103,7 +103,8 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 /// The files of folder `root` (named `name` in a backup) worth keeping,
 /// each by its path in it, sorted. Not: what only a running session has
 /// use of (locks, sockets, ids), an old key file set aside, the databases
-/// (copied apart), agents' worktrees (their repositories').
+/// (copied apart), agents' worktrees (their repositories'), what `imux
+/// cloud` downloaded and works in.
 fn files(name: &str, root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     let mut folders = vec![(PathBuf::new(), 0)];
@@ -154,6 +155,7 @@ fn left_out(name: &str, path: &Path) -> bool {
         && (path == Path::new("ids")
             || path == Path::new(journal::FILE)
             || path == Path::new("worktrees")
+            || path == Path::new("cloud")
             || DATABASES
                 .iter()
                 .any(|database| path.to_string_lossy().starts_with(database))

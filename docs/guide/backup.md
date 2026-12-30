@@ -26,8 +26,8 @@ encrypted, and the mesh has no node key. A backup has the keys in it.
 | Mesh | the node's configuration |
 | Keys | the database's, the node's, your networks' and your CAs' |
 
-Not in it: agents' worktrees (commit and push those), old key files set
-aside as `NAME.moved`, and a key systemd gives the service. A key sealed
+Not in it: agents' worktrees (commit and push those), what `imux cloud`
+downloaded (it is downloaded again), old key files set aside as `NAME.moved`, and a key systemd gives the service. A key sealed
 to a YubiKey is there sealed: a restore needs the same YubiKey. A key the
 keychain has lost is listed as `MISSING`.
 

@@ -2675,10 +2675,8 @@ fn serve(
         // session neither saving over it nor forgetting it when it ends.
         .filter(|path| fresh || command.is_empty() || !layouts::exists(path));
     let listener = server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
-    if let Some(pid) = die_with {
-        die_with_process(pid, socket.clone())?;
-    }
     let options = server::Options {
+        die_with,
         name,
         socket,
         first: Spawn {
@@ -2752,10 +2750,14 @@ fn die_with_env() -> Option<u32> {
 const DIE_WITH_EVERY: Duration = Duration::from_millis(250);
 
 /// Watches process `pid` on a thread of its own: once it has ended, the
-/// session at `socket` is ended as `imux kill` ends one, its layout
-/// forgotten (a test's sessions leave nothing behind). Asked again while
-/// it runs on (a session busy, or not yet answering).
-fn die_with_process(pid: u32, socket: PathBuf) -> Result<(), String> {
+/// session is ended as `imux kill` ends one, its layout forgotten (a
+/// test's sessions leave nothing behind). Asked again while it runs on (a
+/// session busy, or not yet answering), at the `socket` it has then: one
+/// renamed has another, and its old one may be another session's.
+fn die_with_process(
+    pid: u32,
+    socket: impl Fn() -> Option<PathBuf> + Send + 'static,
+) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("imux-die-with".to_owned())
         .spawn(move || {
@@ -2764,12 +2766,13 @@ fn die_with_process(pid: u32, socket: PathBuf) -> Result<(), String> {
             }
             eprintln!("imux: process {pid} ended: the session ends with it");
             loop {
-                let _ = client::kill(&socket, server::KillLayout::Forget);
+                if let Some(socket) = socket() {
+                    let _ = client::kill(&socket, server::KillLayout::Forget);
+                }
                 std::thread::sleep(Duration::from_secs(1));
             }
         })
         .map(drop)
-        .map_err(|err| format!("the --die-with thread: {err}"))
 }
 
 /// The session's thread's stack (1 GiB of address space; only what a

@@ -1210,9 +1210,18 @@ fn a_session_started_die_with_ends_with_its_process_its_layout_forgotten() {
     });
     std::thread::sleep(Duration::from_millis(600));
     assert!(listed().contains("child"), "{}", listed());
+    // Renamed, it is still the one that ends, not another begun since
+    // under the name it had.
+    let out = session.imux(&["rename", "-t", "child", "grown"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = session.imux(&["new", "-s", "child", "-d"]);
+    assert!(out.status.success(), "{out:?}");
     parent.kill().unwrap();
     parent.wait().unwrap();
-    wait_for("the session to end with it", || !listed().contains("child"));
+    wait_for("the session to end with it", || !listed().contains("grown"));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(listed().contains("child"), "{}", listed());
+    session.imux(&["kill", "-t", "child"]);
 }
 
 #[test]
@@ -7113,4 +7122,120 @@ fn a_layout_locked_away_as_a_session_starts_comes_back_after_kill_keep() {
     let out = session.imux(&["new", "-s", "lockedup", "-d"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(panes(&session), Some(2), "back");
+}
+
+/// What a script's timer says is drawn as it is said, with nothing else
+/// come in to have the screen drawn.
+#[test]
+fn what_a_timer_says_in_a_quiet_session_is_drawn_at_once() {
+    use std::io::{Read as _, Write as _};
+    let session = with_plugin(
+        "teatime",
+        "pub fn main() { imux::after(4000, || imux::notify(\"TEATIME\")); }",
+    );
+    let begun = Instant::now();
+    let socket = session.dir.join("run/teatime.sock");
+    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let attach = br#"{"Attach":{"cols":100,"rows":30}}"#;
+    let mut frame = vec![1];
+    frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(attach);
+    client.write_all(&frame).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let (mut drawn, mut buffer) = (Vec::new(), [0; 8192]);
+    while begun.elapsed() < Duration::from_secs(8) {
+        if let Ok(read) = client.read(&mut buffer) {
+            drawn.extend_from_slice(&buffer[..read]);
+        }
+        if String::from_utf8_lossy(&drawn).contains("TEATIME") {
+            return;
+        }
+    }
+    panic!("not drawn in {:?}", begun.elapsed());
+}
+
+/// A session whose panes are iterms, its shell `shell`.
+fn with_iterm(name: &str, shell: impl AsRef<std::ffi::OsStr>) -> Session {
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(dir.join("config/imux/config"), "default_pane iterm\n").unwrap();
+    let name = name.to_owned();
+    let session = Session { name, dir };
+    let out = session
+        .command(&["new", "-s", &session.name, "-d"])
+        .env("SHELL", shell)
+        .env("PS1", "dash$ ")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "the session starts: {out:?}");
+    session
+}
+
+#[test]
+fn an_iterm_hides_a_password_typed_and_keeps_its_box_as_a_command_starts() {
+    let session = with_iterm("secret", bash());
+    let mut client = Attached::to(&session, 30, 100);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    // A password read is not drawn as it is typed.
+    client.type_in("read -s -p 'secret? ' s; echo len-${#s}\r");
+    client.shows("the box hiding what is typed", |shown| {
+        shown.contains("the program is not echoing")
+    });
+    client.type_in("hunter2");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!client.shown().contains("hunter2"), "{}", client.shown());
+    client.type_in("\r");
+    client.shows("the secret read", |shown| shown.contains("len-7"));
+    // Nor what was typed of one given up.
+    client.type_in("read -s -p 'again? ' s\r");
+    client.shows("the box hiding again", |shown| {
+        shown.contains("the program is not echoing")
+    });
+    client.type_in("hunter3\x03");
+    client.shows("the box back, empty", |shown| {
+        !shown.contains("not echoing") && shown.lines().any(|line| line.trim_end() == "❯")
+    });
+    assert!(!client.shown().contains("hunter3"), "{}", client.shown());
+    // The box stays as a command starts.
+    client.type_in("sleep 1\r");
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(client.shown().contains("──"), "{}", client.shown());
+    }
+}
+
+#[test]
+fn an_iterm_on_a_shell_without_marks_hides_a_password_and_lets_a_program_have_the_pane() {
+    let session = with_iterm("secretdash", "/bin/dash");
+    let mut client = Attached::to(&session, 20, 80);
+    client.shows("blocks off", |shown| shown.contains("no command marks"));
+    // A password read (no echo): not drawn as it is typed, nor back with Up.
+    client.type_in("stty -echo; printf 'pw? '; read y; stty echo; echo len-${#y}\r");
+    client.shows("the box hiding what is typed", |shown| {
+        shown.contains("the program is not echoing")
+    });
+    client.type_in("hunter2(");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!client.shown().contains("hunter2"), "{}", client.shown());
+    client.type_in("\r");
+    client.shows("the line it read", |shown| shown.contains("len-8"));
+    client.type_in("\x1b[A");
+    client.shows("the command back, not the password", |shown| {
+        shown.contains("❯ stty -echo") && !shown.contains("hunter2")
+    });
+    client.type_in("\x03");
+    // A program reading key by key has the pane, as under a shell with
+    // marks: a password it reads so is its own to draw.
+    client.type_in("sh -c 'stty raw -echo; echo RAW; head -c 7 >/dev/null; stty sane'\r");
+    client.shows("the program's pane, no box", |shown| {
+        shown.contains("RAW") && !shown.contains("no command marks")
+    });
+    client.type_in("hunter4");
+    client.shows("the box back", |shown| shown.contains("no command marks"));
+    assert!(!client.shown().contains("hunter4"), "{}", client.shown());
 }

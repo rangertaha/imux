@@ -229,6 +229,38 @@ version may break things).
 
 ### Fixed
 
+- `--die-with PID` ends the session once it has been renamed too. It ended
+  whatever session had the old name, and never its own.
+- Mesh: a viewer no longer reads the audit log out of the store's events.
+- `imux store --archive-mb 0` keeps all output. It deleted it.
+- `imux backup` leaves out the programs `imux cloud` downloaded.
+- `agent.result` says when an agent's worktree cannot be read, in place of no
+  changes.
+- An iterm hides a password typed to a program that does not echo it. It was
+  drawn in the box, and in a shell without command marks it came back with Up.
+  What was typed of one goes with Ctrl+C.
+- An iterm on a shell without command marks lets a program that reads key by
+  key (`ssh`, a REPL) have the pane, as one with marks does.
+- Tab completed by the shell in an iterm no longer takes a right prompt or a
+  suggestion into the line, and a second Tab at once works.
+- `imux mesh join` with an enrollment code checks for a session before the code
+  is used, and keeps what the code gave when joining fails after.
+- `imux mesh ca sign` and `ca revoke` refuse when the CA's certificate has
+  ended: no node took what they made.
+- `imux mesh key import` refuses when the node's key is on a token. It said the
+  key was taken, and the token's was used.
+- `imux cloud` says when the session's node must be started again to take its
+  relays.
+- `imux cp NODE:DIR .` says which files it could not bring (a name with a `:`
+  or a `\`, or not UTF-8) and fails. It left them out and said all was well.
+- `imux cp` copies a file of 64 GB and more, and finds chunks it has already
+  for one of 2 GB and more.
+- Mesh: a folder taken out of `[files]` ends the transfers open from it at the
+  reload.
+- What a script's timer does, a config changed outside imux and the warning
+  before an unshown pane closes are drawn at once in a quiet session.
+- `:view follow NAME` answers the one who asked. Its answer was shown to NAME.
+- `:pane edit` says why when it cannot write its file.
 - An `imux restore` cut short twice no longer loses files of yours: the
   second undo could take the ones already put back for the backup's. One on
   a machine whose keychain is locked or missing is refused with nothing

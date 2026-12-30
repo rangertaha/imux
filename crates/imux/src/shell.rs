@@ -197,6 +197,17 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
+    /// The session's socket as it is now, a rename since told.
+    pub(crate) fn socket(&self) -> Option<std::path::PathBuf> {
+        let env = self
+            .env
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        env.iter()
+            .find(|(key, _)| key == "IMUX")
+            .map(|(_, value)| value.into())
+    }
+
     /// `thread` ends a closed pane's program.
     pub(crate) fn hangs_up(&self, thread: std::thread::JoinHandle<()>) {
         let mut all = self

@@ -100,6 +100,7 @@ fn kept(name: &str) -> Machine {
         "state/ids/1.socket",
         "state/mesh/key.moved",
         "state/worktrees/app/main.rs",
+        "state/cloud/bin/tofu",
     ] {
         old.put(not, "not kept");
     }
@@ -130,6 +131,7 @@ fn what_is_backed_up_comes_back_on_another_machine() {
         "state/ids/1.socket",
         "state/mesh/key.moved",
         "state/worktrees/app/main.rs",
+        "state/cloud/bin/tofu",
     ] {
         assert_eq!(new.read(not), None, "{not}");
     }

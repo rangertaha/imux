@@ -194,12 +194,22 @@ fn modes_of(tty: &std::path::Path) -> Option<TtyModes> {
     }
 }
 
-/// The shell asked to complete the line: where its line began, what was
-/// handed to it, and when.
+/// Whether what is typed in the box is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Typing {
+    #[default]
+    Seen,
+    /// For a program that does not echo it.
+    Unseen,
+}
+
+/// The shell asked to complete the line: where its line began (none until
+/// it has emptied it and is handed anything), what was handed to it, and
+/// when.
 #[derive(Debug)]
 struct Handoff {
     since: Instant,
-    at: (u64, u16),
+    at: Option<(u64, u16)>,
     typed: String,
 }
 
@@ -271,6 +281,11 @@ pub(super) struct ItermPane {
     /// editor, before this pane was an iterm, or a Tab handed to it): it
     /// is emptied before the box sends it anything.
     shell_line_typed: bool,
+    /// When the shell was last told to empty its line, and where that line
+    /// begins when it is known: until it has, the cursor does not say.
+    emptied: Option<(Instant, Option<(u64, u16)>)>,
+    /// Whether what is typed is shown.
+    typing: Typing,
     /// That shell's prompt as it stood when a line was last sent: the
     /// cursor's row while it says only that is the shell waiting, not
     /// output, and is not shown.
@@ -399,17 +414,59 @@ impl Terminal {
         self.shared.hooked() && lock(&self.shared.running_since).is_some()
     }
 
+    /// Whether a program reads a line that its terminal does not echo: a
+    /// password.
+    fn reads_unseen(&self, pane: &ItermPane) -> bool {
+        if self.shared.hooked() {
+            // Asked first: at its prompt the modes are its line editor's.
+            return self.command_runs() && !self.tty_modes(pane).echo;
+        }
+        // Its prompt echoes, or is a line editor's, read key by key.
+        let modes = self.tty_modes(pane);
+        !modes.echo && !modes.raw
+    }
+
+    /// [`Self::reads_unseen`], what was typed unseen dropped once it is
+    /// over: what is left of a password never shown, nor run.
+    fn unseen_now(&self, pane: &mut ItermPane) -> bool {
+        let unseen = self.reads_unseen(pane);
+        let typing = if unseen { Typing::Unseen } else { Typing::Seen };
+        if std::mem::replace(&mut pane.typing, typing) == Typing::Unseen && !unseen {
+            pane.edit.line.clear();
+        }
+        unseen
+    }
+
+    /// Whether a program that is not the shell reads keys one by one.
+    fn reads_keys(&self, pane: &ItermPane) -> bool {
+        if self.shared.hooked() {
+            return self.command_runs() && self.tty_modes(pane).raw;
+        }
+        self.tty_modes(pane).raw && self.other_in_front()
+    }
+
+    /// Whether the terminal is another program's than the shell's own:
+    /// what says a command runs where the shell does not.
+    fn other_in_front(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.master
+                .process_group_leader()
+                .and_then(|leader| u32::try_from(leader).ok())
+                .is_some_and(|leader| Some(leader) != self.pid)
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
     /// The terminal's modes, looked at no more often than
-    /// [`MODES_EVERY`]; taken to be a shell's line when it cannot be told.
-    fn tty_modes(&self) -> TtyModes {
-        let Some(pane) = self.iterm.as_ref() else {
-            return TtyModes {
-                raw: false,
-                echo: true,
-            };
-        };
+    /// [`MODES_EVERY`] while a command runs (each time where the shell
+    /// does not say one ended); taken to be a shell's line when it cannot
+    /// be told.
+    fn tty_modes(&self, pane: &ItermPane) -> TtyModes {
         if let Some((at, modes)) = *pane.modes.borrow()
             && at.elapsed() < MODES_EVERY
+            && self.shared.hooked()
         {
             return modes;
         }
@@ -435,7 +492,10 @@ impl Terminal {
 
     pub(super) fn iterm_full(&self) -> bool {
         self.shared.parser().screen().alternate_screen()
-            || (self.command_runs() && self.tty_modes().raw)
+            || self
+                .iterm
+                .as_ref()
+                .is_some_and(|pane| self.reads_keys(pane))
     }
 
     /// Whether the iterm should be drawn again though its screen did not
@@ -502,7 +562,7 @@ impl Terminal {
         }
         self.finish_handoff(pane);
         let running = self.command_runs();
-        let echo = !running || self.tty_modes().echo;
+        let echo = !self.unseen_now(pane);
         let hooked = self.shared.hooked();
         let mut parser = self.shared.parser();
         let cursor = row_of(parser.screen());
@@ -699,7 +759,8 @@ impl Terminal {
         if pane.edit.block.is_some() {
             return self.block_key(pane, chord, ctx);
         }
-        let running = self.command_runs();
+        // A password is the program's, never a command: not kept for Up.
+        let running = self.unseen_now(pane) || self.command_runs();
         let did = pane.edit.key(chord, running, || self.other_commands());
         match did {
             Did::Nothing => Outcome::Ignored,
@@ -720,6 +781,10 @@ impl Terminal {
             Did::ShellComplete => self.complete(pane, ctx),
             Did::Finder => Outcome::Host("input".to_owned()),
             Did::Bytes(bytes) => {
+                // Ctrl+C at a password: what was typed of it goes.
+                if pane.typing == Typing::Unseen {
+                    pane.edit.line.clear();
+                }
                 let _ = self.send(bytes);
                 Outcome::Handled
             }
@@ -776,6 +841,8 @@ impl Terminal {
     /// then Enter ([`box_keys`]).
     fn run_line(&mut self, pane: &mut ItermPane, text: &str) {
         self.empty_shell_line(pane);
+        // The next line begins further down.
+        pane.emptied = None;
         pane.edit.ran(text);
         if !self.shared.hooked() {
             note_sent(pane, &self.shared.parser(), text);
@@ -845,19 +912,45 @@ impl Terminal {
             ctx.say("no completions");
             return;
         }
-        let at = {
-            let parser = self.shared.parser();
-            let screen = parser.screen();
-            (row_of(screen), screen.main_cursor_position().1)
-        };
+        // Its line being emptied, the cursor is not where it begins yet.
         self.empty_shell_line(pane);
+        let emptied = pane
+            .emptied
+            .filter(|(since, _)| since.elapsed() < HANDOFF_WAIT);
+        match emptied {
+            Some((_, Some(at))) => self.type_to_shell(pane, at, text),
+            // Handed over once the shell has emptied it.
+            Some((_, None)) => {
+                pane.handoff = Some(Handoff {
+                    since: Instant::now(),
+                    at: None,
+                    typed: text,
+                });
+            }
+            None => {
+                let at = self.shell_cursor_at();
+                self.type_to_shell(pane, at, text);
+            }
+        }
+    }
+
+    /// Where the shell's cursor is: its row (counted as [`row_of`] counts)
+    /// and column.
+    fn shell_cursor_at(&self) -> (u64, u16) {
+        let parser = self.shared.parser();
+        let screen = parser.screen();
+        (row_of(screen), screen.main_cursor_position().1)
+    }
+
+    /// `text` and a Tab typed at the shell's prompt, its line begun `at`.
+    fn type_to_shell(&mut self, pane: &mut ItermPane, at: (u64, u16), text: String) {
         let (mut bytes, _) = self.box_keys(&text);
         bytes.push(b'\t');
         let _ = self.send(&bytes);
         pane.shell_line_typed = true;
         pane.handoff = Some(Handoff {
             since: Instant::now(),
-            at,
+            at: Some(at),
             typed: text,
         });
     }
@@ -871,14 +964,22 @@ impl Terminal {
         else {
             return;
         };
+        let Some(began) = handoff.at else {
+            let at = self.shell_cursor_at();
+            self.type_to_shell(pane, at, handoff.typed);
+            return;
+        };
         let completed = {
             let parser = self.shared.parser();
             let screen = parser.screen();
-            let (text, _) = rows_of(screen, handoff.at.0, row_of(screen) + 1, None);
+            // Up to the cursor: past it are a right prompt and what the
+            // shell suggests, no part of the line.
+            let end = screen.main_cursor_position().1;
+            let (text, _) = rows_of(screen, began.0, row_of(screen) + 1, Some(end));
             let line = text.trim_end_matches('\n');
             // From where its line began, past the prompt: as many columns
             // as it took (a wide glyph two), not characters.
-            past_columns(line, usize::from(handoff.at.1)).to_owned()
+            past_columns(line, usize::from(began.1)).to_owned()
         };
         let completed = completed.trim_end();
         if completed.is_empty() || completed.contains('\n') || completed == handoff.typed.trim_end()
@@ -893,7 +994,15 @@ impl Terminal {
             }
             pane.edit.line.set(&line);
         }
+        self.empty_handed(pane, began);
+    }
+
+    /// The shell's line, begun at `at`, emptied of what a Tab handed it.
+    fn empty_handed(&mut self, pane: &mut ItermPane, at: (u64, u16)) {
         self.empty_shell_line(pane);
+        if let Some((_, place)) = pane.emptied.as_mut() {
+            *place = Some(at);
+        }
     }
 
     /// The shell's own line emptied (`Ctrl+E`, `Ctrl+U`, which the line
@@ -903,6 +1012,7 @@ impl Terminal {
     fn empty_shell_line(&mut self, pane: &mut ItermPane) {
         if pane.shell_line_typed && self.shared.hooked() && !self.command_runs() {
             let _ = self.send(b"\x05\x15");
+            pane.emptied = Some((Instant::now(), None));
         }
         pane.shell_line_typed = false;
     }
@@ -911,8 +1021,8 @@ impl Terminal {
     /// comes: given up, the shell's line emptied, so the key does not
     /// add to what it typed there.
     fn give_up_handoff(&mut self, pane: &mut ItermPane) {
-        if pane.handoff.take().is_some() {
-            self.empty_shell_line(pane);
+        if let Some(at) = pane.handoff.take().and_then(|handoff| handoff.at) {
+            self.empty_handed(pane, at);
         }
     }
 

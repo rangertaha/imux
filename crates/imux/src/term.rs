@@ -1919,7 +1919,7 @@ impl Terminal {
 
     /// The whole scrollback and screen, in the editor (the config's
     /// `editor`, `$VISUAL`, `$EDITOR`) in a pane of its own.
-    fn edit(&self) -> Outcome {
+    fn edit(&self, pane: &mut PaneCtx<'_>) -> Outcome {
         let text = text_of(&mut self.shared.parser(), usize::MAX);
         let path = std::env::temp_dir().join(format!(
             "imux-{}-{}.txt",
@@ -1929,12 +1929,17 @@ impl Terminal {
         // The scrollback may hold anything typed or shown: its owner's
         // alone, in the shared temp folder, and owned (removed when
         // dropped) from the moment it is made, so no way out leaves it.
-        let Ok(mut file) = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
-        else {
-            return Outcome::Handled;
+        let made = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New);
+        let mut file = match made {
+            Ok(file) => file,
+            Err(err) => {
+                pane.fail(format!("edit: {}: {err}", path.display()));
+                return Outcome::Handled;
+            }
         };
         let scratch = crate::shell::Scratch::made(path.clone());
-        if std::io::Write::write_all(&mut file, text.as_bytes()).is_err() {
+        if let Err(err) = std::io::Write::write_all(&mut file, text.as_bytes()) {
+            pane.fail(format!("edit: {}: {err}", path.display()));
             return Outcome::Handled;
         }
         let editor = self.shell.editor();
@@ -3900,7 +3905,7 @@ impl Component for Terminal {
             }
             "edit" => {
                 self.set_scrolling(false, pane);
-                return self.edit();
+                return self.edit(pane);
             }
             "escape" if self.copy.anchor.is_some() => {
                 self.copy.anchor = None;
@@ -4217,7 +4222,7 @@ impl Component for Terminal {
                     shell: Arc::clone(&self.shell),
                 }));
             }
-            "edit" => return self.edit(),
+            "edit" => return self.edit(pane),
             "reveal" => {
                 let (float, text) = reveal_said(rest);
                 self.set_scrolling(true, pane);

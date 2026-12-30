@@ -512,6 +512,8 @@ impl KillLayout {
 
 /// What a session starts with.
 pub(crate) struct Options {
+    /// The process it ends with, by its ID (`--die-with`).
+    pub(crate) die_with: Option<u32>,
     /// Its name.
     pub(crate) name: String,
     /// Its socket.
@@ -1681,7 +1683,7 @@ struct Session {
     bad_lines: crate::BadLines,
     /// Whether a layout is saved under its name that did not read, left as
     /// it is ([`Start::Unsaved`]): what is said of it.
-    unread: Option<&'static str>,
+    unread: Option<Unread>,
     /// The extensions: those known, those started (each with a token:
     /// the role a program joining with it gets), those started or
     /// stopped here.
@@ -1870,8 +1872,11 @@ impl Session {
                     // The followed view's people are asked first: never
                     // over what they have open (their `:` line, a y/n
                     // question), which the question would close.
+                    // Then back in the asker's, where the answer is said.
+                    let back = self.active.clone();
                     self.enter(&name);
                     if self.manager.overlay_open() {
+                        self.enter(&back);
                         return Err(format!("{name} is busy: ask again in a moment"));
                     }
                     self.pending.insert(
@@ -1886,6 +1891,7 @@ impl Session {
                         from,
                         typing,
                     }));
+                    self.enter(&back);
                     Ok(format!("asked {name} to let you follow"))
                 } else {
                     self.follow(
@@ -3836,6 +3842,7 @@ impl Session {
             } else if !*warned && shown_for + warn >= ttl {
                 *warned = true;
                 let left = ttl.saturating_sub(shown_for).as_secs() / 60;
+                self.shell.waker.wake();
                 let name = self.manager.pane_name(*id);
                 self.manager.say(format!(
                     "pane {id} ({name}) is shown nowhere: it closes in {left} min unless brought back"
@@ -3845,6 +3852,7 @@ impl Session {
         for id in closing {
             self.unshown.remove(&id);
             self.manager.kill_pane(id);
+            self.shell.waker.wake();
         }
     }
 
@@ -4179,6 +4187,8 @@ impl Session {
             return;
         }
         *seen = now;
+        // Drawn by a turn of its own: nothing else may come in.
+        self.shell.waker.wake();
         let said = match self.reload(false) {
             Ok(said) => format!(
                 "the config changed: {}",
@@ -4257,6 +4267,17 @@ impl Session {
                     let error = i3tui_tiles::Level::Error;
                     self.manager.notify(error, None, &why, None, "imux");
                 }
+            }
+        }
+        if let Some(unread) = self.unread.as_mut() {
+            let under = unread.under.get_or_insert_with(|| self.name.clone());
+            if under != to {
+                let why = format!(
+                    "the saved layout that could not be read stays saved as {under}: \
+                     `imux new -s` that name brings it back"
+                );
+                self.manager
+                    .notify(i3tui_tiles::Level::Warn, None, &why, None, "imux");
             }
         }
         let socket = to_files.socket;
@@ -6087,7 +6108,7 @@ impl Session {
     /// (the first [`MOST_SKIPPED`]), and all in the log; a saved layout
     /// that did not read, too.
     fn say_skipped(&mut self, skipped: &[String]) {
-        if let Some(why) = self.unread {
+        if let Some(why) = self.unread.as_ref().map(|unread| unread.why) {
             self.tell_unsaved(why);
         }
         let warn = i3tui_tiles::Level::Warn;
@@ -6241,6 +6262,19 @@ impl Session {
                 break;
             }
             left -= actions.len();
+            // Run by a timer, with nothing else come in: drawn, and the
+            // layout saved, by a turn of their own.
+            // Not for what changes nothing here: a read, an extension's.
+            let asks = |action: &Action| match action {
+                Action::Call { method, .. } => {
+                    crate::api::find(method).is_none() || crate::api::reads_only(method)
+                }
+                Action::Publish(..) => true,
+                _ => false,
+            };
+            if !actions.iter().all(|(action, _)| asks(action)) {
+                self.shell.waker.wake();
+            }
             for (action, role) in actions {
                 self.act(action, role);
             }
@@ -7765,6 +7799,14 @@ fn share_iterm_editor(config: &i3tui_tiles::Config, shell: &Shell) {
     );
 }
 
+/// A saved layout that did not read, left as it is.
+struct Unread {
+    /// What is told of it.
+    why: &'static str,
+    /// The name it is saved under, once the session has another.
+    under: Option<String>,
+}
+
 /// How a session starts: each way its saved layout can be found says
 /// whether the session then saves over it, so none forgets to.
 enum Start {
@@ -7784,12 +7826,13 @@ impl Start {
     }
 
     /// What is told of a saved layout that did not read.
-    const fn unread(&self) -> Option<&'static str> {
+    const fn unread(&self) -> Option<Unread> {
         match self {
-            Self::Unsaved => Some(
-                "the saved layout could not be read (the session's log says why): nothing \
-                 here is saved over it. `imux kill --keep`, then `imux new`, tries again",
-            ),
+            Self::Unsaved => Some(Unread {
+                why: "the saved layout could not be read (the session's log says why): nothing \
+                      here is saved over it. `imux kill --keep`, then `imux new`, tries again",
+                under: None,
+            }),
             _ => None,
         }
     }
@@ -7922,6 +7965,7 @@ fn restore(session: &mut Session, mut state: i3tui_tiles::State) {
             session.manager.say("the saved layout did not restore");
             // Left as it is, not saved over by the empty session.
             session.saved = None;
+            session.unread = Start::Unsaved.unread();
         }
     }
 }
@@ -8655,7 +8699,12 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
 
     // A script's program's lines wake the loop.
     script::set_waker(waker.clone());
+    let die_with = options.die_with;
     let (mut session, shell) = start(options, waker)?;
+    if let Some(pid) = die_with {
+        let shell = Arc::clone(&shell);
+        crate::die_with_process(pid, move || shell.socket())?;
+    }
     // Its first pane (or the layout's) open: closed before the first
     // turn ends, the session ends too.
     session.had_panes = !session.manager.all_panes().is_empty();
