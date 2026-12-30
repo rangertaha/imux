@@ -696,7 +696,9 @@ pub async fn pipe<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
         let so_far = both.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed) + bytes;
         counted(so_far);
     };
-    futures::future::join(
+    // One that failed takes the other with it: a service that neither
+    // writes nor closes would hold its place for good.
+    let _ = futures::future::try_join(
         copy_counted(from_mesh, to_conn, &tell),
         copy_counted(from_conn, to_mesh, &tell),
     )
@@ -704,25 +706,27 @@ pub async fn pipe<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
 }
 
 /// Copies `from` to `to` until `from` ends (then `to` shut down) or
-/// either fails, `tell` told each piece's bytes.
+/// `to` takes no more (what it says may still be read), `tell` told each
+/// piece's bytes. An error when `from` failed: neither way goes on.
 async fn copy_counted(
     mut from: impl tokio::io::AsyncRead + Unpin,
     mut to: impl tokio::io::AsyncWrite + Unpin,
     tell: &impl Fn(u64),
-) {
+) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let mut buffer = vec![0; 64 * 1024];
     loop {
-        let read = match from.read(&mut buffer).await {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
-        };
+        let read = from.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
         if to.write_all(&buffer[..read]).await.is_err() {
-            return;
+            return Ok(());
         }
         tell(read as u64);
     }
     let _ = to.shutdown().await;
+    Ok(())
 }
 
 #[cfg(test)]

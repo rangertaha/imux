@@ -421,6 +421,16 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
                 Subject::User => (Kind::User, days.unwrap_or(365)),
             };
             let mut body = cert::body(kind, name, &cert::key_from_text(key)?, role, now(), days);
+            // No longer than the CA's own: it would stop being taken
+            // then, whatever it says.
+            let ends = Cert::from_text(ca_cert.trim())?.body()?.not_after;
+            if ends < body.not_after {
+                body.not_after = ends;
+                eprintln!(
+                    "imux mesh: it lasts {}, not {days} days: the CA's certificate ends then",
+                    lasting(ends)
+                );
+            }
             body.tags.clone_from(tags);
             body.sessions.clone_from(sessions);
             body.open.clone_from(open);
@@ -700,6 +710,16 @@ fn yubikey_slots(_: Option<u32>) -> Result<String, String> {
     Err(NO_PIV.to_owned())
 }
 
+/// From now to `ends`, in days, hours or minutes.
+fn lasting(ends: u64) -> String {
+    let left = ends.saturating_sub(now());
+    match left {
+        0..7200 => format!("{} minutes", left / 60),
+        7200..172_800 => format!("{} hours", left / 3600),
+        _ => format!("{} days", left / 86400),
+    }
+}
+
 /// `imux mesh login`: a session certificate for `node`'s key, signed by
 /// the person's, its chain written where `[ca] chain` reads it.
 pub(crate) fn login(
@@ -725,6 +745,14 @@ pub(crate) fn login(
     if user.kind != Kind::User as i32 || user.key != person.public().encode_protobuf() {
         return Err("the chain is not this person's key's".to_owned());
     }
+    let ends = cert::chain_end(&chain).ok_or("a chain that does not read")?;
+    if ends <= now() {
+        return Err(
+            "the person's chain has ended, and no node takes it: have a new one signed \
+             (imux mesh ca sign user); the last login is left as it was"
+                .to_owned(),
+        );
+    }
     let host = crate::tokenkey::host();
     let mut body = cert::body(
         Kind::Session,
@@ -734,7 +762,14 @@ pub(crate) fn login(
         now(),
         0,
     );
-    body.not_after = now().saturating_add(how.hours.saturating_mul(3600));
+    body.not_after = now()
+        .saturating_add(how.hours.saturating_mul(3600))
+        .min(ends);
+    let lasts = if body.not_after == ends {
+        format!("{} (its chain ends then)", lasting(ends))
+    } else {
+        format!("{} hours", how.hours)
+    };
     let session = Cert::sign(&body, person.as_ref())?;
     let out = match &how.out {
         Some(file) => Chain::File(file.clone()),
@@ -744,8 +779,8 @@ pub(crate) fn login(
     // the node's config reading.
     out.write(&format!("{}\n{}", session.to_text(), text.trim()))?;
     Ok(format!(
-        "{} for {} hours: {out} (`[ca] chain`; imux call mesh.reload)",
-        user.name, how.hours,
+        "{} for {lasts}: {out} (`[ca] chain`; imux call mesh.reload)",
+        user.name,
     ))
 }
 

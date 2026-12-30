@@ -172,6 +172,7 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one person's logins, in turn")]
 fn a_person_logs_in_with_their_key_and_chain() {
     let dir = std::env::temp_dir().join(format!("imux-mesh-login-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -247,6 +248,37 @@ fn a_person_logs_in_with_their_key_and_chain() {
     assert!(!dir.join("imux/mesh/session.chain").exists());
     let shown = mesh(&["cert", "show", "kept:session"], &dir);
     assert!(shown.contains("alice@"), "{shown}");
+    // A chain that ends sooner than the hours asked: no longer than it.
+    let short = mesh(
+        &[
+            "ca",
+            "sign",
+            "--dir",
+            &path("ca"),
+            "user",
+            "alice",
+            "--key",
+            alice.trim(),
+            "--days",
+            "1",
+        ],
+        &dir,
+    );
+    std::fs::write(dir.join("short.chain"), &short).unwrap();
+    let said = mesh(
+        &[
+            "login",
+            "--user-key",
+            &path("alice.key"),
+            "--user-chain",
+            &path("short.chain"),
+            "--hours",
+            "100",
+        ],
+        &dir,
+    );
+    assert!(said.contains("its chain ends then"), "{said}");
+    assert!(!said.contains("100 hours"), "{said}");
     // Someone else's key with alice's chain: refused.
     mesh(&["key", "new", &path("mallory.key")], &dir);
     let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))

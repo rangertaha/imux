@@ -1134,7 +1134,10 @@ pub struct Node {
     /// Each peer's connections, and the way each goes.
     remotes: HashMap<PeerId, HashMap<u64, String>>,
     /// The connections whose peers were told the revocations held.
-    told_revocations: HashSet<(PeerId, u64)>,
+    told_revocations: HashSet<(PeerId, u64, u64)>,
+    /// The list `[ca] revocations` names, as last read: told as those
+    /// kept are, never kept with them.
+    named_revocations: Option<String>,
     /// The session sides of channels peers opened here.
     channels: Channels,
     /// The pane streams each peer has open here.
@@ -1202,6 +1205,7 @@ impl Node {
             ran: mpsc::channel(64),
             remotes: HashMap::new(),
             told_revocations: HashSet::new(),
+            named_revocations: None,
             presented: HashMap::new(),
             told_connected: HashMap::new(),
             presenting: HashMap::new(),
@@ -1248,7 +1252,7 @@ impl Node {
             .as_ref()
             .and_then(|ca| ca.revocations.clone());
         if let Some(text) = named {
-            node.take_revocations_told(&text, "the CA's", Keep::No);
+            node.take_named(&text);
         }
         for text in kept {
             node.take_revocations_told(&text, "one kept", Keep::No);
@@ -1397,28 +1401,57 @@ impl Node {
         }
     }
 
-    /// Tells the peers newly connected, once let in, the revocations held:
-    /// one that was away when they were published has them all the same.
+    /// The list `[ca] revocations` names, `text`, taken: told on when it
+    /// checks out.
+    fn take_named(&mut self, text: &str) {
+        match self.take_revocations(text, Keep::No) {
+            Ok(_) => self.named_revocations = Some(crate::trust::kept_form(text)),
+            Err(err) => eprintln!("imux mesh: revocation list (the CA's) refused: {err}"),
+        }
+    }
+
+    /// Tells the peers let in the revocations held, each list once a
+    /// connection: one that was away when a list was published has it all
+    /// the same, and so has one connected when this node had it another
+    /// way (another session's, mesh.toml's).
     fn tell_revocations(&mut self) {
         let remotes = &self.remotes;
         self.told_revocations
-            .retain(|(peer, link)| remotes.get(peer).is_some_and(|all| all.contains_key(link)));
-        if self.config.ca.is_none() || self.here.trust.revocations.is_empty() {
+            .retain(|(peer, link, _)| remotes.get(peer).is_some_and(|all| all.contains_key(link)));
+        if self.config.ca.is_none() {
             return;
         }
-        let untold: Vec<(PeerId, u64)> = self
+        let kept = &self.here.trust.revocations;
+        let named = self
+            .named_revocations
+            .iter()
+            .filter(|named| !kept.contains(named));
+        let lists: Vec<(u64, &String)> = kept
+            .iter()
+            .chain(named)
+            .map(|list| {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut hasher = std::hash::DefaultHasher::new();
+                list.hash(&mut hasher);
+                (hasher.finish(), list)
+            })
+            .collect();
+        if lists.is_empty() {
+            return;
+        }
+        let links: Vec<(PeerId, u64)> = self
             .remotes
             .iter()
             .filter(|(peer, _)| self.gate.lets_in(peer))
             .flat_map(|(peer, links)| links.keys().map(|link| (*peer, *link)))
-            .filter(|told| !self.told_revocations.contains(told))
             .collect();
-        for (peer, link) in untold {
-            for list in &self.here.trust.revocations {
-                let said = json!({ "topic": "revocations", "data": list, "at_ms": now_ms() });
-                self.net.tell(peer, &said);
+        for (peer, link) in links {
+            for (which, list) in &lists {
+                if self.told_revocations.insert((peer, link, *which)) {
+                    let said = json!({ "topic": "revocations", "data": list, "at_ms": now_ms() });
+                    self.net.tell(peer, &said);
+                }
             }
-            self.told_revocations.insert((peer, link));
         }
     }
 
@@ -2204,7 +2237,11 @@ impl Node {
             return Ok(self.config.name_of(&peer).unwrap_or("?").to_owned());
         }
         let role = admitted.role;
-        self.admitted.insert(peer, (grant.name.clone(), admitted));
+        let until = admitted.until;
+        let had = self
+            .admitted
+            .insert(peer, (grant.name.clone(), admitted))
+            .and_then(|(_, had)| had.until);
         self.chains.insert(peer, chain);
         self.proofs.insert(peer, text.to_owned());
         // Its own admission: its grant changed (narrowed by the
@@ -2227,7 +2264,8 @@ impl Node {
         }));
         // Connected before it was admitted, so never told: told now, as
         // a peer of the file is as it connects.
-        if !self.told_connected.contains_key(&peer) {
+        // Its certificate renewed: told again, with when it ends now.
+        if !self.told_connected.contains_key(&peer) || had != until {
             let addr = self
                 .remotes
                 .get(&peer)
@@ -2915,7 +2953,7 @@ impl Node {
         // against the `[ca]` reloaded (its root, most, tags), and the
         // peers made again from what is left.
         if let Some(list) = list {
-            self.take_revocations_told(&list, "the CA's", Keep::No);
+            self.take_named(&list);
         }
         // `[ca]` taken away waits for a restart, as the answer says: the
         // admissions stand until then.
