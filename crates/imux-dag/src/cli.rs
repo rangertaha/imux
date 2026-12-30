@@ -538,6 +538,11 @@ impl Run {
             let pane = self.open(name, true)?;
             panes.insert(name.clone(), pane);
         }
+        // Each at its gate first: its terminal echoes nothing from then
+        // on, so what it is given is not in its output.
+        for &pane in panes.values() {
+            imux_kernel::stream::Streams::wait_for(&mut self.session, pane, &["gate"], CALL)?;
+        }
         // The pipes join them to the tasks running already too (the rest
         // of a group one of which is tried again).
         let mut ends = panes.clone();
@@ -1093,7 +1098,21 @@ impl Run {
             }
         }
         self.drain();
-        Ok(self.scheduler.succeeded())
+        self.outcome()
+    }
+
+    /// Whether the plan went well, every task's run over: not when what a
+    /// pipe carried to a file was lost.
+    fn outcome(&self) -> Result<bool, String> {
+        match self.kept.lost() {
+            Some(why) if self.scheduler.succeeded() => Err(why),
+            why => {
+                if let Some(why) = why {
+                    say(&format!("FAIL  {why}"));
+                }
+                Ok(self.scheduler.succeeded())
+            }
+        }
     }
 
     /// What the pipes carry arrives before the run is over.

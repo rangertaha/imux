@@ -72,8 +72,9 @@ only given to the task: it may hold lines (a certificate, JSON). Only
 NUL, which no program can be given, is refused in either. A cycle is
 told by the tasks on it only. The run's summary says why each task failed (`exit 2`, `killed (Killed)`,
 `refused`, `not started: …`). A task tried again after the tasks feeding it have ended is
-given what their pipes carried (up to 16 MiB a pipe), then its input's
-end. Tasks joined by pipes start together: each opens at a gate,
+given what their pipes carried (up to 16 MiB a pipe: past that the run
+fails, saying so), then its input's end; through a pipe with `eof = true`, from the start too while they still
+run. Tasks joined by pipes start together: each opens at a gate,
 the pipes connect, and the gates open once every reader listens, so
 nothing is lost; a task cannot need one it is piped to, nor a cycle run
 through pipes. A task piped from `stdout` or `stderr` has them apart (stderr shown

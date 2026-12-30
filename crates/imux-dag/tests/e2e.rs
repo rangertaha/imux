@@ -362,7 +362,7 @@ fn a_reader_tried_again_is_given_more_than_the_pipes_hold_and_its_end() {
     let out = session.plan(&format!(
         r#"
         [task.produce]
-        run = "seq 200000"
+        run = "seq 800000"
         [task.consume]
         run = "if [ -e {marker} ]; then echo got-$(wc -l); else touch {marker}; cat >/dev/null; exit 1; fi"
         retry = 1
@@ -385,7 +385,135 @@ fn a_reader_tried_again_is_given_more_than_the_pipes_hold_and_its_end() {
         .filter(|line| line.starts_with("got-"))
         .map(|line| line.split_whitespace().collect::<String>())
         .collect();
-    assert_eq!(piped, ["got-200000"], "{said}");
+    assert_eq!(piped, ["got-800000"], "{said}");
+}
+
+#[test]
+fn a_reader_that_read_nothing_is_given_all_of_it_when_tried_again() {
+    let session = Session::start("dag-retry-unread");
+    let marker = session.dir.join("tried");
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "seq 800000"
+        [task.consume]
+        run = "if [ -e {marker} ]; then echo got-$(wc -l); else touch {marker}; sleep 1; exit 1; fi"
+        retry = 1
+        timeout = "60s"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "consume.input"
+        eof = true
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    let piped: Vec<String> = said
+        .lines()
+        .filter(|line| line.starts_with("got-"))
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(piped, ["got-800000"], "{said}");
+}
+
+/// A plan whose reader fails once, after `first`, and counts what it is
+/// given when tried again: what the run said, and whether it went well.
+#[cfg(target_os = "linux")]
+fn counted_again(name: &str, produce: &str, first: &str) -> (String, bool) {
+    let session = Session::start(name);
+    let marker = session.dir.join("tried");
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "{produce}"
+        [task.consume]
+        run = "if [ -e {marker} ]; then echo got-$(wc -l); else touch {marker}; {first}; exit 1; fi"
+        retry = 1
+        timeout = "90s"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "consume.input"
+        eof = true
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = [out.stdout, out.stderr].concat();
+    (
+        String::from_utf8_lossy(&said).into_owned(),
+        out.status.success(),
+    )
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_reader_tried_again_early_is_given_all_however_much() {
+    // 24 MB, past what is kept, most of it after the second try.
+    let produce = "seq 1000000 1100000; sleep 3; seq 1000000 3900000";
+    let (said, well) = counted_again("dag-retry-early", produce, "sleep 1");
+    assert!(well, "{said}");
+    assert!(said.contains("got-3000002"), "{said}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_reader_tried_again_too_late_to_be_given_all_fails_the_run() {
+    let produce = "seq 1000000 3900000; sleep 1";
+    let (said, well) = counted_again("dag-retry-late", produce, "wc -l >/dev/null");
+    assert!(!well, "{said}");
+    assert!(said.contains("carried more than 16 MiB"), "{said}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_slow_reader_is_given_every_line_of_a_fast_writer() {
+    let session = Session::start("dag-slow-reader");
+    let out = session.plan(
+        r#"
+        [task.produce]
+        run = "seq 1000000 1900000 | sed -u ''"
+        [task.consume]
+        run = "sleep 8; echo got-$(wc -l)"
+        timeout = "90s"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "consume.input"
+        eof = true
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("got-900001"), "{said}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_pipe_into_a_full_disk_is_said_and_fails_the_run() {
+    let session = Session::start("dag-full");
+    let out = session.plan(
+        r#"
+        [task.produce]
+        run = "echo kept"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "file:/dev/full"
+        "#,
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("/dev/full: No space left"), "{said}");
 }
 
 #[test]
