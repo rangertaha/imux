@@ -2342,8 +2342,6 @@ impl Session {
 
     fn event(&mut self, id: u64, event: Event) {
         self.metrics.input();
-        // Who typed a key that still waits here, when not who types now.
-        let mut waited = None;
         let handed = match event {
             Event::Resize(cols, rows) => {
                 if let Some(client) = self.clients.get_mut(&id) {
@@ -2367,7 +2365,7 @@ impl Session {
                     self.enter(&view);
                     let waits = !self.manager.pending_keys().is_empty();
                     let before = self.typists.insert(view, id);
-                    waited = before.filter(|before| waits && *before != id);
+                    self.end_waiting_key(before.filter(|before| waits && *before != id));
                 }
                 let config = self.manager.config();
                 let os = self
@@ -2454,17 +2452,16 @@ impl Session {
         if let Some(focused) = self.focused_pane() {
             self.sizers.worked_in.insert(focused, self.active.clone());
         }
-        self.typed_effects(id, waited, effects);
+        self.effects(Some(id), effects);
     }
 
-    /// Does the `effects` of client `id`'s key. A key that waited runs as
-    /// another's ends the wait: the first is its own client's, `waited`.
-    fn typed_effects(&mut self, id: u64, waited: Option<u64>, mut effects: Vec<Effect>) {
-        if let Some(before) = waited.filter(|_| !effects.is_empty()) {
-            let first = effects.remove(0);
-            self.effects(Some(before), vec![first]);
+    /// Ends the wait of a key client `theirs` typed, before another's: what
+    /// it runs is its own client's.
+    fn end_waiting_key(&mut self, theirs: Option<u64>) {
+        if theirs.is_some() {
+            let effects = self.manager.end_waiting_keys();
+            self.effects(theirs, effects);
         }
-        self.effects(Some(id), effects);
     }
 
     /// Does what i3tui asked of the host, after client `by`'s key (none: a
@@ -7204,6 +7201,7 @@ impl Session {
             self.ending = Some("the last pane closed".to_owned());
         }
         self.had_panes = has_panes;
+        self.tell_focus();
         // In debug mode, where the time went, on the bar each second.
         if self.metrics.phases.shown() && profiled_at.elapsed() >= Duration::from_secs(1) {
             let line = self.metrics.phases.line(profiled_at.elapsed());
@@ -7213,6 +7211,29 @@ impl Session {
             dirty = true;
         }
         dirty | self.show_tasks()
+    }
+
+    /// Tells the programs that asked whether their pane has the focus: it
+    /// is the one a person types in, their own terminal's window focused.
+    fn tell_focus(&self) {
+        if !self.shell.focus_heard() {
+            return;
+        }
+        let typists = self.clients.values();
+        let focused: Vec<u64> = typists
+            .filter(|client| client.focused && client.may_input())
+            .filter_map(|client| {
+                let view = client.shown();
+                let tree = if view == self.active {
+                    self.manager.tree()
+                } else {
+                    self.views.get(view)?.tree()
+                };
+                let pane = self.manager.shown_pane(tree.focused()?);
+                crate::nu::runs_as(&self.manager.pane_report(pane)?)
+            })
+            .collect();
+        self.shell.tell_focus(&focused);
     }
 
     /// The panes closed by any way left out of every view no client has

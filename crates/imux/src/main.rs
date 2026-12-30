@@ -2475,7 +2475,14 @@ fn trigger_line(action: &str, params: &[String]) -> Result<String, String> {
             return Err(format!("{param:?}: a parameter's name is one word"));
         }
         // A comma bare would end the command: what follows it is another.
-        if value.contains(',') || value.contains(char::is_whitespace) {
+        let quoted = value.contains(',') || value.contains(char::is_whitespace);
+        // One at its end would keep the closing quote from closing.
+        if quoted && value.ends_with('\\') {
+            return Err(format!(
+                "{param:?}: a value ending in \\: give it with imux call action.trigger"
+            ));
+        }
+        if quoted {
             let _ = write!(line, " {key}=\"{value}\"");
         } else {
             let _ = write!(line, " {key}={value}");
@@ -3725,6 +3732,9 @@ mod tests {
             Ok("trigger greet name=\"hi,kill\"".to_owned())
         );
         assert!(super::trigger_line("greet", &["a,kill=1".to_owned()]).is_err());
+        // It would keep its quote open, and the next value's words bare.
+        let open = ["name=a b\\".to_owned(), "x=c,open,note zz".to_owned()];
+        assert!(super::trigger_line("greet", &open).is_err());
         assert_eq!(
             super::trigger_line("deploy", &["env=two words".to_owned()]),
             Ok("trigger deploy env=\"two words\"".to_owned())

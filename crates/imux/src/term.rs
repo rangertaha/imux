@@ -2087,6 +2087,7 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        self.shell.hears_focus(self.id, None);
         // A closed pane ends its program, as closing a terminal would.
         {
             let mut child = self
@@ -2258,9 +2259,10 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
     let mut partial = imux_kernel::plain::Plain::default();
     // And for the watch (`:/ ERROR`).
     let mut watched = imux_kernel::plain::Plain::default();
+    let mut hears_focus = false;
     let _ = imux_kernel::read::each_chunk(reader, 64 * 1024, |chunk| {
         let n = chunk.len();
-        let (replies, title, rang, oscs) = {
+        let (replies, title, rang, oscs, focus) = {
             // Parsed a slice at a time, the lock let go between them: the
             // screen is drawn, and keys reach the pane, while a heavy
             // chunk is parsed.
@@ -2282,6 +2284,7 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
             let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
             reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
             reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
+            let focus = parser.screen().focus_reports();
             let events = parser.callbacks_mut();
             let changed = std::mem::take(&mut events.titled)
                 .then(|| events.title.clone())
@@ -2291,8 +2294,13 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
                 changed,
                 events.bells != bells,
                 std::mem::take(&mut events.oscs),
+                focus,
             )
         };
+        if focus != std::mem::replace(&mut hears_focus, focus) {
+            let writer = focus.then_some(&reading.writer);
+            reading.shell.hears_focus(reading.id, writer);
+        }
         for (osc, token, row) in oscs {
             told(reading, osc, token.as_deref(), row);
         }
@@ -2331,6 +2339,7 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
         }
         true
     });
+    reading.shell.hears_focus(reading.id, None);
 }
 
 /// Counts the lines of `chunk` (with what was unended before, in `text`)
@@ -3822,11 +3831,12 @@ fn row_of(screen: &vt100::Screen) -> u64 {
 /// The text of rows `from` up to (not with) `to`, counted as [`row_of`]
 /// counts, and how many of them are no longer kept (scrolled out of the
 /// scrollback, or the screen made anew). With `last_cols`, only as many
-/// columns of the last row. The main screen's rows, whichever screen is
+/// columns of the last row. Whole lines, what a narrower pane hides of
+/// them too. The main screen's rows, whichever screen is
 /// shown (an editor opened since leaves them be) and wherever the view
 /// is scrolled to.
 fn rows_of(screen: &vt100::Screen, from: u64, to: u64, last_cols: Option<u16>) -> (String, u64) {
-    let (rows, cols) = screen.size();
+    let (rows, _) = screen.size();
     let top = screen.scrolled();
     // The first row still kept.
     let first = top.saturating_sub(screen.main_scrollback_len() as u64);
@@ -3836,12 +3846,12 @@ fn rows_of(screen: &vt100::Screen, from: u64, to: u64, last_cols: Option<u16>) -
     if start < end {
         let skip = usize::try_from(start - first).unwrap_or(usize::MAX);
         let take = usize::try_from(end - start).unwrap_or(usize::MAX);
-        lines.extend(screen.main_rows(0, cols.get()).skip(skip).take(take));
+        lines.extend(screen.main_rows(u16::MAX).skip(skip).take(take));
         if let (Some(width), true) = (last_cols, end == to)
             && let Some(last) = lines.last_mut()
         {
             let cut = screen
-                .main_rows(0, width.min(cols.get()))
+                .main_rows(width)
                 .nth(skip + take - 1)
                 .map(|(text, _)| text)
                 .unwrap_or_default();
@@ -4381,7 +4391,7 @@ impl Component for Terminal {
             ..at
         });
         if down && self.offset == 0 && self.copy.anchor.is_none() {
-            self.set_scrolling(false, pane);
+            return self.leave_copy(pane);
         }
         Outcome::Handled
     }
@@ -4473,7 +4483,8 @@ impl Component for Terminal {
             "reveal" => {
                 let (float, text) = reveal_said(rest);
                 self.set_scrolling(true, pane);
-                self.copy.float_back = float;
+                // Floated for a line before this one, it still goes back.
+                self.copy.float_back |= float;
                 // Searched once the pane is drawn at its new size; its
                 // indent kept, as the row it starts on holds it.
                 self.copy.reveal = Some(text.trim_end().to_owned());
@@ -4702,7 +4713,6 @@ impl Component for Terminal {
                 // `rows`.
                 "output_rows": self.output_rows(),
                 "top_row": top_row,
-                "columns": self.size.1,
                 "cursor_row": cursor_row,
                 "alternate": alternate,
                 // Another once the rows are counted anew (the scrollback

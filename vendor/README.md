@@ -55,6 +55,8 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
   each began on: what is there now is new.
 - **U+FFFD and a soft hyphen take a column** (`WrappedScreen::print`,
   `Screen::calculate_width`), as programs count them.
+- **Focus reports are a mode** (`CSI ? 1004 h`, `Screen::focus_reports`),
+  for imux to send them.
 - **What a narrower screen hides comes back** (`Row::resize_kept`): the
   main screen's lines keep their ends when it is made wider again, and in
   the scrollback, unless written to since.

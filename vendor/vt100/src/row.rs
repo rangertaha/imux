@@ -21,8 +21,10 @@ struct Cut {
     from: usize,
     cells: Vec<crate::Cell>,
     wrapped: bool,
-    /// The cursor's column, when it was hidden too.
-    cursor: Option<u16>,
+    /// How many columns the row had, whole.
+    cols: u16,
+    /// The cursor's column and the saved one's, when hidden too.
+    cursors: [Option<u16>; 2],
 }
 
 impl Row {
@@ -233,28 +235,42 @@ impl Row {
     /// [`Self::resize`] to `len`, what a narrower screen hides kept for a
     /// wider one (imux's patch).
     ///
-    /// `cursor`: its column when it is on this row, moved to where it is
-    /// now, back past an edge that hid it.
-    pub fn resize_kept(&mut self, len: u16, mut cursor: Option<&mut u16>) {
-        if let (Some(col), Some(cut)) = (cursor.as_deref_mut(), &self.cut) {
-            if let Some(hidden) = cut.cursor.filter(|_| *col + 1 >= self.cols()) {
-                *col = hidden;
+    /// `cursors`: the columns of the cursor and of the saved one, each
+    /// when it is on this row, moved to where it is now, back past an edge
+    /// that hid it.
+    pub fn resize_kept(&mut self, len: u16, mut cursors: [Option<&mut u16>; 2]) {
+        if let Some(cut) = &self.cut {
+            let edge = self.cols();
+            for (col, hidden) in cursors.iter_mut().zip(cut.cursors) {
+                if let (Some(col), Some(hidden)) = (col.as_deref_mut(), hidden) {
+                    if *col + 1 >= edge {
+                        *col = hidden;
+                    }
+                }
             }
         }
-        let hidden = cursor.map(|col| *col).filter(|col| *col >= len);
+        let hidden = cursors.map(|col| col.map(|col| *col).filter(|col| *col >= len));
+        // How wide it was whole, and whether it went on into the next.
+        let whole = self.cut.as_ref().map_or(self.cols(), |cut| cut.cols);
+        let wrapped = self.cut.as_ref().map_or(self.wrapped, |cut| cut.wrapped);
         self.whole();
-        let len = usize::from(len);
-        let cut = (len > 0 && self.used > len).then(|| {
+        let width = usize::from(len);
+        let cut = (width > 0 && self.used > width).then(|| {
             // A wide character the edge splits goes whole.
-            let from = len - usize::from(self.cells[len - 1].is_wide());
+            let from = width - usize::from(self.cells[width - 1].is_wide());
             Box::new(Cut {
                 from,
                 cells: self.cells[from..self.used].to_vec(),
-                wrapped: self.wrapped,
-                cursor: hidden,
+                wrapped,
+                cols: whole,
+                cursors: hidden,
             })
         });
-        self.resize(len.try_into().unwrap_or(u16::MAX), crate::Cell::new());
+        self.resize(len, crate::Cell::new());
+        if cut.is_none() && len == whole {
+            // A line can end a cell short, its next character wide.
+            self.wrapped = wrapped;
+        }
         self.cut = cut;
     }
 
@@ -266,6 +282,20 @@ impl Row {
             self.used = self.cells.len();
             self.wrapped = cut.wrapped;
         }
+    }
+
+    /// Its text and whether it wraps, what a narrower screen hides of it
+    /// with them (imux's patch): the first `width` columns.
+    pub fn whole_text(&self, width: u16) -> (String, bool) {
+        let mut contents = String::new();
+        if self.cut.is_none() {
+            self.write_contents(&mut contents, 0, width, false);
+            return (contents, self.wrapped);
+        }
+        let mut row = self.clone();
+        row.whole();
+        row.write_contents(&mut contents, 0, width, false);
+        (contents, row.wrapped)
     }
 
     pub fn wrap(&mut self, wrap: bool) {
@@ -683,24 +713,43 @@ mod tests {
         for (col, b) in (0..).zip(*b"abcdefgh") {
             assert!(row.set_ascii(col, b, attrs));
         }
-        row.resize_kept(5, None);
+        row.resize_kept(5, [None, None]);
         assert_eq!(text(&row), "abcde");
-        row.resize_kept(3, None);
-        row.resize_kept(6, None);
+        row.resize_kept(3, [None, None]);
+        row.resize_kept(6, [None, None]);
         assert_eq!(text(&row), "abcdef");
-        row.resize_kept(12, None);
+        row.resize_kept(12, [None, None]);
         assert_eq!((text(&row).as_str(), row.cols()), ("abcdefgh", 12));
         // The cursor after them goes back where it was.
         let mut col = 8;
         for (len, at) in [(5, 4), (3, 2), (6, 5), (12, 8)] {
-            row.resize_kept(len, Some(&mut col));
+            row.resize_kept(len, [Some(&mut col), None]);
             col = col.min(len - 1);
             assert_eq!(col, at);
         }
-        row.resize_kept(4, None);
+        row.resize_kept(4, [None, None]);
         assert!(row.set_ascii(0, b'x', attrs));
-        row.resize_kept(12, None);
+        row.resize_kept(12, [None, None]);
         assert_eq!(text(&row), "xbcd");
+    }
+
+    /// A line that ended a cell short, its next character wide, still
+    /// goes on into the next once the screen is as wide again.
+    #[test]
+    fn a_line_ended_short_by_a_wide_character_stays_joined() {
+        let attrs = crate::attrs::Attrs::default();
+        let mut row = Row::new(6);
+        for col in 0..5 {
+            assert!(row.set_ascii(col, b'a', attrs));
+        }
+        row.wrap(true);
+        row.resize_kept(3, [None, None]);
+        assert_eq!(row.whole_text(u16::MAX), (String::from("aaaaa"), true));
+        assert_eq!(row.whole_text(2).0, "aa");
+        row.resize_kept(6, [None, None]);
+        assert!(row.wrapped());
+        row.resize_kept(9, [None, None]);
+        assert!(!row.wrapped());
     }
 
     // An orphaned wide cell (wide flag set, no continuation) in a

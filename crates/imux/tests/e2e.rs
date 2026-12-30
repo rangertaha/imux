@@ -8799,6 +8799,14 @@ fn a_pane_floated_for_a_found_line_goes_back_to_its_place() {
         session.call("pane.list", "{}")[0]["status"]["copy_mode"] == false
     });
     wait_for("it back in its place", || shape() == before);
+    // Another line found in it while it floats: it still goes back.
+    for _ in 0..2 {
+        run(&format!("reveal {to} needle-7"));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert_ne!(shape(), before);
+    client.type_in("y");
+    wait_for("it back again", || shape() == before);
 }
 
 /// Session `name`, its config `config`.
@@ -8940,4 +8948,181 @@ fn mcp_wait_for_fresh_takes_no_line_shown_whole_again_as_new() {
         assert!(error, "the old line taken as new: {text}");
     });
     client.shows("it whole", |shown| shown.contains("NEEDLE"));
+}
+
+/// The same of a line not ended, the cursor on it, and text a program
+/// draws above the cursor as the pane changes width is new.
+#[test]
+fn mcp_wait_for_fresh_reads_whole_lines_as_the_width_changes() {
+    let session = Session::start("s6width");
+    let pane = hooked_bash(&session);
+    let client = Attached::to(&session, 30, 140);
+    let run = |line: &str| {
+        let sent = session.imux(&[
+            "send-keys",
+            "-t",
+            "s6width",
+            "-p",
+            &pane.to_string(),
+            line,
+            "Enter",
+        ]);
+        assert!(sent.status.success(), "{sent:?}");
+    };
+    let waits = |text: &str| {
+        let beside = session.call("pane.open", "{}")["pane"].clone();
+        std::thread::sleep(Duration::from_millis(500));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(1000));
+                session.call("pane.close", &format!(r#"{{"pane":{beside}}}"#));
+            });
+            let wanted =
+                serde_json::json!({"pane":pane,"text":text,"fresh":true,"timeout_ms":3000});
+            mcp_tool(&session, "wait_for", &wanted)
+        })
+    };
+    run("printf '%060dNEED%s' 0 LE; sleep 5");
+    client.shows("the line", |shown| shown.contains("NEEDLE"));
+    let (text, error) = waits("NEEDLE");
+    assert!(error, "the old line taken as new: {text}");
+    client.shows("it whole", |shown| shown.contains("NEEDLE"));
+    let draws = session.dir.join("draws.sh");
+    let script = r#"clear; printf 'a\nb\nc\nd\n'; n=0
+trap 'n=$((n+1)); printf "\0337\033[2;1HDRAWN$n\0338"' WINCH
+for i in {1..80}; do sleep 0.1; done
+"#;
+    std::fs::write(&draws, script).unwrap();
+    run(&format!("bash {}", draws.display()));
+    client.shows("the lines", |shown| shown.contains('d'));
+    let (text, error) = waits("DRAWN2");
+    assert!(!error, "what was drawn above was missed: {text}");
+}
+
+/// A program that asks (`CSI ? 1004 h`) hears its pane gain and lose the
+/// focus, and the person's own window too.
+#[test]
+fn a_program_that_asks_hears_of_the_focus() {
+    let session = Session::start("focus-told");
+    let mut client = Attached::to(&session, 30, 120);
+    client.shows("the session", |shown| shown.contains("Input"));
+    let pane = session.call("pane.list", "{}")[0]["pane"].clone();
+    let typed = "stty -echo; printf 'ready\\n\\033[?1004h'; cat -v";
+    let sent = session.imux(&["send-keys", "-t", "focus-told", typed, "Enter"]);
+    assert!(sent.status.success(), "{sent:?}");
+    // Sent with no line end: read on the next Enter.
+    let heard = |events: &str| {
+        wait_for(events, || {
+            session.call("pane.type", &format!(r#"{{"pane":{pane},"text":"\n"}}"#));
+            std::thread::sleep(Duration::from_millis(50));
+            let said = read_pane(&session, pane.as_u64().unwrap());
+            let said: String = said
+                .split("ready")
+                .last()
+                .unwrap()
+                .split_whitespace()
+                .collect();
+            said == events
+        });
+    };
+    heard("^[[I");
+    client.type_in("\x1b[O");
+    heard("^[[I^[[O");
+    client.type_in("\x1b[I");
+    heard("^[[I^[[O^[[I");
+    session.call("pane.open", "{}");
+    heard("^[[I^[[O^[[I^[[O");
+}
+
+/// A chart and a ladder take their settings while they show: the places
+/// a price is said with, and the last price's line.
+#[test]
+fn a_chart_and_a_ladder_are_drawn_as_their_source_asks() {
+    let session = Session::start("chart-look");
+    let client = Attached::to(&session, 40, 150);
+    let feed = |kind: &str, lines: &str| {
+        let opened = session.call("pane.open", &format!(r#"{{"kind":"{kind}"}}"#));
+        let pane = opened["pane"].to_string();
+        let send = ["stream", "--send", "-t", "chart-look", "-p", &pane, "feed"];
+        let mut feed = session
+            .command(&send)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = feed.stdin.take().unwrap();
+        std::io::Write::write_all(&mut said, lines.as_bytes()).unwrap();
+        (feed, said)
+    };
+    let chart =
+        r#"{"candles": [["09:30", 190, 192, 189, 191, 12], ["09:31", 191, 193, 190, 192, 9]]}"#;
+    let (mut sending, mut said) = feed("candles", &format!("{chart}\n"));
+    client.shows("the newest close's line", |shown| shown.contains("╌╌╌"));
+    let look = r#"{"decimals": 4, "last": 191.5}"#;
+    std::io::Write::write_all(&mut said, format!("{look}\n").as_bytes()).unwrap();
+    client.shows("the last price", |shown| shown.contains("191.5000"));
+    drop(said);
+    assert!(sending.wait().unwrap().success());
+    let book = r#"{"bids": [[99.5, 10]], "asks": [[100.5, 4]], "tick": 0.5, "decimals": 3}"#;
+    let (mut sending, said) = feed("ladder", &format!("{book}\n"));
+    client.shows("the ladder's places", |shown| shown.contains("100.500"));
+    drop(said);
+    assert!(sending.wait().unwrap().success());
+}
+
+/// A key that waits is its own person's, and another's key theirs.
+#[test]
+fn a_waiting_key_leaves_anothers_key_to_them() {
+    let config = "timeoutlen 5000\nbindsym $mod+z focus right\nbindsym $mod+z x split h\n";
+    let session = configured("two-waits", config);
+    let mut first = Attached::seeing(&session, 30, 100, Some("v"));
+    let mut second = Attached::seeing(&session, 30, 100, Some("v"));
+    let attached = || {
+        let shown = session.call("session.metrics", "{}");
+        shown["clients"].as_u64()
+    };
+    wait_for("both there", || attached() == Some(2));
+    first.type_in("\x1bz");
+    std::thread::sleep(Duration::from_millis(300));
+    second.type_in("\x1bE");
+    wait_for("one gone", || attached() == Some(1));
+    first.type_in("echo sti\"\"ll-here\r");
+    first.shows("the first still there", |shown| {
+        shown.contains("still-here")
+    });
+}
+
+/// `chat` with nothing said lets the next command run.
+#[test]
+fn chat_alone_lets_the_next_command_run() {
+    let session = Session::start("chat-then");
+    let ran = session.imux(&["run", "-t", "chat-then", "chat; open terminal"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let panes = session.call("pane.list", "{}");
+    assert_eq!(panes.as_array().map(Vec::len), Some(3), "{panes}");
+}
+/// A timer up in one view ends though someone types in another, and a
+/// script stops it from anywhere.
+#[test]
+fn a_timer_ends_as_someone_types_in_another_view() {
+    let session = Session::start("timer-views");
+    let mut alice = Attached::seeing(&session, 30, 100, Some("alice"));
+    alice.shows("the session", |shown| shown.contains("Input"));
+    let mut bob = Attached::seeing(&session, 30, 100, Some("bob"));
+    bob.shows("the session", |shown| shown.contains("Input"));
+    let up = |shown: &str| shown.contains('█');
+    for (line, stopped) in [("timer 9m", true), ("timer 3s", false)] {
+        // Typed last, hers is the view a script's command is for.
+        alice.type_in("a");
+        alice.shows("what alice typed", |shown| shown.contains('a'));
+        let set = session.imux(&["cmd", "-t", "timer-views", line]);
+        assert!(set.status.success(), "{set:?}");
+        alice.shows("the timer", up);
+        bob.type_in("w");
+        bob.shows("what bob typed", |shown| shown.contains('w'));
+        if stopped {
+            let out = session.imux(&["cmd", "-t", "timer-views", "timer cancel"]);
+            assert!(out.status.success(), "{out:?}");
+        }
+        alice.shows("no timer", |shown| !up(shown));
+    }
 }

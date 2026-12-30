@@ -22,7 +22,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use i3tui_components::ComponentEvent;
 use i3tui_components::ladder::{OrderCancelRequested, OrderRequested, PricePicked};
 use i3tui_components::{Candles, Feed, FeedSender, FeedStream, Ladder, feed_channel};
-use i3tui_kernel::{Element, Handled};
+use i3tui_kernel::{Cx, Element, Handled, Stream, StreamSender, component};
 use i3tui_tiles::{Chord, Component, ComponentPane, Outcome, PaneCtx, PaneView, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -33,6 +33,94 @@ use crate::table::Partial;
 
 /// What the pane's component tells, as its source hears it.
 type Told = Rc<RefCell<Vec<Value>>>;
+
+/// How a source asks for its prices to be drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Look {
+    /// The places they are said with, none by their size or the tick.
+    decimals: Option<usize>,
+    /// Gains red and losses green.
+    red_up: bool,
+    /// The last price, none the newest candle's.
+    last: Option<f64>,
+}
+
+impl Look {
+    /// `fields`' `decimals` and `colours`, those it has: null is the
+    /// default again.
+    fn read(mut self, fields: &Map<String, Value>) -> Result<Self, String> {
+        match fields.get("decimals") {
+            None => {}
+            Some(Value::Null) => self.decimals = None,
+            Some(places) => {
+                let places = number(Some(places)).filter(|n| (0.0..=10.0).contains(n));
+                let places = places.filter(|n| n.fract() == 0.0);
+                // Whole, and 10 at most.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let places = places.map(|n| n as usize);
+                self.decimals = Some(places.ok_or("decimals is a whole number, 0 to 10")?);
+            }
+        }
+        match fields.get("colours").map(Value::as_str) {
+            None => {}
+            Some(Some("red-up")) => self.red_up = true,
+            Some(Some("green-up")) => self.red_up = false,
+            Some(_) => return Err("colours is \"red-up\" or \"green-up\"".to_owned()),
+        }
+        Ok(self)
+    }
+}
+
+/// The look as it is now, and what draws the component again when it
+/// changes.
+#[derive(Default)]
+pub(crate) struct Looks(Mutex<(Look, Option<StreamSender<()>>)>);
+
+impl Looks {
+    fn held(&self) -> MutexGuard<'_, (Look, Option<StreamSender<()>>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `look` from now on.
+    fn set(&self, look: Look) {
+        let mut held = self.held();
+        if held.0 != look {
+            held.0 = look;
+            if let Some(drawn) = &held.1 {
+                let _ = drawn.send(());
+            }
+        }
+    }
+}
+
+/// A component drawn with the look of the moment.
+#[derive(Clone)]
+struct Looking {
+    looks: Arc<Looks>,
+    draw: Rc<dyn Fn(Look) -> Element>,
+}
+
+impl PartialEq for Looking {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.looks, &other.looks) && Rc::ptr_eq(&self.draw, &other.draw)
+    }
+}
+
+/// What `draw` makes of `looks`, made again at each change.
+fn looking(looks: &Arc<Looks>, draw: impl Fn(Look) -> Element + 'static) -> Element {
+    fn drawn(cx: &mut Cx, looking: &Looking) -> Element {
+        let (changed, _) = cx.use_stream::<()>(Stream::default());
+        let look = {
+            let mut held = looking.looks.held();
+            held.1 = Some(changed);
+            held.0
+        };
+        (looking.draw)(look)
+    }
+    let looks = Arc::clone(looks);
+    let draw = Rc::new(draw);
+    component(drawn, Looking { looks, draw })
+}
 
 /// A widget a source fills: what [`FedPane`] needs of it.
 pub(crate) trait Fed: Send + 'static {
@@ -46,9 +134,11 @@ pub(crate) trait Fed: Send + 'static {
     fn apply(&mut self, line: &Value, out: &FeedSender) -> Result<(), String>;
     /// Its title, as its source said.
     fn title(&self) -> Option<&str>;
+    /// How its source asks for its prices to be drawn.
+    fn look(&self) -> Look;
     /// The component, fed by `changes`, telling what's done in it on
-    /// `told`.
-    fn element(changes: FeedStream, told: &Told) -> Element;
+    /// `told`, drawn as `looks` says.
+    fn element(changes: FeedStream, told: &Told, looks: &Arc<Looks>) -> Element;
     /// It as text (`pane.read`, a search).
     fn text(&self) -> String;
     /// What `pane.list` says of it, past its kind and title.
@@ -122,7 +212,7 @@ fn candle_of(value: &Value) -> Result<Candle, String> {
 /// first.
 pub(crate) struct CandleFeed {
     candles: VecDeque<Placed>,
-    last: Option<f64>,
+    look: Look,
     title: Option<String>,
     /// How many candles were ever added: the newest one's key.
     added: u64,
@@ -239,7 +329,7 @@ impl Fed for CandleFeed {
     fn new() -> Self {
         Self {
             candles: VecDeque::new(),
-            last: None,
+            look: Look::default(),
             title: None,
             added: 0,
         }
@@ -249,12 +339,13 @@ impl Fed for CandleFeed {
         let Some(fields) = line.as_object() else {
             return Err("a line is a JSON object".to_owned());
         };
+        self.look = self.look.read(fields)?;
         if let Some(title) = fields.get("title") {
             self.title = title.as_str().map(str::to_owned);
         }
         if fields.get("clear") == Some(&Value::Bool(true)) {
             self.candles.clear();
-            self.last = None;
+            self.look.last = None;
             out.send(json!({"rows": []}));
         }
         if let Some(all) = fields.get("candles") {
@@ -283,7 +374,7 @@ impl Fed for CandleFeed {
             }
         }
         if let Some(last) = fields.get("last") {
-            self.last = number(Some(last));
+            self.look.last = number(Some(last));
         }
         Ok(())
     }
@@ -292,10 +383,15 @@ impl Fed for CandleFeed {
         self.title.as_deref()
     }
 
-    fn element(changes: FeedStream, told: &Told) -> Element {
+    fn look(&self) -> Look {
+        self.look
+    }
+
+    fn element(changes: FeedStream, told: &Told, looks: &Arc<Looks>) -> Element {
         let told = Rc::clone(told);
-        Candles::feed(Feed::stream(changes))
+        let chart = Candles::feed(Feed::stream(changes))
             .volume(true)
+            .last_line(true)
             .autofocus(true)
             .on_event(move |event: &ComponentEvent| {
                 if event.event == "submit" {
@@ -305,8 +401,11 @@ impl Fed for CandleFeed {
                     }
                     told.borrow_mut().push(said);
                 }
-            })
-            .into()
+            });
+        looking(looks, move |look| {
+            let chart = chart.clone().last(look.last).red_up(look.red_up);
+            chart.decimals(look.decimals).into()
+        })
     }
 
     fn text(&self) -> String {
@@ -330,6 +429,7 @@ impl Fed for CandleFeed {
 
     fn report(&self) -> Value {
         let last = self
+            .look
             .last
             .or_else(|| self.candles.back().map(|c| c.candle.close));
         json!({ "candles": self.candles.len(), "last": last })
@@ -391,6 +491,7 @@ pub(crate) struct LadderFeed {
     asks: Vec<(f64, f64)>,
     orders: Vec<Value>,
     last: Option<(f64, f64)>,
+    look: Look,
     title: Option<String>,
 }
 
@@ -424,6 +525,7 @@ impl Fed for LadderFeed {
             asks: Vec::new(),
             orders: Vec::new(),
             last: None,
+            look: Look::default(),
             title: None,
         }
     }
@@ -432,6 +534,7 @@ impl Fed for LadderFeed {
         let Some(fields) = line.as_object() else {
             return Err("a line is a JSON object".to_owned());
         };
+        self.look = self.look.read(fields)?;
         if let Some(title) = fields.get("title") {
             self.title = title.as_str().map(str::to_owned);
         }
@@ -483,9 +586,15 @@ impl Fed for LadderFeed {
         self.title.as_deref()
     }
 
-    fn element(changes: FeedStream, told: &Told) -> Element {
+    fn look(&self) -> Look {
+        self.look
+    }
+
+    fn element(changes: FeedStream, told: &Told, looks: &Arc<Looks>) -> Element {
         let (orders, cancels, picks) = (Rc::clone(told), Rc::clone(told), Rc::clone(told));
-        Element::from(Ladder::new("").stream(changes).autofocus(true))
+        let ladder = Ladder::new("").stream(changes).autofocus(true);
+        let ladder = move |look: Look| ladder.clone().decimals(look.decimals).into();
+        looking(looks, ladder)
             .on(move |order: &OrderRequested| {
                 let side = match order.side {
                     i3tui_components::ladder::Side::Buy => "buy",
@@ -554,6 +663,8 @@ struct State<W> {
     widget: W,
     /// Where the component's changes go.
     out: FeedSender,
+    /// How it's drawn, as the source asks.
+    looks: Arc<Looks>,
     lines: u64,
     last_error: Option<String>,
 }
@@ -611,6 +722,7 @@ impl<W: Fed> Feeding<W> {
                 let State {
                     widget,
                     out,
+                    looks,
                     lines,
                     last_error,
                 } = &mut *state;
@@ -620,6 +732,7 @@ impl<W: Fed> Feeding<W> {
                         *last_error = Some(why);
                     }
                 }
+                looks.set(widget.look());
             }
             if !self.shared.dirty.swap(true, Ordering::AcqRel) {
                 self.shell.waker.wake();
@@ -655,10 +768,12 @@ impl<W: Fed> FedPane<W> {
     /// A pane, its streams made; `saved` its name as kept.
     pub(crate) fn new(saved: Option<&Value>, shell: &Arc<Shell>) -> Self {
         let (out, changes) = feed_channel();
+        let looks = Arc::<Looks>::default();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 widget: W::new(),
                 out,
+                looks: Arc::clone(&looks),
                 lines: 0,
                 last_error: None,
             }),
@@ -679,7 +794,7 @@ impl<W: Fed> FedPane<W> {
             .to_owned();
         let told: Told = Rc::default();
         let waking = Arc::clone(shell);
-        let inner = ComponentPane::new(name.clone(), W::element(changes, &told))
+        let inner = ComponentPane::new(name.clone(), W::element(changes, &told, &looks))
             .tree_keys(false)
             .with_waker(Arc::new(move || waking.waker.wake()));
         Self {
@@ -919,6 +1034,28 @@ mod tests {
             let one = json!({ "candle": [time, 1, 2, 0.5, 1.5, 10] });
             let _ = candles.apply(&one, &out);
         }
+        // How it's drawn: a setting it doesn't have refuses the line.
+        let look = json!({"decimals": 3, "colours": "red-up", "last": 7.5});
+        assert_eq!(candles.apply(&look, &out), Ok(()));
+        let read = candles.look();
+        assert_eq!(
+            (read.decimals, read.red_up, read.last),
+            (Some(3), true, Some(7.5))
+        );
+        for bad in [
+            json!({"decimals": 1.5}),
+            json!({"decimals": 11}),
+            json!({"colours": "blue"}),
+        ] {
+            assert!(candles.apply(&bad, &out).is_err(), "{bad}");
+        }
+        assert_eq!(candles.look(), read);
+        let plain = json!({"decimals": null, "colours": "green-up"});
+        assert_eq!(candles.apply(&plain, &out), Ok(()));
+        assert_eq!(
+            (candles.look().decimals, candles.look().red_up),
+            (None, false)
+        );
         // One side wrong: neither taken.
         let half = json!({ "bids": [[1.5, 99]], "asks": "bad" });
         let bid = ladder.report()["bid"].clone();

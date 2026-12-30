@@ -25,14 +25,13 @@ book's instrument; `make demo` shows them in its markets chapter.
 
 ## Candles
 
-The top line reads out the candle under the crosshair (else the newest):
-its time, open, high, low, close, change and volume, coloured up or
-down. Under it are the candles: bodies in half blocks, so a row holds
-two price steps, and wicks as thin lines, in the up (green) or down
-(red) colour. A dashed line marks the last price across the chart, its
-price boxed on the axis to the right. Volume runs along the bottom in
-eighths of a row, in quieter tones of the same colours. The times sit
-under the plot.
+The candles have wicks as thin lines and bodies hollow when they closed
+up, filled when they closed down, in the up (green) or down (red)
+colour. A dashed line marks the last price across the chart, its price
+boxed on the axis to the left. Volume runs along the bottom in eighths
+of a row. In a pane wide enough, a line under it reads out the open,
+high, low and close of the candle under the crosshair (else the
+newest), coloured up or down.
 
 What the source writes, one JSON object a line, every field optional:
 
@@ -41,8 +40,8 @@ What the source writes, one JSON object a line, every field optional:
 | `candles` | every candle, oldest first: these replace what was there |
 | `candle` | one candle: replaces the newest if it has the same `time`, or an earlier one of the same full date and time; else is added after the newest |
 | `last` | the last price, for the dashed line (else the newest close) |
-| `title` | the pane's title and the readout's start |
-| `decimals` | places a price is said with (else from the prices' size) |
+| `title` | the pane's title |
+| `decimals` | places a price is said with, 0 to 10 (`null`, the default, from the prices' size) |
 | `colours` | `"red-up"` draws gains red and losses green, as markets in China, Japan and Korea do; `"green-up"` is the default |
 | `clear` | `true`: forget every candle first |
 

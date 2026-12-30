@@ -170,10 +170,18 @@ impl Grid {
         } else {
             at + usize::from(pos_diff)
         };
+        // The saved cursor's row, as it is moved below.
+        let saved = usize::from(if size.rows() < self.size.rows() {
+            let row = self.saved_pos.row.saturating_sub(pos_diff);
+            row.min(size.rows() - 1)
+        } else {
+            self.saved_pos.row + pos_diff
+        });
         for (n, row) in self.rows.iter_mut().enumerate() {
             if keeps {
                 let cursor = (n == at).then_some(&mut self.pos.col);
-                row.resize_kept(size.cols(), cursor);
+                let saved = (n == saved).then_some(&mut self.saved_pos.col);
+                row.resize_kept(size.cols(), [cursor, saved]);
             } else {
                 row.resize(size.cols(), crate::Cell::new());
             }
@@ -785,6 +793,8 @@ impl Grid {
 
             for row in &mut between[..num_reset] {
                 on_row(row);
+                // As wide as the screen it stays on.
+                row.resize(self.size.cols(), crate::Cell::new());
                 Self::blank_row(row, blank);
             }
 

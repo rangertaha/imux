@@ -9,6 +9,8 @@ const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
 const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
 /// Text past the last column stays on it (DECAWM off: imux's patch).
 const MODE_NO_WRAP: u8 = 0b0010_0000;
+/// Focus reports asked for, `CSI ? 1004 h` (imux's patch).
+const MODE_FOCUS: u8 = 0b0100_0000;
 
 /// How many erases are kept ([`Screen::erased`]; imux's patch).
 const ERASES: usize = 16;
@@ -338,19 +340,12 @@ impl Screen {
 
     /// The main screen's rows, oldest first: its scrollback's, then those
     /// it shows, whichever screen is shown and wherever the view is
-    /// scrolled to (imux's patch). Each the text of `width` columns from
-    /// `start`, and whether it wraps onto the next. The first is the one
-    /// [`Self::scrolled`] less [`Self::main_scrollback_len`] counts.
-    pub fn main_rows(
-        &self,
-        start: u16,
-        width: u16,
-    ) -> impl DoubleEndedIterator<Item = (String, bool)> + '_ {
-        self.grid.all_rows().map(move |row| {
-            let mut contents = String::new();
-            row.write_contents(&mut contents, start, width, false);
-            (contents, row.wrapped())
-        })
+    /// scrolled to (imux's patch). Each the text of its first `width`
+    /// columns, those a narrower screen hides too, and whether it wraps
+    /// onto the next. The first is the one [`Self::scrolled`] less
+    /// [`Self::main_scrollback_len`] counts.
+    pub fn main_rows(&self, width: u16) -> impl DoubleEndedIterator<Item = (String, bool)> + '_ {
+        self.grid.all_rows().map(move |row| row.whole_text(width))
     }
 
     /// The lines the main screen's scrollback keeps, whichever screen is
@@ -839,6 +834,13 @@ impl Screen {
     #[must_use]
     pub fn bracketed_paste(&self) -> bool {
         self.mode(MODE_BRACKETED_PASTE)
+    }
+
+    /// Whether the program asked to hear when its terminal gains or loses
+    /// the focus (imux's patch).
+    #[must_use]
+    pub fn focus_reports(&self) -> bool {
+        self.mode(MODE_FOCUS)
     }
 
     /// Returns the currently active [`MouseProtocolMode`].
@@ -1722,6 +1724,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                     self.screen.alternate_grid.clear();
                     self.screen.enter_alternate_grid();
                 }
+                [1004] => screen.set_mode(MODE_FOCUS),
                 [2004] => screen.set_mode(MODE_BRACKETED_PASTE),
                 _ => unhandled(self),
             }
@@ -1771,6 +1774,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                     screen.exit_alternate_grid();
                     self.decrc();
                 }
+                [1004] => screen.clear_mode(MODE_FOCUS),
                 [2004] => screen.clear_mode(MODE_BRACKETED_PASTE),
                 _ => unhandled(self),
             }

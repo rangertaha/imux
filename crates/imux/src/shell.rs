@@ -164,6 +164,9 @@ pub(crate) struct Shell {
     /// The lines holding each pattern left out, past [`WATCHED_MOST`]
     /// waiting at once ([`Shell::take_skipped`]).
     skipped: Mutex<HashMap<String, u64>>,
+    /// The terminals whose program hears of the focus (`CSI ? 1004 h`),
+    /// each with where it hears it and what it was told last.
+    focus: Mutex<HashMap<u64, (crate::streams::Writer, Option<bool>)>>,
     /// The last pane number given.
     next: AtomicU64,
     /// How many times a program has retitled its pane: the session
@@ -428,6 +431,48 @@ impl Shell {
     /// A number for a new pane.
     pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Terminal `id`'s program hears of the focus from now on, at
+    /// `writer`; none, it does no more.
+    pub(crate) fn hears_focus(&self, id: u64, writer: Option<&crate::streams::Writer>) {
+        let mut focus = self.focus.lock().unwrap_or_else(PoisonError::into_inner);
+        match writer {
+            Some(writer) => {
+                focus.entry(id).or_insert_with(|| (writer.clone(), None));
+            }
+            None => {
+                focus.remove(&id);
+            }
+        }
+    }
+
+    /// Whether a program hears of the focus.
+    pub(crate) fn focus_heard(&self) -> bool {
+        let focus = self.focus.lock().unwrap_or_else(PoisonError::into_inner);
+        !focus.is_empty()
+    }
+
+    /// Tells each program that hears of it whether its terminal has the
+    /// focus, one of `focused`, when that is news.
+    pub(crate) fn tell_focus(&self, focused: &[u64]) {
+        let mut news = Vec::new();
+        {
+            let mut focus = self.focus.lock().unwrap_or_else(PoisonError::into_inner);
+            for (id, (writer, told)) in focus.iter_mut() {
+                let now = focused.contains(id);
+                if told.replace(now) != Some(now) {
+                    news.push((writer.clone(), now));
+                }
+            }
+        }
+        for (writer, now) in news {
+            use std::io::Write as _;
+            let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+            // One that takes no input misses it, as it would a key.
+            let said: &[u8] = if now { b"\x1b[I" } else { b"\x1b[O" };
+            let _ = writer.write_all(said).and_then(|()| writer.flush());
+        }
     }
 
     /// Holds file `path`, made for a pane to come: the token that pane

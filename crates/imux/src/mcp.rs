@@ -1483,9 +1483,6 @@ struct Rows {
     /// text was from there up to the cursor's row, outside the prompt
     /// shown and in it. None once looked in from there.
     above: Option<(u64, (usize, usize))>,
-    /// The screen's width the last look: another shows the ends of lines
-    /// again, nothing new.
-    columns: Value,
     /// The numbering the rows were counted in the last look.
     numbering: Value,
     /// The last time it had been erased the last look.
@@ -1583,12 +1580,11 @@ impl Rows {
         {
             let (whole, prompt) = all(segments(from, &lines, shell["prompt_row"].as_u64()))?;
             let (now, now_shown) = (whole.saturating_sub(out), prompt.saturating_sub(shown));
-            if now > was_out && self.columns == shell["columns"] {
+            if now > was_out {
                 return Ok(Some(true));
             }
             self.above = Some((from, (now, was_shown.min(now_shown))));
         }
-        self.columns = shell["columns"].clone();
         if fresh && began && top < first {
             let (whole, prompt) = all(segments(top, &lines, shell["prompt_row"].as_u64()))?;
             let there = (whole.saturating_sub(out), prompt.saturating_sub(shown));
@@ -1663,6 +1659,10 @@ impl Rows {
             return out > 0 || (shown > 0 && still);
         }
         let (was_out, was_shown) = *self.before.get_or_insert((out, shown));
+        // A prompt shown on the row of a line not ended takes that line
+        // with it: what it held was there.
+        let taken = was_out.saturating_sub(out);
+        let was_shown = was_shown + taken.min(shown.saturating_sub(was_shown));
         self.before = Some((was_out.min(out), was_shown.min(shown)));
         out > was_out || (shown > was_shown && still)
     }
@@ -1942,6 +1942,15 @@ mod tests {
         assert!(!rows.seen(1, 1, 9, true));
         assert!(!rows.seen(1, 1, 9, true));
         assert!(rows.seen(2, 1, 9, true));
+        // Its command over, the prompt is on the row of a line it left
+        // unended: that line's text is no news there, more of it is.
+        let mut rows = Rows::default();
+        assert!(!rows.seen(1, 0, 9, true));
+        for _ in 0..3 {
+            assert!(!rows.seen(0, 1, 11, true));
+        }
+        assert!(!rows.seen(0, 2, 12, true));
+        assert!(rows.seen(0, 2, 12, true));
     }
 
     #[test]

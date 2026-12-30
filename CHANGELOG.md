@@ -31,6 +31,11 @@ version may break things).
 
 ### Added
 
+- The chart's `decimals` and `colours`, and the ladder's `decimals`, work: they
+  were documented and ignored. So does the chart's `last`, a dashed line with
+  its price boxed on the axis.
+- A program that asks (`CSI ? 1004 h`: vim, neovim, tmux) is told when its pane
+  gains or loses the focus, and when your terminal's window does.
 - `imux cloud` puts relays for your mesh on Google Cloud, with OpenTofu:
   `init`, `add relay eu us`, `list`, `remove`, `destroy`. It shows what it
   would do and what it may cost, and does nothing before you say yes. Without
@@ -232,6 +237,15 @@ version may break things).
 
 ### Fixed
 
+- `chat; split h` runs both commands, and so does any other that takes text
+  (`note`, `msg`) given none.
+- An agent waiting for new text (`wait_for` with `fresh`) reads whole lines
+  however wide the pane is, so a resize neither shows it old text as new nor
+  hides new text. A prompt on the row of a line left unended is no new text.
+- A pane the finder floated for a line goes back after a second one in it.
+- A timezone offset with a letter such as `字` in it crashed the session.
+- The saved cursor comes back past the edge of a pane made wide again, and a
+  line that ended at a wide character stays one line.
 - `:cp`, `:forward` and `:proxy` take a word in double quotes whole: a path
   with a space was cut in two.
 - A terminal pane ignored what some programs send: the cursor saved and put
@@ -296,6 +310,9 @@ version may break things).
 - A key bound to `exit`, `host switch` or `host view follow` that waits for a
   longer one acts for who pressed it, not everyone.
 - `bring` with a floating pane focused moves nothing.
+- A `:timer` ends when it is due while someone else types in another view, and
+  `imux cmd timer cancel` stops it from anywhere.
+- `bin ~/tools` and `bin tools` in the config find their programs again.
 - `imux dag /dev/stdin` given a here-document in zsh takes its relative paths
   from the current folder, not `/dev`.
 - `config issues` gives each line's own number and file when the config includes
