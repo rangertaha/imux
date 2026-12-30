@@ -1185,9 +1185,7 @@ impl Terminal {
         self.unseen_now(&mut pane);
         self.iterm = Some(pane);
         if let Some(pane) = self.iterm.as_mut() {
-            pane.edit.line.insert(&box_text(text));
-            pane.edit.colon = false;
-            pane.edit.completing = None;
+            pane.edit.pasted(text);
         }
         self.shared.dirty.store(true, Ordering::Release);
         true
@@ -1709,19 +1707,6 @@ fn last_lines(pieces: &[Piece], want: usize) -> Vec<Line> {
     }
     lines.reverse();
     lines
-}
-
-/// `text` pasted into the box as it may hold it: its line ends as `\n`,
-/// tabs kept, every other control character (an escape, a Ctrl+C) dropped
-/// as a terminal's paste drops them ([`super::pasted`]). The box sends its
-/// line to the shell as typed, so a control kept here would reach the
-/// shell's editor as a key.
-fn box_text(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .chars()
-        .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
-        .collect()
 }
 
 /// What the box sends a shell for `text` (Enter or Tab sent after it),

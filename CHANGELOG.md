@@ -242,6 +242,16 @@ version may break things).
 - `imux attach --view NAME` made a view of that name in each session switched to.
 - Charts: `"clear": false` cleared, a candle whose high and low don't hold its
   open and close was drawn, and a ladder's side took any number of levels.
+- A paste did nothing in a nushell, table or channels pane: it goes into the
+  box or the form's field.
+- A nushell value with a `time` column was drawn newest first whatever order
+  the line gave it.
+- `pane.read` of a table with a time column and no sort chosen gave the
+  source's order, not the newest first as drawn.
+- `sort` and `hide` in a table take a column whose key has spaces.
+- `make systemd` with another `PREFIX` or `BINDIR` installed a unit that ran
+  `~/.local/bin/imux`.
+- The channels pane kept listing the intents of a pane closed.
 - `imux fleet --inventory FILE add` left the file out without a word: it is
   refused.
 - `:!` and `exec` in a pane on `ssh web1 -p 2222` ran on port 22: ssh's options

@@ -238,3 +238,16 @@ fn a_line_stopped_and_an_answer_too_big_leave_the_next_line_alone() {
     assert_eq!(next(), Ok(Done::Value(json!(8))));
     let _ = std::fs::remove_file(&pid);
 }
+
+/// A `time` column makes a feed's table newest first: a value's rows stay
+/// as the line sorted them, drawn and read.
+#[test]
+fn a_value_with_a_time_keeps_the_order_it_came_in() {
+    let list = json!([{"time": "09:31", "price": 1}, {"time": "09:32", "price": 2}, {"time": "09:30", "price": 3}]);
+    let Shown::Table(mut table) = shown_of(list, &default_actions()) else {
+        panic!("records are a table");
+    };
+    let text = table.rows.text();
+    assert_eq!(text, "time\tprice\n09:31\t1\n09:32\t2\n09:30\t3");
+    assert_eq!(table.rows.model.time_field(), None, "nor as it is drawn");
+}

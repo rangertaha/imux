@@ -177,8 +177,11 @@ install: release ## Install imux to BINDIR (default ~/.local/bin)
 		install -Dm755 target/release/$$program $(BINDIR)/$$program && echo "installed $(BINDIR)/$$program"; \
 	done
 
+UNITS = $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/systemd/user
+
 systemd: install ## Install the systemd user unit (then enable imux@SESSION)
-	install -Dm644 contrib/systemd/imux@.service $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/systemd/user/imux@.service
+	install -d $(UNITS)
+	sed 's|%h/.local/bin/imux|$(abspath $(BINDIR))/imux|' contrib/systemd/imux@.service > $(UNITS)/imux@.service
 	systemctl --user daemon-reload
 	@echo "systemctl --user enable --now imux@$(SESSION)   # then: imux attach -t $(SESSION)"
 

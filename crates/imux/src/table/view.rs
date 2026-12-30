@@ -58,9 +58,23 @@ impl Rows {
         Ok(())
     }
 
-    /// The table as text: its headings and rows as sorted, a tab between
-    /// cells.
+    /// The table as text: its headings and rows as the table drawn sorts
+    /// them, a tab between cells.
     pub(crate) fn text(&mut self) -> String {
+        // With no sort chosen, one with a time has its newest first.
+        let time = self.model.time_field().map(str::to_owned);
+        let by_time = time.filter(|_| self.model.sort().is_none());
+        if let Some(time) = &by_time {
+            self.model.set_sort(Some((time, false)));
+        }
+        let text = self.text_as_sorted();
+        if by_time.is_some() {
+            self.model.set_sort(None);
+        }
+        text
+    }
+
+    fn text_as_sorted(&mut self) -> String {
         let model = &mut self.model;
         let (keys, names): (Vec<String>, Vec<&str>) = model
             .shown()
@@ -195,6 +209,13 @@ impl TableView {
         let outcome = Component::key(&mut self.pane, chord, pane);
         let unheard = !self.pane.take_unheard().is_empty() || self.tab_unheard.get();
         Pressed { outcome, unheard }
+    }
+
+    /// `text` pasted into what types in it, as a key is pressed: what the
+    /// keys before it opened is there to take it.
+    pub(crate) fn paste(&mut self, text: &str, size: (u16, u16), pane: &mut PaneCtx<'_>) {
+        self.catch_up(size);
+        <ComponentPane as Component>::paste(&mut self.pane, text, pane);
     }
 
     /// What was done in it since last asked, as its events' JSON.

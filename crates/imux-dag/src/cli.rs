@@ -707,11 +707,6 @@ impl Run {
         self.ended_by(pane, None, None, false);
     }
 
-    /// Task in pane `pane` ended with `code`, or killed by `signal` (its
-    /// name, as the session says it): a signal's end is said as one, its
-    /// code no code of the task's own. `open`: its pane is still there,
-    /// kept when the plan keeps them; one closed is never kept (nor
-    /// recorded as kept, a gate nobody could open).
     /// Says that `tasks` are skipped, as they need `failed`.
     fn skipped(&mut self, tasks: &[String], failed: &str) {
         for skip in tasks {
@@ -726,6 +721,11 @@ impl Run {
         }
     }
 
+    /// Task in pane `pane` ended with `code`, or killed by `signal` (its
+    /// name, as the session says it): a signal's end is said as one, its
+    /// code no code of the task's own. `open`: its pane is still there,
+    /// kept when the plan keeps them; one closed is never kept (nor
+    /// recorded as kept, a gate nobody could open).
     fn ended_by(&mut self, pane: u32, code: Option<u32>, signal: Option<&str>, open: bool) {
         let how = signal.map_or_else(
             || {

@@ -161,8 +161,7 @@ impl super::Session {
         if !self.fdc3.daemon.connected() {
             self.fdc3_daemon_connect(now);
         }
-        let open = self.open_panes();
-        let effects = self.fdc3.forget_closed(&open);
+        let effects = self.fdc3_forget_closed();
         if !effects.is_empty() {
             self.fdc3_deliver(effects, None, now);
         }

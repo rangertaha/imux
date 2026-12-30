@@ -124,3 +124,18 @@ fn what_the_mouse_chose_in_a_focused_table_is_asked_of_the_session() {
     let again = pane.asked();
     assert!(matches!(again, Outcome::Handled), "asked once: {again:?}");
 }
+
+#[test]
+fn a_table_with_a_time_is_read_newest_first_as_it_is_drawn() {
+    let (mut rows, _changes) = super::view::Rows::new();
+    let lines = [
+        json!({"schema": {"title": "T", "columns": [{"key": "time"}, {"key": "Last price"}]}}),
+        json!({"rows": [{"time": "09:30", "Last price": 1}, {"time": "09:31", "Last price": 2}]}),
+    ];
+    for line in lines {
+        assert_eq!(rows.apply(line, "09:32"), Ok(()));
+    }
+    let text = rows.text();
+    assert!(text.ends_with("09:31\t2\n09:30\t1"), "{text}");
+    assert_eq!(rows.model.sort(), None, "none chosen, none kept");
+}

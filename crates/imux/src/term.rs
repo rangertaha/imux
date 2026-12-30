@@ -3381,6 +3381,26 @@ fn ssh_kept(flags: &[(char, Option<String>)], autossh: bool) -> Vec<String> {
     kept
 }
 
+/// mosh's and et's long options that take a value.
+const LONG_VALUED: [&str; 16] = [
+    "-ssh",
+    "-client",
+    "-server",
+    "-predict",
+    "-port",
+    "-username",
+    "-command",
+    "-tunnel",
+    "-reversetunnel",
+    "-jumphost",
+    "-jport",
+    "-keepalive",
+    "-logdir",
+    "-terminal-path",
+    "-family",
+    "-bind-server",
+];
+
 /// Reads the flags of one word (`-Ap`, its value in it or the next word
 /// of `rest`), those in `valued` taking one.
 fn flags_of<'a>(
@@ -3419,12 +3439,12 @@ fn remote_of(args: &[String]) -> Option<Remote> {
         "autossh" => (format!("{SSH_VALUED}M"), true),
         // mosh's and et's options are mostly long, their own.
         "mosh" => ("p".to_owned(), false),
-        "et" => ("pcutr".to_owned(), false),
+        "et" => ("pcutrkl".to_owned(), false),
         _ => return None,
     };
     let mut flags: Vec<(char, Option<String>)> = Vec::new();
     let mut rest = args[1..].iter();
-    let mut more = ssh;
+    let mut more = program != "mosh";
     let dest = loop {
         let arg = rest.next()?;
         if arg == "--" {
@@ -3435,12 +3455,15 @@ fn remote_of(args: &[String]) -> Option<Remote> {
             break arg;
         };
         if group.starts_with('-') {
-            // `--ssh=…`: mosh's, holding its value.
+            // `--ssh=…` holds its value, `--port 2022` is before it.
+            if LONG_VALUED.contains(&group) {
+                rest.next();
+            }
             continue;
         }
         flags_of(group, &valued, &mut rest, &mut flags);
     };
-    // ssh reads options after the host too (`ssh web1 -p 2222`), up to
+    // ssh and et read options after the host too (`ssh web1 -p 2222`), up to
     // the command it runs there.
     while more
         && let Some(group) = rest.next().and_then(|arg| arg.strip_prefix('-'))
@@ -6059,6 +6082,14 @@ mod tests {
         assert_eq!(
             connect("et -p 2022 me@web1").as_deref(),
             Some("ssh me@web1")
+        );
+        assert_eq!(
+            connect("et --port 2022 web1 -u me").as_deref(),
+            Some("ssh me@web1")
+        );
+        assert_eq!(
+            connect("mosh --ssh ssh --predict=always web1 top").as_deref(),
+            Some("ssh web1")
         );
         assert_eq!(connect("et -u me web1").as_deref(), Some("ssh me@web1"));
         // What changes the session is left out: forwards, -N, -T, -f, a

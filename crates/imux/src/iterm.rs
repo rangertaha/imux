@@ -67,6 +67,19 @@ pub(crate) struct Completing {
     pub(crate) at: usize,
 }
 
+/// `text` pasted into the box as it may hold it: its line ends as `\n`,
+/// tabs kept, every other control character (an escape, a Ctrl+C) dropped
+/// as a terminal's paste drops them (`pasted`). The box sends its
+/// line to the shell as typed, so a control kept here would reach the
+/// shell's editor as a key.
+fn box_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect()
+}
+
 /// The input box.
 #[derive(Debug, Default)]
 pub(crate) struct Iterm {
@@ -113,6 +126,13 @@ impl Iterm {
             .collect();
         list.reverse();
         list
+    }
+
+    /// `text` pasted into the box, never run by itself.
+    pub(crate) fn pasted(&mut self, text: &str) {
+        self.line.insert(&box_text(text));
+        self.colon = false;
+        self.completing = None;
     }
 
     /// `line` was run from the box: kept for Up, the box emptied.

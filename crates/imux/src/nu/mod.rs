@@ -554,6 +554,9 @@ fn text_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a column's key begins with, before its field's name.
+const COLUMN_KEY: &str = "field ";
+
 /// A table of `list`: records' fields as columns (in the order first
 /// seen), anything else one `value` column; each row's FDC3 context.
 fn table_of(list: &[Value], actions: &[Action]) -> Held {
@@ -570,6 +573,10 @@ fn table_of(list: &[Value], actions: &[Action]) -> Held {
     } else {
         columns.push("value".to_owned());
     }
+    // Not by its name alone: a table drawn takes a column of key `time` for
+    // a feed's and has its newest rows first, and these are in the order
+    // the line gave them.
+    let key_of = |name: &str| format!("{COLUMN_KEY}{name}");
     let numeric = |name: &str| {
         list.iter()
             .filter_map(|item| if records { item.get(name) } else { Some(item) })
@@ -579,7 +586,7 @@ fn table_of(list: &[Value], actions: &[Action]) -> Held {
     let schema: Vec<Value> = columns
         .iter()
         .map(|name| {
-            let mut column = json!({ "key": name, "name": name });
+            let mut column = json!({ "key": key_of(name), "name": name });
             if numeric(name) {
                 column["type"] = json!("number");
             }
@@ -595,7 +602,7 @@ fn table_of(list: &[Value], actions: &[Action]) -> Held {
                 .iter()
                 .filter_map(|name| {
                     let value = if records { item.get(name)? } else { item };
-                    Some((name.clone(), cell(value)))
+                    Some((key_of(name), cell(value)))
                 })
                 .collect();
             json!({ "key": at.to_string(), "cells": cells, "context": context_of(item) })
@@ -778,6 +785,18 @@ impl Component for NuPane {
                 Outcome::Handled
             }
         }
+    }
+
+    fn takes_paste(&self) -> bool {
+        true
+    }
+
+    /// Into the box, to run when Enter says.
+    fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
+        self.pane = pane.id.get();
+        self.picked = None;
+        self.edit.pasted(text);
+        self.shared.dirty.store(true, Ordering::Release);
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {

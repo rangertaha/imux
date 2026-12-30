@@ -368,6 +368,17 @@ impl Component for ChannelsPane {
         pressed.outcome
     }
 
+    fn takes_paste(&self) -> bool {
+        true
+    }
+
+    /// Into what types in the tab shown: its search, a form's field.
+    fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
+        self.pane = pane.id.get();
+        self.tabs[self.tab].table.paste(text, self.size, pane);
+        self.take_events();
+    }
+
     /// A click on a tab shows it; one below is the table's (a row, a
     /// heading, a form's field or button).
     fn click(&mut self, at: Position, double: bool, pane: &mut PaneCtx<'_>) -> Outcome {

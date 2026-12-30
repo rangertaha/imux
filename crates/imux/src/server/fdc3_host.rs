@@ -187,11 +187,22 @@ impl super::Session {
         Ok(answer)
     }
 
+    /// The instances of panes closed since let go, and what lists them
+    /// told: what that sends.
+    pub(super) fn fdc3_forget_closed(&mut self) -> Vec<Effect> {
+        let open = self.open_panes();
+        let before = self.fdc3.agent.instances().count();
+        let effects = self.fdc3.forget_closed(&open);
+        if self.fdc3.agent.instances().count() != before {
+            self.fdc3_view();
+        }
+        effects
+    }
+
     /// Before a method: the instances of panes closed since gone (their
     /// raises failed), and raises held too long for an app failed.
     pub(super) fn fdc3_settle(&mut self, now: Instant) {
-        let open = self.open_panes();
-        let mut effects = self.fdc3.forget_closed(&open);
+        let mut effects = self.fdc3_forget_closed();
         effects.extend(self.fdc3.expire(now, true));
         self.fdc3_deliver(effects, None, now);
     }

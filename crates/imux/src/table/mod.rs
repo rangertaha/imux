@@ -492,6 +492,16 @@ impl Component for TablePane {
         self.press(chord, pane)
     }
 
+    fn takes_paste(&self) -> bool {
+        true
+    }
+
+    /// Into what types in it: its search, a form's field.
+    fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
+        let _ = self.catch_up();
+        self.table.paste(text, self.size, pane);
+    }
+
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
         <ComponentPane as Component>::mouse(&mut self.table.pane, mouse)
     }
@@ -625,10 +635,19 @@ impl Component for TablePane {
             }
             return asked;
         }
-        let mut words = line.split_whitespace();
-        let (verb, column) = (words.next(), words.next());
+        // The rest of the line is the column: its key may have spaces.
+        let (verb, column) = match line.trim().split_once(char::is_whitespace) {
+            Some((verb, column)) => (Some(verb), Some(column.trim())),
+            None => (Some(line.trim()), None),
+        };
         let mut fed = self.shared.fed();
-        let known = column.is_some_and(|key| fed.rows.model.column(key).is_some());
+        let is_column = |key: &str| fed.rows.model.column(key).is_some();
+        // No such column: its first word, whatever follows it.
+        let column = column.map(|key| match key.split_whitespace().next() {
+            Some(first) if !is_column(key) && is_column(first) => first,
+            _ => key,
+        });
+        let known = column.is_some_and(is_column);
         // The rows kept here sorted as the table will be, so a read
         // straight after says so.
         let command = match (verb, column) {

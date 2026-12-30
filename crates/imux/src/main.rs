@@ -1585,6 +1585,9 @@ fn attach(socket: &Path, name: &str, read_only: bool, view: Option<&str>) -> Res
     not_nested()?;
     let mut socket = socket.to_path_buf();
     let mut name = name.to_owned();
+    // The view asked for is that session's: another is shown as it is,
+    // and this one as asked when it is come back to.
+    let asked = (name.clone(), view);
     let mut view = view;
     loop {
         let left = client::attach(&socket, read_only, view)
@@ -1600,8 +1603,7 @@ fn attach(socket: &Path, name: &str, read_only: bool, view: Option<&str>) -> Res
             }
             client::Left::Switch(to) => {
                 let to = session_name(&to)?.to_owned();
-                // A view is its session's: the next is shown as it is.
-                view = None;
+                view = asked.1.filter(|_| to == asked.0);
                 if let Some(dir) = socket.parent() {
                     socket = paths::socket(dir, &to);
                 }

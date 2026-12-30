@@ -7863,5 +7863,48 @@ fn a_view_asked_for_is_not_made_in_the_next_session() {
     };
     wait_for("it switched", || views().contains("1 attached"));
     assert!(!views().contains("alice"), "{}", views());
+    // Back again, the view asked for is the one shown.
+    let back = session.imux(&["cmd", "-t", "view-next", "host switch view-first"]);
+    assert!(back.status.success(), "{back:?}");
+    wait_for("it back in its view", || {
+        let out = session.imux(&["views", "-t", "view-first"]);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.lines()
+            .any(|line| line.contains("alice") && line.contains("1 attached"))
+    });
     let _ = session.imux(&["kill", "-t", "view-next"]);
+}
+
+/// The terminal's paste goes where typing does in the channels pane (a
+/// form's field) and in a nushell pane (its box, run by Enter).
+#[test]
+fn a_paste_goes_into_a_forms_field_and_a_nushell_panes_box() {
+    let session = Session::start("paste-kinds");
+    let view = session.call("pane.open", r#"{"kind":"channels"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("the channels shown", || {
+        read_pane(&session, view).contains("Red")
+    });
+    let mut client = Attached::to(&session, 30, 200);
+    client.shows("the session", |shown| shown.contains("Input"));
+    session.call("pane.focus", &format!(r#"{{"pane":{view}}}"#));
+    press(&session, view, "a e");
+    client.type_in("\x1b[200~ desk\x1b[201~");
+    client.shows("the field", |shown| shown.contains("Red desk"));
+    press(&session, view, "ctrl+s");
+    wait_for("the channel renamed", || {
+        session.call("fdc3.channels", "{}")["channels"][0]["name"] == "Red desk"
+    });
+    if Command::new("nu").arg("--version").output().is_err() {
+        eprintln!("nushell is not installed: the rest is not checked");
+        return;
+    }
+    let opened = session.call("pane.open", r#"{"kind":"nu","cwd":"/"}"#);
+    let nu = opened["pane"].as_u64().unwrap();
+    session.call("pane.focus", &format!(r#"{{"pane":{nu}}}"#));
+    client.type_in("\x1b[200~20 +\x1b[201~ 22\r");
+    wait_for("the line run", || {
+        read_pane(&session, nu).contains("❯ 20 + 22\n42\n")
+    });
 }
