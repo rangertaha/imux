@@ -22,18 +22,19 @@ role=${ROLE:-operator}
 most=${MOST:-viewer}
 target=()
 [ -z "${SESSION:-}" ] || target=(-t "$SESSION")
+# (${a[@]+"${a[@]}"}: bash 3.2, macOS's, takes an empty array for unset.)
 read -ra ca_args <<< "${CA_ARGS:-}"
 
 ca=${XDG_STATE_HOME:-$HOME/.local/state}/imux/mesh/ca
 root_file=$ca/root.pub
 
-imux panes "${target[@]}" > /dev/null || {
+imux panes ${target[@]+"${target[@]}"} > /dev/null || {
   echo "setup.sh: start a session first (imux new), or name one: SESSION=NAME" >&2
   exit 1
 }
 
 if [ ! -e "$ca/ca.cert" ]; then
-  made=$(imux mesh ca init "${ca_args[@]}")
+  made=$(imux mesh ca init ${ca_args[@]+"${ca_args[@]}"})
   sed -n 's/^root = "\(.*\)"$/\1/p' <<< "$made" > "$root_file"
   echo "made a CA: $ca"
 fi
@@ -46,18 +47,18 @@ root=$(< "$root_file")
 chain=$(mktemp)
 trap 'rm -f "$chain"' EXIT
 id=$(imux mesh id)
-imux mesh ca sign node "$name" --key "$id" --role "$role" "${ca_args[@]}" > "$chain"
+imux mesh ca sign node "$name" --key "$id" --role "$role" ${ca_args[@]+"${ca_args[@]}"} > "$chain"
 
 relays=()
 for relay in "$@"; do relays+=(--relay "$relay"); done
 imux mesh enable
 # The mesh answers a moment after it is switched on.
 for _ in $(seq 20); do
-  imux call "${target[@]}" mesh.peers '{}' > /dev/null 2>&1 && break
+  imux call ${target[@]+"${target[@]}"} mesh.peers '{}' > /dev/null 2>&1 && break
   sleep 0.5
 done
-imux mesh join "${target[@]}" --ca-root "$root" --ca-most "$most" \
-  --chain "$chain" "${relays[@]}"
+imux mesh join ${target[@]+"${target[@]}"} --ca-root "$root" --ca-most "$most" \
+  --chain "$chain" ${relays[@]+"${relays[@]}"}
 
 echo
 echo "$name is $id"

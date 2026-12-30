@@ -8010,3 +8010,105 @@ fn the_wheel_scrolls_a_nushell_pane_that_is_not_focused() {
         shown.contains("row-20") && !shown.contains("row-80")
     });
 }
+
+/// A feed pane without the focus is told of the wheel, and of the click
+/// that gives it the focus.
+#[test]
+fn a_feed_pane_not_focused_hears_the_wheel_and_the_first_click() {
+    let session = Session::start("feedmouse");
+    let mut client = Attached::to(&session, 30, 100);
+    client.shows("the session", |shown| shown.contains("Input"));
+    let feed = session.call("pane.open", r#"{"kind":"feed","name":"board"}"#)["pane"]
+        .as_u64()
+        .unwrap();
+    let (mut reader, events) = follow_events(&session, feed);
+    session.call("pane.focus", r#"{"pane":1}"#);
+    client.type_in("\x1b[<65;75;10M");
+    let told = |kind: &str| {
+        let kind = format!("\"kind\":\"{kind}\"");
+        read(&events).matches(&kind).count()
+    };
+    wait_for("the wheel", || told("scroll-down") > 0);
+    client.type_in("\x1b[<0;75;10M\x1b[<0;75;10m");
+    wait_for("the click", || told("up") > 0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((told("down"), told("up")), (1, 1), "{}", read(&events));
+    let _ = reader.kill();
+    let _ = reader.wait();
+}
+
+/// `pane.read` of a script's pane, text or widgets, and of the chat, whose
+/// private messages it leaves out.
+#[test]
+fn a_scripts_pane_and_the_chat_are_read_as_text() {
+    let session = Session::start("readable");
+    std::fs::write(
+        session.dir.join("config/imux/init.rn"),
+        r#"pub fn main() {
+            imux::pane(#{ name: "words", render: |w, h| "count ok" });
+            imux::pane(#{ name: "parts", render: |w, h| #{ rows: [#{ text: "disk 漢字 full" }] } });
+        }"#,
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "readable"]);
+    assert!(done.status.success(), "{done:?}");
+    let client = Attached::to(&session, 40, 240);
+    client.shows("the session", |shown| shown.contains("Input"));
+    let open = |kind: &str| {
+        session.call("pane.open", &format!(r#"{{"kind":"{kind}"}}"#))["pane"]
+            .as_u64()
+            .unwrap()
+    };
+    let (words, parts) = (open("words"), open("parts"));
+    client.shows("both drawn", |shown| {
+        shown.contains("count ok") && shown.contains("disk ")
+    });
+    assert_eq!(read_pane(&session, words).trim(), "count ok");
+    assert!(read_pane(&session, parts).contains("disk 漢字 full"));
+    // A line of it picked in the finder: the pane gone to, left tiled.
+    let went = session.imux(&["run", "-t", "readable", &format!("reveal {words} count ok")]);
+    assert!(went.status.success(), "{went:?}");
+    let panes = session.call("pane.list", "{}");
+    let gone_to = panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pane"] == words);
+    assert_eq!(gone_to.unwrap()["focused"], true, "{panes}");
+    assert_ne!(gone_to.unwrap()["floating"], true, "{panes}");
+    let chat = open("chat");
+    session.call("chat.send", r#"{"text":"hello all"}"#);
+    session.call("chat.send", r#"{"text":"the code is 4471","to":"bob"}"#);
+    let said = read_pane(&session, chat);
+    assert!(said.contains(": hello all"), "{said}");
+    assert!(!said.contains("4471"), "{said}");
+}
+
+/// A drag over a line an iterm wrapped copies one line.
+#[test]
+fn a_drag_in_an_iterm_copies_a_wrapped_line_as_one() {
+    let session = with_iterm("iterm-wrap", bash());
+    let mut client = Attached::to(&session, 20, 60);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    client.type_in("echo start-$(seq -s- 1 40)-end\r");
+    client.shows("the line", |shown| shown.contains("✓"));
+    let shown = client.shown();
+    let row = |what: &str| {
+        let at = shown.lines().position(|line| line.starts_with(what));
+        at.unwrap() + 1
+    };
+    let (from, to) = (row("start-1-2"), row("-end"));
+    assert!(to > from, "{shown}");
+    // All at once, as a slow line brings them: nothing drawn in between.
+    client.type_in(&format!(
+        "\x1b[<0;2;{from}M\x1b[<32;30;{to}M\x1b[<32;58;{to}M\x1b[<0;58;{to}m"
+    ));
+    let whole = (1..=40)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("-");
+    wait_for("it copied", || client.copied().is_some());
+    assert_eq!(client.copied(), Some(format!("start-{whole}-end")));
+}

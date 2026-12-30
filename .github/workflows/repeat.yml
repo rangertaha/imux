@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       test:
-        description: The test's name (as cargo test filters it)
+        description: The test's whole path (term::tests::NAME)
         required: true
       package:
         description: Its package

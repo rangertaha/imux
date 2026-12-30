@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use i3tui_tiles::{Chord, Component, Outcome, PaneCtx, PaneView};
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use crate::shell::{Shell, TermEvent};
 
@@ -110,6 +110,13 @@ impl Feed {
             shell: Arc::clone(shell),
             size: (rows, cols),
         }
+    }
+
+    /// Tells the extension of the mouse: `kind`, at `at` of the pane.
+    fn tell_mouse(&self, kind: &str, at: Position) {
+        self.tell(&serde_json::json!({
+            "event": "mouse", "kind": kind, "col": at.x, "row": at.y,
+        }));
     }
 
     /// Tells the extension of `event` on the pane's `events` stream.
@@ -220,10 +227,29 @@ impl Component for Feed {
             MouseEventKind::ScrollDown => "scroll-down",
             _ => return false,
         };
-        self.tell(&serde_json::json!({
-            "event": "mouse", "kind": kind, "col": mouse.column, "row": mouse.row,
-        }));
+        self.tell_mouse(kind, Position::new(mouse.column, mouse.row));
         true
+    }
+
+    /// A click as it is given the focus: its press and its release, the
+    /// click the person made.
+    fn click(&mut self, at: Position, _double: bool, _: &mut PaneCtx<'_>) -> Outcome {
+        for kind in ["down", "up"] {
+            self.tell_mouse(kind, at);
+        }
+        Outcome::Handled
+    }
+
+    /// The wheel over it while another pane has the focus.
+    fn scroll_at(
+        &mut self,
+        at: Position,
+        down: bool,
+        _lines: usize,
+        _: &mut PaneCtx<'_>,
+    ) -> Outcome {
+        self.tell_mouse(if down { "scroll-down" } else { "scroll-up" }, at);
+        Outcome::Handled
     }
 
     fn stale(&self) -> bool {

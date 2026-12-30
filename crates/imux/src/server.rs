@@ -3356,7 +3356,9 @@ impl Session {
             self.pane(Some(number))?
         };
         self.manager.bring_into_view(id)?;
-        if line.is_empty() {
+        // Only a terminal has a copy mode to show a line in: any other
+        // pane (a script's, a feed, the chat) is gone to.
+        if line.is_empty() || !self.is_program(id) {
             return Ok(());
         }
         // Floated for the line only when it floats now and did not: a
@@ -3369,6 +3371,13 @@ impl Session {
         let float = !floated_before && self.manager.tree().float(id).is_some();
         self.in_pane(id, &crate::term::reveal_command(float, line))
             .map(drop)
+    }
+
+    /// Whether pane `id` is a terminal, a program running in it.
+    fn is_program(&self, id: i3tui_tiles::PaneId) -> bool {
+        self.manager
+            .pane_report(id)
+            .is_some_and(|report| report["terminal"].is_u64() && report.get("kind").is_none())
     }
 
     /// Every pane as the list of panes shows it.

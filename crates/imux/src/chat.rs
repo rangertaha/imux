@@ -985,6 +985,24 @@ impl Component for ChatPane {
         self.theme = *theme;
     }
 
+    /// What was said to everyone, a message a line: a viewer reads a pane
+    /// too, so what is for one person is left out, as `chat.read` does.
+    fn text(&self, scrollback: usize) -> Option<String> {
+        let said = self
+            .shell
+            .chat()
+            .recent_for(self.page.saturating_add(scrollback), false);
+        let lines = said.iter().map(|message| {
+            let name = &message.name;
+            if message.me {
+                format!("* {name} {}", message.text)
+            } else {
+                format!("{name}: {}", message.text)
+            }
+        });
+        Some(lines.collect::<Vec<_>>().join("\n"))
+    }
+
     fn stale(&self) -> bool {
         self.shell.chat().changed() != self.drawn
     }

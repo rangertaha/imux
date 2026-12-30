@@ -413,7 +413,7 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
     // would add a node that is not this one.
     if here["id"].as_str() != Some(key.public().to_peer_id().to_string().as_str()) {
         return Err(format!(
-            "this key ({}) is not the session's node's ({}): --key or --session another's?",
+            "this key ({}) is not the session's node's ({}): --key or --target another's?",
             key.public().to_peer_id(),
             here["id"].as_str().unwrap_or("none")
         ));
@@ -551,7 +551,7 @@ fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
     if !id.is_empty() && id != key.public().to_peer_id().to_string() {
         return Err(format!(
             "this key ({}) is not the session's node's ({id}): restart the node if its key changed \
-             (imux mesh stop; imux mesh start), or --key or --session another's?",
+             (imux mesh stop; imux mesh start), or --key or --target another's?",
             key.public().to_peer_id(),
         ));
     }
@@ -1855,7 +1855,14 @@ impl Extension {
     /// mesh.toml's text too.
     fn config(&self) -> Result<Value, String> {
         let text = self.configured.as_ref().map(Config::toml_of).transpose()?;
+        // None taken because the file does not read: said, not "none".
+        let unread = self
+            .configured
+            .is_none()
+            .then(|| stored::file_config(&self.path).err())
+            .flatten();
         Ok(json!({
+            "unread": unread,
             "config": self.configured,
             "toml": text,
             "kept": if self.stored { "store".to_owned() } else { self.path.display().to_string() },

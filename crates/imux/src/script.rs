@@ -3858,6 +3858,7 @@ pub(crate) fn take_errors() -> Vec<String> {
 pub(crate) struct ScriptPane {
     name: String,
     title: String,
+    /// The rows it last drew.
     lines: Vec<String>,
     /// What `render` gave as widgets, in place of text.
     widgets: Option<widgets::Widgets>,
@@ -3948,6 +3949,20 @@ fn def_of(name: &str) -> Option<PaneDef> {
     with(|r| r.panes.iter().find(|def| def.name == name).cloned())
 }
 
+/// Row `y` of `area` as drawn in `buf`, its trailing blanks dropped: a
+/// wide character's second cell is part of it, not a blank of its own.
+fn row_text(buf: &Buffer, area: Rect, y: u16) -> String {
+    let mut text = String::new();
+    let mut x = area.x;
+    while x < area.right() {
+        let symbol = buf[(x, y)].symbol();
+        text.push_str(symbol);
+        x = x.saturating_add(i3tui_text::cells::width(symbol).get().max(1));
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
 impl Component for ScriptPane {
     fn menu(&self) -> Vec<(String, Vec<i3tui_tiles::MenuEntry>)> {
         crate::shell::view_menu()
@@ -4024,6 +4039,9 @@ impl Component for ScriptPane {
         if let Some(widgets) = &mut self.widgets {
             i3tui_tiles::text::clear(buf, area);
             Component::<i3tui_tiles::NoApp>::render(&mut widgets.pane, area, buf, view);
+            self.lines = (area.y..area.bottom())
+                .map(|y| row_text(buf, area, y))
+                .collect();
             return;
         }
         for (y, line) in (area.y..area.bottom()).zip(&self.lines) {
@@ -4090,6 +4108,11 @@ impl Component for ScriptPane {
                 (None, _) => true,
                 (Some(_), None) => false,
             }
+    }
+
+    /// As its script last drew it.
+    fn text(&self, _: usize) -> Option<String> {
+        self.drawn.map(|_| self.lines.join("\n"))
     }
 
     fn due(&self) -> Option<Duration> {

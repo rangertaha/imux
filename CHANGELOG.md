@@ -244,6 +244,17 @@ version may break things).
   open and close was drawn, and a ladder's side took any number of levels.
 - `mesh_copy` for agents was stopped at five minutes, whatever `timeout_ms`
   said: it has its ten, and up to an hour when asked.
+- The finder's lines of a pane that is no terminal go to the pane: the pick
+  failed and left it floating.
+- `imux mesh config show` says why when mesh.toml does not read: it said none
+  is there. `imux mesh invite --minutes 0` is refused, not taken as 1.
+- A drag in an iterm copies a line that wrapped as one, not cut at each row.
+- A drag in an iterm copied nothing when its press and release came at once, as
+  over a slow connection.
+- A feed pane without the focus was told of neither the wheel nor the click
+  that gave it the focus.
+- `pane.read` gives what a script's pane and the chat show (the chat's private
+  messages left out): it said they show no text.
 - `timezone` was not the bar's clock's nor the chat's.
 - The wheel did nothing over a nushell pane that was not focused.
 - In the nushell plugin, `imux keys` and `imux read` with no `-p` meant the

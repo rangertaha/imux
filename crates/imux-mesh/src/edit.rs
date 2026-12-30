@@ -126,6 +126,9 @@ pub(crate) fn config(
     match what {
         ConfigWhat::Show => {
             let answer = stored::call(imux, session, "mesh.config", &json!({}))?;
+            if let Some(why) = answer["unread"].as_str() {
+                return Err(format!("the mesh is off, its configuration unread: {why}"));
+            }
             Ok(format!(
                 "# kept in: {}\n{}",
                 answer["kept"].as_str().unwrap_or("?"),

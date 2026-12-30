@@ -31,6 +31,7 @@ use super::{
     quotes_tabs, row_of, rows_of, tty_of,
 };
 use crate::blocks::{self, Clock, Head, Typed};
+use crate::copy::row_end;
 use crate::iterm::{self, Did, Iterm};
 
 /// How long a look at the terminal's modes (reading keys one by one,
@@ -249,6 +250,8 @@ pub(super) struct ItermPane {
     headers: Vec<(u16, BlockKey)>,
     /// How many rows the output area had, as last drawn: a page.
     out_rows: u16,
+    /// The pane's area, as last drawn.
+    area: Rect,
     /// How far back the output was read, as last drawn.
     drawn_back: usize,
     /// The terminal's modes, as last looked at, and when.
@@ -269,7 +272,7 @@ pub(super) struct ItermPane {
     chosen: Option<(Spot, Spot)>,
     /// The cells of each line drawn while the button is down or something
     /// is chosen: the text copied, rows scrolled past in the drag kept.
-    seen: BTreeMap<LineKey, Vec<String>>,
+    seen: BTreeMap<LineKey, Seen>,
     /// The block whose header the button went down on: folded or
     /// unfolded as it is let go, unless it dragged.
     folding: Option<BlockKey>,
@@ -310,17 +313,37 @@ type LineKey = (u64, u8);
 /// A place in the output: its line and column.
 type Spot = (LineKey, u16);
 
+/// A line as it was drawn while the button was down.
+#[derive(Debug, Default)]
+struct Seen {
+    /// Its cells, left to right.
+    cells: Vec<String>,
+    /// Whether it wraps on to the next row, the two one line.
+    wrapped: bool,
+}
+
+/// How a row drawn ends.
+#[derive(Debug, Default, Clone, Copy)]
+struct RowEnd {
+    /// It wraps on to the next row.
+    wrapped: bool,
+    /// Its last cell is only the room a wide character left, going on to
+    /// the next row: no text.
+    room: bool,
+}
+
 /// Row `row` of `buf` drawn as line `key`: its cells kept while the
-/// button is down or something is chosen, what is chosen of it
-/// highlighted.
-fn keep_chosen(pane: &mut ItermPane, key: LineKey, row: Rect, buf: &mut Buffer) {
+/// button is down or something is chosen (it ends as `end` says), what is
+/// chosen of it highlighted.
+fn keep_chosen(pane: &mut ItermPane, key: LineKey, end: RowEnd, row: Rect, buf: &mut Buffer) {
     if pane.chosen.is_none() && pane.press.is_none() {
         return;
     }
-    let cells = (row.x..row.right())
+    let cells = (row.x..row.right().saturating_sub(u16::from(end.room)))
         .map(|x| buf[(x, row.y)].symbol().to_owned())
         .collect();
-    pane.seen.insert(key, cells);
+    let wrapped = end.wrapped;
+    pane.seen.insert(key, Seen { cells, wrapped });
     for (col, x) in (0u16..).zip(row.x..row.right()) {
         if covers(pane.chosen, (key, col)) {
             let cell = &mut buf[(x, row.y)];
@@ -354,11 +377,13 @@ fn covers(chosen: Option<(Spot, Spot)>, spot: Spot) -> bool {
 }
 
 /// The text of the cells of `seen` from `a` to `b` (in either order),
-/// its lines' trailing blanks dropped: what a drag copies.
-fn chosen_text(seen: &BTreeMap<LineKey, Vec<String>>, a: Spot, b: Spot) -> String {
+/// its lines' trailing blanks dropped and the rows a line wrapped over
+/// joined: what a drag copies.
+fn chosen_text(seen: &BTreeMap<LineKey, Seen>, a: Spot, b: Spot) -> String {
     let (from, to) = if a <= b { (a, b) } else { (b, a) };
-    let mut lines = Vec::new();
-    for (key, cells) in seen.range(from.0..=to.0) {
+    let mut text = String::new();
+    let mut chosen_rows = seen.range(from.0..=to.0).peekable();
+    while let Some((key, Seen { cells, wrapped })) = chosen_rows.next() {
         let first = if *key == from.0 { from.1 } else { 0 };
         let last = if *key == to.0 { to.1 } else { u16::MAX };
         let mut line = String::new();
@@ -377,9 +402,14 @@ fn chosen_text(seen: &BTreeMap<LineKey, Vec<String>>, a: Spot, b: Spot) -> Strin
                 line.push_str(if cell.is_empty() { " " } else { cell });
             }
         }
-        lines.push(line.trim_end().to_owned());
+        let next = chosen_rows.peek().map(|(next, _)| **next);
+        let runs_on = *wrapped && next == Some((key.0 + 1, 1));
+        text.push_str(row_end(&line, runs_on));
+        if next.is_some() && !runs_on {
+            text.push('\n');
+        }
     }
-    lines.join("\n")
+    text
 }
 
 impl ItermPane {
@@ -549,29 +579,23 @@ impl Terminal {
         let Some(mut pane) = self.iterm.take() else {
             return false;
         };
-        self.draw_iterm(&mut pane, area, buf, view);
-        self.iterm = Some(pane);
-        true
-    }
-
-    fn draw_iterm(
-        &mut self,
-        pane: &mut ItermPane,
-        area: Rect,
-        buf: &mut Buffer,
-        view: &PaneView<'_>,
-    ) {
-        self.gutter = 0;
         // The shell's screen as high as the pane less the box's least
         // (one row and its border): a box grown taller covers the output,
         // never resizes the shell as it grows.
         if view.sizes {
             self.resize(area.height - 2, area.width);
         }
-        self.shared.dirty.store(false, Ordering::Release);
         if view.focused {
             self.shared.bell.store(false, Ordering::Release);
         }
+        self.draw_iterm(&mut pane, area, buf);
+        self.iterm = Some(pane);
+        true
+    }
+
+    fn draw_iterm(&mut self, pane: &mut ItermPane, area: Rect, buf: &mut Buffer) {
+        self.gutter = 0;
+        self.shared.dirty.store(false, Ordering::Release);
         self.finish_handoff(pane);
         let running = self.command_runs();
         let echo = !self.unseen_now(pane);
@@ -583,6 +607,7 @@ impl Terminal {
         let (out_end, box_rows) = box_size(pane, cursor, prompt, echo, area.height);
         let out_rows = area.height - box_rows - 1;
         pane.out_rows = out_rows;
+        pane.area = area;
         // The output.
         let (pieces, blocks) = pieces(&parser, &self.shared, pane, hooked, out_end);
         let selected = pane
@@ -615,6 +640,7 @@ impl Terminal {
         for (y, line) in (area.y..).zip(&lines[start..end]) {
             let key = key_of(line);
             pane.rows.push(key);
+            let mut ends = RowEnd::default();
             match *line {
                 Line::Row(row) => {
                     let at = Rect::new(area.x, y, area.width, 1);
@@ -623,7 +649,7 @@ impl Terminal {
                             // How it went is not known.
                             PromptBox::new([line]).draw(at, buf, &self.theme);
                         }
-                        None => draw_row(&mut parser, top, row, at, buf),
+                        None => ends = draw_row(&mut parser, top, row, at, buf),
                     }
                 }
                 Line::Header(n) => {
@@ -637,7 +663,7 @@ impl Terminal {
                     pane.headers.push((y - area.y, said.key()));
                 }
             }
-            keep_chosen(pane, key, Rect::new(area.x, y, area.width, 1), buf);
+            keep_chosen(pane, key, ends, Rect::new(area.x, y, area.width, 1), buf);
         }
         forget_unchosen(pane);
         let border_y = area.y + out_rows;
@@ -1267,12 +1293,34 @@ impl Terminal {
         Some(Outcome::Handled)
     }
 
+    /// The rows shown that a drag chose, kept if no drawing since the press
+    /// kept them (a press, a drag and a release come at once): the pane
+    /// drawn once more, off the screen.
+    fn keep_unseen(&mut self) {
+        let unseen = self.iterm.as_ref().is_some_and(|pane| {
+            pane.chosen.is_some_and(|(a, b)| {
+                let (from, to) = if a <= b { (a.0, b.0) } else { (b.0, a.0) };
+                pane.rows
+                    .iter()
+                    .any(|key| (from..=to).contains(key) && !pane.seen.contains_key(key))
+            })
+        });
+        let Some(mut pane) = self.iterm.take_if(|_| unseen) else {
+            return;
+        };
+        let area = pane.area;
+        self.draw_iterm(&mut pane, area, &mut Buffer::empty(area));
+        self.iterm = Some(pane);
+        self.shared.dirty.store(true, Ordering::Release);
+    }
+
     /// The button let go: what a drag chose copied, still shown chosen
     /// until a key or a press. None when it is not the iterm's.
     pub(super) fn iterm_released(&mut self) -> Option<Outcome> {
         if self.iterm_hidden() {
             return None;
         }
+        self.keep_unseen();
         let pane = self.iterm.as_mut()?;
         pane.press = None;
         let folding = pane.folding.take();
@@ -1593,13 +1641,31 @@ fn waits_bare(pane: &ItermPane, parser: &vt100::Parser<Events>) -> bool {
 
 /// Screen row `row` (counted as [`row_of`] counts) drawn in `at`: from the
 /// scrollback, a view set back so far that it is the first shown, or from
-/// the screen itself. `top` is the screen's first row, scrolled.
-fn draw_row(parser: &mut vt100::Parser<Events>, top: u64, row: u64, at: Rect, buf: &mut Buffer) {
+/// the screen itself. `top` is the screen's first row, scrolled. How it
+/// ends.
+fn draw_row(
+    parser: &mut vt100::Parser<Events>,
+    top: u64,
+    row: u64,
+    at: Rect,
+    buf: &mut Buffer,
+) -> RowEnd {
     let back = usize::try_from(top.saturating_sub(row)).unwrap_or(usize::MAX);
     parser.screen_mut().set_scrollback(back);
     let nth = usize::try_from(row.saturating_sub(top)).unwrap_or(usize::MAX);
-    if let Some(cells) = parser.screen().visible_cells().nth(nth) {
-        draw_cells(cells, at.x, at.y, at.width, buf);
+    let screen = parser.screen();
+    let Some(cells) = screen.visible_cells().nth(nth) else {
+        return RowEnd::default();
+    };
+    draw_cells(cells, at.x, at.y, at.width, buf);
+    let wrapped = u16::try_from(nth).is_ok_and(|nth| screen.row_wrapped(nth));
+    let last = usize::from(at.width).checked_sub(1);
+    let blank = last
+        .and_then(|last| cells.get(last))
+        .is_some_and(|cell| !cell.has_contents() && !cell.is_wide_continuation());
+    RowEnd {
+        wrapped,
+        room: wrapped && blank,
     }
 }
 
@@ -1825,14 +1891,19 @@ mod tests {
         assert_eq!(typed.as_deref(), Some("echo a[201~b\tc\nd\ne"));
     }
 
-    fn cells(text: &str) -> Vec<String> {
+    fn cells(text: &str) -> Seen {
         // A wide character's second cell is blank, as a buffer has it.
-        text.chars()
+        let cells = text
+            .chars()
             .flat_map(|c| {
                 let wide = usize::from(i3tui_text::cells::width(&c.to_string()).get()) > 1;
                 std::iter::once(c.to_string()).chain(wide.then(String::new))
             })
-            .collect()
+            .collect();
+        Seen {
+            cells,
+            wrapped: false,
+        }
     }
 
     #[test]
@@ -1860,6 +1931,17 @@ mod tests {
         // ending on it keeps it.
         assert_eq!(chosen_text(&seen, ((7, 1), 3), ((7, 1), 4)), "漢字");
         assert_eq!(chosen_text(&seen, ((7, 1), 5), ((7, 1), 7)), "字 b");
+        // A line wrapped over two rows is one, the blank it wrapped at
+        // kept, and ends where it ends.
+        let mut long = BTreeMap::new();
+        for (row, text, wrapped) in [(3, "one ", true), (4, "two  ", false), (5, "six", true)] {
+            let seen = Seen {
+                wrapped,
+                ..cells(text)
+            };
+            long.insert((row, 1), seen);
+        }
+        assert_eq!(chosen_text(&long, ((3, 1), 0), ((5, 1), 9)), "one two\nsix");
         assert!(covers(Some((to, from)), ((7, 1), 0)));
         assert!(!covers(Some((from, to)), ((8, 1), 4)));
         assert!(!covers(None, from));

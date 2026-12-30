@@ -3058,6 +3058,10 @@ impl Node {
     /// `minutes`: its throwaway key let through the allow list.
     fn invite(&mut self, name: String, role: String, minutes: u64) -> Value {
         self.forget_old_invites();
+        if !(1..=crate::invite::MOST_MINUTES).contains(&minutes) {
+            let most = crate::invite::MOST_MINUTES;
+            return json!({ "error": format!("{minutes} minutes: an invitation waits 1 to {most}") });
+        }
         // Its name a new one: never another peer's, taken over on accept.
         if self.config.peers.contains_key(&name) {
             return json!({ "error": format!("{name} is a peer's name here already: invite under a new one") });
@@ -3066,7 +3070,6 @@ impl Node {
         match crate::invite::throwaway(seed) {
             Ok(key) => {
                 let throwaway = key.public().to_peer_id();
-                let minutes = minutes.clamp(1, crate::invite::MOST_MINUTES);
                 let until_ms = now_ms() + minutes * 60_000;
                 self.net.wg.allow(throwaway);
                 self.invites.insert(
