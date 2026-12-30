@@ -66,30 +66,120 @@ async fn send(conn: &mut UnixStream, value: &Value) -> Result<(), String> {
     conn.write_all(&line).await.map_err(|err| err.to_string())
 }
 
+/// What a door says to a knock for another key's node.
+const ANOTHER: &str = "this door is another key's node";
+
 /// A door that answered as this key's node.
 pub(crate) struct Knock {
-    path: PathBuf,
-    /// None until a node standing in for a key on a token said its own.
+    /// Where it is, and its node's key: none until a node standing in for
+    /// a key on a token said its own.
+    at: std::sync::Mutex<(PathBuf, Option<String>)>,
+    /// The key and the configuration it was looked for by ([`find`]).
     id: Option<String>,
+    config: Option<PathBuf>,
 }
 
 impl Knock {
     /// Asks `asked` at the door: the answer, and the connection, which
-    /// carries an open stream's bytes from here.
+    /// carries an open stream's bytes from here. One no longer there (its
+    /// session renamed, its node another since) is looked for again.
     pub(crate) async fn ask(&self, asked: &Value) -> Result<(Value, UnixStream), String> {
-        let mut conn = UnixStream::connect(&self.path)
-            .await
-            .map_err(|err| format!("{}: {err}", self.path.display()))?;
-        let mut knock = asked.clone();
-        knock["as"] = self.id.clone().into();
-        send(&mut conn, &knock).await?;
-        let answer = line(&mut conn).await?;
-        match (answer.get("Ok"), answer.get("Err")) {
-            (Some(ok), _) => Ok((ok.clone(), conn)),
-            (None, Some(why)) => Err(why.as_str().unwrap_or("refused").to_owned()),
-            (None, None) => Err(format!("the door answered {answer}")),
+        let (path, id) = self.at().clone();
+        let why = match ask_at(&path, id.as_deref(), asked).await {
+            Err(Unasked::NotIt(why)) => why,
+            Err(Unasked::Refused(why)) => return Err(why),
+            Ok(answer) => return Ok(answer),
+        };
+        let doors = imux_kernel::dirs::socket_dir()
+            .ok()
+            .and_then(|dir| all(&dir))
+            .unwrap_or_default();
+        let Ok((path, id)) = first(doors, self.id.as_deref(), self.config.as_deref()).await else {
+            return Err(why);
+        };
+        *self.at() = (path.clone(), id.clone());
+        match ask_at(&path, id.as_deref(), asked).await {
+            Err(Unasked::NotIt(why) | Unasked::Refused(why)) => Err(why),
+            Ok(answer) => Ok(answer),
         }
     }
+
+    fn at(&self) -> std::sync::MutexGuard<'_, (PathBuf, Option<String>)> {
+        self.at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Why a door did not do what was asked.
+enum Unasked {
+    /// No door there, or another node's: nothing was asked of it.
+    NotIt(String),
+    Refused(String),
+}
+
+/// Asks `asked` at the door at `path`, of the node of key `id`.
+async fn ask_at(
+    path: &Path,
+    id: Option<&str>,
+    asked: &Value,
+) -> Result<(Value, UnixStream), Unasked> {
+    let mut conn = UnixStream::connect(path)
+        .await
+        .map_err(|err| Unasked::NotIt(format!("{}: {err}", path.display())))?;
+    let mut knock = asked.clone();
+    knock["as"] = id.into();
+    send(&mut conn, &knock).await.map_err(Unasked::Refused)?;
+    let answer = line(&mut conn).await.map_err(Unasked::Refused)?;
+    match (answer.get("Ok"), answer.get("Err").map(Value::as_str)) {
+        (Some(ok), _) => Ok((ok.clone(), conn)),
+        (None, Some(Some(ANOTHER))) => Err(Unasked::NotIt(ANOTHER.to_owned())),
+        (None, Some(why)) => Err(Unasked::Refused(why.unwrap_or("refused").to_owned())),
+        (None, None) => Err(Unasked::Refused(format!("the door answered {answer}"))),
+    }
+}
+
+/// Every door in the sockets' folder `dir`.
+fn all(dir: &Path) -> Option<Vec<PathBuf>> {
+    let mut doors: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "mesh")
+        })
+        .collect();
+    doors.sort();
+    Some(doors)
+}
+
+/// The first of `doors` whose node is of key `id` and of the file
+/// `config`, as [`find`] says, and its node's key; else one of that key
+/// and another file, if there was one.
+async fn first(
+    doors: Vec<PathBuf>,
+    id: Option<&str>,
+    config: Option<&Path>,
+) -> Result<(PathBuf, Option<String>), Option<PathBuf>> {
+    let mut twin = None;
+    for path in doors {
+        let ping = json!({ "ping": null });
+        let pinged = tokio::time::timeout(PING_WAIT, ask_at(&path, id, &ping)).await;
+        let Ok(Ok((node, _))) = pinged else {
+            continue;
+        };
+        let Some(id) = id.or_else(|| node["id"].as_str()) else {
+            continue;
+        };
+        match config {
+            Some(wanted) if node["config"].as_str().map(Path::new) != Some(wanted) => {
+                twin = Some(path);
+            }
+            _ => return Ok((path, Some(id.to_owned()))),
+        }
+    }
+    Err(twin)
 }
 
 /// The door of a session's node of key `id` (none: the one standing in for
@@ -106,23 +196,11 @@ pub(crate) async fn find(
     known: Vec<PathBuf>,
     config: Option<&Path>,
 ) -> Option<Knock> {
-    let wanted = config.map(whole);
-    let mut twin = None;
+    let config = config.map(whole);
     let dir = imux_kernel::dirs::socket_dir().ok()?;
-    let found: Vec<PathBuf> = if let Some(session) = session {
-        vec![path(&dir, session)]
-    } else {
-        let mut doors: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "mesh")
-            })
-            .collect();
-        doors.sort();
-        doors
+    let found = match session {
+        Some(session) => vec![path(&dir, session)],
+        None => all(&dir)?,
     };
     let mut doors = known;
     for path in found {
@@ -130,36 +208,23 @@ pub(crate) async fn find(
             doors.push(path);
         }
     }
-    for path in doors {
-        let mut knock = Knock {
-            path,
+    match first(doors, id, config.as_deref()).await {
+        Ok(at) => Some(Knock {
+            at: std::sync::Mutex::new(at),
             id: id.map(str::to_owned),
-        };
-        let pinged = tokio::time::timeout(PING_WAIT, knock.ask(&json!({ "ping": null }))).await;
-        let Ok(Ok((node, _))) = pinged else {
-            continue;
-        };
-        if id.is_none() {
-            let Some(id) = node["id"].as_str() else {
-                continue;
-            };
-            knock.id = Some(id.to_owned());
-        }
-        match &wanted {
-            Some(wanted) if node["config"].as_str().map(Path::new) != Some(wanted) => {
-                twin = Some(knock.path);
+            config,
+        }),
+        Err(twin) => {
+            if let Some(at) = twin {
+                eprintln!(
+                    "imux mesh: a session's node has this key too, and another configuration \
+                     ({}): through a relay only one of the two is reached. --key another",
+                    at.display()
+                );
             }
-            _ => return Some(knock),
+            None
         }
     }
-    if let Some(at) = twin {
-        eprintln!(
-            "imux mesh: a session's node has this key too, and another configuration ({}): \
-             through a relay only one of the two is reached. --key another",
-            at.display()
-        );
-    }
-    None
 }
 
 /// `path` as the two ends compare it: from the root, its links followed.
@@ -251,11 +316,7 @@ async fn answer(
     };
     let who = stands_in && knock["as"].is_null() && knock.get("ping").is_some();
     if !who && knock["as"].as_str() != Some(id.as_str()) {
-        let _ = send(
-            &mut conn,
-            &told(Err("this door is another key's node".to_owned())),
-        )
-        .await;
+        let _ = send(&mut conn, &told(Err(ANOTHER.to_owned()))).await;
         return;
     }
     let text = |value: &Value, name: &str| value[name].as_str().unwrap_or_default().to_owned();

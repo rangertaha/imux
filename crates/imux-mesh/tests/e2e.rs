@@ -2055,6 +2055,21 @@ fn a_proxy_here_reaches_nodes_by_name_and_the_rest_only_through_via() {
         std::net::TcpStream::connect(("127.0.0.1", local)).is_err()
     });
     assert!(stopped, "the proxy outlived its pane");
+
+    // Its session renamed, the node's door is elsewhere: found again.
+    let local = free();
+    let mut kept = proxy(&[&local.to_string()]);
+    assert_eq!(socks(&mut connect(local), "b.mesh", service_port), 0);
+    let renamed = a.imux(&["rename", "-t", a.name, "proxyc"]);
+    assert!(renamed.status.success(), "{renamed:?}");
+    let again = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        socks(&mut connect(local), "b.mesh", service_port) == 0
+    });
+    a.imux(&["rename", "-t", "proxyc", a.name]);
+    let _ = kept.kill();
+    let _ = kept.wait();
+    assert!(again, "the proxy still knocks where the door was");
 }
 
 #[cfg(target_os = "linux")]
