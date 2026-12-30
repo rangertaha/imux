@@ -28,8 +28,10 @@ What is a person's own: what they typed and pasted, passwords at a
 prompt too (`input.history`, `input.read`, `input.replay`,
 `store.typed`), their notes (`note.list`, `note.read`, `store.notes`),
 and their own actions (`operator.read`), and the events they are told
-on (`input.*`, `note.*`, `operator.*`). On the same machine these stay
-a viewer's, for your own agents; from a mesh peer, only an admin's.
+on (`input.*`, `note.*`, `operator.*`). On the same machine what was typed
+(`input.history`, `input.replay`, `store.typed`) takes an operator, and the
+rest stays a viewer's, for your own agents; from a mesh peer, all of it is
+only an admin's.
 
 ## Narrowing an operator
 

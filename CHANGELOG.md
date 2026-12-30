@@ -229,6 +229,8 @@ version may break things).
 
 ### Fixed
 
+- The container image keeps notes in a volume of their own,
+  `/home/imux/.local/share/imux`: they went with the container.
 - A pane closed as `imux fleet run` opens the rest takes its own node out of the run,
   not every node.
 - An extension switched on or off no longer runs the scripts again, in this session or

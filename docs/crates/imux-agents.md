@@ -51,6 +51,8 @@ Every field is optional, and an unknown field is an error.
 |---|---|---|
 | `max_agents` | `4` | how many agents run at once; a spawn past it is refused |
 | `time_budget` | none | how long an agent may run: `90s`, `30m`, `2h`, or seconds. Past it the agent gets Ctrl+C at each look, and its pane is closed 5 s later if its program has not ended. It fails, `because` "over its time budget". |
+| `token_budget` | none | the most tokens an agent may use; past it, it is stopped as past its time |
+| `total_token_budget` | none | the most all the agents may use together, those ended and removed too |
 | `worktrees` | `true` | each agent in a git worktree of its own, where the folder is in a repository |
 | `[profile.NAME]` | the built-in ones | how to start a CLI and see it waiting (below) |
 | `[[auto]]` | none | an answer typed without asking anyone |
@@ -367,5 +369,6 @@ let seen = look(&settings, &claude, screen, Duration::from_secs(3), None);
 assert_eq!(seen.state, State::Waiting);
 ```
 
-Token budgets belong to the agent CLI (`args: ["--max-turns", "20"]`);
-imux limits time only.
+`token_budget` and `total_token_budget` hold Claude Code's agents; for a
+CLI whose tokens imux does not read, use its own limits
+([Agents](../agents.md)).

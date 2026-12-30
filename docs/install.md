@@ -80,12 +80,16 @@ or a mesh node. 0.0.5 has none: `latest` is 0.0.4.
 docker run -d --name imux \
   -v imux-config:/home/imux/.config/imux \
   -v imux-state:/home/imux/.local/state/imux \
+  -v imux-data:/home/imux/.local/share/imux \
   ghcr.io/rangertaha/imux
 docker exec -it imux imux attach -t main
 ```
 
-The config (mesh.toml, extensions) goes in the first volume, the
-mesh's keys and the store in the second. `docker stop` ends the session.
+The config (mesh.toml, extensions) goes in the first volume, saved
+layouts and what the mesh and the fleet record in the second, notes in the
+third. `docker stop` ends the session. A container has no keychain, so the
+store does not start there ([The store](store.md)), and the mesh's node
+needs its key another way ([Mesh records](mesh-records.md)).
 
 A release is a tag: with the workspace's version set in `Cargo.toml`,
 `git tag v0.0.4 && git push origin v0.0.4`, then

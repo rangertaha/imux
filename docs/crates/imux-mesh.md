@@ -83,8 +83,9 @@ The options before the command:
 | `--imux PATH` | the imux program (default: beside this one, else `imux` on `PATH`; or `IMUX_BIN`) |
 
 `--config` and `--key` go before the command (`imux mesh --key k id`);
-`-t` goes anywhere. A shell command given either reaches the mesh as a
-node of its own, not through its session's node.
+`-t` goes anywhere. A shell command given either still goes through its
+session's node when that node has the same key and configuration, else it
+reaches the mesh as a node of its own.
 
 ## Commands
 
@@ -169,8 +170,8 @@ imux mesh leave --forget-peers
 The secrets are read from files; the private key is kept in the system's
 keychain, the chain in imux's database (`kept:network-N`);
 the configuration names them, and no answer repeats them. With no
-`--listen` and none before, the node listens on port 4001: TCP with a
-private key, QUIC without. `leave` takes the addresses, key and CA out
+`--listen` and none before, the node listens on UDP port 4001 (QUIC),
+with a private key or without. `leave` takes the addresses, key and CA out
 (`--forget-peers`: its peers too) and deletes both. Both restart
 the node and wait up to 30 seconds for it. More in
 [joining a network](../mesh-network.md#joining-a-network-and-leaving-it).
@@ -316,8 +317,9 @@ imux mesh key slots                                  # what each slot holds
 imux mesh key show alice.key                         # its public key
 ```
 
-`key` takes `--pkcs11` and `--slot` as `ca` does (`--slot` default `9c`:
-give `9a` for a person's key).
+`key` takes `--pkcs11` and `--slot` as `ca` does, but `--slot` is `9a`, a
+person's key, when not given (`9e` for `key token`; `key seal` takes its
+slot as a word, `9d` when none).
 
 | command | flag | default | what it gives |
 |---|---|---|---|
@@ -351,7 +353,7 @@ imux mesh login --pkcs11 /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so --slot 9a
 | `--hours N` | 8 | how long it lasts, 1 to 8760 |
 | `--role ROLE` | `admin` | the role asked for, never more than the person's |
 | `--out FILE` | imux's database, as `kept:session` | where the chain goes: what `[ca] chain` names |
-| `--pkcs11`, `--slot` | `--slot 9c` | the person's key on a token |
+| `--pkcs11`, `--slot` | `--slot 9a` | the person's key on a token |
 
 It signs a session certificate for this machine's mesh key, named
 `NAME@HOSTNAME`, and writes `[session, user, ca]`. Then

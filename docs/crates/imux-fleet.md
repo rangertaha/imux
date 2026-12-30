@@ -28,8 +28,10 @@ imux fleet start       # in this session only
 imux fleet status
 ```
 
-`imux fleet` is the extension itself: it has no commands of its own.
-Its options:
+`imux fleet` is the extension itself. `imux fleet add`, `tag`, `untag`,
+`remove` and `reset` change the inventory from the shell; from the first
+change the store's copy is the fleet, and `fleet.toml` is read again only
+after `reset` ([Fleet](../fleet.md)). Its options:
 
 | option | what it does |
 |---|---|
