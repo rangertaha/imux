@@ -2057,6 +2057,15 @@ impl Extension {
     /// (and a touch), and the node started with it.
     fn unlock(&mut self, params: &Value) -> Result<Value, String> {
         if self.key.is_some() {
+            // Its key on a token whose PIN was refused since (changed):
+            // another taken, and tried at the next renewal, soon.
+            if let Some((token, _)) = &self.token
+                && let Some(why) = token.refused()
+            {
+                let pin = imux_kernel::params::text(params, "pin")?
+                    .ok_or_else(|| format!("mesh.unlock takes {{pin}}: {why}"))?;
+                token.give_pin(pin);
+            }
             // Open, but a network key in a keychain that was locked had
             // kept the node from starting.
             if self.node.is_none() {

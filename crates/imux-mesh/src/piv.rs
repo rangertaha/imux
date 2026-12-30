@@ -180,6 +180,9 @@ pub fn new_key(
             "{slot_name} holds a key already: --force puts a new one in its place (the old one gone for good)"
         ));
     }
+    // The PIN before anything is taken away: a wrong one leaves the key
+    // there was.
+    pin(&mut yubikey, pin_text)?;
     manage(&mut yubikey)?;
     // The old key's certificate goes first: a new key whose own is not
     // written (no touch) never sits under the old one's name and chain.

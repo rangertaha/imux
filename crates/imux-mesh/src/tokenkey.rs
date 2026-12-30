@@ -7,6 +7,7 @@
 //! asked for each time (the slot's touch policy CACHED).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::identity::PublicKey;
@@ -84,7 +85,21 @@ impl Where {
 pub struct NodeToken {
     /// Where the key is.
     pub at: Where,
+    /// Shared by its copies: the PIN given anew reaches the node's.
+    held: Arc<Mutex<Held>>,
+}
+
+/// What a [`NodeToken`] is opened with.
+struct Held {
     pin: String,
+    /// The key's point, once it signed: from then on only the token that
+    /// has it is tried, whichever others are in.
+    point: Option<Vec<u8>>,
+    /// Why the PIN was not taken: never tried again (three wrong ones
+    /// lock the token), another is asked for.
+    refused: Option<String>,
+    /// Another PIN was given, and no signature tried since.
+    anew: bool,
 }
 
 /// Shown with the PIN left out.
@@ -92,16 +107,49 @@ impl std::fmt::Debug for NodeToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NodeToken")
             .field("at", &self.at)
-            .field("pin", &"…")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl NodeToken {
     /// The token at `at`, opened with `pin` from now on.
     #[must_use]
-    pub const fn new(at: Where, pin: String) -> Self {
-        Self { at, pin }
+    pub fn new(at: Where, pin: String) -> Self {
+        let held = Held {
+            pin,
+            point: None,
+            refused: None,
+            anew: false,
+        };
+        Self {
+            at,
+            held: Arc::new(Mutex::new(held)),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Why its PIN was not taken, if it was not: it signs nothing until
+    /// it is given another ([`Self::give_pin`]).
+    #[must_use]
+    pub fn refused(&self) -> Option<String> {
+        self.held().refused.clone()
+    }
+
+    /// Opened with `pin` from now on.
+    pub fn give_pin(&self, pin: String) {
+        let mut held = self.held();
+        held.pin = pin;
+        held.refused = None;
+        held.anew = true;
+    }
+
+    /// Whether another PIN was given since this was last asked.
+    #[must_use]
+    pub fn given_anew(&self) -> bool {
+        std::mem::take(&mut self.held().anew)
     }
 
     /// A session certificate for `key` from `now`, for a [`DAY`], signed
@@ -112,10 +160,33 @@ impl NodeToken {
     /// # Errors
     /// No token, a wrong PIN, no touch.
     pub fn sign(&self, key: &PublicKey, now: u64) -> Result<Cert, String> {
-        let token = crate::token::Token::open(&self.at.pkcs11, &self.at.slot, Some(&self.pin))?;
+        let (pin, point) = {
+            let held = self.held();
+            if let Some(why) = &held.refused {
+                return Err(why.clone());
+            }
+            (held.pin.clone(), held.point.clone())
+        };
+        let opened = crate::token::Token::open_to(
+            &self.at.pkcs11,
+            &self.at.slot,
+            Some(&pin),
+            point.as_deref(),
+        );
+        let token = match opened {
+            Ok(token) => token,
+            Err(why) => {
+                if why.contains(crate::token::PIN_REFUSED) {
+                    self.held().refused = Some(why.clone());
+                }
+                return Err(why);
+            }
+        };
         let mut body = cert::body(Kind::Session, &host(), key, "admin", now, 0);
         body.not_after = now.saturating_add(DAY);
-        Cert::sign(&body, &token)
+        let session = Cert::sign(&body, &token)?;
+        self.held().point = Some(token.point().to_vec());
+        Ok(session)
     }
 }
 
@@ -187,5 +258,24 @@ mod tests {
             "123456".to_owned(),
         );
         assert!(!format!("{token:?}").contains("123456"));
+    }
+
+    #[test]
+    fn a_pin_refused_is_not_tried_again_until_another_is_given() {
+        let at = Where {
+            pkcs11: PathBuf::from("/m.so"),
+            slot: SLOT.to_owned(),
+        };
+        let token = NodeToken::new(at, "1".to_owned());
+        let nodes = token.clone();
+        token.held().refused = Some("the PIN: wrong".to_owned());
+        let key = crate::identity::Keypair::generate_ed25519().public();
+        // Said at once: the module, which is not there, is never opened.
+        let said = nodes.sign(&key, 0).err();
+        assert_eq!(said.as_deref(), Some("the PIN: wrong"));
+        assert!(!nodes.given_anew());
+        token.give_pin("2".to_owned());
+        assert_eq!(nodes.refused(), None);
+        assert!(nodes.given_anew() && !nodes.given_anew());
     }
 }

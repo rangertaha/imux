@@ -117,6 +117,9 @@ pub fn chain_in(module: &Path, slot: &str) -> Result<String, String> {
     }
 }
 
+/// In the error of a token whose PIN was not taken.
+pub(crate) const PIN_REFUSED: &str = ": the PIN: ";
+
 impl Token {
     /// The key in `slot` of the first token `module` finds, logged in
     /// with `pin` when one is given (a slot with no PIN asked, a
@@ -169,7 +172,24 @@ impl Token {
         if let Some(pin) = pin {
             session
                 .login(UserType::User, Some(&AuthPin::from(pin.to_owned())))
-                .map_err(|err| format!("{shown}: the PIN: {err}"))?;
+                .map_err(|err| {
+                    use cryptoki::error::{Error, RvError};
+                    // Only the PIN's own fault is told as one: any other
+                    // (the token pulled out, busy) may pass.
+                    let its = matches!(
+                        err,
+                        Error::Pkcs11(
+                            RvError::PinIncorrect
+                                | RvError::PinInvalid
+                                | RvError::PinLenRange
+                                | RvError::PinExpired
+                                | RvError::PinLocked,
+                            _
+                        )
+                    );
+                    let what = if its { PIN_REFUSED } else { ": the login: " };
+                    format!("{shown}{what}{err}")
+                })?;
         }
         let id = key_id(slot)?;
         let find = |class| {

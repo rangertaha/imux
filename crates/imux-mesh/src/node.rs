@@ -3411,16 +3411,24 @@ impl Node {
             }
             Some(Err(why)) => {
                 own.signing = None;
+                let then = if own.token.refused().is_some() {
+                    ": not tried again (a token locks): imux mesh unlock takes the PIN anew"
+                } else {
+                    ""
+                };
                 Some(format!(
-                    "mesh: this node's session certificate not renewed: {why}"
+                    "mesh: this node's session certificate not renewed: {why}{then}"
                 ))
             }
             None => None,
         };
         let now = now_ms() / 1000;
-        let tried_lately = own
-            .tried
-            .is_some_and(|tried| tried.elapsed() < crate::tokenkey::RETRY);
+        let anew = own.token.given_anew();
+        let tried_lately = own.token.refused().is_some()
+            || !anew
+                && own
+                    .tried
+                    .is_some_and(|tried| tried.elapsed() < crate::tokenkey::RETRY);
         let begun = if tried_lately || !crate::tokenkey::due(&own.session, now) {
             None
         } else {
@@ -4431,7 +4439,12 @@ impl Held {
                 let mut line = Vec::new();
                 match from.read_until(b'\n', &mut line).await {
                     Ok(0) | Err(_) => return,
-                    Ok(_) if line.len() > wire::MOST_LINE => return,
+                    // One no peer would take: said, and the rest go on.
+                    Ok(_) if line.len() > wire::MOST_LINE => eprintln!(
+                        "imux mesh: channel: a message of {} KiB is not sent: {} KiB at most",
+                        line.len() >> 10,
+                        wire::MOST_LINE >> 10
+                    ),
                     Ok(_) => {
                         if send.send(line).await.is_err() {
                             return;
