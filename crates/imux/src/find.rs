@@ -453,9 +453,13 @@ pub(crate) fn history_files() -> Vec<PathBuf> {
 }
 
 /// A line of a history file as the command it holds: zsh's extended
-/// `: 1700000000:0;cmd`, fish's `- cmd: cmd`, or the line itself.
-fn command_of(line: &str) -> Option<&str> {
+/// `: 1700000000:0;cmd`, or the line itself; of fish's, its `- cmd: cmd`
+/// alone.
+fn command_of(line: &str, fish: bool) -> Option<&str> {
     let line = line.trim_end();
+    if fish {
+        return line.strip_prefix("- cmd: ");
+    }
     if let Some(rest) = line.strip_prefix(": ")
         && let Some((when, command)) = rest.split_once(';')
         && let Some((began, took)) = when.split_once(':')
@@ -465,14 +469,11 @@ fn command_of(line: &str) -> Option<&str> {
     {
         return Some(command);
     }
-    if let Some(command) = line.strip_prefix("- cmd: ") {
-        return Some(command);
-    }
-    // fish's other lines (`  when: …`), and a timestamp bash wrote.
-    if line.starts_with("  ") || line.starts_with('#') || line.trim().is_empty() {
-        return None;
-    }
-    Some(line)
+    // When the next one ran, as bash writes it.
+    let when = line
+        .strip_prefix('#')
+        .is_some_and(|when| !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit()));
+    (!when && !line.trim().is_empty()).then_some(line)
 }
 
 /// The commands history file `name` holds (`bytes`), the oldest first,
@@ -499,7 +500,7 @@ fn commands_of(bytes: &[u8], name: &str) -> Vec<String> {
             }
             continue;
         }
-        let Some(command) = command_of(line) else {
+        let Some(command) = command_of(line, fish) else {
             continue;
         };
         if zsh && command.ends_with('\\') {
@@ -770,14 +771,17 @@ mod tests {
 
     #[test]
     fn history_lines_read_from_each_shell() {
-        assert_eq!(command_of(": 1700000000:0;ls -la"), Some("ls -la"));
-        assert_eq!(command_of(":  1700000000:12;ls;pwd"), Some("ls;pwd"));
+        assert_eq!(command_of(": 1700000000:0;ls -la", false), Some("ls -la"));
+        assert_eq!(command_of(":  1700000000:12;ls;pwd", false), Some("ls;pwd"));
         let kept = ": > app.log; ./run";
-        assert_eq!(command_of(kept), Some(kept), "no time: a command");
-        assert_eq!(command_of("- cmd: git push"), Some("git push"));
-        assert_eq!(command_of("  when: 1700000000"), None);
-        assert_eq!(command_of("make test"), Some("make test"));
-        assert_eq!(command_of("#1700000000"), None);
+        assert_eq!(command_of(kept, false), Some(kept), "no time: a command");
+        assert_eq!(command_of("- cmd: git push", true), Some("git push"));
+        assert_eq!(command_of("  when: 1700000000", true), None);
+        assert_eq!(command_of("make test", false), Some("make test"));
+        assert_eq!(command_of("#1700000000", false), None);
+        // A line of a command of several, a note: commands to bash.
+        assert_eq!(command_of("  done", false), Some("  done"));
+        assert_eq!(command_of("# later", false), Some("# later"));
     }
 
     #[test]

@@ -2422,7 +2422,9 @@ impl Node {
             })
             .collect::<HashSet<_>>()
             .into_iter()
-            .filter(|id| !self.net.wg.is_connected(id))
+            // Never by both its keys: started again on the new one, it
+            // would hear it twice.
+            .filter(|id| !self.net.wg.is_reached(id))
             .collect();
         if to == 0 && away.is_empty() {
             return Err(format!("{topic}: no peer is connected"));

@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -289,6 +290,8 @@ struct Extension {
     /// The inventory being read again, its sources asked, on a thread of
     /// its own: a source that hangs holds up no call.
     asking: Option<std::sync::mpsc::Receiver<Loaded>>,
+    /// The inventory changed since they were asked: asked again then.
+    stale: bool,
 }
 
 /// An inventory read, its sources asked, and what they said.
@@ -297,7 +300,7 @@ type Loaded = Result<(Fleet, Vec<String>), String>;
 /// How long after a source did not answer it is first asked again.
 const SOURCES_AGAIN: Duration = Duration::from_secs(30);
 
-/// How long the first call waits for the sources, started just now.
+/// How long a call waits for the sources of an inventory just read.
 const FIRST_WAIT: Duration = Duration::from_secs(3);
 
 /// `attach`, a line attaching to session `session`, as a pane of a
@@ -513,15 +516,34 @@ impl Extension {
         Ok(self.take(read))
     }
 
-    /// The inventory taken as it is written, and its sources being asked:
-    /// one that hangs keeps none of the other nodes from being used.
-    fn first(&mut self) -> Result<(), String> {
+    /// The inventory, new or changed, taken as it is written, and its
+    /// sources being asked: one that hangs keeps none of the other nodes
+    /// from being used.
+    fn renew(&mut self) -> Result<(), String> {
         let (fleet, said, unasked) = self.written()?.at_once()?;
+        let asking = self.asking.take();
         self.take((fleet, if unasked { Vec::new() } else { said }));
+        // None of them has failed yet.
+        self.wait = SOURCES_AGAIN / 2;
         if unasked {
-            self.ask();
+            self.stale = asking.is_some();
+            self.asking = asking;
+            if !self.stale {
+                self.ask();
+            }
         }
         Ok(())
+    }
+
+    /// Sources that answer soon are waited for: what is asked next finds
+    /// their nodes.
+    fn wait_a_little(&mut self) {
+        if !self.stale
+            && let Some(asking) = &self.asking
+            && let Ok(read) = asking.recv_timeout(FIRST_WAIT)
+        {
+            self.answered(read);
+        }
     }
 
     /// The inventory as it is written now, its sources not asked.
@@ -567,6 +589,9 @@ impl Extension {
     /// What asking them came to.
     fn answered(&mut self, read: Loaded) {
         self.asking = None;
+        if std::mem::take(&mut self.stale) {
+            return self.ask();
+        }
         match read {
             Ok(read) => {
                 self.take(read);
@@ -582,6 +607,7 @@ impl Extension {
     fn take(&mut self, (mut fleet, said): (Fleet, Vec<String>)) -> Vec<String> {
         // One being read is older than this one.
         self.asking = None;
+        self.stale = false;
         for line in &said {
             imux_kernel::complain!("imux fleet: {line}");
         }
@@ -608,8 +634,11 @@ impl Extension {
         {
             // Seen once it is read: a reading that failed is done again,
             // the inventory before in use until one reads.
-            match self.reload() {
-                Ok(_) => self.copy_seen = copy,
+            match self.renew() {
+                Ok(()) => {
+                    self.copy_seen = copy;
+                    self.wait_a_little();
+                }
                 Err(err) => imux_kernel::complain!("imux fleet: the inventory: {err}"),
             }
         }
@@ -772,14 +801,8 @@ impl Extension {
             "command.register",
             json!({ "name": "fleet", "help": "the fleet: run SELECTOR COMMAND | open NODE | attach NODE | nodes" }),
         )?;
-        // Sources that answer soon are waited for: what is asked first
-        // finds their nodes.
-        if let Some(asking) = &self.asking
-            && let Ok(read) = asking.recv_timeout(FIRST_WAIT)
-        {
-            self.answered(read);
-        }
-        loop {
+        self.wait_a_little();
+        while !crate::ENDING.load(Ordering::Relaxed) {
             self.ask_again();
             match self.session.next(Duration::from_secs(1)) {
                 Some(FromKernel::Call {
@@ -793,8 +816,9 @@ impl Extension {
                 // the run still finishes.
                 // The store's inventory changed: read again.
                 Some(FromKernel::Event { topic, .. }) if topic == "fleet.changed" => {
-                    if let Err(err) = self.reload() {
-                        imux_kernel::complain!("imux fleet: {err}");
+                    match self.renew() {
+                        Ok(()) => self.wait_a_little(),
+                        Err(err) => imux_kernel::complain!("imux fleet: {err}"),
                     }
                 }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
@@ -833,6 +857,7 @@ impl Extension {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -871,10 +896,15 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             looked: Instant::now(),
             wait: SOURCES_AGAIN / 2,
             asking: None,
+            stale: false,
         };
-        extension.first()?;
+        #[cfg(unix)]
+        signal_hook::flag::register(signal_hook::consts::SIGTERM, crate::ENDING.clone())
+            .map_err(|err| format!("SIGTERM: {err}"))?;
+        extension.renew()?;
         let served = extension.serve();
-        // A source being asked is let end, or its program would outlive this.
+        // A source being asked is stopped, or its program would outlive this.
+        crate::ENDING.store(true, Ordering::Relaxed);
         if let Some(asking) = extension.asking.take() {
             let _ = asking.recv_timeout(crate::SOURCE_WAIT + Duration::from_secs(2));
         }

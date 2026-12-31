@@ -664,10 +664,16 @@ impl Fleet {
         if self.failed.is_empty() {
             format!("no node {name}")
         } else {
-            format!(
-                "no node {name} known: {} did not answer",
-                self.failed.join(", ")
-            )
+            self.none(&format!("no node {name} known"))
+        }
+    }
+
+    /// `why` there is none, and the sources that may have one.
+    fn none(&self, why: &str) -> String {
+        if self.failed.is_empty() {
+            why.to_owned()
+        } else {
+            format!("{why}: {} did not answer", self.failed.join(", "))
         }
     }
 
@@ -679,7 +685,7 @@ impl Fleet {
         let selector = selector.trim();
         if selector == "all" {
             if self.nodes.is_empty() {
-                return Err("no node: the inventory and its sources have none".to_owned());
+                return Err(self.none("no node: the inventory and its sources have none"));
             }
             return Ok(self.nodes.keys().cloned().collect());
         }
@@ -695,7 +701,7 @@ impl Fleet {
                 .map(|(name, _)| name.clone())
                 .collect();
             if found.is_empty() {
-                return Err(format!("no node is tagged {}", tags.join(" and ")));
+                return Err(self.none(&format!("no node is tagged {}", tags.join(" and "))));
             }
             return Ok(found);
         }
@@ -918,6 +924,11 @@ fn kube_pods(
         .collect())
 }
 
+/// Set when this process is to end: the programs of its sources are stopped
+/// first, or, each in a group of its own, they would outlive it.
+pub static ENDING: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::LazyLock::new(std::sync::Arc::default);
+
 /// Runs `words` and gives what they printed: an error with what they
 /// said on stderr when they failed. The program runs in a process group
 /// of its own (on Unix), stopped whole: when it has not answered in
@@ -950,6 +961,9 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
+            Ok(None) if ENDING.load(std::sync::atomic::Ordering::Relaxed) => {
+                break Err(format!("{program}: stopped, the fleet ending"));
+            }
             Ok(None) if started.elapsed() < SOURCE_WAIT => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }

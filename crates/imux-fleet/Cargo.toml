@@ -23,6 +23,9 @@ imux-kernel.workspace = true
 imux-state.workspace = true
 # The fleet inventory.
 toml = "1"
+# Asked to end (SIGTERM, its session stopping it): its sources' programs
+# are stopped with it.
+signal-hook.workspace = true
 
 [lints]
 workspace = true

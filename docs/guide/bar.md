@@ -92,6 +92,10 @@ os mac {
 }
 ```
 
+`Ctrl+]` opens the leader panel from any pane, before any binding of
+yours: to bind it, move that first (`app_key Ctrl+backslash`, or
+`app_key none`).
+
 The default config has one: `os win` binds `$mod+t` to open a pane. On
 `mac`, with `option_as_alt on` (off by default), the characters Option
 types (`˙` for Option+h, `¡` for Option+1, the US layout's) are read as

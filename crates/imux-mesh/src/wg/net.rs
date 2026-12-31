@@ -489,6 +489,14 @@ impl Net {
             .is_some_and(|peer| !peer.links.is_empty())
     }
 
+    /// Whether `peer` is connected, by the key it had before too while it
+    /// may still run that one.
+    #[must_use]
+    pub fn is_reached(&self, peer: &PeerId) -> bool {
+        let before = held(&self.inner.before).get(peer).copied();
+        self.is_connected(peer) || before.is_some_and(|before| self.is_connected(&before))
+    }
+
     /// The peers connected.
     #[must_use]
     pub fn connected(&self) -> Vec<PeerId> {

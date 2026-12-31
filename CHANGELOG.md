@@ -278,7 +278,9 @@ version may break things).
   a folder within a repository starts in that folder of its worktree.
 - A node whose key was rotated is reached by its name before it is started again.
 - `imux mesh proxy` finds a node with capitals in its name from a browser.
-- A fleet source that hangs no longer keeps the other nodes from being used.
+- A fleet source that hangs no longer keeps the other nodes from being used, nor
+  does its program outlive the fleet.
+- The finder lists the bash commands that begin with spaces or `#`.
 - A message past 16 MiB between a session and an extension is an error to its
   caller, and no longer ends the extension: a wide `store.query`, or notes past
   that in all, which kept the store from starting.
