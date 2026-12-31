@@ -279,7 +279,8 @@ version may break things).
 - A node whose key was rotated is reached by its name before it is started again.
 - `imux mesh proxy` finds a node with capitals in its name from a browser.
 - A fleet source that hangs no longer keeps the other nodes from being used, nor
-  does its program outlive the fleet.
+  does its program outlive the fleet, or a plan or an agent that asked it. Ctrl+C
+  stops a plan that waits for one. `imux fleet reset` is seen at once.
 - The finder lists the bash commands that begin with spaces or `#`.
 - A message past 16 MiB between a session and an extension is an error to its
   caller, and no longer ends the extension: a wide `store.query`, or notes past

@@ -1699,7 +1699,11 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             gated: Vec::new(),
             gated_until: Instant::now(),
         };
-        agents.serve()
+        // The fleet's sources are asked for an agent on a node.
+        imux_fleet::end_with_sources()?;
+        let served = agents.serve();
+        imux_fleet::stop_sources();
+        served
     };
     match run() {
         Ok(()) => ExitCode::SUCCESS,

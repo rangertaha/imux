@@ -310,6 +310,9 @@ impl Run {
                 if self.fleet.is_none() {
                     self.fleet = Some(imux_fleet::load_in(&mut self.session)?.0);
                 }
+                if self.told() {
+                    return Err("stopped".to_owned());
+                }
                 self.fleet
                     .as_ref()
                     .ok_or("no fleet")?
@@ -975,6 +978,9 @@ impl Run {
         if self.session.gone() {
             return Err(err);
         }
+        if self.told() {
+            return Ok(());
+        }
         if let Some(refused) = self.refused.take() {
             return Err(refused);
         }
@@ -1210,8 +1216,11 @@ fn told_to_stop() -> Result<Arc<AtomicBool>, String> {
         if signal == signal_hook::consts::SIGHUP && hangup_ignored() {
             continue;
         }
-        signal_hook::flag::register(signal, Arc::clone(&told))
-            .map_err(|err| format!("signal {signal}: {err}"))?;
+        // The fleet's sources too, asked for a task on a node.
+        for flag in [&told, &*imux_fleet::ENDING] {
+            signal_hook::flag::register(signal, Arc::clone(flag))
+                .map_err(|err| format!("signal {signal}: {err}"))?;
+        }
     }
     Ok(told)
 }
@@ -1881,6 +1890,7 @@ fn notice(session: &mut Session, level: &str, text: &str) {
 /// a time on a thread of its own, its outcome a notice.
 fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
     let mut session = Session::join(imux, target, "dag", &TOPICS)?;
+    imux_fleet::end_with_sources()?;
     // The name runs join the session by: its new one once it is renamed.
     let mut target = target.map(str::to_owned);
     session.send(&ToKernel::Provide {
@@ -2016,7 +2026,9 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let imux = imux_program(cli.imux.clone());
     let target = cli.session;
     if cli.serve {
-        return match serve(&imux, target.as_deref()) {
+        let served = serve(&imux, target.as_deref());
+        imux_fleet::stop_sources();
+        return match served {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 imux_kernel::complain!("imux dag: {err}");

@@ -492,7 +492,7 @@ fn commands_of(bytes: &[u8], name: &str) -> Vec<String> {
         if let Some(mut command) = pending.take() {
             command.push('\n');
             command.push_str(line.trim_end());
-            if command.ends_with('\\') {
+            if line.ends_with('\\') {
                 command.pop();
                 pending = Some(command);
             } else {
@@ -503,7 +503,8 @@ fn commands_of(bytes: &[u8], name: &str) -> Vec<String> {
         let Some(command) = command_of(line, fish) else {
             continue;
         };
-        if zsh && command.ends_with('\\') {
+        // One that ends in a `\` of its own has a space written after it.
+        if zsh && line.ends_with('\\') {
             pending = Some(command[..command.len() - 1].to_owned());
         } else if fish {
             commands.push(fish_unescaped(command));
@@ -802,6 +803,10 @@ mod tests {
         assert_eq!(
             commands_of(fish, "fish_history"),
             ["printf 'a\nb' \\ x", "ls"]
+        );
+        assert_eq!(
+            commands_of(b": 1:0;echo a\\\\ \n: 2:0;ls\n", "zsh_history"),
+            ["echo a\\\\", "ls"]
         );
         // zsh's by its other names, or by its lines.
         assert_eq!(commands_of(b"a\\\nb\n", "histfile"), ["a\nb"]);

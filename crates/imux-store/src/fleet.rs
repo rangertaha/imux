@@ -19,7 +19,7 @@ pub(crate) const METHODS: [(&str, imux_kernel::Role); 3] = {
 };
 
 /// What is told when the inventory changed: the fleet reads it again.
-pub(crate) const CHANGED_TOPIC: &str = "fleet.changed";
+pub(crate) const CHANGED_TOPIC: &str = "store.fleet.changed";
 
 /// Answers `method`, if it is one of these: `store.fleet` gives `{text,
 /// at}` (`text` null while none is kept), `store.fleet.edit` makes an

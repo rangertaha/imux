@@ -3395,7 +3395,7 @@ fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
             }
             command.arg("--");
             if spawn.command.is_empty() {
-                command.arg(std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned()));
+                command.arg(own_shell().unwrap_or_else(|| "sh".to_owned()));
             } else {
                 command.args(&spawn.command);
             }
@@ -3406,9 +3406,21 @@ fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
             command.args(args);
             command
         }
-        (false, None) => CommandBuilder::new_default_prog(),
+        (false, None) => {
+            let mut command = CommandBuilder::new_default_prog();
+            if own_shell().is_none() {
+                command.env_remove("SHELL");
+            }
+            command
+        }
     };
     Ok(command)
+}
+
+/// The person's shell, as `$SHELL` names it: none when that is a folder.
+fn own_shell() -> Option<String> {
+    let shell = std::env::var("SHELL").ok()?;
+    (!std::path::Path::new(&shell).is_dir()).then_some(shell)
 }
 
 /// Now, in milliseconds since the Unix epoch.

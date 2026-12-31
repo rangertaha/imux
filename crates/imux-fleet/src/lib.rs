@@ -40,6 +40,8 @@
 pub mod cli;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use serde::Deserialize;
 
@@ -926,8 +928,59 @@ fn kube_pods(
 
 /// Set when this process is to end: the programs of its sources are stopped
 /// first, or, each in a group of its own, they would outlive it.
-pub static ENDING: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
-    std::sync::LazyLock::new(std::sync::Arc::default);
+pub static ENDING: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+
+/// How many programs of sources run now.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// One of [`RUNNING`].
+struct Counted;
+
+impl Counted {
+    fn new() -> Self {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Stops the programs of sources, whatever thread asked them, and has none
+/// started any more: for a process about to end.
+pub fn stop_sources() {
+    ENDING.store(true, Ordering::SeqCst);
+    let since = std::time::Instant::now();
+    while RUNNING.load(Ordering::SeqCst) > 0 && since.elapsed() < std::time::Duration::from_secs(1)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Has a `SIGTERM` stop the programs of sources before it ends this
+/// process, as it does.
+///
+/// # Errors
+///
+/// When the signal, or a thread, cannot be had.
+pub fn end_with_sources() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::SIGTERM;
+        let mut signals = signal_hook::iterator::Signals::new([SIGTERM])
+            .map_err(|err| format!("SIGTERM: {err}"))?;
+        imux_kernel::process::thread(move || {
+            if signals.forever().next().is_some() {
+                stop_sources();
+                let _ = signal_hook::low_level::emulate_default_handler(SIGTERM);
+            }
+        })?;
+    }
+    Ok(())
+}
 
 /// Runs `words` and gives what they printed: an error with what they
 /// said on stderr when they failed. The program runs in a process group
@@ -936,7 +989,14 @@ pub static ENDING: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicB
 /// `aws` call, a `sleep 999 &`), so that nothing outlives the source or
 /// holds its pipes open.
 pub fn run_program(words: &[String]) -> Result<String, String> {
+    run_until(words, &AtomicBool::new(false))
+}
+
+/// [`run_program`], stopped when `cancelled` is set.
+fn run_until(words: &[String], cancelled: &AtomicBool) -> Result<String, String> {
     use imux_kernel::read::Drained;
+    let _counted = Counted::new();
+    let over = || cancelled.load(Ordering::SeqCst) || ENDING.load(Ordering::SeqCst);
     let (program, args) = words.split_first().ok_or("nothing to run")?;
     // `~/bin/inventory`: in the home folder.
     let path = imux_kernel::dirs::expand_home(program)
@@ -948,6 +1008,9 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     imux_kernel::process::own_group(&mut command);
+    if over() {
+        return Err(format!("{program}: not asked any more"));
+    }
     let mut child = command.spawn().map_err(|err| format!("{program}: {err}"))?;
     let stdout = Drained::new(
         child.stdout.take().map(|pipe| Box::new(pipe) as _),
@@ -961,9 +1024,7 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if ENDING.load(std::sync::atomic::Ordering::Relaxed) => {
-                break Err(format!("{program}: stopped, the fleet ending"));
-            }
+            Ok(None) if over() => break Err(format!("{program}: not asked any more")),
             Ok(None) if started.elapsed() < SOURCE_WAIT => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
@@ -1100,18 +1161,25 @@ pub enum Unasked {
 impl Unasked {
     /// It read, and its sources asked: as long as they take to answer.
     pub fn load(self) -> Result<(Fleet, Vec<String>), String> {
+        self.load_until(&AtomicBool::new(false))
+    }
+
+    /// [`Unasked::load`], its sources' programs stopped when `cancelled` is
+    /// set.
+    pub fn load_until(self, cancelled: &AtomicBool) -> Result<(Fleet, Vec<String>), String> {
+        let run = |words: &[String]| run_until(words, cancelled);
         match self {
-            Self::Text(text, from) => from_text(&text, from, &run_program),
-            Self::File(path) => load_with(path.as_deref(), &run_program),
+            Self::Text(text, from) => from_text(&text, from, &run),
+            Self::File(path) => load_with(path.as_deref(), &run),
         }
     }
 
     /// It read, none of its sources' programs run: those are among what
     /// did not answer ([`Fleet::failed`]), and whether there are any.
     pub fn at_once(self) -> Result<(Fleet, Vec<String>, bool), String> {
-        let asked = std::sync::atomic::AtomicBool::new(false);
+        let asked = AtomicBool::new(false);
         let not_yet = |_: &[String]| {
-            asked.store(true, std::sync::atomic::Ordering::Relaxed);
+            asked.store(true, Ordering::Relaxed);
             Err("not asked yet".to_owned())
         };
         let (fleet, said) = match self {
@@ -1170,7 +1238,7 @@ pub fn keep_store_copy(text: Option<&str>) -> Result<(), String> {
 
 /// The store's copy of its inventory ([`store_copy`]), if there is one. A
 /// fleet in a session whose store does not answer reads its inventory
-/// again when this changes: no `fleet.changed` reaches it from the store
+/// again when this changes: no `store.fleet.changed` reaches it from the store
 /// that changed it.
 pub fn read_store_copy() -> Result<Option<String>, String> {
     store_copy().map_or(Ok(None), |slot| slot.read())

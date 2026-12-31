@@ -3006,6 +3006,9 @@ impl Session {
             .notes
             .read(id)
             .map_or_else(|_| "new note".to_owned(), |note| note.title);
+        // As the config has it now, not as last looked at.
+        self.shell
+            .set_editor(self.manager.config().editor.as_deref());
         let editor = self.shell.editor();
         let shown = path.display().to_string();
         let command = if cfg!(windows) {
