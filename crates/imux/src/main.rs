@@ -1756,7 +1756,8 @@ pub(crate) fn session_name(name: &str) -> Result<&str, String> {
         Ok(name)
     } else {
         Err(format!(
-            "{name:?} names no session: letters, digits, '-', '_' and '.', not first"
+            "{name:?} names no session: letters, digits, '-', '_' and '.', not first, at most {}",
+            paths::LONGEST_NAME
         ))
     }
 }
@@ -2167,19 +2168,26 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             // Each line of stdin as it comes, bytes that are not UTF-8
             // read as U+FFFD rather than ending it.
             let mut input = std::io::BufReader::new(std::io::stdin().lock());
+            let mut skipping = false;
             let lines = std::iter::from_fn(move || {
                 let mut line = Vec::new();
                 match imux_kernel::read::line(&mut input, &mut line, imux_kernel::read::MOST_LINE) {
                     Ok(None) | Err(_) => None,
+                    // Cut: none of its parts a message, said the once.
+                    Ok(Some(ended)) if skipping || !ended => {
+                        let first = !std::mem::replace(&mut skipping, !ended);
+                        Some(first.then(|| Err(client::TOO_LONG.to_owned())))
+                    }
                     Ok(Some(_)) => {
                         while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
                             line.pop();
                         }
-                        Some(String::from_utf8_lossy(&line).into_owned())
+                        Some(Some(Ok(String::from_utf8_lossy(&line).into_owned())))
                     }
                 }
             });
-            client::publish(&socket, &topic, lines.map(read))
+            let lines = lines.flatten().map(|line| line.and_then(read));
+            client::publish(&socket, &topic, lines)
         }
         Command::Subscribe {
             name,

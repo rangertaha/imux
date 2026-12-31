@@ -62,6 +62,12 @@ async fn line(conn: &mut UnixStream) -> Result<Value, String> {
 /// Writes `value` as a line.
 async fn send(conn: &mut UnixStream, value: &Value) -> Result<(), String> {
     let mut line = value.to_string().into_bytes();
+    if line.len() > MOST_LINE {
+        return Err(format!(
+            "too long to ask: {} bytes, past the most ({MOST_LINE})",
+            line.len()
+        ));
+    }
     line.push(b'\n');
     conn.write_all(&line).await.map_err(|err| err.to_string())
 }

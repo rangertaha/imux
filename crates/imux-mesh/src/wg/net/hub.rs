@@ -204,12 +204,12 @@ impl Inner {
                 if addresses.is_empty() {
                     return Err("the hub knows no address of it".to_owned());
                 }
-                let (link, _) = futures::future::select_ok(calls).await?;
+                let link = super::first_ok(calls).await?;
                 self.say_hello(&link, &peer).await?;
                 Ok((link, addresses))
             })
         });
-        let ((link, addresses), _) = futures::future::select_ok(calls).await?;
+        let (link, addresses) = super::first_ok(calls).await?;
         self.try_straight(peer, addresses);
         Ok(link)
     }

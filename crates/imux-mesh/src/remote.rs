@@ -327,7 +327,7 @@ pub(crate) fn channel(reach: Reach, node: &str, topics: &[String]) -> Result<(),
             .await?;
         let (mut reader, mut writer) = futures::AsyncReadExt::split(stream);
         let inbound = async {
-            copy_in(&mut writer).await?;
+            lines_in(&mut writer).await?;
             let _ = writer.close().await;
             Ok::<(), String>(())
         };
@@ -367,6 +367,42 @@ pub(crate) fn stream(
             copy_out(&mut stream, None).await
         }
     })
+}
+
+/// Stdin's lines to `to`, until stdin ends: one longer than a peer takes
+/// is said and passed over, the rest go on.
+async fn lines_in(to: &mut (impl futures::AsyncWrite + Unpin)) -> Result<(), String> {
+    use tokio::io::AsyncBufReadExt as _;
+    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
+    let (mut line, mut skipping) = (Vec::new(), false);
+    loop {
+        let most = wire::MOST_LINE as u64 - line.len() as u64;
+        let read = (&mut stdin)
+            .take(most)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|err| err.to_string())?;
+        let ended = line.last() == Some(&b'\n');
+        if !ended && read > 0 && line.len() < wire::MOST_LINE {
+            continue;
+        }
+        let long = !ended && line.len() >= wire::MOST_LINE;
+        if long && !skipping {
+            imux_kernel::complain!(
+                "imux mesh: channel: a message past {} KiB is not sent",
+                wire::MOST_LINE >> 10
+            );
+        }
+        if !long && !skipping {
+            to.write_all(&line).await.map_err(|err| err.to_string())?;
+            to.flush().await.map_err(|err| err.to_string())?;
+        }
+        skipping = long;
+        line.clear();
+        if read == 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Stdin to `to`, until stdin ends.

@@ -261,6 +261,14 @@ version may break things).
   `ksharrays` and `emulate sh`, and after `.zshrc` sets `precmd_functions` anew.
 - The shell hooks print no errors where a prompt or a list of hooks is readonly,
   and zsh's are put back after `.zshrc` unsets either list or sets it anew.
+- A mesh call made soon after a peer refused this node no longer waits 15 s, and a
+  refusal is said as one (`it does not let this node in`).
+- A mesh call, run or channel message past what a peer takes is refused by its size.
+- A node is no peer of its own: its own invitation is refused, and not spent. A
+  new peer's name is a word of at most 64 bytes.
+- `agent.result` gives a plain patch whatever git's settings (`diff.external`,
+  `color.ui`). An agent in a repository with no commit yet starts, without a
+  worktree.
 - A message past 16 MiB between a session and an extension is an error to its
   caller, and no longer ends the extension: a wide `store.query`, or notes past
   that in all, which kept the store from starting.

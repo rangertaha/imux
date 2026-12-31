@@ -307,6 +307,24 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Whether the repository at `dir` has a commit checked out.
+fn has_commit(dir: &Path) -> bool {
+    git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok()
+}
+
+/// `git diff` as a patch, whatever the person's settings make of it for
+/// their own eyes.
+const DIFF: [&str; 8] = [
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+];
+
 /// Where agents' worktrees are kept: beside imux's saved layouts.
 fn worktrees_dir() -> Result<PathBuf, String> {
     // Never a shared folder (`/tmp`) when there is no state folder: the
@@ -449,7 +467,8 @@ impl Agents {
         // By the settings, only where there is a repository.
         let wanted = !remote
             && asked.unwrap_or(self.settings.worktrees)
-            && (asked.is_some() || git(&cwd, &["rev-parse", "--show-toplevel"]).is_ok());
+            && (asked.is_some()
+                || (git(&cwd, &["rev-parse", "--show-toplevel"]).is_ok() && has_commit(&cwd)));
         let worktree = if wanted {
             loop {
                 match Self::worktree(&cwd, &name) {
@@ -687,6 +706,9 @@ impl Agents {
     /// path, the repository, the commit it begins at.
     fn worktree(cwd: &Path, name: &str) -> Result<(PathBuf, PathBuf, String), String> {
         let repo = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
+        if !has_commit(&repo) {
+            return Err(format!("{} has no commit yet to begin at", repo.display()));
+        }
         let base = git(&repo, &["rev-parse", "HEAD"])?;
         let folder = repo.file_name().map_or_else(
             || "repo".to_owned(),
@@ -859,9 +881,9 @@ impl Agents {
                 let changes = agent.worktree.as_ref().map(|(path, _, base)| {
                     let read = || -> Result<Value, String> {
                         Ok(json!({
-                            "status": git(path, &["status", "--porcelain"])?,
-                            "stat": git(path, &["diff", "--stat", base])?,
-                            "diff": truncate(&git(path, &["diff", base])?, 200_000),
+                            "status": git(path, &["status", "--porcelain", "--untracked-files=normal"])?,
+                            "stat": git(path, &[&DIFF[..], &["--stat", base]].concat())?,
+                            "diff": truncate(&git(path, &[&DIFF[..], &[base]].concat())?, 200_000),
                         }))
                     };
                     // Not known is said, never taken for none.

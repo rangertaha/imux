@@ -671,6 +671,19 @@ fn expand(path: &str) -> Result<PathBuf, String> {
 }
 
 /// Addresses each ending with its node's peer ID, as `key` lists them.
+/// Whether a new peer may be named `name`: a word, as a command line
+/// takes it (`NAME:PATH`).
+pub(crate) fn good_name(name: &str) -> Result<(), String> {
+    const MOST: usize = 64;
+    let odd = |c: char| c.is_control() || c.is_whitespace() || matches!(c, ':' | '/');
+    if name.is_empty() || name.len() > MOST || name.starts_with('-') || name.contains(odd) {
+        return Err(format!(
+            "{name:?} is no name for a peer: 1 to {MOST} bytes, no space, ':' or '/', no '-' first"
+        ));
+    }
+    Ok(())
+}
+
 fn named(key: &str, addrs: &[String]) -> Result<Vec<(PeerId, Addr)>, String> {
     addrs
         .iter()

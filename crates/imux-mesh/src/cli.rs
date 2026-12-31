@@ -392,6 +392,26 @@ fn host_name() -> String {
         .unwrap_or_else(|| "inviter".to_owned())
 }
 
+/// Whether an invitation `from` that node may be accepted by this one,
+/// `me`, to be peer `name` here: refused before it is spent, and this
+/// node added there.
+fn may_accept(
+    from: &crate::identity::PeerId,
+    me: &crate::identity::PeerId,
+    name: &str,
+) -> Result<(), String> {
+    if from == me {
+        return Err("this node made that code: accept it on the other machine".to_owned());
+    }
+    config::good_name(name).map_err(|why| format!("{why}: --name another"))?;
+    if let Some(records) = Records::here()
+        && records.trust()?.revoked.contains(from)
+    {
+        return Err(crate::node::REVOKED_KEY.to_owned());
+    }
+    Ok(())
+}
+
 /// `imux mesh accept CODE`: this node's ID, key and addresses told to
 /// the inviting node as the invitation's throwaway key, which checks them
 /// and adds this node as its peer; then, the invitation taken, the
@@ -418,12 +438,7 @@ fn accept(cli: &Cli, code: &str, name: Option<&str>, role: &str) -> Result<Value
             here["id"].as_str().unwrap_or("none")
         ));
     }
-    // Refused before the invitation is spent, and this node added there.
-    if let Some(records) = Records::here()
-        && records.trust()?.revoked.contains(&code.from)
-    {
-        return Err(crate::node::REVOKED_KEY.to_owned());
-    }
+    may_accept(&code.from, &key.public().to_peer_id(), &name)?;
     // A name another peer has here is never taken over (its tags and
     // channels would go to the new node): --name another.
     let taken = here["peers"].as_array().into_iter().flatten().any(|peer| {
@@ -1727,6 +1742,11 @@ impl Extension {
             && self.trust()?.revoked.contains(&id)
         {
             return Err(crate::node::REVOKED_KEY.to_owned());
+        }
+        if let Some(id) = imux_kernel::params::text(params, "id")?
+            && json!(self.id) == json!(id)
+        {
+            return Err(crate::node::OWN_KEY.to_owned());
         }
         edit::change_peer(&mut value, params)?;
         Config::from_value(&value)?;

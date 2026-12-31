@@ -208,6 +208,9 @@ pub(crate) fn change_peer(config: &mut Value, params: &Value) -> Result<(), Stri
     if !config["peer"].is_object() {
         config["peer"] = json!({});
     }
+    if config["peer"].get(&name).is_none() {
+        crate::config::good_name(&name)?;
+    }
     let peer = &mut config["peer"][name.as_str()];
     if !peer.is_object() {
         *peer = json!({});

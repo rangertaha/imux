@@ -36,8 +36,15 @@ pub(crate) fn title_of(text: &str) -> String {
     text.lines()
         .map(|line| line.trim().trim_start_matches('#').trim())
         .find(|line| !line.is_empty())
-        .map_or_else(|| "untitled".to_owned(), str::to_owned)
+        .map_or_else(
+            || "untitled".to_owned(),
+            |line| line.chars().take(TITLE_MOST).collect(),
+        )
 }
+
+/// The most characters of a title: a note of one long line is not told
+/// whole wherever notes are listed.
+const TITLE_MOST: usize = 200;
 
 /// Whether `id` names a note: digits only, never a path.
 fn valid(id: &str) -> bool {

@@ -216,6 +216,22 @@ where
     M::decode(bytes.as_slice()).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
+/// Whether `request` is no longer than a peer reads: past that it would
+/// end the stream, no word of why.
+///
+/// # Errors
+///
+/// When it is.
+pub(crate) fn fits(request: &Request) -> Result<(), String> {
+    let length = prost::Message::encoded_len(request);
+    if length > MOST_REQUEST {
+        return Err(format!(
+            "the call is too long: {length} bytes, past the most ({MOST_REQUEST})"
+        ));
+    }
+    Ok(())
+}
+
 /// Writes one message, leaving the stream open.
 pub async fn send<T, M>(io: &mut T, message: &M) -> io::Result<()>
 where

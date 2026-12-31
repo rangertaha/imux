@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures::future::Either;
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Semaphore, mpsc};
 
@@ -196,7 +197,17 @@ pub struct Answering(Stream);
 
 impl Answering {
     /// Answers `response`, aside: a peer slow to read it holds up nothing.
-    pub fn send(mut self, response: Response) {
+    pub fn send(mut self, mut response: Response) {
+        let length = prost::Message::encoded_len(&response);
+        if length > wire::MOST_RESPONSE {
+            response = Response {
+                ok: false,
+                result: format!(
+                    "the answer is too long: {length} bytes, past the most ({})",
+                    wire::MOST_RESPONSE
+                ),
+            };
+        }
         tokio::spawn(async move {
             let _ = tokio::time::timeout(ANSWER_WAIT, wire::write(&mut self.0, &response)).await;
         });
@@ -495,6 +506,7 @@ impl Net {
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
             let asked = async {
+                wire::fits(&request)?;
                 let link = inner.reach(peer).await?;
                 let mut stream = opened(&link, wire::PROTOCOL).await?;
                 wire::write(&mut stream, &request)
@@ -590,6 +602,34 @@ async fn opened(link: &Link, protocol: &str) -> Result<Stream, String> {
         .await
         .map_err(|err| err.to_string())?;
     Ok(stream)
+}
+
+/// Why a peer that answered, and went no further, was not reached.
+const NOT_LET_IN: &str = "it does not let this node in";
+
+/// The first of `calls` to be answered; none: the last one's why, a peer's
+/// not letting this node in before any other.
+async fn first_ok<T>(
+    calls: impl IntoIterator<Item = impl Future<Output = Result<T, String>>>,
+) -> Result<T, String> {
+    use futures::StreamExt as _;
+    let mut calls: futures::stream::FuturesUnordered<_> = calls.into_iter().collect();
+    let mut why = None;
+    while let Some(called) = calls.next().await {
+        match called {
+            Ok(link) => return Ok(link),
+            Err(other) => {
+                why = Some(why.map_or_else(|| other.clone(), |why| worse(other.clone(), why)));
+            }
+        }
+    }
+    Err(why.unwrap_or_else(|| "no address to reach it at".to_owned()))
+}
+
+/// Which of two is said: `why`, unless `other` is that this node is not
+/// let in.
+fn worse(why: String, other: String) -> String {
+    if other == NOT_LET_IN { other } else { why }
 }
 
 /// What the peer says `stream` is for.
@@ -710,12 +750,19 @@ impl Inner {
         }
         let straight = !self.addresses(&peer).is_empty();
         let link = if straight {
-            let ways = [
-                futures::future::Either::Left(self.call_straight(peer)),
-                futures::future::Either::Right(self.reach_through_later(peer, true)),
-            ];
-            let ways = ways.into_iter().map(Box::pin);
-            futures::future::select_ok(ways).await?.0
+            let straight = Box::pin(self.call_straight(peer));
+            let through = Box::pin(self.reach_through_later(peer, true));
+            // Neither: why it was not reached where it is said to be, before
+            // why no hub had it.
+            match futures::future::select(straight, through).await {
+                Either::Left((Ok(link), _)) | Either::Right((Ok(link), _)) => link,
+                Either::Left((Err(why), through)) => {
+                    through.await.map_err(|other| worse(why, other))?
+                }
+                Either::Right((Err(other), straight)) => {
+                    straight.await.map_err(|why| worse(why, other))?
+                }
+            }
         } else {
             self.reach_through(peer).await?
         };
@@ -763,8 +810,7 @@ impl Inner {
                 Ok::<_, String>(link)
             })
         });
-        let (link, _) = futures::future::select_ok(calls).await?;
-        Ok(link)
+        first_ok(calls).await
     }
 
     /// `peer` called at `place`, at each address its name has.
@@ -794,12 +840,23 @@ impl Inner {
                 }
             })
         });
-        Ok(futures::future::select_ok(calls).await?.0)
+        first_ok(calls).await
     }
 
     /// Says who this node is, first thing on `link`, and that it means to
-    /// call `peer`.
+    /// call `peer`. Not let in, its tunnel is not used again.
     async fn say_hello(&self, link: &Link, peer: &PeerId) -> Result<(), String> {
+        let said = self.say_who(link, peer).await;
+        if said.is_err() {
+            link.close("");
+            let now = Instant::now();
+            self.links.tunnels(|all| all.turned_away(link.tunnel, now));
+        }
+        said
+    }
+
+    /// [`Inner::say_hello`], what it is answered.
+    async fn say_who(&self, link: &Link, peer: &PeerId) -> Result<(), String> {
         let hello = Hello {
             vouch: Some(held(&self.vouch).clone()),
             to: peer.to_bytes(),
@@ -821,7 +878,7 @@ impl Inner {
                     .ok_or_else(|| "its key is another node's".to_owned())
             }
             Ok(Ok(answer)) => Err(answer.result),
-            Ok(Err(_)) => Err("it does not let this node in".to_owned()),
+            Ok(Err(_)) => Err(NOT_LET_IN.to_owned()),
             Err(_) => Err("no answer in time".to_owned()),
         }
     }
@@ -1180,7 +1237,7 @@ mod tests {
         let Event::Answered { answer, .. } = next_said(&mut a).await else {
             panic!("not answered");
         };
-        assert!(answer.is_err(), "{answer:?}");
+        assert_eq!(answer, Err(NOT_LET_IN.to_owned()));
         assert_eq!(b.connected(), []);
         // Allowed, it is.
         b.allow(id(&one));

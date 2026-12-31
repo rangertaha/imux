@@ -451,6 +451,18 @@ impl Tunnels {
         }
     }
 
+    /// The node called through `tunnel` turned this one away: its end goes
+    /// soon ([`Tunnels::turn_away`]), and what is sent into it then is
+    /// heard by no one. Not used again, unless a connection is held in it.
+    pub fn turned_away(&mut self, tunnel: TunnelId, now: Instant) {
+        if let Some(open) = self.open.get_mut(&tunnel)
+            && open.links == 0
+            && let Some(since) = now.checked_sub(UNUSED)
+        {
+            open.since = open.since.min(since);
+        }
+    }
+
     /// The addresses the tunnels go by, or may again, that a connection is
     /// held in or this node called.
     #[must_use]
@@ -781,11 +793,12 @@ impl Tunnels {
                 return;
             }
             // The way it goes by is dead (a TCP connection gone, another
-            // network): one begun anew goes by the way that answered.
+            // network): one begun anew goes by the way that answered. Or
+            // it is past its time, its far end let go already.
+            let past = |since, most| now.saturating_duration_since(since) >= most;
             if open.up
                 && open.links == 0
-                && open.at != at
-                && now.saturating_duration_since(open.heard) >= QUIET
+                && (past(open.since, UNUSED) || open.at != at && past(open.heard, QUIET))
             {
                 self.close(tunnel);
             }
@@ -1587,6 +1600,19 @@ mod tests {
         assert!(out.events.is_empty(), "{:?}", out.events);
         assert!(!out.send.is_empty());
         assert!(out.send.iter().all(|(to, _)| *to == moved));
+    }
+
+    #[test]
+    fn one_turned_away_calls_again_through_a_tunnel_anew() {
+        let (mut a, mut b) = (end(1, None), end(2, None));
+        let (ours, theirs, _) = called(&mut a, &mut b);
+        let now = Instant::now();
+        b.tunnels.turn_away(theirs, now);
+        a.tunnels.turned_away(ours, now);
+        // The far end's is gone before this one was looked at.
+        b.tunnels.close(theirs);
+        let (again, _, _) = called(&mut a, &mut b);
+        assert_ne!(again, ours);
     }
 
     #[test]

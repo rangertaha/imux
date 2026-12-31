@@ -437,10 +437,6 @@ fn join(
     }
 }
 
-/// Publishes each of `messages` under `topic` to the session at
-/// `socket`, as each comes (a pipe's lines as they are written), for
-/// whatever subscribes to it (`imux subscribe`, a service, an
-/// extension). Refused, or a message that does not read: why.
 /// Refuses a topic of the session's own (`notice.`, `chat.`, …) from
 /// `imux pub` and `imux channel`: a program in a pane joins as the
 /// owner, so these keep it from passing off a message as the session's.
@@ -454,19 +450,35 @@ pub(crate) fn not_the_sessions(topic: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a message is not published, past what the session reads.
+pub(crate) const TOO_LONG: &str = "past 16 MiB";
+
+/// Publishes each of `messages` under `topic` to the session at
+/// `socket`, as each comes (a pipe's lines as they are written), for
+/// whatever subscribes to it (`imux subscribe`, a service, an
+/// extension). Refused, or a message that does not read: why.
 pub(crate) fn publish(
     socket: &Path,
     topic: &str,
     messages: impl Iterator<Item = Result<serde_json::Value, String>>,
 ) -> Result<(), String> {
     let (stream, mut reader) = join(socket, "imux-publish")?;
+    let mut unsent = 0;
     let mut writer = io::BufWriter::new(stream);
     for data in messages {
+        // One too long: the rest go on, and it is an error in the end.
+        if data.as_ref().is_err_and(|why| why == TOO_LONG) {
+            unsent += 1;
+            continue;
+        }
         let message = imux_kernel::ToKernel::Publish {
             topic: topic.to_owned(),
             data: data?,
         };
-        imux_kernel::wire::write(&mut writer, &message).map_err(|err| err.to_string())?;
+        match imux_kernel::wire::write(&mut writer, &message) {
+            Err(err) if err.kind() == io::ErrorKind::FileTooLarge => unsent += 1,
+            wrote => wrote.map_err(|err| err.to_string())?,
+        }
         writer.flush().map_err(|err| err.to_string())?;
     }
     let _ = writer.get_ref().shutdown(std::net::Shutdown::Write);
@@ -475,6 +487,9 @@ pub(crate) fn publish(
         if let imux_kernel::FromKernel::Refused { message, .. } = said {
             return Err(message);
         }
+    }
+    if unsent > 0 {
+        return Err(format!("{unsent} not published: {TOO_LONG}"));
     }
     Ok(())
 }

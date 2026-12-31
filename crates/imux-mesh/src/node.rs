@@ -3089,6 +3089,9 @@ impl Node {
     /// `minutes`: its throwaway key let through the allow list.
     fn invite(&mut self, name: String, role: String, minutes: u64) -> Value {
         self.forget_old_invites();
+        if let Err(why) = crate::config::good_name(&name) {
+            return json!({ "error": why });
+        }
         if !(1..=crate::invite::MOST_MINUTES).contains(&minutes) {
             let most = crate::invite::MOST_MINUTES;
             return json!({ "error": format!("{minutes} minutes: an invitation waits 1 to {most}") });
@@ -3144,6 +3147,9 @@ impl Node {
     fn free_to_add(&self, name: &str, id: &PeerId) -> Result<(), String> {
         if self.barred(id) {
             return Err(REVOKED_KEY.to_owned());
+        }
+        if *id == self.id() {
+            return Err(OWN_KEY.to_owned());
         }
         if let Some(known) = self.config.peers.get(name)
             && known.id != *id
@@ -5288,6 +5294,9 @@ fn narrow(known: &mut crate::config::Peer, granted: &crate::config::Peer) {
         (one, other) => one.or(other),
     };
 }
+
+/// Why this node's own key is no peer's.
+pub(crate) const OWN_KEY: &str = "that is this node itself, not another";
 
 /// Said of a key revoked here, asked to be a peer again.
 pub(crate) const REVOKED_KEY: &str =
