@@ -670,7 +670,6 @@ fn expand(path: &str) -> Result<PathBuf, String> {
     imux_kernel::dirs::expand_home(path).ok_or_else(|| format!("{path}: no home folder"))
 }
 
-/// Addresses each ending with its node's peer ID, as `key` lists them.
 /// Whether a new peer may be named `name`: a word, as a command line
 /// takes it (`NAME:PATH`).
 pub(crate) fn good_name(name: &str) -> Result<(), String> {
@@ -684,6 +683,7 @@ pub(crate) fn good_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Addresses each ending with its node's peer ID, as `key` lists them.
 fn named(key: &str, addrs: &[String]) -> Result<Vec<(PeerId, Addr)>, String> {
     addrs
         .iter()

@@ -265,7 +265,12 @@ version may break things).
   refusal is said as one (`it does not let this node in`).
 - A mesh call, run or channel message past what a peer takes is refused by its size.
 - A node is no peer of its own: its own invitation is refused, and not spent. A
-  new peer's name is a word of at most 64 bytes.
+  new peer's name is a word of at most 64 bytes. An enrollment code is as strict:
+  its own node cannot join with it, nor a node whose key was revoked, and the
+  code stays good.
+- A program that inserts text (`CSI 4 h`) no longer writes over what is there, and
+  one that opens the alternate screen without placing the cursor starts where it was.
+- `w`, `b` and `e` in copy mode take a word whole where its line wrapped.
 - `agent.result` gives a plain patch whatever git's settings (`diff.external`,
   `color.ui`). An agent in a repository with no commit yet starts, without a
   worktree.

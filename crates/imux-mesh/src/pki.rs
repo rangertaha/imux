@@ -109,6 +109,14 @@ pub(crate) enum Ca {
     },
 }
 
+/// A node is a peer by its certificate's name: named as one added is.
+fn well_named(kind: Subject, name: &str) -> Result<(), String> {
+    match kind {
+        Subject::Node => crate::config::good_name(name),
+        Subject::User => Ok(()),
+    }
+}
+
 /// Whose certificate.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum Subject {
@@ -414,6 +422,7 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             for line in open {
                 crate::guard::Allowance::parse(line).map_err(|err| format!("--open: {err}"))?;
             }
+            well_named(*kind, name)?;
             let ca_cert = by_hand(dir)?;
             let ca = signer(token, None, &dir.join("ca.key"))?;
             let (kind, days) = match kind {

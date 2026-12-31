@@ -450,6 +450,26 @@ mod imux_tests {
         assert_eq!(parser.screen().cursor_position(), (0, 3));
     }
 
+    #[test]
+    fn insert_mode_moves_the_rest_of_the_row_on() {
+        let mut parser = screen(3, 12);
+        parser.process("world\r\x1b[4hhi \u{6f22}\x1b[4l\r\nab\rX".as_bytes());
+        assert_eq!(parser.screen().contents(), "hi \u{6f22}world\nXb");
+        // Past the last column it is lost; a wrap is one as ever.
+        parser.process(b"\x1b[H\x1b[2J0123456789ab\x1b[1;11H\x1b[4hXYZ\x1b[4l");
+        assert_eq!(parser.screen().contents(), "0123456789XYZ");
+        assert_eq!(parser.screen().cursor_position(), (1, 1));
+    }
+
+    #[test]
+    fn the_alternate_screen_opens_with_the_cursor_where_it_was() {
+        let mut parser = screen(4, 10);
+        parser.process(b"one\r\ntwo\r\n\x1b[?1049hHELLO");
+        assert_eq!(parser.screen().contents(), "\n\nHELLO");
+        parser.process(b"\x1b[?1049l");
+        assert_eq!(parser.screen().cursor_position(), (2, 0));
+    }
+
     /// The main screen's rows are read whatever screen is shown.
     #[test]
     fn the_main_rows_whatever_screen_is_shown() {

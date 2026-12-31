@@ -11,6 +11,8 @@ const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
 const MODE_NO_WRAP: u8 = 0b0010_0000;
 /// Focus reports asked for, `CSI ? 1004 h` (imux's patch).
 const MODE_FOCUS: u8 = 0b0100_0000;
+// imux's patch: IRM, what is written moving the rest of its row on.
+const MODE_INSERT: u8 = 0b1000_0000;
 
 /// How many erases are kept ([`Screen::erased`]; imux's patch).
 const ERASES: usize = 16;
@@ -1240,7 +1242,10 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         // imux's patch: printable ASCII short of the last column, nothing
         // wide in the way, is written in one row lookup; the rest (a wrap,
         // a wide or combining character) as below.
-        if (c.is_ascii_graphic() || c == ' ') && pos.col + 1 < screen.grid().size().cols() {
+        if (c.is_ascii_graphic() || c == ' ')
+            && pos.col + 1 < screen.grid().size().cols()
+            && !screen.mode(MODE_INSERT)
+        {
             let byte = u8::try_from(c).unwrap_or(b' ');
             let written = screen
                 .grid_mut()
@@ -1274,6 +1279,9 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             let _ = screen.grid_mut().col_wrap(width, wrap, on_row);
             // col_wrap always sets self.grid().pos() to a valid cell
             base_pos = screen.grid().pos();
+            if screen.mode(MODE_INSERT) {
+                screen.grid_mut().insert_cells(width);
+            }
             cell_was_wide = screen.grid().drawing_cell(base_pos).unwrap().is_wide();
 
             screen
@@ -1692,6 +1700,22 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         self.screen.grid_mut().row_set(row - 1);
     }
 
+    // CSI h and CSI l (imux's patch): of the ANSI modes, IRM alone.
+    pub fn ansi_mode(
+        &mut self,
+        params: &vte::Params,
+        on: bool,
+        mut unhandled: impl FnMut(&mut Self),
+    ) {
+        for param in params {
+            match (param, on) {
+                ([4], true) => self.screen.set_mode(MODE_INSERT),
+                ([4], false) => self.screen.clear_mode(MODE_INSERT),
+                _ => unhandled(self),
+            }
+        }
+    }
+
     // CSI ? h
     pub fn decset(&mut self, params: &vte::Params, mut unhandled: impl FnMut(&mut Self)) {
         for param in params {
@@ -1730,8 +1754,12 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 }
                 [1049] => {
                     self.decsc();
+                    // imux's patch: the cursor stays where it is (as
+                    // xterm), not at the cleared screen's top.
+                    let pos = self.screen.grid().pos();
                     self.screen.alternate_grid.clear();
                     self.screen.enter_alternate_grid();
+                    self.screen.alternate_grid.set_pos(pos);
                 }
                 [1004] => screen.set_mode(MODE_FOCUS),
                 [2004] => screen.set_mode(MODE_BRACKETED_PASTE),

@@ -1,7 +1,30 @@
-diff --color -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/Cargo.toml vt100/Cargo.toml
---- a/vt100/Cargo.toml	2026-12-30 10:38:52.739429843 -0500
-+++ vt100/Cargo.toml	2026-12-30 10:39:58.003552533 -0500
-@@ -43,7 +43,10 @@
+diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/Cargo.toml vt100/Cargo.toml
+--- a/vt100/Cargo.toml	2026-12-31 16:08:42.631317313 -0500
++++ vt100/Cargo.toml	2026-12-31 16:12:08.963397168 -0500
+@@ -12,7 +12,7 @@
+ [package]
+ edition = "2024"
+ rust-version = "1.85"
+-name = "vt100"
++name = "imux-vt100"
+ version = "0.18.1"
+ authors = ["Jesse Luehrs <doy@tozt.net>"]
+ build = false
+@@ -27,7 +27,7 @@
+ autoexamples = false
+ autotests = false
+ autobenches = false
+-description = "Library for parsing terminal data"
++description = "vt100 0.18.1 with the patches imux needs. Use vt100 itself unless you need them."
+ homepage = "https://github.com/doy/vt100-rust"
+ readme = "README.md"
+ keywords = [
+@@ -39,11 +39,14 @@
+     "encoding",
+ ]
+ license = "MIT"
+-repository = "https://github.com/doy/vt100-rust"
++repository = "https://github.com/rangertaha/imux"
  
  [features]
  default = ["std"]
@@ -14,8 +37,8 @@ diff --color -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_inf
  [lib]
  name = "vt100"
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/attrs.rs vt100/src/attrs.rs
---- a/vt100/src/attrs.rs	2026-12-31 04:12:26.927040870 -0500
-+++ vt100/src/attrs.rs	2026-12-31 04:12:26.931434636 -0500
+--- a/vt100/src/attrs.rs	2026-12-31 16:08:42.632070504 -0500
++++ vt100/src/attrs.rs	2026-12-31 16:12:08.963622923 -0500
 @@ -21,6 +21,8 @@
  const TEXT_MODE_ITALIC: u8 = 0b0000_0100;
  const TEXT_MODE_UNDERLINE: u8 = 0b0000_1000;
@@ -88,8 +111,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          attrs.write_fmt(writer)
      }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/callbacks.rs vt100/src/callbacks.rs
---- a/vt100/src/callbacks.rs	2026-12-31 04:12:26.927787722 -0500
-+++ vt100/src/callbacks.rs	2026-12-31 04:12:26.931484874 -0500
+--- a/vt100/src/callbacks.rs	2026-12-31 16:08:42.632283031 -0500
++++ vt100/src/callbacks.rs	2026-12-31 16:12:08.963650819 -0500
 @@ -15,25 +15,14 @@
      fn resize(&mut self, _: &mut crate::Screen, _request: (u16, u16)) {}
      /// This callback is called when the terminal requests the window title
@@ -133,8 +156,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
  impl Callbacks for () {}
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/capture.rs vt100/src/capture.rs
---- a/vt100/src/capture.rs	2026-12-31 04:12:26.928079300 -0500
-+++ vt100/src/capture.rs	2026-12-31 04:12:26.931541368 -0500
+--- a/vt100/src/capture.rs	2026-12-31 16:08:42.632403248 -0500
++++ vt100/src/capture.rs	2026-12-31 16:12:08.963677322 -0500
 @@ -105,21 +105,19 @@
      fn next(&mut self) -> Option<Self::Item> {
          while !self.capture.is_empty() {
@@ -202,8 +225,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          capture: Some(capture),
          width: screen_width,
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/cell.rs vt100/src/cell.rs
---- a/vt100/src/cell.rs	2026-12-31 04:12:26.928470148 -0500
-+++ vt100/src/cell.rs	2026-12-31 04:12:26.931841903 -0500
+--- a/vt100/src/cell.rs	2026-12-31 16:08:42.632523453 -0500
++++ vt100/src/cell.rs	2026-12-31 16:12:08.963831532 -0500
 @@ -53,6 +53,17 @@
          self.attrs = a;
      }
@@ -236,8 +259,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// attribute.
      #[must_use]
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/grid.rs vt100/src/grid.rs
---- a/vt100/src/grid.rs	2026-12-31 04:12:26.928744762 -0500
-+++ vt100/src/grid.rs	2026-12-31 04:12:26.931367675 -0500
+--- a/vt100/src/grid.rs	2026-12-31 16:08:42.632657937 -0500
++++ vt100/src/grid.rs	2026-12-31 16:12:08.963589738 -0500
 @@ -6,12 +6,21 @@
      size: Size,
      pos: Pos,
@@ -1005,9 +1028,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.rows.get()
      }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/lib.rs vt100/src/lib.rs
---- a/vt100/src/lib.rs	2026-12-31 04:12:26.928891434 -0500
-+++ vt100/src/lib.rs	2026-12-31 04:12:26.931705392 -0500
-@@ -66,6 +66,400 @@
+--- a/vt100/src/lib.rs	2026-12-31 16:08:42.632765324 -0500
++++ vt100/src/lib.rs	2026-12-31 16:12:08.963761466 -0500
+@@ -66,6 +66,420 @@
  pub use callbacks::Callbacks;
  pub use cell::Cell;
  pub use parser::Parser;
@@ -1398,6 +1421,26 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        assert_eq!(parser.screen().cursor_position(), (0, 3));
 +    }
 +
++    #[test]
++    fn insert_mode_moves_the_rest_of_the_row_on() {
++        let mut parser = screen(3, 12);
++        parser.process("world\r\x1b[4hhi \u{6f22}\x1b[4l\r\nab\rX".as_bytes());
++        assert_eq!(parser.screen().contents(), "hi \u{6f22}world\nXb");
++        // Past the last column it is lost; a wrap is one as ever.
++        parser.process(b"\x1b[H\x1b[2J0123456789ab\x1b[1;11H\x1b[4hXYZ\x1b[4l");
++        assert_eq!(parser.screen().contents(), "0123456789XYZ");
++        assert_eq!(parser.screen().cursor_position(), (1, 1));
++    }
++
++    #[test]
++    fn the_alternate_screen_opens_with_the_cursor_where_it_was() {
++        let mut parser = screen(4, 10);
++        parser.process(b"one\r\ntwo\r\n\x1b[?1049hHELLO");
++        assert_eq!(parser.screen().contents(), "\n\nHELLO");
++        parser.process(b"\x1b[?1049l");
++        assert_eq!(parser.screen().cursor_position(), (2, 0));
++    }
++
 +    /// The main screen's rows are read whatever screen is shown.
 +    #[test]
 +    fn the_main_rows_whatever_screen_is_shown() {
@@ -1412,8 +1455,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +    }
 +}
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/parser.rs vt100/src/parser.rs
---- a/vt100/src/parser.rs	2026-12-31 04:12:26.929021478 -0500
-+++ vt100/src/parser.rs	2026-12-31 04:12:26.931594175 -0500
+--- a/vt100/src/parser.rs	2026-12-31 16:08:42.632907001 -0500
++++ vt100/src/parser.rs	2026-12-31 16:12:08.963703071 -0500
 @@ -2,30 +2,49 @@
  /// the terminal contents.
  pub struct Parser<CB: crate::Callbacks = ()> {
@@ -1545,8 +1588,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          Ok(buf.len())
      }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/perform.rs vt100/src/perform.rs
---- a/vt100/src/perform.rs	2026-12-31 04:12:26.929161745 -0500
-+++ vt100/src/perform.rs	2026-12-31 04:12:26.931293228 -0500
+--- a/vt100/src/perform.rs	2026-12-31 16:08:42.633056799 -0500
++++ vt100/src/perform.rs	2026-12-31 16:12:08.963554913 -0500
 @@ -1,15 +1,16 @@
  use alloc::vec::Vec;
  
@@ -1639,7 +1682,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  'H' | 'f' => {
                      self.cup(canonicalize_params_2(params, 1, 1));
                  }
-@@ -95,18 +98,23 @@
+@@ -95,18 +98,25 @@
                  'S' => self.su(canonicalize_params_1(params, 1)),
                  'T' => self.sd(canonicalize_params_1(params, 1)),
                  'X' => self.ech(canonicalize_params_1(params, 1)),
@@ -1648,6 +1691,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  'b' => self.rep(canonicalize_params_1(params, 1)),
                  'd' => self.vpa(canonicalize_params_1(params, 1)),
 +                'g' => self.tbc(canonicalize_params_1(params, 0)),
++                'h' => self.ansi_mode(params, true, unhandled),
++                'l' => self.ansi_mode(params, false, unhandled),
                  'm' => self.sgr(params, unhandled),
                  'r' => self.decstbm(canonicalize_params_decstbm(
                      params,
@@ -1665,7 +1710,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      if op == Some(8) {
                          let (screen_rows, screen_cols) = self.screen.size();
                          let rows = params_iter
-@@ -140,10 +148,7 @@
+@@ -140,10 +150,7 @@
              },
              Some(b' ') => match c {
                  'q' => {
@@ -1677,7 +1722,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  }
                  _ => {
                      self.callbacks.unhandled_csi(
-@@ -155,25 +160,21 @@
+@@ -155,25 +162,21 @@
                      );
                  }
              },
@@ -1717,7 +1762,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              Some(i) => {
                  self.callbacks.unhandled_csi(
                      &mut self.screen,
-@@ -198,30 +199,17 @@
+@@ -198,30 +201,17 @@
              [b"2", s] => {
                  self.callbacks.set_window_title(&mut self.screen, s);
              }
@@ -1758,7 +1803,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              _ => {
                  self.callbacks.unhandled_osc(&mut self.screen, params);
              }
-@@ -234,11 +222,7 @@
+@@ -234,11 +224,7 @@
      if first == 0 { default } else { first }
  }
  
@@ -1771,7 +1816,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      let mut iter = params.iter();
      let first = iter.next().map_or(0, |x| *x.first().unwrap_or(&0));
      let first = if first == 0 { default1 } else { first };
-@@ -249,10 +233,7 @@
+@@ -249,10 +235,7 @@
      (first, second)
  }
  
@@ -1784,8 +1829,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      let top = iter.next().map_or(0, |x| *x.first().unwrap_or(&0));
      let top = if top == 0 { 1 } else { top };
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/row.rs vt100/src/row.rs
---- a/vt100/src/row.rs	2026-12-31 04:12:26.929328864 -0500
-+++ vt100/src/row.rs	2026-12-31 04:12:26.931779747 -0500
+--- a/vt100/src/row.rs	2026-12-31 16:08:42.633309808 -0500
++++ vt100/src/row.rs	2026-12-31 16:12:08.963800302 -0500
 @@ -1,10 +1,38 @@
  use crate::term::BufWrite as _;
 -use alloc::{string::String, vec::Vec};
@@ -2450,9 +2495,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let attrs = crate::attrs::Attrs::default();
          let mut row = Row::new(1);
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/screen.rs vt100/src/screen.rs
---- a/vt100/src/screen.rs	2026-12-31 04:12:26.929562272 -0500
-+++ vt100/src/screen.rs	2026-12-31 04:12:26.931129648 -0500
-@@ -7,6 +7,27 @@
+--- a/vt100/src/screen.rs	2026-12-31 16:08:42.633519997 -0500
++++ vt100/src/screen.rs	2026-12-31 16:12:08.963476182 -0500
+@@ -7,6 +7,29 @@
  const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
  const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
  const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
@@ -2460,6 +2505,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +const MODE_NO_WRAP: u8 = 0b0010_0000;
 +/// Focus reports asked for, `CSI ? 1004 h` (imux's patch).
 +const MODE_FOCUS: u8 = 0b0100_0000;
++// imux's patch: IRM, what is written moving the rest of its row on.
++const MODE_INSERT: u8 = 0b1000_0000;
 +
 +/// How many erases are kept ([`Screen::erased`]; imux's patch).
 +const ERASES: usize = 16;
@@ -2480,7 +2527,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
  /// The xterm mouse handling mode currently in use.
  #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
-@@ -77,6 +98,85 @@
+@@ -77,6 +100,85 @@
      SteadyVerticalBar,
  }
  
@@ -2566,7 +2613,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  /// Represents the overall terminal state.
  #[derive(Clone, Debug)]
  pub struct Screen {
-@@ -84,21 +184,32 @@
+@@ -84,21 +186,32 @@
      alternate_grid: crate::grid::Grid,
  
      attrs: crate::attrs::Attrs,
@@ -2604,7 +2651,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let mut grid = crate::grid::Grid::new(
              size,
              crate::grid::Scrollback::Enabled {
-@@ -108,20 +219,21 @@
+@@ -108,20 +221,21 @@
          grid.allocate_rows();
          Self {
              grid,
@@ -2631,7 +2678,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
      }
  
-@@ -132,11 +244,7 @@
+@@ -132,11 +246,7 @@
      ///
      /// [`on_scroll`]: crate::Callbacks::on_scroll
      /// [`Parser::set_size`]: crate::Parser::set_size
@@ -2644,7 +2691,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.grid.set_size(crate::grid::Size { rows, cols }, |_| {});
          self.alternate_grid
              .set_size(crate::grid::Size { rows, cols }, |_| {});
-@@ -185,9 +293,29 @@
+@@ -185,9 +295,29 @@
      /// clears both the visible display and scrollback history, process both
      /// `CSI 2 J` and `CSI 3 J`.
      pub fn clear_scrollback(&mut self) {
@@ -2674,7 +2721,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Returns the current position in the scrollback.
      ///
      /// This position indicates the offset from the top of the screen, and is
-@@ -197,6 +325,51 @@
+@@ -197,6 +327,51 @@
          self.grid().scrollback()
      }
  
@@ -2726,7 +2773,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Returns the text contents of the terminal.
      ///
      /// This will not include any formatting information, and will be in plain
-@@ -219,11 +392,7 @@
+@@ -219,11 +394,7 @@
      /// text format.
      ///
      /// Newlines will not be included.
@@ -2739,7 +2786,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.grid().visible_rows().map(move |row| {
              let mut contents = String::new();
              row.write_contents(&mut contents, start, width, false);
-@@ -258,12 +427,7 @@
+@@ -258,12 +429,7 @@
                      .take(usize::from(end_row) - usize::from(start_row) + 1)
                  {
                      if i == usize::from(start_row) {
@@ -2753,7 +2800,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                          if !row.wrapped() {
                              contents.push('\n');
                          }
-@@ -398,26 +562,14 @@
+@@ -398,26 +564,14 @@
      /// unspecified.
      // the unwraps in this method shouldn't be reachable
      #[allow(clippy::missing_panics_doc)]
@@ -2782,7 +2829,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              if start == 0 && width == self.grid.size().cols() {
                  wrapping = row.wrapped();
              }
-@@ -444,14 +596,11 @@
+@@ -444,14 +598,11 @@
  
      fn write_contents_diff(&self, contents: &mut String, prev: &Self) {
          if self.hide_cursor() != prev.hide_cursor() {
@@ -2801,7 +2848,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.attrs.write_escape_code_diff(contents, &prev_attrs);
      }
  
-@@ -511,31 +660,17 @@
+@@ -511,31 +662,17 @@
      }
  
      fn write_input_mode_formatted(&self, contents: &mut String) {
@@ -2838,7 +2885,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      /// Returns terminal escape sequences sufficient to change the previous
-@@ -549,39 +684,25 @@
+@@ -549,39 +686,25 @@
      }
  
      fn write_input_mode_diff(&self, contents: &mut String, prev: &Self) {
@@ -2889,7 +2936,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      /// Returns terminal escape sequences sufficient to set the current
-@@ -611,10 +732,8 @@
+@@ -611,10 +734,8 @@
  
      fn write_attributes_formatted(&self, contents: &mut String) {
          crate::term::ClearAttrs.write_buf(contents);
@@ -2902,7 +2949,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      /// Returns the current cursor position of the terminal.
-@@ -626,6 +745,15 @@
+@@ -626,6 +747,15 @@
          (pos.row, pos.col)
      }
  
@@ -2918,7 +2965,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Returns terminal escape sequences sufficient to set the current
      /// cursor state of the terminal.
      ///
-@@ -670,12 +798,21 @@
+@@ -670,12 +800,21 @@
          self.grid().visible_cell(crate::grid::Pos { row, col })
      }
  
@@ -2942,7 +2989,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      /// Returns whether the alternate screen is currently in use.
-@@ -708,6 +845,13 @@
+@@ -708,6 +847,13 @@
          self.mode(MODE_BRACKETED_PASTE)
      }
  
@@ -2956,7 +3003,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Returns the currently active [`MouseProtocolMode`].
      #[must_use]
      pub fn mouse_protocol_mode(&self) -> MouseProtocolMode {
-@@ -782,11 +926,16 @@
+@@ -782,11 +928,16 @@
      }
  
      fn grid_mut(&mut self) -> &mut crate::grid::Grid {
@@ -2975,7 +3022,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      fn enter_alternate_grid(&mut self) {
-@@ -799,14 +948,40 @@
+@@ -799,14 +950,40 @@
          self.clear_mode(MODE_ALTERNATE_SCREEN);
      }
  
@@ -3020,7 +3067,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      fn set_mode(&mut self, mode: u8) {
-@@ -851,7 +1026,8 @@
+@@ -851,7 +1028,8 @@
          let pos = self.grid().pos();
          let size = self.grid().size();
  
@@ -3030,7 +3077,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          if width.is_none() && (u32::from(c)) < 256 {
              // don't even try to draw control characters
              return None;
-@@ -911,6 +1087,22 @@
+@@ -911,6 +1089,22 @@
              if last_cell.has_contents() || last_cell.is_wide_continuation() {
                  wrap = true;
              }
@@ -3053,7 +3100,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
  
          wrap
-@@ -919,11 +1111,7 @@
+@@ -919,11 +1113,7 @@
      // if we already have a character in a cell, but adding a continuation
      // character widened the cell off the end of the row, we need to move the
      // base character to the beginning of the next row
@@ -3066,7 +3113,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          if new_pos.col == 0 {
              let attrs = self.attrs;
              let contents = self
-@@ -972,51 +1160,39 @@
+@@ -972,51 +1162,39 @@
              }
          }
  
@@ -3142,7 +3189,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  }
              }
          }
-@@ -1031,14 +1207,10 @@
+@@ -1031,14 +1209,10 @@
  impl<CB: crate::Callbacks> WrappedScreen<CB> {
      /// Gets the `on_row` callback for methods like
      /// [`crate::grid::Grid::scroll_up`].
@@ -3159,7 +3206,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
      }
  
-@@ -1046,23 +1218,18 @@
+@@ -1046,23 +1220,18 @@
      /// off the top of the screen's scrollback.
      ///
      /// [`on_scroll`]: crate::Callbacks::on_scroll
@@ -3188,14 +3235,17 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      pub fn text(&mut self, c: char) {
-@@ -1070,6 +1237,22 @@
+@@ -1070,6 +1239,25 @@
          let pos = screen.grid().pos();
          let attrs = screen.attrs;
  
 +        // imux's patch: printable ASCII short of the last column, nothing
 +        // wide in the way, is written in one row lookup; the rest (a wrap,
 +        // a wide or combining character) as below.
-+        if (c.is_ascii_graphic() || c == ' ') && pos.col + 1 < screen.grid().size().cols() {
++        if (c.is_ascii_graphic() || c == ' ')
++            && pos.col + 1 < screen.grid().size().cols()
++            && !screen.mode(MODE_INSERT)
++        {
 +            let byte = u8::try_from(c).unwrap_or(b' ');
 +            let written = screen
 +                .grid_mut()
@@ -3211,7 +3261,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let Some(width) = screen.calculate_width(c) else {
              return;
          };
-@@ -1079,14 +1262,19 @@
+@@ -1079,14 +1267,22 @@
          let mut base_pos;
          let cell_was_wide;
  
@@ -3230,11 +3280,14 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              base_pos = screen.grid().pos();
 -            cell_was_wide =
 -                screen.grid().drawing_cell(base_pos).unwrap().is_wide();
++            if screen.mode(MODE_INSERT) {
++                screen.grid_mut().insert_cells(width);
++            }
 +            cell_was_wide = screen.grid().drawing_cell(base_pos).unwrap().is_wide();
  
              screen
                  .grid_mut()
-@@ -1100,16 +1288,18 @@
+@@ -1100,16 +1296,18 @@
              // self.grid().pos() which we assume to always have a
              // valid row value. pos.col - 1 is valid because we just
              // returned early if pos.col == 0.
@@ -3260,7 +3313,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  // pos.row is valid, since it comes directly from
                  // self.grid().pos() which we assume to always have a
                  // valid row value. we know pos.col - 2 is valid
-@@ -1118,22 +1308,24 @@
+@@ -1118,22 +1316,24 @@
                  // the first half of the wide character before it.
                  base_pos = crate::grid::Pos {
                      row: pos.row,
@@ -3292,7 +3345,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  // col_wrap always leaves self.grid().pos() on a valid cell,
                  // so .drawing_cell(new_pos).unwrap() will always be valid.
                  let new_pos = screen.grid().pos();
-@@ -1144,8 +1336,7 @@
+@@ -1144,8 +1344,7 @@
              }
          }
  
@@ -3302,7 +3355,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
          screen.text_cleanup(base_pos, cell_was_wide, cell_is_wide);
      }
-@@ -1153,11 +1344,102 @@
+@@ -1153,11 +1352,102 @@
      // control codes
  
      pub fn bs(&mut self) {
@@ -3407,7 +3460,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      pub fn lf(&mut self) {
-@@ -1206,20 +1488,26 @@
+@@ -1206,20 +1496,26 @@
  
      // ESC c
      pub fn ris(&mut self) {
@@ -3439,7 +3492,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          match cursor_style {
              0 => self.screen.set_cursor_style(CursorStyle::Default),
              1 => self.screen.set_cursor_style(CursorStyle::BlinkBlock),
-@@ -1254,6 +1542,11 @@
+@@ -1254,6 +1550,11 @@
  
      // CSI D
      pub fn cub(&mut self, offset: u16) {
@@ -3451,7 +3504,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.screen.grid_mut().col_dec(offset);
      }
  
-@@ -1282,7 +1575,14 @@
+@@ -1282,7 +1583,14 @@
      // CSI b (REP - Repeat last printed character)
      pub(crate) fn rep(&mut self, count: u16) {
          if let Some(c) = self.screen.last_char {
@@ -3467,7 +3520,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  self.text(c);
              }
          }
-@@ -1298,12 +1598,33 @@
+@@ -1298,12 +1606,33 @@
  
      // CSI J
      pub fn ed(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
@@ -3502,7 +3555,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  let on_row = Self::on_row(&self.screen, &mut self.callbacks);
                  self.screen.grid_mut().erase_all_scrollback(on_row);
              }
-@@ -1318,7 +1639,8 @@
+@@ -1318,7 +1647,8 @@
  
      // CSI K
      pub fn el(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
@@ -3512,7 +3565,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          match mode {
              0 => self.screen.grid_mut().erase_row_forward(attrs),
              1 => self.screen.grid_mut().erase_row_backward(attrs),
-@@ -1360,7 +1682,8 @@
+@@ -1360,7 +1690,8 @@
  
      // CSI X
      pub fn ech(&mut self, count: u16) {
@@ -3522,17 +3575,31 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.screen.grid_mut().erase_cells(count, attrs);
      }
  
-@@ -1370,19 +1693,28 @@
+@@ -1369,20 +1700,45 @@
+         self.screen.grid_mut().row_set(row - 1);
      }
  
-     // CSI ? h
+-    // CSI ? h
 -    pub fn decset(
--        &mut self,
--        params: &vte::Params,
--        mut unhandled: impl FnMut(&mut Self),
--    ) {
-+    pub fn decset(&mut self, params: &vte::Params, mut unhandled: impl FnMut(&mut Self)) {
++    // CSI h and CSI l (imux's patch): of the ANSI modes, IRM alone.
++    pub fn ansi_mode(
+         &mut self,
+         params: &vte::Params,
++        on: bool,
+         mut unhandled: impl FnMut(&mut Self),
+     ) {
          for param in params {
++            match (param, on) {
++                ([4], true) => self.screen.set_mode(MODE_INSERT),
++                ([4], false) => self.screen.clear_mode(MODE_INSERT),
++                _ => unhandled(self),
++            }
++        }
++    }
++
++    // CSI ? h
++    pub fn decset(&mut self, params: &vte::Params, mut unhandled: impl FnMut(&mut Self)) {
++        for param in params {
              let screen = &mut self.screen;
              match param {
                  [1] => screen.set_mode(MODE_APPLICATION_CURSOR),
@@ -3557,15 +3624,22 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [1000] => {
                      screen.set_mouse_mode(MouseProtocolMode::PressRelease);
                  }
-@@ -1401,6 +1733,7 @@
+@@ -1398,9 +1754,14 @@
+                 }
+                 [1049] => {
+                     self.decsc();
++                    // imux's patch: the cursor stays where it is (as
++                    // xterm), not at the cleared screen's top.
++                    let pos = self.screen.grid().pos();
                      self.screen.alternate_grid.clear();
                      self.screen.enter_alternate_grid();
++                    self.screen.alternate_grid.set_pos(pos);
                  }
 +                [1004] => screen.set_mode(MODE_FOCUS),
                  [2004] => screen.set_mode(MODE_BRACKETED_PASTE),
                  _ => unhandled(self),
              }
-@@ -1408,21 +1741,29 @@
+@@ -1408,21 +1769,29 @@
      }
  
      // CSI ? l
@@ -3600,7 +3674,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [1000] => {
                      screen.clear_mouse_mode(MouseProtocolMode::PressRelease);
                  }
-@@ -1442,6 +1783,7 @@
+@@ -1442,6 +1811,7 @@
                      screen.exit_alternate_grid();
                      self.decrc();
                  }
@@ -3608,7 +3682,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [2004] => screen.clear_mode(MODE_BRACKETED_PASTE),
                  _ => unhandled(self),
              }
-@@ -1449,11 +1791,7 @@
+@@ -1449,11 +1819,7 @@
      }
  
      // CSI m
@@ -3621,7 +3695,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          // XXX really i want to just be able to pass in a default Params
          // instance with a 0 in it, but vte doesn't allow creating new Params
          // instances
-@@ -1500,7 +1838,12 @@
+@@ -1500,7 +1866,12 @@
                  [1] => screen.attrs.set_bold(),
                  [2] => screen.attrs.set_dim(),
                  [3] => screen.attrs.set_italic(true),
@@ -3635,7 +3709,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [7] => screen.attrs.set_inverse(true),
                  [22] => screen.attrs.set_normal_intensity(),
                  [23] => screen.attrs.set_italic(false),
-@@ -1509,9 +1852,8 @@
+@@ -1509,9 +1880,8 @@
                  [n] if (30..=37).contains(n) => {
                      screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 30);
                  }
@@ -3647,7 +3721,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  }
                  [38, 5, i] => {
                      screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*i));
-@@ -1524,8 +1866,7 @@
+@@ -1524,8 +1894,7 @@
                          screen.attrs.fgcolor = crate::Color::Rgb(r, g, b);
                      }
                      [5] => {
@@ -3657,7 +3731,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      }
                      _ => {
                          unhandled(self);
-@@ -1538,9 +1879,8 @@
+@@ -1538,9 +1907,8 @@
                  [n] if (40..=47).contains(n) => {
                      screen.attrs.bgcolor = crate::Color::Idx(to_u8!(*n) - 40);
                  }
@@ -3669,7 +3743,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  }
                  [48, 5, i] => {
                      screen.attrs.bgcolor = crate::Color::Idx(to_u8!(*i));
-@@ -1553,8 +1893,7 @@
+@@ -1553,8 +1921,7 @@
                          screen.attrs.bgcolor = crate::Color::Rgb(r, g, b);
                      }
                      [5] => {
@@ -3679,7 +3753,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      }
                      _ => {
                          unhandled(self);
-@@ -1564,6 +1903,21 @@
+@@ -1564,6 +1931,21 @@
                  [49] => {
                      screen.attrs.bgcolor = crate::Color::Default;
                  }
@@ -3702,8 +3776,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 82);
                  }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/term.rs vt100/src/term.rs
---- a/vt100/src/term.rs	2026-12-31 04:12:26.929621338 -0500
-+++ vt100/src/term.rs	2026-12-31 04:12:26.931646771 -0500
+--- a/vt100/src/term.rs	2026-12-31 16:08:42.633623077 -0500
++++ vt100/src/term.rs	2026-12-31 16:12:08.963730342 -0500
 @@ -2,10 +2,7 @@
  use alloc::string::String;
  

@@ -550,28 +550,48 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
                 }
             }
             let class = line.class(here.col);
-            // To the word's end on this line: no line is read, or
-            // copied, to look one column on.
+            // To the word's end, over the rows its line wrapped to: a row
+            // is read only at the edge of the one before.
             loop {
                 let next = if back {
                     here.col.checked_sub(1)
                 } else {
                     Some(here.col + 1).filter(|&col| col < width(&line))
                 };
-                match next {
-                    Some(col) if line.class(col) == class => here.col = col,
-                    _ => return here,
+                if let Some(col) = next {
+                    if line.class(col) != class {
+                        return here;
+                    }
+                    here.col = col;
+                    continue;
                 }
+                let row = if back {
+                    here.line.checked_sub(1).filter(|&row| row >= self.first())
+                } else {
+                    Some(here.line + 1).filter(|&row| line.wrapped && row <= self.last())
+                };
+                let Some(row) = row else { return here };
+                let other = self.line(row);
+                let col = if back {
+                    width(&other).saturating_sub(1)
+                } else {
+                    0
+                };
+                if back && !other.wrapped || width(&other) == 0 || other.class(col) != class {
+                    return here;
+                }
+                here = At { line: row, col };
+                line = other;
             }
         }
         // Forward: past this word, then past the blanks after it.
         let class = line.class(here.col);
         while class != 0 && line.class(here.col) == class {
-            let was = here.line;
+            let (was, wrapped) = (here.line, line.wrapped);
             if !step(&mut here, &mut line, self) {
                 return here;
             }
-            if here.line != was {
+            if here.line != was && !wrapped {
                 break;
             }
         }
@@ -750,6 +770,21 @@ mod tests {
         assert_eq!(lines.word(at(8), true, false), at(4));
         assert_eq!(lines.word(at(0), false, true), at(2));
         assert_eq!(lines.word(at(4), false, true), at(6));
+    }
+
+    #[test]
+    fn a_word_goes_on_where_its_line_wrapped() {
+        let mut parser = parser(5, 5, "a 0123456789 b\r\nccccc\r\nd");
+        let mut lines = Lines::new(&mut parser);
+        let at = |line, col| At { line, col };
+        assert_eq!(lines.word(at(0, 0), false, false), at(0, 2));
+        assert_eq!(lines.word(at(0, 2), false, false), at(2, 3), "past it all");
+        assert_eq!(lines.word(at(0, 2), false, true), at(2, 1), "its end");
+        assert_eq!(lines.word(at(2, 3), true, false), at(0, 2), "its start");
+        // A row ended, not wrapped, ends its word though the next begins
+        // with another.
+        assert_eq!(lines.word(at(3, 0), false, false), at(4, 0));
+        assert_eq!(lines.word(at(4, 0), true, false), at(3, 0));
     }
 
     #[test]

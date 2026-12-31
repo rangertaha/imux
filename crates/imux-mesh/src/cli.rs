@@ -392,6 +392,14 @@ fn host_name() -> String {
         .unwrap_or_else(|| "inviter".to_owned())
 }
 
+/// A code of node `from` is for another machine than `me`.
+fn not_its_own(from: &crate::identity::PeerId, me: &crate::identity::PeerId) -> Result<(), String> {
+    if from == me {
+        return Err("this node made that code: use it on the other machine".to_owned());
+    }
+    Ok(())
+}
+
 /// Whether an invitation `from` that node may be accepted by this one,
 /// `me`, to be peer `name` here: refused before it is spent, and this
 /// node added there.
@@ -400,9 +408,7 @@ fn may_accept(
     me: &crate::identity::PeerId,
     name: &str,
 ) -> Result<(), String> {
-    if from == me {
-        return Err("this node made that code: accept it on the other machine".to_owned());
-    }
+    not_its_own(from, me)?;
     config::good_name(name).map_err(|why| format!("{why}: --name another"))?;
     if let Some(records) = Records::here()
         && records.trust()?.revoked.contains(from)
@@ -551,6 +557,7 @@ fn leave(cli: &Cli, forget_peers: bool) -> Result<(), String> {
 fn enroll(cli: &Cli, code: &str) -> Result<Value, String> {
     let code = crate::enroll::Code::decode(code)?;
     let key = node_key(cli)?;
+    not_its_own(&code.from, &key.public().to_peer_id())?;
     let imux = imux_program(cli.imux.clone());
     let session = cli.session.clone();
     // Before the code is used, which it is once: a session to join.
@@ -2124,6 +2131,7 @@ impl Extension {
                 .map(|at| format!("{name}-{at}"))
                 .collect(),
         };
+        names.iter().try_for_each(|name| config::good_name(name))?;
         let grants = names
             .into_iter()
             .map(|name| crate::enroll::Grant {

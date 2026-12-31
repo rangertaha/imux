@@ -131,6 +131,10 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
   kept (`Cell::strike`); an underline's colour (`58`) is passed over, its
   numbers no longer read as attributes; a colour's form with a colour space
   (`38:2::r:g:b`) is read.
+- **Insert mode** (`CSI 4 h`, `CSI 4 l`): what is written moves the rest of
+  its row on, where 0.18.1 wrote over it.
+- **The alternate screen opens with the cursor where it was** (`CSI ? 1049
+  h`), as xterm, not at the top left.
 
 Measured on 30 MB at 120×40, scrollback 2000 (scrollback 0 in brackets),
 in ns a byte, 0.18.1 → patched: line feeds alone 405 → 61 (161 → 47);

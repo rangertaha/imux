@@ -3127,8 +3127,6 @@ impl Node {
         }
     }
 
-    /// Invitations past their time forgotten, their throwaway keys no
-    /// longer let through.
     /// The invitation or code throwaway key `peer` holds, used up: it
     /// works once. Its key let through a moment more, as disallowing it
     /// closes its connection before the answer goes out.
@@ -3171,6 +3169,8 @@ impl Node {
         Ok(())
     }
 
+    /// Invitations past their time forgotten, their throwaway keys no
+    /// longer let through.
     fn forget_old_invites(&mut self) {
         let now = now_ms();
         let old: Vec<PeerId> = self
@@ -3262,6 +3262,13 @@ impl Node {
                 crate::invite::check_under(crate::invite::ENROLLED, &params, &me, &peer)
             })
             .and_then(|(id, key)| {
+                // The code kept: another node may still come with it.
+                if self.barred(&id) {
+                    return Err(REVOKED_KEY.to_owned());
+                }
+                if id == me {
+                    return Err(OWN_KEY.to_owned());
+                }
                 crate::enroll::issue(&dir, &grant, &key, now_ms() / 1000).map(|chain| (id, chain))
             });
         match issued {
