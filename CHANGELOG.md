@@ -261,6 +261,11 @@ version may break things).
   `ksharrays` and `emulate sh`, and after `.zshrc` sets `precmd_functions` anew.
 - The shell hooks print no errors where a prompt or a list of hooks is readonly,
   and zsh's are put back after `.zshrc` unsets either list or sets it anew.
+- A message past 16 MiB between a session and an extension is an error to its
+  caller, and no longer ends the extension: a wide `store.query`, or notes past
+  that in all, which kept the store from starting.
+- `run_shell_command` refuses `cwd` without `new_pane`; it ran in the pane's own
+  folder.
 - The fleet extension no longer ends when the system has no more threads for it.
 - `imux cp` takes file names up to the system's own limit, and `--` before a name
   that begins with a dash.

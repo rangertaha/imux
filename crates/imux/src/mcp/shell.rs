@@ -535,6 +535,12 @@ fn pane_for(socket: &Path, args: &Value) -> Result<(Option<Opened>, Option<u32>)
         let pane = made.pane;
         return Ok((Some(made), Some(pane)));
     }
+    // Never run in another folder than the one asked for.
+    if imux_kernel::params::text(args, "cwd")?.is_some_and(|cwd| !cwd.is_empty()) {
+        return Err(
+            "\"cwd\" is where a new pane starts: ask for new_pane, or cd in the command".to_owned(),
+        );
+    }
     Ok((None, crate::host::pane_number(args.get("pane"))?))
 }
 

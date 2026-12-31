@@ -10,22 +10,48 @@ use std::io::{self, BufRead, Write};
 
 use crate::{FromKernel, ToKernel};
 
+/// `message` as its line. One longer than the other end reads
+/// ([`crate::read::MOST_LINE`]) is an error here
+/// ([`io::ErrorKind::FileTooLarge`]), nothing of it written: read there,
+/// it would end the connection, and the service with it.
+fn line_of<M: serde::Serialize>(message: &M) -> io::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
+    line.push(b'\n');
+    if line.len() > crate::read::MOST_LINE {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!(
+                "{} bytes in one message, past the most ({})",
+                line.len(),
+                crate::read::MOST_LINE
+            ),
+        ));
+    }
+    Ok(line)
+}
+
 /// Writes `message` as a line into `out`, a buffered writer, without
 /// flushing it: a burst of messages put, then flushed once, goes out in
 /// one write, not one each.
+///
+/// # Errors
+///
+/// When it cannot be written; [`io::ErrorKind::FileTooLarge`] for one too
+/// long, nothing of it written.
 pub fn put<W: Write, M: serde::Serialize>(
     out: &mut io::BufWriter<W>,
     message: &M,
 ) -> io::Result<()> {
-    serde_json::to_writer(&mut *out, message).map_err(io::Error::other)?;
-    out.write_all(b"\n")
+    out.write_all(&line_of(message)?)
 }
 
 /// Writes `message` as a line, at once.
+///
+/// # Errors
+///
+/// As [`put`]'s.
 pub fn write<W: Write, M: serde::Serialize>(out: &mut W, message: &M) -> io::Result<()> {
-    let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
-    line.push(b'\n');
-    out.write_all(&line)?;
+    out.write_all(&line_of(message)?)?;
     out.flush()
 }
 
@@ -64,6 +90,25 @@ fn read<R: BufRead, M: serde::de::DeserializeOwned>(input: &mut R) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_too_long_to_be_read_is_not_written() {
+        let of = |bytes: usize| ToKernel::Reply {
+            id: 1,
+            result: Ok("x".repeat(bytes).into()),
+        };
+        let around = serde_json::to_vec(&of(0)).map_or(0, |line| line.len() + 1);
+        let most = crate::read::MOST_LINE - around;
+        let mut out = Vec::new();
+        let err = write(&mut out, &of(most + 1)).map_err(|err| err.kind());
+        assert_eq!(err, Err(io::ErrorKind::FileTooLarge));
+        assert_eq!(out, [] as [u8; 0]);
+        assert!(write(&mut out, &of(most)).is_ok());
+        assert!(matches!(
+            read_to_kernel(&mut io::Cursor::new(out)),
+            Ok(Some(ToKernel::Reply { .. }))
+        ));
+    }
 
     #[test]
     fn messages_go_a_line_each() {

@@ -177,10 +177,20 @@ impl Session {
         Ok(session)
     }
 
-    /// Sends `message` to the kernel.
+    /// Sends `message` to the kernel. An answer too long for one message
+    /// is an error to its caller, which waits on it.
     pub fn send(&mut self, message: &ToKernel) -> Result<(), String> {
         let input = self.input.as_mut().ok_or("the session: let go")?;
-        crate::wire::write(input, message).map_err(|err| format!("the session: {err}"))
+        match (crate::wire::write(input, message), message) {
+            (Err(err), ToKernel::Reply { id, .. })
+                if err.kind() == std::io::ErrorKind::FileTooLarge =>
+            {
+                let result = Err(format!("the answer is too long: {err}"));
+                crate::wire::write(input, &ToKernel::Reply { id: *id, result })
+            }
+            (wrote, _) => wrote,
+        }
+        .map_err(|err| format!("the session: {err}"))
     }
 
     /// Calls `method` and waits for its answer (at most [`CALL`]).

@@ -3352,6 +3352,8 @@ impl Session {
                     return Err("the notes cannot be read".to_owned());
                 }
                 let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+                // The texts that fit in one message with room to spare.
+                let mut room = imux_kernel::read::MOST_LINE / 2;
                 let notes: Vec<serde_json::Value> = self
                     .notes
                     .all()?
@@ -3364,10 +3366,14 @@ impl Session {
                     .map(|note| {
                         let lines = note.text.lines().count();
                         if whole {
-                            json!(note)
-                        } else {
-                            json!({ "id": note.id, "title": note.title, "at_ms": note.at_ms, "lines": lines })
+                            let note = json!(note);
+                            let left = room.checked_sub(note.to_string().len());
+                            room = left.unwrap_or(room);
+                            if left.is_some() {
+                                return note;
+                            }
                         }
+                        json!({ "id": note.id, "title": note.title, "at_ms": note.at_ms, "lines": lines })
                     })
                     .collect();
                 Ok(json!({ "notes": notes }))
@@ -7901,6 +7907,38 @@ fn connect_stream(
     let _ = reader.shutdown(std::net::Shutdown::Both);
 }
 
+/// `message` is too long for service `id` to read (`why`): an answer to
+/// it is an error in its place, a call brought to it is answered with one
+/// for it, and an event is said in the log and passed over.
+fn too_long(
+    writer: &mut io::BufWriter<impl io::Write>,
+    message: &imux_kernel::FromKernel,
+    why: &io::Error,
+    id: imux_kernel::ServiceId,
+    msgs: &mpsc::SyncSender<Msg>,
+) -> io::Result<()> {
+    use imux_kernel::{FromKernel, ToKernel};
+    match message {
+        FromKernel::Reply { id, .. } => {
+            let result = Err(format!("the answer is too long: {why}"));
+            imux_kernel::wire::put(writer, &FromKernel::Reply { id: *id, result })
+        }
+        FromKernel::Call { id: call, .. } => {
+            let message = ToKernel::Reply {
+                id: *call,
+                result: Err(format!("the call is too long: {why}")),
+            };
+            msgs.send(Msg::Says { id, message })
+                .map_err(io::Error::other)
+        }
+        FromKernel::Event { topic, .. } => {
+            imux_kernel::complain!("imux: {topic} not told to service {id}: {why}");
+            Ok(())
+        }
+        FromKernel::Welcome { .. } | FromKernel::Refused { .. } => Ok(()),
+    }
+}
+
 /// Serves a service in another process: it joins the kernel, then its
 /// messages are a JSON object a line each way until either side ends.
 fn connect_service(
@@ -7947,6 +7985,7 @@ fn connect_service(
         from,
     };
     let writer = counted(writer, false);
+    let answering = msgs.clone();
     let writing = imux_kernel::process::thread(move || {
         let mut writer = io::BufWriter::new(writer);
         // What waits goes out together: one write a burst, not a
@@ -7954,8 +7993,14 @@ fn connect_service(
         'writing: for message in &outbox {
             let mut message = Some(message);
             while let Some(next) = message {
-                if imux_kernel::wire::put(&mut writer, &*next).is_err() {
-                    break 'writing;
+                match imux_kernel::wire::put(&mut writer, &*next) {
+                    Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
+                        if too_long(&mut writer, &next, &err, id, &answering).is_err() {
+                            break 'writing;
+                        }
+                    }
+                    Err(_) => break 'writing,
+                    Ok(()) => {}
                 }
                 message = outbox.try_recv().ok();
             }
@@ -8304,8 +8349,11 @@ struct Unread {
 enum Start {
     /// From the layout saved under its name.
     Restore(Box<i3tui_tiles::State>),
-    /// Anew, saving where its layout goes (none there, or set aside).
+    /// Anew, saving where its layout goes (none there).
     Fresh,
+    /// Anew, as [`Self::Fresh`]: the layout there did not read, and was
+    /// moved here.
+    Aside(PathBuf),
     /// Anew, never saving: a layout is there that it did not read (it
     /// could not be read or moved aside), left as it is.
     Unsaved,
@@ -8392,7 +8440,7 @@ fn layout_to_start(options: &Options, named: bool) -> Start {
                     "imux: the saved layout did not read ({why:?}); moved to {}",
                     to.display()
                 );
-                Start::Fresh
+                Start::Aside(to)
             }
             Err(err) => {
                 imux_kernel::complain!(
@@ -9118,11 +9166,23 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     // Panels rise from the command line in steps (the which-key help).
     session.manager.set_smooth(true);
     session.extensions(extensions);
+    tell_aside(&mut session, &restoring);
     if let Start::Restore(state) = restoring {
         restore(&mut session, *state);
     }
     first_panes(&mut session, &shell, named, &options.first)?;
     Ok((session, shell))
+}
+
+/// A notice of the saved layout moved aside, when it did not read.
+fn tell_aside(session: &mut Session, start: &Start) {
+    if let Start::Aside(to) = start {
+        let said = format!(
+            "the saved layout did not read, so this session starts anew: it is kept as {}",
+            to.display()
+        );
+        let _ = session.post_notice("warn", None, &said, None, "session");
+    }
 }
 
 /// The panes a session starts with: a command named on the command line

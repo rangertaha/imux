@@ -193,7 +193,8 @@ fn cancels(message: &Value, in_flight: &InFlight) -> bool {
     if let Some(flag) = flags.get(&key_of(asked)) {
         flag.store(true, Ordering::Release);
     }
-    true
+    // Sent as a request (with an id), it waits on an answer.
+    message.get("id").is_none()
 }
 
 /// The members of a line (a batch's, or a lone message) left to answer:
@@ -2086,6 +2087,15 @@ mod tests {
     fn cancel(id: u64) -> Value {
         json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
             "params": {"requestId": id}})
+    }
+
+    #[test]
+    fn a_cancel_sent_as_a_request_is_answered() {
+        let mut asked = cancel(7);
+        asked["id"] = json!(8);
+        let answers = served(&[asked, cancel(9)], 2, 0);
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0]["id"], 8);
     }
 
     #[test]

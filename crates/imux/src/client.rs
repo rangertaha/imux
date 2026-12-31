@@ -649,11 +649,12 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
                 topic: topic.to_owned(),
                 data: message["data"].clone(),
             };
-            if imux_kernel::wire::write(&mut writer, &publish)
-                .and_then(|()| writer.flush())
-                .is_err()
-            {
-                break;
+            match imux_kernel::wire::write(&mut writer, &publish).and_then(|()| writer.flush()) {
+                Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
+                    imux_kernel::complain!("imux channel: {topic}: {err}");
+                }
+                Err(_) => break,
+                Ok(()) => {}
             }
         }
         // Stdin ended: so does the channel.

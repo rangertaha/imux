@@ -172,7 +172,7 @@ pub(crate) const METHODS: &[Method] = &[
         Viewer,
         r#"{"text"?, "limit"?, "whole"?}"#,
         r#"{"notes": [{"id", "title", "at_ms", "lines"}]}"#,
-        "the person's notes holding every word of text (case ignored), the newest saved first (default 100); whole: each as note.read gives it",
+        "the person's notes holding every word of text (case ignored), the newest saved first (default 100); whole: each as note.read gives it, those past 8 MiB in all without their text (read each with note.read)",
     ),
     method(
         "note.read",

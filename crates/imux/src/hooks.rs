@@ -60,8 +60,8 @@ if [[ -o interactive && -n ${_imux_t-} ]]; then
   }
   # Each runs under options of its own: arrays whole and from 1, nothing
   # exported or matched as a pattern unasked, no warnings.
-  _imux_own=(localoptions noxtrace noksharrays noallexport noglobsubst unset)
-  _imux_own+=(nowarncreateglobal)
+  _imux_own=(localoptions noxtrace noksharrays noallexport noglobsubst noshwordsplit)
+  _imux_own+=(unset nowarncreateglobal)
   [[ -n ${options[warnnestedvar]-} ]] && _imux_own+=(nowarnnestedvar)
   # A file sourced may have set the lists anew, or away: the hooks put
   # back in both, the prompt's mark last. Fails where a prompt runs none

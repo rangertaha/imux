@@ -245,6 +245,18 @@ pub(crate) async fn rows(
     query: &str,
     values: &[Value],
 ) -> Result<Vec<Value>, DbErr> {
+    rows_within(db, query, values, usize::MAX).await
+}
+
+/// [`rows`], an error once they come to more than `most` bytes: read a
+/// row at a time, so never more than that is held.
+async fn rows_within(
+    db: &DatabaseConnection,
+    query: &str,
+    values: &[Value],
+    most: usize,
+) -> Result<Vec<Value>, DbErr> {
+    use futures::TryStreamExt as _;
     use sqlx::{Column as _, Row as _, TypeInfo as _, ValueRef as _};
     // The query is the caller's: a store method's own, or an admin's (`store.query`).
     let mut statement = sqlx::query(sqlx::AssertSqlSafe(query.to_owned()));
@@ -260,10 +272,7 @@ pub(crate) async fn rows(
             other => statement.bind(other.to_string()),
         };
     }
-    let found = statement
-        .fetch_all(db.get_sqlite_connection_pool())
-        .await
-        .map_err(|err| DbErr::Custom(err.to_string()))?;
+    let mut coming = statement.fetch(db.get_sqlite_connection_pool());
     let value = |row: &sqlx::sqlite::SqliteRow, at: usize| -> Value {
         let Ok(raw) = row.try_get_raw(at) else {
             return Value::Null;
@@ -286,18 +295,28 @@ pub(crate) async fn rows(
                 .map_or(Value::Null, Value::from),
         }
     };
-    Ok(found
-        .iter()
-        .map(|row| {
-            Value::Object(
-                row.columns()
-                    .iter()
-                    .enumerate()
-                    .map(|(at, column)| (column.name().to_owned(), value(row, at)))
-                    .collect(),
-            )
-        })
-        .collect())
+    let mut found = Vec::new();
+    let mut held = 0;
+    while let Some(row) = coming
+        .try_next()
+        .await
+        .map_err(|err| DbErr::Custom(err.to_string()))?
+    {
+        let mut named = serde_json::Map::new();
+        for (at, column) in row.columns().iter().enumerate() {
+            let value = value(&row, at);
+            held += column.name().len() + value.as_str().map_or(0, str::len);
+            named.insert(column.name().to_owned(), value);
+        }
+        if held > most {
+            return Err(DbErr::Custom(format!(
+                "the rows come to more than {} MiB: ask for fewer, or fewer columns",
+                most >> 20
+            )));
+        }
+        found.push(Value::Object(named));
+    }
+    Ok(found)
 }
 
 /// A table whose rows are kept for a while, and the clock they are timed
@@ -469,7 +488,8 @@ impl Database {
         let params = params.to_vec();
         self.ask(move |conn| async move {
             conn.db.execute_unprepared("PRAGMA query_only = ON").await?;
-            let found = rows(&conn.db, &query, &params).await;
+            let most = imux_kernel::read::MOST_LINE;
+            let found = rows_within(&conn.db, &query, &params, most).await;
             conn.db
                 .execute_unprepared("PRAGMA query_only = OFF")
                 .await?;
@@ -2068,6 +2088,24 @@ fn ago(back: Duration) -> chrono::DateTime<Utc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_s_rows_are_read_no_further_than_a_message_holds() {
+        let scratch = crate::scratch::Scratch::new("wide");
+        let database = open(scratch.path());
+        let wide = |rows: usize| {
+            let query = format!(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < {rows}) \
+                 SELECT hex(zeroblob(524288)) AS t FROM n"
+            );
+            database.query(&query, &[])
+        };
+        assert_eq!(wide(3).map(|rows| rows.len()), Ok(3));
+        let err = wide(9000).err().unwrap_or_default();
+        assert!(err.contains("more than 16 MiB"), "{err}");
+        // Its one connection goes on answering.
+        assert_eq!(wide(1).map(|rows| rows.len()), Ok(1));
+    }
 
     #[test]
     fn a_column_its_table_was_made_without_is_added_as_the_file_opens() {

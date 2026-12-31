@@ -2514,7 +2514,8 @@ fn trigger(dir: &Path, command: Command) -> Result<(), String> {
 fn told(socket: &Path, control: proto::Control) -> Result<(), String> {
     let done = client::control(socket, control)?;
     if let Some(said) = done["said"].as_str().filter(|said| !said.is_empty()) {
-        println!("{said}");
+        // An extension's words, perhaps a peer's or a file's in them.
+        println!("{}", imux_kernel::plain::printable(said));
     }
     Ok(())
 }

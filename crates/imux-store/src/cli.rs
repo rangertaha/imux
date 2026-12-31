@@ -812,7 +812,12 @@ impl Store {
             .collect();
         self.db.notes_only(ids);
         for note in &notes {
-            self.db.keep_note(true, note);
+            if note["text"].is_string() {
+                self.db.keep_note(true, note);
+            } else if let Ok(whole) = self.session.call("note.read", json!({ "id": note["id"] })) {
+                // Left out of the list for room: read by itself.
+                self.db.keep_note(true, &whole);
+            }
         }
     }
 

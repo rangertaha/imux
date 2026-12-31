@@ -3088,6 +3088,7 @@ version = "0.0.5"
 dependencies = [
  "chrono",
  "clap",
+ "futures",
  "imux-fleet",
  "imux-kernel",
  "imux-state",
