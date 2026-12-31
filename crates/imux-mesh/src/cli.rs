@@ -291,7 +291,7 @@ fn node_key(cli: &Cli) -> Result<crate::identity::Keypair, String> {
             let made = !file.exists();
             let key = config::key(file)?;
             if made {
-                eprintln!("imux mesh: a new key made at {}", file.display());
+                imux_kernel::complain!("imux mesh: a new key made at {}", file.display());
             }
             Ok(key)
         }
@@ -320,7 +320,7 @@ fn invitations(cli: &Cli) -> Result<(), String> {
                 &params,
                 edit::CHANGE_WAIT,
             )?;
-            eprintln!(
+            imux_kernel::complain!(
                 "imux mesh: on the other machine, within {} minutes: imux mesh accept CODE",
                 made["minutes"]
             );
@@ -355,7 +355,7 @@ fn invitations(cli: &Cli) -> Result<(), String> {
                 &params,
                 edit::CHANGE_WAIT,
             )?;
-            eprintln!(
+            imux_kernel::complain!(
                 "imux mesh: on each server, within {} hours: imux mesh join CODE",
                 made["hours"]
             );
@@ -649,7 +649,7 @@ fn unlock_node(cli: &Cli) -> Result<Value, String> {
             .ok()
             .or_else(vault::ask_pin)
             .ok_or("the YubiKey's PIN: asked on a terminal, or IMUX_PKCS11_PIN")?;
-        eprintln!("imux mesh: touch the YubiKey when it blinks");
+        imux_kernel::complain!("imux mesh: touch the YubiKey when it blinks");
         Some(pin)
     } else {
         // Asked here first, where the person can unlock it: the node
@@ -860,7 +860,7 @@ fn drop_next(cli: &Cli, place: &vault::Place) {
         None => place.drop_next(),
     };
     if let Err(err) = dropped {
-        eprintln!("imux mesh: the rotation's key, kept until now: {err}");
+        imux_kernel::complain!("imux mesh: the rotation's key, kept until now: {err}");
     }
 }
 
@@ -1371,7 +1371,7 @@ impl Extension {
                 return Err(why);
             }
             let aside = vault::put_aside(&file)?;
-            eprintln!(
+            imux_kernel::complain!(
                 "imux mesh: the network's key is in the system keychain now; the old file is {}, delete it once the mesh runs",
                 aside.display()
             );
@@ -1380,7 +1380,7 @@ impl Extension {
         match moved {
             Ok(now) => now.unwrap_or(config),
             Err(why) => {
-                eprintln!("imux mesh: the network's key stays in its file: {why}");
+                imux_kernel::complain!("imux mesh: the network's key stays in its file: {why}");
                 config
             }
         }
@@ -1412,7 +1412,7 @@ impl Extension {
             // mesh.toml and the store both changed while apart: off until
             // the person says which to keep.
             Err(why) if stored::both_changed(&why) => {
-                eprintln!("imux mesh: {why}");
+                imux_kernel::complain!("imux mesh: {why}");
                 self.off = why;
                 return Ok(());
             }
@@ -1463,7 +1463,9 @@ impl Extension {
                     let value = match settled {
                         stored::Settled::Store(value) => {
                             if let Err(err) = self.keep_copy(&value) {
-                                eprintln!("imux mesh: the store's configuration not copied: {err}");
+                                imux_kernel::complain!(
+                                    "imux mesh: the store's configuration not copied: {err}"
+                                );
                             }
                             value
                         }
@@ -1477,7 +1479,7 @@ impl Extension {
                                     .call("store.mesh.configure", json!({ "config": value }))
                                     .map(drop)
                             })?;
-                            eprintln!(
+                            imux_kernel::complain!(
                                 "imux mesh: {} was changed while no store answered: kept in the store, in place of its older one",
                                 self.path.display()
                             );
@@ -1490,7 +1492,7 @@ impl Extension {
                 if let Some(value) = &value {
                     self.session
                         .call("store.mesh.configure", json!({ "config": value }))?;
-                    eprintln!(
+                    imux_kernel::complain!(
                         "imux mesh: {} kept in the store: the store's is the configuration from now (imux mesh config, imux mesh peer)",
                         self.path.display()
                     );
@@ -1546,7 +1548,9 @@ impl Extension {
         let mut not = None;
         match Records::here() {
             Some(records) => not = records.join(&trust).err(),
-            None => eprintln!("imux mesh: no state folder: the revocations are not kept"),
+            None => {
+                imux_kernel::complain!("imux mesh: no state folder: the revocations are not kept");
+            }
         }
         if self.stored {
             match self.session.call("store.mesh.trusted", trust.to_value()) {
@@ -1559,7 +1563,7 @@ impl Extension {
         // told, and they are kept as soon as they can be.
         if let Some(why) = not {
             if first {
-                eprintln!("imux mesh: the revocations are not kept yet: {why}");
+                imux_kernel::complain!("imux mesh: the revocations are not kept yet: {why}");
                 let text = format!(
                     "mesh: revoked, but not kept yet, tried again until it is (it holds till the mesh stops): {why}"
                 );
@@ -1625,7 +1629,7 @@ impl Extension {
         let now = match records.seen() {
             Ok(now) => now,
             Err(err) => {
-                eprintln!("imux mesh: the revocations read again: {err}");
+                imux_kernel::complain!("imux mesh: the revocations read again: {err}");
                 return;
             }
         };
@@ -1643,7 +1647,7 @@ impl Extension {
             Given::Busy => {}
             Given::Failed(err) => {
                 if self.trust_failed.as_ref() != Some(&err) {
-                    eprintln!("imux mesh: the revocations read again: {err}");
+                    imux_kernel::complain!("imux mesh: the revocations read again: {err}");
                 }
                 self.trust_failed = Some(err);
                 self.trust_rests = Some(Instant::now() + TRUST_AGAIN);
@@ -1660,7 +1664,7 @@ impl Extension {
             Ok(Some(copy)) => json!([copy["config"], copy["changed"]]),
             Ok(None) => return,
             Err(err) => {
-                eprintln!("imux mesh: the configuration read again: {err}");
+                imux_kernel::complain!("imux mesh: the configuration read again: {err}");
                 return;
             }
         };
@@ -1679,7 +1683,7 @@ impl Extension {
             }
         });
         if let (Err(err), CONFIG_LOOKS) = (&taken, left) {
-            eprintln!("imux mesh: the configuration read again: {err}");
+            imux_kernel::complain!("imux mesh: the configuration read again: {err}");
         }
         // Looked at again until the node has it: the copy is written before
         // the store, which may have answered with the one before. Not for
@@ -1747,7 +1751,7 @@ impl Extension {
             && let Some(key) = &self.key
             && let Err(err) = keys.give_store(key)
         {
-            eprintln!("imux mesh: its sealed key given to the store: {err}");
+            imux_kernel::complain!("imux mesh: its sealed key given to the store: {err}");
         }
         if self.node.is_some() {
             self.retrust()?;
@@ -1803,7 +1807,7 @@ impl Extension {
             audit,
         ))?;
         for addr in &started.listening {
-            eprintln!("imux mesh: {} listening on {addr}", self.id);
+            imux_kernel::complain!("imux mesh: {} listening on {addr}", self.id);
         }
         // The machine's shell commands reach the mesh through this node,
         // while it runs.
@@ -1817,13 +1821,13 @@ impl Extension {
             &self.path,
         ) {
             Ok(door) => self.door = Some(door),
-            Err(err) => eprintln!("imux mesh: no door: {err}"),
+            Err(err) => imux_kernel::complain!("imux mesh: no door: {err}"),
         }
         self.node = Some(started.asks);
         self.off.clear();
         self.tell_door(true);
         if let Err(err) = self.keep_channels() {
-            eprintln!("imux mesh: the channels kept: {err}");
+            imux_kernel::complain!("imux mesh: the channels kept: {err}");
         }
         Ok(())
     }
@@ -1844,7 +1848,7 @@ impl Extension {
                 "open": open,
             });
             if let Err(err) = self.session.call("store.mesh.door", told) {
-                eprintln!("imux mesh: the store did not keep the door: {err}");
+                imux_kernel::complain!("imux mesh: the store did not keep the door: {err}");
             }
         }
         #[cfg(not(unix))]
@@ -2004,7 +2008,7 @@ impl Extension {
                 self.keep_file(value)?;
                 // The session whose store holds it takes the file's.
                 if let Err(err) = stored::tell_changed(&records) {
-                    eprintln!("imux mesh: the other sessions are not told: {err}");
+                    imux_kernel::complain!("imux mesh: the other sessions are not told: {err}");
                 }
                 Ok(())
             }
@@ -2243,7 +2247,7 @@ impl Extension {
         // The reload is made: a busy node here is said, not a failed reload
         // (the next reload starts the channels left).
         if let Err(err) = self.keep_channels() {
-            eprintln!("imux mesh: the channels kept: {err}");
+            imux_kernel::complain!("imux mesh: the channels kept: {err}");
         }
         Ok(changed)
     }
@@ -2464,7 +2468,7 @@ impl Extension {
                     }
                     Err(err) => {
                         // The invitation is spent, and it was told it is in.
-                        eprintln!("imux mesh: {name}, invited, not added: {err}");
+                        imux_kernel::complain!("imux mesh: {name}, invited, not added: {err}");
                         let text = format!(
                             "mesh: {name} accepted its invitation but is not added: {err}; imux mesh peer add {name} --id {} --role {} adds it",
                             peer["id"].as_str().unwrap_or("?"),
@@ -2622,12 +2626,12 @@ impl Extension {
                 }
                 Some(FromKernel::Event { topic, .. }) if topic == "store.ready" => {
                     if let Err(err) = self.store_ready() {
-                        eprintln!("imux mesh: moving its records to the store: {err}");
+                        imux_kernel::complain!("imux mesh: moving its records to the store: {err}");
                     }
                 }
                 Some(FromKernel::Event { topic, data }) if topic == "store.mesh.changed" => {
                     if let Err(err) = self.store_changed(&data) {
-                        eprintln!("imux mesh: the store's change taken: {err}");
+                        imux_kernel::complain!("imux mesh: the store's change taken: {err}");
                     }
                 }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
@@ -2884,7 +2888,7 @@ fn extension(
     // taken) stays, off and saying why: mesh.leave, mesh.join and
     // mesh.configure still answer, to put it right.
     if let Err(why) = extension.begin() {
-        eprintln!("imux mesh: not started: {why}");
+        imux_kernel::complain!("imux mesh: not started: {why}");
         extension.off = format!("not started: {why}");
     }
     extension.serve(local)
@@ -2915,7 +2919,7 @@ async fn keep_channel(
             return;
         };
         let Some((topics, publish)) = now.remove(&peer) else {
-            eprintln!("imux mesh: no channels to {peer} now: none kept");
+            imux_kernel::complain!("imux mesh: no channels to {peer} now: none kept");
             return;
         };
         let bridged = async {
@@ -2931,7 +2935,7 @@ async fn keep_channel(
             }
             let stream =
                 remote::ask_open(&asks, &peer, "channel", json!({ "topics": topics })).await?;
-            eprintln!("imux mesh: channel {} to {peer} open", topics.join(" "));
+            imux_kernel::complain!("imux mesh: channel {} to {peer} open", topics.join(" "));
             match held.as_mut() {
                 // Kept: the serving side's end of input is the link's end, to
                 // link again.
@@ -2941,7 +2945,7 @@ async fn keep_channel(
         };
         let began = Instant::now();
         if let Err(err) = bridged.await {
-            eprintln!("imux mesh: channel {} to {peer}: {err}", topics.join(" "));
+            imux_kernel::complain!("imux mesh: channel {} to {peer}: {err}", topics.join(" "));
         }
         if asks.is_closed() {
             return;
@@ -3004,7 +3008,7 @@ fn copy_there(cli: &Cli) -> Result<(), String> {
         reason = "a rate, said"
     )]
     let rate = (done.sent as f64 / secs) as u64;
-    eprintln!(
+    imux_kernel::complain!(
         "{} in {secs:.1} s ({}/s){}",
         done.copied(),
         crate::files::bytes(rate),
@@ -3027,7 +3031,7 @@ fn proxy_here(cli: &Cli, local: &str, bind: Option<&str>, via: Option<&str>) -> 
             .parse::<std::net::IpAddr>()
             .is_ok_and(|at| at.is_loopback());
     if !ours && matches!(here, crate::forward::Service::Tcp { .. }) {
-        eprintln!(
+        imux_kernel::complain!(
             "imux mesh proxy: anyone who reaches {host} reaches the mesh as this node: it asks no password"
         );
     }
@@ -3093,7 +3097,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         return match forwarded {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("imux forward: {err}");
+                imux_kernel::complain!("imux forward: {err}");
                 ExitCode::FAILURE
             }
         };
@@ -3102,7 +3106,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         return match proxy_here(&cli, local, bind.as_deref(), via.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("imux mesh proxy: {err}");
+                imux_kernel::complain!("imux mesh proxy: {err}");
                 ExitCode::FAILURE
             }
         };
@@ -3111,7 +3115,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         return match copy_there(&cli) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("imux cp: {err}");
+                imux_kernel::complain!("imux cp: {err}");
                 ExitCode::FAILURE
             }
         };
@@ -3120,7 +3124,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         return match run_there(&cli) {
             Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
             Err(err) => {
-                eprintln!("imux mesh: {err}");
+                imux_kernel::complain!("imux mesh: {err}");
                 ExitCode::from(255)
             }
         };
@@ -3128,7 +3132,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("imux mesh: {err}");
+            imux_kernel::complain!("imux mesh: {err}");
             ExitCode::FAILURE
         }
     }

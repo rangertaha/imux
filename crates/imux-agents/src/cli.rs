@@ -1049,7 +1049,7 @@ impl Agents {
         // session that never spawns one leaves none).
         if self.known.is_empty() && self.removed_tokens == 0 {
             if let Err(err) = record.forget() {
-                eprintln!("imux agents: their record: {err}");
+                imux_kernel::complain!("imux agents: their record: {err}");
             }
             return;
         }
@@ -1086,7 +1086,7 @@ impl Agents {
         // a restart too.
         let text = json!({ "agents": agents, "removed_tokens": self.removed_tokens }).to_string();
         if let Err(err) = record.keep(&text) {
-            eprintln!("imux agents: their record: {err}");
+            imux_kernel::complain!("imux agents: their record: {err}");
         }
     }
 
@@ -1138,7 +1138,7 @@ impl Agents {
             // Which of them are there still is not known: their record is
             // left as it is, for when this starts again.
             Err(err) => {
-                eprintln!("imux agents: the agents left are not taken on: {err}");
+                imux_kernel::complain!("imux agents: the agents left are not taken on: {err}");
                 self.record = None;
                 return;
             }
@@ -1431,7 +1431,7 @@ fn session_id(session: &mut Session) -> Option<String> {
         metrics = session.call("session.metrics", json!({}));
     }
     let metrics = metrics
-        .map_err(|err| eprintln!("imux agents: which session this is: {err}"))
+        .map_err(|err| imux_kernel::complain!("imux agents: which session this is: {err}"))
         .ok()?;
     let id = metrics["session_id"].as_str()?;
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -1463,22 +1463,24 @@ fn read_record(record: &Slot) -> Option<Value> {
     };
     let path = record.file();
     if !path.exists() {
-        eprintln!("imux agents: their record: {why}: kept by none until started again");
+        imux_kernel::complain!(
+            "imux agents: their record: {why}: kept by none until started again"
+        );
         return None;
     }
     match imux_kernel::dirs::set_unreadable_aside(path) {
         Ok(aside) => {
-            eprintln!(
+            imux_kernel::complain!(
                 "imux agents: {}: {why}: set aside as {}",
                 path.display(),
                 aside.display()
             );
             read()
-                .map_err(|why: String| eprintln!("imux agents: their record: {why}"))
+                .map_err(|why: String| imux_kernel::complain!("imux agents: their record: {why}"))
                 .ok()
         }
         Err(moved) => {
-            eprintln!(
+            imux_kernel::complain!(
                 "imux agents: {}: {why}; not set aside ({moved}): not written over",
                 path.display()
             );
@@ -1645,7 +1647,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("imux agents: {err}");
+            imux_kernel::complain!("imux agents: {err}");
             ExitCode::FAILURE
         }
     }

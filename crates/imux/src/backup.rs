@@ -762,7 +762,7 @@ pub(crate) fn recover() -> Result<(), String> {
         return Ok(());
     };
     if journal::recover(&state, &Keychain::here())? {
-        eprintln!("imux: a restore was cut short: what was here before it is back");
+        imux_kernel::complain!("imux: a restore was cut short: what was here before it is back");
     }
     Ok(())
 }
@@ -999,7 +999,7 @@ fn typed(prompt: &str) -> Result<Passphrase, String> {
     crossterm::terminal::enable_raw_mode().map_err(|err| err.to_string())?;
     let line = hidden(std::io::stdin().lock());
     let _ = crossterm::terminal::disable_raw_mode();
-    eprintln!();
+    imux_kernel::complain!("");
     let line = line.ok_or("no passphrase given")?;
     text(&line)
 }

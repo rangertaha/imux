@@ -77,7 +77,7 @@ fn tee(
 /// to it). Not reached, or ended unopened: said, and false.
 fn opened(here: Option<&(std::path::PathBuf, u64)>) -> bool {
     let Some((socket, terminal)) = here else {
-        eprintln!("imux task-wrap: the gate: not in an imux terminal");
+        imux_kernel::complain!("imux task-wrap: the gate: not in an imux terminal");
         return false;
     };
     match client::terminal_stream(socket, *terminal, crate::streams::GATE, false) {
@@ -88,12 +88,12 @@ fn opened(here: Option<&(std::path::PathBuf, u64)>) -> bool {
                 false
             });
             if !opened {
-                eprintln!("imux task-wrap: the gate ended unopened: not run");
+                imux_kernel::complain!("imux task-wrap: the gate ended unopened: not run");
             }
             opened
         }
         Err(why) => {
-            eprintln!("imux task-wrap: the gate: {why}: not run");
+            imux_kernel::complain!("imux task-wrap: the gate: {why}: not run");
             false
         }
     }
@@ -159,7 +159,7 @@ pub(crate) fn ask(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
             (program.as_str(), next)
         };
         let err = next.exec();
-        eprintln!("imux task-wrap: {program}: {err}");
+        imux_kernel::complain!("imux task-wrap: {program}: {err}");
         return ExitCode::from(127);
     }
     run(split, gate, no_echo, command)
@@ -168,7 +168,7 @@ pub(crate) fn ask(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
 /// Runs `command`, at its gate first and its streams apart as asked.
 pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) -> ExitCode {
     let Some((program, args)) = command.split_first() else {
-        eprintln!("imux task-wrap: no program");
+        imux_kernel::complain!("imux task-wrap: no program");
         return ExitCode::FAILURE;
     };
     // An interrupt is for the program, as Ctrl+\ is (a JVM's thread
@@ -202,7 +202,7 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
             match client::terminal_stream(socket, *terminal, name, true) {
                 Ok(stream) => streams.push((name, stream)),
                 Err(err) => {
-                    eprintln!("imux task-wrap: its {name}: {err}: not run");
+                    imux_kernel::complain!("imux task-wrap: its {name}: {err}: not run");
                     return ExitCode::FAILURE;
                 }
             }
@@ -216,7 +216,7 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
     let mut child = match child.spawn() {
         Ok(child) => child,
         Err(err) => {
-            eprintln!("imux task-wrap: {program}: {err}");
+            imux_kernel::complain!("imux task-wrap: {program}: {err}");
             return ExitCode::from(127);
         }
     };

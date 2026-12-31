@@ -5571,7 +5571,7 @@ fn read_pane(session: &Session, pane: u64) -> String {
 #[test]
 fn a_nushell_pane_s_line_runs_for_a_context_that_came_meanwhile_never_for_its_own() {
     if Command::new("nu").arg("--version").output().is_err() {
-        eprintln!("nushell is not installed: nothing to check");
+        println!("nushell is not installed: nothing to check");
         return;
     }
     let session = Session::start("nufollow");
@@ -5630,7 +5630,7 @@ fn a_nushell_pane_s_line_runs_for_a_context_that_came_meanwhile_never_for_its_ow
 #[test]
 fn contract_a_nushell_pane_shows_values_as_tables_keeps_its_state_and_takes_part_in_fdc3() {
     if Command::new("nu").arg("--version").output().is_err() {
-        eprintln!("nushell is not installed: nothing to check");
+        println!("nushell is not installed: nothing to check");
         return;
     }
     let session = Session::start("nu");
@@ -5935,7 +5935,7 @@ fn new_session_starts_one_without_holding_the_session_up() {
 #[test]
 fn neovims_focus_keys_move_through_its_windows_then_to_the_pane_beside() {
     if Command::new("nvim").arg("--version").output().is_err() {
-        eprintln!("no nvim: skipped");
+        println!("no nvim: skipped");
         return;
     }
     let session = Session::start("navigator");
@@ -8001,7 +8001,7 @@ fn a_paste_goes_into_a_forms_field_and_a_nushell_panes_box() {
         session.call("fdc3.channels", "{}")["channels"][0]["name"] == "Red desk"
     });
     if Command::new("nu").arg("--version").output().is_err() {
-        eprintln!("nushell is not installed: the rest is not checked");
+        println!("nushell is not installed: the rest is not checked");
         return;
     }
     let opened = session.call("pane.open", r#"{"kind":"nu","cwd":"/"}"#);
@@ -8091,7 +8091,7 @@ fn the_bars_clock_is_the_timezones() {
 #[test]
 fn the_wheel_scrolls_a_nushell_pane_that_is_not_focused() {
     if Command::new("nu").arg("--version").output().is_err() {
-        eprintln!("nushell is not installed: nothing to check");
+        println!("nushell is not installed: nothing to check");
         return;
     }
     let session = Session::start("nuwheel");

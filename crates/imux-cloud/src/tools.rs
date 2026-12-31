@@ -238,7 +238,7 @@ impl Tofu {
         let kept = kept.and_then(|kept| serde_json::from_str::<Value>(&kept).ok());
         if kept.is_some_and(|kept| newer(&kept, &state)) {
             let aside = left.with_extension("tfstate.old");
-            eprintln!(
+            imux_kernel::complain!(
                 "a state OpenTofu left is older than the one kept: set aside as {}",
                 aside.display()
             );

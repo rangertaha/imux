@@ -134,7 +134,7 @@ pub(super) fn serve(apps: &mut Apps, socket: &Path, shell: &Arc<Shell>) {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .extend(crate::fdc3_apps::env(&path)),
-        Err(err) => eprintln!("imux: no FDC3 socket at {}: {err}", path.display()),
+        Err(err) => imux_kernel::complain!("imux: no FDC3 socket at {}: {err}", path.display()),
     }
 }
 

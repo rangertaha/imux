@@ -472,7 +472,7 @@ pub(crate) fn forward(
 ) -> Result<(), String> {
     linked(reach, |link| async move {
         let listener = here.listen().await?;
-        eprintln!(
+        imux_kernel::complain!(
             "{} reaches {}:{} (Ctrl+C to stop)",
             listener.at(),
             asked.node,
@@ -496,7 +496,7 @@ pub(crate) fn proxy(
 ) -> Result<(), String> {
     linked(reach, |link| async move {
         let listener = here.listen().await?;
-        eprintln!(
+        imux_kernel::complain!(
             "SOCKS5 at {} reaches NODE.mesh:PORT{} (Ctrl+C to stop)",
             listener.at(),
             via.map(|via| format!(", and the rest through {via}"))
@@ -527,7 +527,7 @@ async fn say_unknown(link: &Link, name: &str, node: &str) {
     if let Err(why) = link.look(node, "mesh.peers", json!({})).await
         && why.contains("no such peer")
     {
-        eprintln!("{name}: {why}");
+        imux_kernel::complain!("{name}: {why}");
     }
     std::future::pending::<()>().await;
 }
@@ -539,7 +539,7 @@ async fn proxy_one(link: &Link, via: Option<&str>, mut conn: crate::forward::Con
     let asked = match socks::asked(&mut conn, via).await {
         Ok(asked) => asked,
         Err(why) => {
-            eprintln!("imux mesh proxy: {why}");
+            imux_kernel::complain!("imux mesh proxy: {why}");
             return;
         }
     };
@@ -553,7 +553,7 @@ async fn proxy_one(link: &Link, via: Option<&str>, mut conn: crate::forward::Con
             }
         }
         Err(why) => {
-            eprintln!("imux mesh proxy: {}: {why}", asked.node);
+            imux_kernel::complain!("imux mesh proxy: {}: {why}", asked.node);
             let _ = socks::answer(&mut conn, Answer::Failed).await;
         }
     }
@@ -578,7 +578,7 @@ async fn each<Work: Future<Output = ()>>(
                 Ok(conn) => going.push(one(conn)),
                 // Out of files, say: told once a pause, never a spin.
                 Err(err) => {
-                    eprintln!("{name}: {err}");
+                    imux_kernel::complain!("{name}: {err}");
                     tokio::time::sleep(ACCEPT_PAUSE).await;
                 }
             },
@@ -608,7 +608,7 @@ pub(crate) fn forward_back(
             .await
             .map_err(|err| format!("{}: {err}", asked.node))?;
         let id = u64::from_be_bytes(id);
-        eprintln!(
+        imux_kernel::complain!(
             "{}:{} reaches {} here (Ctrl+C to stop)",
             asked.node,
             asked.service.said(),
@@ -643,13 +643,13 @@ async fn take_one(link: &Link, node: &str, id: u64, here: &crate::forward::Servi
     {
         Ok(pipe) => pipe,
         Err(why) => {
-            eprintln!("imux forward: {node}: {why}");
+            imux_kernel::complain!("imux forward: {node}: {why}");
             return;
         }
     };
     match here.connect().await {
         Ok(conn) => crate::forward::pipe(pipe, conn, |_| {}).await,
-        Err(why) => eprintln!("imux forward: {why}"),
+        Err(why) => imux_kernel::complain!("imux forward: {why}"),
     }
 }
 
@@ -661,7 +661,7 @@ async fn forward_one(link: &Link, asked: &crate::forward::Asked, conn: crate::fo
         .await
     {
         Ok(pipe) => crate::forward::pipe(pipe, conn, |_| {}).await,
-        Err(why) => eprintln!("imux forward: {}: {why}", asked.node),
+        Err(why) => imux_kernel::complain!("imux forward: {}: {why}", asked.node),
     }
 }
 
@@ -770,7 +770,7 @@ fn copying(
                 for other in also {
                     match link.open(other, "file", json!({ "op": "chunks" })).await {
                         Ok(pipe) => others.push(Some(Box::new(pipe))),
-                        Err(why) => eprintln!("imux cp: {other}: {why} (not asked)"),
+                        Err(why) => imux_kernel::complain!("imux cp: {other}: {why} (not asked)"),
                     }
                 }
                 crate::files::receive_with(&mut pipe, landing, others).await

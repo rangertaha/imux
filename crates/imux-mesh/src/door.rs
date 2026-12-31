@@ -216,7 +216,7 @@ pub(crate) async fn find(
         }),
         Err(twin) => {
             if let Some(at) = twin {
-                eprintln!(
+                imux_kernel::complain!(
                     "imux mesh: a session's node has this key too, and another configuration \
                      ({}): through a relay only one of the two is reached. --key another",
                     at.display()

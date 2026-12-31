@@ -297,9 +297,11 @@ impl Signer for Token {
         let key = self.private()?;
         for tried in 1..=TOUCH_TRIES {
             if tried == 1 {
-                eprintln!("imux mesh: touch the YubiKey if it blinks (it waits about 15 seconds)");
+                imux_kernel::complain!(
+                    "imux mesh: touch the YubiKey if it blinks (it waits about 15 seconds)"
+                );
             } else {
-                eprintln!(
+                imux_kernel::complain!(
                     "imux mesh: no touch came in time: touch it now ({tried} of {TOUCH_TRIES})"
                 );
                 if let Some(pin) = &self.pin {

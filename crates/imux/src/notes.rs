@@ -397,7 +397,7 @@ impl Notes {
     fn log(&self, id: &str, why: String) {
         let mut logged = self.logged.borrow_mut();
         if logged.get(id) != Some(&why) {
-            eprintln!("imux: note {id}: {why}");
+            imux_kernel::complain!("imux: note {id}: {why}");
             logged.insert(id.to_owned(), why);
         }
     }
@@ -515,7 +515,9 @@ impl Notes {
             // Deleted meanwhile, or written since: left, to be taken in
             // the next time.
             Ok(_) => {}
-            Err(why) => eprintln!("imux: note {id}: {why}: it is in {}", path.display()),
+            Err(why) => {
+                imux_kernel::complain!("imux: note {id}: {why}: it is in {}", path.display());
+            }
         }
     }
 

@@ -407,7 +407,7 @@ impl Plumbing {
                             .map_while(Result::ok)
                             .filter(|line| !line.contains(imux_kernel::stream::UNTAKEN))
                         {
-                            eprintln!("{line}");
+                            imux_kernel::complain!("{line}");
                         }
                     });
                 }
@@ -672,7 +672,7 @@ fn copy(
     } else {
         let mut from = from;
         if let Err(err) = imux_kernel::read::each_chunk(&mut from, 16 * 1024, pass) {
-            eprintln!("imux dag: a pipe's reading: {err}");
+            imux_kernel::complain!("imux dag: a pipe's reading: {err}");
         }
     }
 }

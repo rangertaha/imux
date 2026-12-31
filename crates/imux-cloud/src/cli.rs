@@ -133,7 +133,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("imux cloud: {why}");
+            imux_kernel::complain!("imux cloud: {why}");
             ExitCode::FAILURE
         }
     }
@@ -301,7 +301,9 @@ impl Work {
     fn tofu(&self, gcloud: &Gcloud) -> Result<Tofu, String> {
         let program = self.program()?;
         let token = gcloud.token()?;
-        eprintln!("getting OpenTofu ready (the first time it fetches its Google part) …");
+        imux_kernel::complain!(
+            "getting OpenTofu ready (the first time it fetches its Google part) …"
+        );
         Tofu::start(program, &self.dir, &self.records, token)
     }
 }

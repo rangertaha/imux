@@ -2990,9 +2990,11 @@ fn program_line(id: u64, line: crate::script_program::Out) {
                 if let Some(running) = r.programs.get_mut(&id) {
                     running.logged += 1;
                     if running.logged <= MOST_LOGGED {
-                        eprintln!("imux: {what}: {text}");
+                        imux_kernel::complain!("imux: {what}: {text}");
                     } else if running.logged == MOST_LOGGED + 1 {
-                        eprintln!("imux: {what}: more on its stderr, not written here");
+                        imux_kernel::complain!(
+                            "imux: {what}: more on its stderr, not written here"
+                        );
                     }
                 }
             }),

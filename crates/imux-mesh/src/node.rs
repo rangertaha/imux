@@ -374,7 +374,7 @@ impl Audit {
         {
             let path = path.clone();
             if let Err(err) = self.reopen(&path) {
-                eprintln!("imux mesh: the audit log: {err}");
+                imux_kernel::complain!("imux mesh: the audit log: {err}");
             }
         }
         let Some((file, _)) = &mut self.file else {
@@ -384,7 +384,7 @@ impl Audit {
         // One write a line, never torn into pieces. The log is not
         // worth stopping for: a full disk shows here.
         if let Err(err) = file.write_all(line.as_bytes()) {
-            eprintln!("imux mesh: the audit log: {err}");
+            imux_kernel::complain!("imux mesh: the audit log: {err}");
             return;
         }
         // Its size as it is, the other nodes' lines in it too.
@@ -394,7 +394,7 @@ impl Audit {
         if self.size > self.most
             && let Err(err) = self.rotate()
         {
-            eprintln!("imux mesh: the audit log moved aside: {err}");
+            imux_kernel::complain!("imux mesh: the audit log moved aside: {err}");
         }
     }
 
@@ -476,7 +476,7 @@ impl AuditThread {
             .name("mesh-audit".to_owned())
             .spawn(move || {
                 if let Err(why) = log.move_in() {
-                    eprintln!("imux mesh: the audit log's files stay: {why}");
+                    imux_kernel::complain!("imux mesh: the audit log's files stay: {why}");
                 }
                 keep_audit(&given, |lines| log.add(lines), || log.trim());
             })
@@ -492,7 +492,7 @@ impl AuditThread {
         if let Some(lines) = &self.lines
             && lines.send((entry.to_string(), at)).is_err()
         {
-            eprintln!("imux mesh: the audit log: its writer ended");
+            imux_kernel::complain!("imux mesh: the audit log: its writer ended");
         }
     }
 }
@@ -521,7 +521,7 @@ fn keep_audit(
         if let Err(why) = add(&waiting) {
             let over = waiting.len().saturating_sub(AUDIT_WAITING);
             waiting.drain(..over);
-            eprintln!("imux mesh: the audit log: {why} ({over} lines let go)");
+            imux_kernel::complain!("imux mesh: the audit log: {why} ({over} lines let go)");
             continue;
         }
         since_trim += waiting.len();
@@ -529,14 +529,14 @@ fn keep_audit(
         if since_trim >= AUDIT_AT_ONCE {
             since_trim = 0;
             if let Err(why) = trim() {
-                eprintln!("imux mesh: the audit log: {why}");
+                imux_kernel::complain!("imux mesh: the audit log: {why}");
             }
         }
     }
     if !waiting.is_empty()
         && let Err(why) = add(&waiting)
     {
-        eprintln!(
+        imux_kernel::complain!(
             "imux mesh: the audit log: {} lines lost: {why}",
             waiting.len()
         );
@@ -785,7 +785,7 @@ impl Transfer {
             }
         };
         if let Err(err) = done {
-            eprintln!("imux mesh: a peer's {method}: {err}");
+            imux_kernel::complain!("imux mesh: a peer's {method}: {err}");
         }
         let _ = futures::AsyncWriteExt::close(&mut stream).await;
     }
@@ -1378,7 +1378,7 @@ impl Node {
             }
             Event::Hub { hub, how } => {
                 if let Some(said) = self.hub_said(&hub, &how) {
-                    eprintln!("imux mesh: {said}");
+                    imux_kernel::complain!("imux mesh: {said}");
                 }
             }
             Event::Closed {
@@ -1416,7 +1416,9 @@ impl Node {
     fn take_named(&mut self, text: &str) {
         match self.take_revocations(text, Keep::No) {
             Ok(_) => self.named_revocations = Some(crate::trust::kept_form(text)),
-            Err(err) => eprintln!("imux mesh: revocation list (the CA's) refused: {err}"),
+            Err(err) => {
+                imux_kernel::complain!("imux mesh: revocation list (the CA's) refused: {err}");
+            }
         }
     }
 
@@ -1567,7 +1569,7 @@ impl Node {
             let text = text.trim();
             match crate::handover::check(text) {
                 Ok(handover) if handover.ahead(now_ms() / 1000) => {
-                    eprintln!("imux mesh: a handover kept: dated ahead of this clock");
+                    imux_kernel::complain!("imux mesh: a handover kept: dated ahead of this clock");
                 }
                 Ok(handover) => {
                     if !self.here.trust.handovers.iter().any(|held| held == text) {
@@ -1578,7 +1580,7 @@ impl Node {
                         taken = true;
                     }
                 }
-                Err(err) => eprintln!("imux mesh: a handover kept: {err}"),
+                Err(err) => imux_kernel::complain!("imux mesh: a handover kept: {err}"),
             }
         }
         if taken {
@@ -1871,7 +1873,7 @@ impl Node {
             .dropped_said
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
         {
-            eprintln!(
+            imux_kernel::complain!(
                 "imux mesh: {} messages for the session dropped: it is not keeping up",
                 self.dropped
             );
@@ -2558,7 +2560,7 @@ impl Node {
     /// dropped unseen, since a node holding no list lets revoked peers in.
     fn take_revocations_told(&mut self, text: &str, whose: &str, keep: Keep) {
         if let Err(err) = self.take_revocations(text, keep) {
-            eprintln!("imux mesh: revocation list ({whose}) refused: {err}");
+            imux_kernel::complain!("imux mesh: revocation list ({whose}) refused: {err}");
         }
     }
 
@@ -3362,8 +3364,12 @@ impl Node {
                 Ok(answer) => {
                     self.renewing.0 = None;
                     match answer.and_then(|chain| self.take_renewed(&chain)) {
-                        Ok(()) => eprintln!("imux mesh: this node's certificate renewed"),
-                        Err(err) => eprintln!("imux mesh: renewing the certificate: {err}"),
+                        Ok(()) => {
+                            imux_kernel::complain!("imux mesh: this node's certificate renewed");
+                        }
+                        Err(err) => {
+                            imux_kernel::complain!("imux mesh: renewing the certificate: {err}");
+                        }
                     }
                 }
             }
@@ -3726,7 +3732,7 @@ impl Node {
                         let _ = futures::AsyncWriteExt::close(&mut stream).await;
                     }
                     if let Err(err) = piped {
-                        eprintln!("imux mesh: a peer's {kind} stream: {err}");
+                        imux_kernel::complain!("imux mesh: a peer's {kind} stream: {err}");
                     }
                 });
             }
@@ -3821,7 +3827,7 @@ impl Node {
                 tokio::spawn(async move {
                     let _going = going;
                     if let Err(err) = ran.run(open, stream).await {
-                        eprintln!("imux mesh: a peer's run: {err}");
+                        imux_kernel::complain!("imux mesh: a peer's run: {err}");
                     }
                 });
             }
@@ -4192,7 +4198,7 @@ impl Node {
                         }
                     };
                     if let Err(err) = served.await {
-                        eprintln!("imux mesh: a peer's channel: {err}");
+                        imux_kernel::complain!("imux mesh: a peer's channel: {err}");
                     }
                     channels.ended(key, link, began.elapsed());
                 });
@@ -4489,7 +4495,7 @@ impl Held {
                 match from.read_until(b'\n', &mut line).await {
                     Ok(0) | Err(_) => return,
                     // One no peer would take: said, and the rest go on.
-                    Ok(_) if line.len() > wire::MOST_LINE => eprintln!(
+                    Ok(_) if line.len() > wire::MOST_LINE => imux_kernel::complain!(
                         "imux mesh: channel: a message of {} KiB is not sent: {} KiB at most",
                         line.len() >> 10,
                         wire::MOST_LINE >> 10

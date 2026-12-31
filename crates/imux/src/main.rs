@@ -69,6 +69,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use i3tui_tiles::Config;
+use imux_kernel::plain::printable;
 
 use crate::term::Spawn;
 
@@ -1600,7 +1601,7 @@ fn start(
     while since.elapsed() < STARTING {
         if !told && since.elapsed() >= STARTING_SAID {
             told = true;
-            eprintln!("imux: session {name} is still starting");
+            imux_kernel::complain!("imux: session {name} is still starting");
         }
         // Ended first, before the socket is looked at: a server that
         // failed (another start took the name first) is never taken for
@@ -1775,24 +1776,9 @@ fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String
         .flatten()
         .filter_map(status::Row::of_json)
     {
-        println!("{}", printable(&row.line()));
+        println!("{}", printable(&row.line()).replace('\n', "\\n"));
     }
     Ok(())
-}
-
-/// `text` safe to print to a terminal: its control characters (a pane's
-/// name may carry an escape that writes the clipboard or clears the
-/// screen) written as escapes, never sent; a tab kept.
-fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() && c != '\t' {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 
 /// The folder a pane opened from the command line starts in, as the
@@ -1882,7 +1868,7 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
                 print_extension(manifest, running.as_ref());
             }
             for error in errors {
-                eprintln!("imux: {error}");
+                imux_kernel::complain!("imux: {error}");
             }
             Ok(())
         }
@@ -2011,8 +1997,8 @@ fn print_extension(manifest: &ext::Manifest, services: Option<&serde_json::Value
     let state = session_extension(services, &manifest.name)
         .map(|found| format!(" ({})", extension_state(found)));
     let description = match manifest.description.as_str() {
-        "" => "-",
-        said => said,
+        "" => "-".to_owned(),
+        said => printable(said),
     };
     let autostart = if manifest.autostart {
         ", autostart"
@@ -2021,10 +2007,10 @@ fn print_extension(manifest: &ext::Manifest, services: Option<&serde_json::Value
     };
     println!(
         "{}: {description} [{}{autostart}]{}\n    {}",
-        manifest.name,
+        printable(&manifest.name),
         manifest.role.name(),
         state.as_deref().unwrap_or_default(),
-        manifest.command.join(" ")
+        printable(&manifest.command.join(" "))
     );
 }
 
@@ -2117,14 +2103,14 @@ fn list_services(dir: &Path, name: Option<String>) -> Result<(), String> {
         println!(
             "{} {}{}: topics [{}] methods [{}]",
             service["id"],
-            service["name"].as_str().unwrap_or_default(),
+            printable(service["name"].as_str().unwrap_or_default()),
             if service["remote"] == true {
                 " (process)"
             } else {
                 ""
             },
-            list("topics"),
-            list("methods"),
+            printable(&list("topics")),
+            printable(&list("methods")),
         );
     }
     for built_in in found["built_ins"].as_array().into_iter().flatten() {
@@ -2599,7 +2585,7 @@ fn new_session(dir: &Path, config: Option<&PathBuf>, new: Command) -> Result<(),
         start(dir, name, &command, config, fresh, None, die_with)
     })?;
     if let Some(note) = note {
-        eprintln!("imux: {note}");
+        imux_kernel::complain!("imux: {note}");
     }
     if detached {
         return Ok(());
@@ -2619,7 +2605,7 @@ fn tutor(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
     if !running(&socket)
         && let Some(note) = start(dir, tutor::NAME, &[], config, false, None, die_with_env())?
     {
-        eprintln!("imux: {note}");
+        imux_kernel::complain!("imux: {note}");
     }
     told(&socket, open())?;
     attach(&socket, tutor::NAME, false, None)
@@ -2795,7 +2781,7 @@ fn attach_first(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
         match start(dir, name, &[], config, false, None, die_with_env()) {
             Ok(note) => {
                 if let Some(note) = note {
-                    eprintln!("imux: {note}");
+                    imux_kernel::complain!("imux: {note}");
                 }
             }
             // Another `imux` started it a moment before.
@@ -2827,7 +2813,7 @@ fn serve(
     settings.warnings.splice(0..0, unwritten);
     let socket = paths::socket(dir, &name);
     let saved = paths::state_dir()
-        .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
+        .map_err(|err| imux_kernel::complain!("imux: the saved layouts' folder: {err}"))
         .ok()
         .map(|state| paths::saved(&state, &name))
         // Started with a command over a saved layout: that layout is left
@@ -2924,7 +2910,7 @@ fn die_with_process(
             while imux_kernel::process::runs(pid) != Some(false) {
                 std::thread::sleep(DIE_WITH_EVERY);
             }
-            eprintln!("imux: process {pid} ended: the session ends with it");
+            imux_kernel::complain!("imux: process {pid} ended: the session ends with it");
             loop {
                 if let Some(socket) = socket() {
                     let _ = client::kill(&socket, server::KillLayout::Forget);
@@ -3008,7 +2994,7 @@ fn own_extension(name: &'static str, args: Vec<std::ffi::OsString>) -> ExitCode 
         return match done {
             Ok(()) => ExitCode::SUCCESS,
             Err(why) => {
-                eprintln!("imux {name}: {why}");
+                imux_kernel::complain!("imux {name}: {why}");
                 ExitCode::FAILURE
             }
         };
@@ -3033,7 +3019,7 @@ fn own_extension(name: &'static str, args: Vec<std::ffi::OsString>) -> ExitCode 
 /// `imux NAME` for an extension this imux was built without.
 #[cfg(any(not(feature = "mesh"), not(feature = "store"), not(feature = "cloud")))]
 fn not_built(name: &str) -> ExitCode {
-    eprintln!("imux {name}: this imux was built without it (the `{name}` feature)");
+    imux_kernel::complain!("imux {name}: this imux was built without it (the `{name}` feature)");
     ExitCode::FAILURE
 }
 
@@ -3091,7 +3077,7 @@ fn switched_elsewhere(dir: &Path, here: &str, name: &str) {
             } else {
                 String::new()
             };
-            eprintln!("imux {name}: session {session} goes on as it was: {why}{hint}");
+            imux_kernel::complain!("imux {name}: session {session} goes on as it was: {why}{hint}");
         }
     }
 }
@@ -3144,7 +3130,7 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
                 let answer = run(None)?;
                 // Enabled, yet the config switches it off: said, not hidden.
                 if let Some(why) = answer["off"].as_str().filter(|_| on) {
-                    eprintln!("imux {name}: but {why}");
+                    imux_kernel::complain!("imux {name}: but {why}");
                 }
             }
             Ok(())
@@ -3166,7 +3152,7 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
             // What keeps its manifest from being read, said.
             let file = format!("{name}.toml");
             for error in errors.iter().filter(|error| error.contains(&file)) {
-                eprintln!("imux {name}: {error}");
+                imux_kernel::complain!("imux {name}: {error}");
             }
             let enabled = ext::with_own(manifests)
                 .into_iter()
@@ -3229,7 +3215,7 @@ fn main() -> ExitCode {
     let _ = imux_kernel::process::program_path();
     quiet_on_a_closed_pipe();
     if let Err(why) = backup::recover() {
-        eprintln!("imux: {why}");
+        imux_kernel::complain!("imux: {why}");
         // Nothing that reads the folders runs over them half restored: what
         // reads none does, and what ends the session in the way.
         let harmless = ["kill", "ls", "help", "--help", "-h", "--version", "-V"];
@@ -3276,9 +3262,7 @@ fn main() -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            // It may be a service's words, or a peer's.
-            let why: Vec<String> = why.lines().map(printable).collect();
-            eprintln!("imux: {}", why.join("\n"));
+            imux_kernel::complain!("imux: {why}");
             ExitCode::FAILURE
         }
     }
@@ -3289,7 +3273,7 @@ mod tests {
     #[test]
     fn a_pane_s_line_is_printed_without_its_control_characters() {
         assert_eq!(
-            super::printable("13: ok\u{1b}]52;c;x\u{7}\ttab é"),
+            imux_kernel::plain::printable("13: ok\u{1b}]52;c;x\u{7}\ttab é"),
             "13: ok\\u{1b}]52;c;x\\u{7}\ttab é"
         );
     }

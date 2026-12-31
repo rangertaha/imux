@@ -574,7 +574,7 @@ pub(crate) fn subscribe(
             }
             imux_kernel::FromKernel::Reply { id: SUBSCRIBED, .. } => {
                 if ready {
-                    eprintln!("ready");
+                    imux_kernel::complain!("ready");
                     ready = false;
                 }
                 if count == Some(0) {
@@ -636,13 +636,13 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
         for line in io::BufRead::split(input, b'\n').map_while(Result::ok) {
             let Ok(message) = serde_json::from_slice::<serde_json::Value>(&line) else {
                 let line = String::from_utf8_lossy(&line);
-                eprintln!("imux channel: not JSON: {line}");
+                imux_kernel::complain!("imux channel: not JSON: {line}");
                 continue;
             };
             let topic = message["topic"].as_str().unwrap_or_default();
             // A line refused is said and skipped: never the channel's end.
             if let Err(why) = channel_may_publish(&topics_in, topic) {
-                eprintln!("imux channel: {why}");
+                imux_kernel::complain!("imux channel: {why}");
                 continue;
             }
             let publish = imux_kernel::ToKernel::Publish {
@@ -675,7 +675,7 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
             imux_kernel::FromKernel::Refused {
                 message,
                 topic: Some(_),
-            } => eprintln!("imux channel: {message}"),
+            } => imux_kernel::complain!("imux channel: {message}"),
             imux_kernel::FromKernel::Refused { message, .. } => return Err(message),
             _ => {}
         }

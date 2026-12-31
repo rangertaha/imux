@@ -962,7 +962,7 @@ impl Kernel {
                         known.name.clone()
                     })
                     .unwrap_or_default();
-                eprintln!(
+                crate::complain!(
                     "imux kernel: {name}: a message {depth} answers deep dropped (services answering each other's events for ever?)"
                 );
                 continue;

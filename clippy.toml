@@ -21,3 +21,7 @@ disallowed-methods = [
   { path = "std::os::unix::fs::DirBuilderExt::mode", reason = "a mode is imux_kernel::dirs's to pick", allow-invalid = true },
   { path = "std::os::unix::process::CommandExt::process_group", reason = "imux_kernel::process::own_group, stopped by stop_group", allow-invalid = true },
 ]
+
+disallowed-macros = [
+  { path = "std::eprintln", reason = "imux_kernel::complain!: what it says may hold a peer's words, or a file's, and their escapes" },
+]

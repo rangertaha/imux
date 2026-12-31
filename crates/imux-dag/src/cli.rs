@@ -1384,7 +1384,7 @@ fn session_id(session: &mut Session) -> Option<String> {
         metrics = session.call("session.metrics", json!({}));
     }
     let metrics = metrics
-        .map_err(|err| eprintln!("imux dag: which session this is: {err}"))
+        .map_err(|err| imux_kernel::complain!("imux dag: which session this is: {err}"))
         .ok()?;
     let id = metrics["session_id"].as_str()?;
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -1762,14 +1762,14 @@ fn kept_pane_closed(runs: &Runs, pane: u64) {
 /// Run record `record` kept in `slot`, whole or not at all.
 fn keep_record(slot: &Slot, record: &Value) {
     if let Err(err) = slot.keep(&record.to_string()) {
-        eprintln!("imux dag: a run's record: {err}");
+        imux_kernel::complain!("imux dag: a run's record: {err}");
     }
 }
 
 /// The run record in `slot` deleted.
 fn forget_record(slot: &Slot) {
     if let Err(err) = slot.forget() {
-        eprintln!("imux dag: a run's record: {err}");
+        imux_kernel::complain!("imux dag: a run's record: {err}");
     }
 }
 
@@ -1782,7 +1782,7 @@ fn read_record(slot: &Slot) -> Option<Value> {
                 .unwrap_or_default(),
         ),
         Err(err) => {
-            eprintln!("imux dag: a run's record: {err}");
+            imux_kernel::complain!("imux dag: a run's record: {err}");
             None
         }
     }
@@ -1873,7 +1873,7 @@ fn take_over(session: &mut Session) -> Option<Runs> {
 /// Posts a notice: what became of a run nobody may be watching.
 fn notice(session: &mut Session, level: &str, text: &str) {
     if let Err(err) = session.call("notice.send", json!({ "level": level, "text": text })) {
-        eprintln!("imux dag: {text}: not posted: {err}");
+        imux_kernel::complain!("imux dag: {text}: not posted: {err}");
     }
 }
 
@@ -2019,19 +2019,19 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         return match serve(&imux, target.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("imux dag: {err}");
+                imux_kernel::complain!("imux dag: {err}");
                 ExitCode::FAILURE
             }
         };
     }
     let Some(path) = cli.plan else {
-        eprintln!("imux dag: a plan, or --serve");
+        imux_kernel::complain!("imux dag: a plan, or --serve");
         return ExitCode::FAILURE;
     };
     let plan = match read_plan(&path) {
         Ok(plan) => plan,
         Err(err) => {
-            eprintln!("imux dag: {}: {err}", path.display());
+            imux_kernel::complain!("imux dag: {}: {err}", path.display());
             return ExitCode::FAILURE;
         }
     };
@@ -2049,7 +2049,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
-            eprintln!("imux dag: {err}");
+            imux_kernel::complain!("imux dag: {err}");
             ExitCode::FAILURE
         }
     }

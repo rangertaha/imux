@@ -46,13 +46,13 @@ pub(crate) fn call(db: &Database, method: &str, params: &Value) -> Option<Result
 pub(crate) fn sync_copy(db: &Database) {
     match db.fleet() {
         Ok(kept) => copy(kept.as_ref().map(|(text, _)| text.as_str())),
-        Err(err) => eprintln!("imux store: the fleet's inventory: {err}"),
+        Err(err) => imux_kernel::complain!("imux store: the fleet's inventory: {err}"),
     }
 }
 
 fn copy(text: Option<&str>) {
     if let Err(err) = imux_fleet::keep_store_copy(text) {
-        eprintln!("imux store: the fleet's inventory's copy: {err}");
+        imux_kernel::complain!("imux store: the fleet's inventory's copy: {err}");
     }
 }
 

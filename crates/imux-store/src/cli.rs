@@ -127,7 +127,7 @@ fn open_waiting(path: &std::path::Path) -> Result<database::Database, String> {
                     } else {
                         "another session's store holds it; "
                     };
-                    eprintln!(
+                    imux_kernel::complain!(
                         "imux store: {err}: {held}this session's waits for it \
                          (nothing is kept here until then)"
                     );
@@ -413,7 +413,7 @@ impl Store {
             })
             .collect();
         if let Err(err) = self.db.add_run(&data["run"], &data["plan"], &tasks, &pipes) {
-            eprintln!("imux store: dag run {}: {err}", data["run"]);
+            imux_kernel::complain!("imux store: dag run {}: {err}", data["run"]);
         }
     }
 
@@ -424,7 +424,7 @@ impl Store {
         match self.watch(pane, title) {
             Ok(()) if !already => self.note_watched(pane, title),
             Ok(()) => {}
-            Err(err) => eprintln!("imux store: archiving {title}: {err}"),
+            Err(err) => imux_kernel::complain!("imux store: archiving {title}: {err}"),
         }
     }
 
@@ -471,7 +471,7 @@ impl Store {
                 feed.send((pane, chunk.to_vec())).is_ok()
             });
             if let Err(err) = read {
-                eprintln!("imux store: pane {pane}'s stream: {err}");
+                imux_kernel::complain!("imux store: pane {pane}'s stream: {err}");
             }
             let _ = reading.child.wait();
         });
@@ -526,7 +526,7 @@ impl Store {
         let known = match known {
             Ok(known) => known,
             Err(err) => {
-                eprintln!("imux store: the panes archived before: {err}");
+                imux_kernel::complain!("imux store: the panes archived before: {err}");
                 return;
             }
         };
@@ -580,7 +580,7 @@ impl Store {
         let mut archived = match self.archived.map_or_else(|| self.db.archive_rows(), Ok) {
             Ok(archived) => archived,
             Err(err) => {
-                eprintln!("imux store: the archive's count: {err}");
+                imux_kernel::complain!("imux store: the archive's count: {err}");
                 for (pane, ..) in due {
                     self.took(pane, 0, now);
                 }
@@ -597,7 +597,7 @@ impl Store {
                     text.len()
                 }
                 Err(err) => {
-                    eprintln!("imux store: archive pane {pane}: {err}");
+                    imux_kernel::complain!("imux store: archive pane {pane}: {err}");
                     0
                 }
             };
@@ -608,7 +608,7 @@ impl Store {
                 Ok(()) => archived = self.cap,
                 Err(err) => {
                     // Counted again next time, the drop tried again.
-                    eprintln!("imux store: the archive's oldest rows: {err}");
+                    imux_kernel::complain!("imux store: the archive's oldest rows: {err}");
                     self.archived = None;
                     return;
                 }
@@ -623,7 +623,7 @@ impl Store {
         let watched = self.watched.get_mut(&pane);
         let lost = watched.map_or(0, |watched| watched.written(wrote, now));
         if lost > 0 {
-            eprintln!(
+            imux_kernel::complain!(
                 "imux store: archive pane {pane}: its oldest {lost} bytes not written are let go"
             );
         }
@@ -664,7 +664,7 @@ impl Store {
                 && fleet::changes(method)
                 && let Err(err) = self.session.publish(fleet::CHANGED_TOPIC, json!({}))
             {
-                eprintln!("imux store: {}: {err}", fleet::CHANGED_TOPIC);
+                imux_kernel::complain!("imux store: {}: {err}", fleet::CHANGED_TOPIC);
             }
             return Some(answer);
         }
@@ -677,7 +677,7 @@ impl Store {
                     .session
                     .publish(mesh::CHANGED_TOPIC, json!({ "what": what }))
             {
-                eprintln!("imux store: {}: {err}", mesh::CHANGED_TOPIC);
+                imux_kernel::complain!("imux store: {}: {err}", mesh::CHANGED_TOPIC);
             }
             return Some(answer);
         }
@@ -826,11 +826,11 @@ impl Store {
                     .session
                     .call("fdc3.channel.load", json!({ "channels": channels }))
                 {
-                    eprintln!("imux store: the channels kept: {err}");
+                    imux_kernel::complain!("imux store: the channels kept: {err}");
                 }
             }
             Ok(_) => {}
-            Err(err) => eprintln!("imux store: the channels kept: {err}"),
+            Err(err) => imux_kernel::complain!("imux store: the channels kept: {err}"),
         }
     }
 
@@ -990,7 +990,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("imux store: {err}");
+            imux_kernel::complain!("imux store: {err}");
             ExitCode::FAILURE
         }
     }

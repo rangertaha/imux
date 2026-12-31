@@ -530,7 +530,7 @@ impl Extension {
                     self.take(read);
                 }
                 Err(err) => {
-                    eprintln!("imux fleet: {err}");
+                    imux_kernel::complain!("imux fleet: {err}");
                     self.looked = Instant::now();
                 }
             }
@@ -544,7 +544,7 @@ impl Extension {
                     self.asking = Some(asking);
                 }
                 Err(err) => {
-                    eprintln!("imux fleet: {err}");
+                    imux_kernel::complain!("imux fleet: {err}");
                     self.looked = Instant::now();
                 }
             }
@@ -556,7 +556,7 @@ impl Extension {
         // One being read is older than this one.
         self.asking = None;
         for line in &said {
-            eprintln!("imux fleet: {line}");
+            imux_kernel::complain!("imux fleet: {line}");
         }
         fleet.imux = self.fleet.imux.take();
         fleet.keep_from(std::mem::take(&mut self.fleet));
@@ -583,7 +583,7 @@ impl Extension {
             // the inventory before in use until one reads.
             match self.reload() {
                 Ok(_) => self.copy_seen = copy,
-                Err(err) => eprintln!("imux fleet: the inventory: {err}"),
+                Err(err) => imux_kernel::complain!("imux fleet: the inventory: {err}"),
             }
         }
         let text = |key: &str| given(params, key).map(Option::unwrap_or_default);
@@ -760,7 +760,7 @@ impl Extension {
                 // The store's inventory changed: read again.
                 Some(FromKernel::Event { topic, .. }) if topic == "fleet.changed" => {
                     if let Err(err) = self.reload() {
-                        eprintln!("imux fleet: {err}");
+                        imux_kernel::complain!("imux fleet: {err}");
                     }
                 }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
@@ -849,7 +849,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("imux fleet: {err}");
+            imux_kernel::complain!("imux fleet: {err}");
             ExitCode::FAILURE
         }
     }

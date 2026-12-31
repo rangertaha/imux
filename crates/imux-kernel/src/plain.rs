@@ -12,6 +12,37 @@
 
 use std::time::Instant;
 
+/// `text` safe to print to a terminal: its control characters (a name or
+/// an error may carry an escape that writes the clipboard or clears the
+/// screen) written as escapes, never sent; tabs and line ends kept.
+#[must_use]
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\t' && c != '\n' {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// `text`, [`printable`], on standard error: [`complain!`](crate::complain).
+#[expect(clippy::disallowed_macros, reason = "the one place it is printed")]
+pub fn complained(text: &std::fmt::Arguments<'_>) {
+    eprintln!("{}", printable(&text.to_string()));
+}
+
+/// `eprintln!`, its control characters written out: what it says may hold
+/// a peer's words, a service's or a file's.
+#[macro_export]
+macro_rules! complain {
+    ($($said:tt)*) => {
+        $crate::plain::complained(&format_args!($($said)*))
+    };
+}
+
 /// The furthest a cursor is moved past what the line holds: no screen is
 /// wider (a pane's size is at most 1000 columns), so a program's `CSI
 /// 99999 C` makes no line of blanks longer, and ten bytes of escape never

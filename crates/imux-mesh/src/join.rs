@@ -302,7 +302,7 @@ pub fn forget(secrets: &[String], records: &Records) {
             },
         };
         if let Err(err) = gone {
-            eprintln!("imux mesh: {name}, no longer used, is still there: {err}");
+            imux_kernel::complain!("imux mesh: {name}, no longer used, is still there: {err}");
         }
     }
 }

@@ -129,9 +129,13 @@ fn certify(
     let serial = SerialNumber::new(&serial).map_err(|err| err.to_string())?;
     for tried in 1..=TOUCH_TRIES {
         if tried == 1 {
-            eprintln!("imux mesh: touch the YubiKey when it blinks (it waits about 15 seconds)");
+            imux_kernel::complain!(
+                "imux mesh: touch the YubiKey when it blinks (it waits about 15 seconds)"
+            );
         } else {
-            eprintln!("imux mesh: no touch came in time: touch it now ({tried} of {TOUCH_TRIES})");
+            imux_kernel::complain!(
+                "imux mesh: no touch came in time: touch it now ({tried} of {TOUCH_TRIES})"
+            );
         }
         let comment = slotcert::comment(chain);
         match Certificate::generate_self_signed::<_, p256::NistP256>(

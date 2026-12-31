@@ -446,7 +446,9 @@ impl Net {
                     Ok(socket) => break socket,
                     Err(err) if !told => {
                         told = true;
-                        eprintln!("imux mesh: mdns: {err}: tried again until there is a network");
+                        imux_kernel::complain!(
+                            "imux mesh: mdns: {err}: tried again until there is a network"
+                        );
                     }
                     Err(_) => {}
                 }

@@ -68,7 +68,7 @@ pub fn archive() -> Result<(String, &'static str), String> {
 /// Downloads it into `dir`, checked: where it is.
 pub fn get(dir: &Path) -> Result<PathBuf, String> {
     let (address, sha256) = archive()?;
-    eprintln!("getting {address}");
+    imux_kernel::complain!("getting {address}");
     let got = Command::new("curl")
         .args([
             "-fsSL",

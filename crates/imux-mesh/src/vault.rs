@@ -190,7 +190,7 @@ impl Unlock {
         let (ours, rest) = bytes.split_at(65);
         let (nonce, sealed) = rest.split_at(24);
         let token = crate::token::Token::open_to(&self.module, slot, pin, Some(&self.point))?;
-        eprintln!("imux mesh: touch the YubiKey to open the mesh's key {name}");
+        imux_kernel::complain!("imux mesh: touch the YubiKey to open the mesh's key {name}");
         let shared = token.agree(ours)?;
         let key = token_key(&shared, ours, token.point());
         let nonce = <[u8; 24]>::try_from(nonce).map_err(|_| not())?;
@@ -232,7 +232,7 @@ pub fn ask_pin() -> Option<String> {
         }
     }
     let _ = crossterm::terminal::disable_raw_mode();
-    eprintln!();
+    imux_kernel::complain!("");
     (!pin.is_empty()).then_some(pin)
 }
 
@@ -411,7 +411,9 @@ impl Place {
         match self.ask("store.mesh.seal", &params) {
             Ok(_) => {}
             Err(err) if stored::absent(&err) || err.contains("no session") => {}
-            Err(err) => eprintln!("imux mesh: the store takes the sealed key later: {err}"),
+            Err(err) => {
+                imux_kernel::complain!("imux mesh: the store takes the sealed key later: {err}");
+            }
         }
         self.keep_copy(&sealed)?;
         remove(&self.dir.join(NODE_PLAIN))?;
@@ -705,7 +707,7 @@ fn credential() -> Result<Option<Keypair>, String> {
 /// kept for the person to delete, and no longer read.
 fn node_put_aside(open: &Path) -> Result<(), String> {
     let moved = put_aside(open)?;
-    eprintln!(
+    imux_kernel::complain!(
         "imux mesh: the node's key is in the system keychain now; the old file is {}, delete it once the mesh runs",
         moved.display()
     );
@@ -792,11 +794,13 @@ pub fn ca_key(file: &Path) -> Result<Keypair, String> {
         let key = config::existing_key(file)?;
         if ours(file) {
             match keep_ca_key(file, &key).and_then(|()| put_aside(file)) {
-                Ok(moved) => eprintln!(
+                Ok(moved) => imux_kernel::complain!(
                     "imux mesh: the CA's key is in the system keychain now; the old file is {}, delete it once a certificate is signed",
                     moved.display()
                 ),
-                Err(why) => eprintln!("imux mesh: the CA's key stays in its file: {why}"),
+                Err(why) => {
+                    imux_kernel::complain!("imux mesh: the CA's key stays in its file: {why}");
+                }
             }
         }
         return Ok(key);

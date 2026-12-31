@@ -426,7 +426,7 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             let ends = Cert::from_text(ca_cert.trim())?.body()?.not_after;
             if ends < body.not_after {
                 body.not_after = ends;
-                eprintln!(
+                imux_kernel::complain!(
                     "imux mesh: it lasts {}, not {days} days: the CA's certificate ends then",
                     lasting(ends)
                 );

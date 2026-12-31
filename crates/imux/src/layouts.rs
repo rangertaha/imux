@@ -56,12 +56,12 @@ pub(crate) fn load(path: &Path) -> io::Result<Loaded> {
         if let (Loaded::Session(_), Ok(Some(state))) = (&loaded, &state)
             && let Err(why) = move_in(state, path)
         {
-            eprintln!("imux: the layout stays a file: {why}");
+            imux_kernel::complain!("imux: the layout stays a file: {why}");
         }
         match loaded {
             // An older imux's, by the name of one in the database: that
             // one is still good.
-            Loaded::SetAside { to, why } if mark(path).exists() => eprintln!(
+            Loaded::SetAside { to, why } if mark(path).exists() => imux_kernel::complain!(
                 "imux: {} did not read ({why:?}); moved to {}, the layout before it used",
                 path.display(),
                 to.display()
@@ -126,7 +126,7 @@ fn keep_other(state: &State, path: &Path, text: &str) -> Result<(), String> {
     }
     let to = beside(state, path, &there.text)?;
     put(state, &to, &there.text)?;
-    eprintln!(
+    imux_kernel::complain!(
         "imux: an older imux used the name {} since: the layout saved by it before is {} now",
         name(path),
         name(&to)

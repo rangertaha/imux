@@ -130,8 +130,8 @@ fi
 /// is never handed on: that bash says nothing). A file sourced that sets
 /// `PROMPT_COMMAND` anew drops it: `PS0`, finding that one ran and no
 /// prompt said so, looks (in a subshell: several lines pasted say so
-/// too), and unless the variable is readonly, where bash would drop the
-/// command or crash, puts it back as a last command of the array (bash 5.1
+/// too), and unless the variable is readonly, set or not, where bash would
+/// drop the command or crash, puts it back as a last command of the array (bash 5.1
 /// runs each), and the hook makes that the string it was. Its variables are never
 /// exported, even under `set -a` (which exports each one set): a program
 /// it runs could read the secret and say what the shell says (the one
@@ -141,7 +141,7 @@ fi
 /// secret there). Tracing
 /// is off while it runs; every variable read is one it may find unset
 /// (`set -u`).
-const BASH: &str = r#"() { local s=$? x=$-; set +x; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ -n ${PROMPT_COMMAND[999]-} ]]; then unset 'PROMPT_COMMAND[999]'; local k="${!PROMPT_COMMAND[*]}"; if [[ -z $k || $k == 0 ]]; then local q=${PROMPT_COMMAND-} e=; [[ -z $k ]] || e=${PROMPT_COMMAND@a}; unset PROMPT_COMMAND; PROMPT_COMMAND=$q; [[ $e != *x* ]] || export PROMPT_COMMAND; fi; fi; if [[ ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then _imux_back=([1]=1); fi; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};h=${_imux_back[0${_imux_ran:+$({ set +x; [[ ${PROMPT_COMMAND[*]-} == *_imux_hook* || ${PROMPT_COMMAND+${PROMPT_COMMAND@a}} == *[Acilnru]* ]] || echo 1 >&3; } 3>&1 >/dev/null 2>&1)}]:+${PROMPT_COMMAND[999]:=_imux_hook}};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; [[ ${PS1+${PS1@a}} == *x* || ${PS1-} == *'133;A;imux_token='* ]] || PS1='\[\e]133;A;imux_token='"$_imux_t"'\a\]'"${PS1-}"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x == *x* ]] && set -x; return "$s"; }"#;
+const BASH: &str = r#"() { local s=$? x=$- a=; set +ux; (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404 )) || a=${PROMPT_COMMAND@a}; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ $a == *r* ]]; then :; elif [[ -n ${PROMPT_COMMAND[999]-} ]]; then unset 'PROMPT_COMMAND[999]'; local k="${!PROMPT_COMMAND[*]}"; if [[ -z $k || $k == 0 ]]; then local q=${PROMPT_COMMAND-} e=; [[ -z $k ]] || e=${PROMPT_COMMAND@a}; unset PROMPT_COMMAND; PROMPT_COMMAND=$q; [[ $e != *x* ]] || export PROMPT_COMMAND; fi; fi; if [[ $a != *r* && ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then _imux_back=([1]=1); fi; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};h=${_imux_back[0${_imux_ran:+$({ set +ux; shopt -u nocasematch; [[ ${PROMPT_COMMAND[*]} == *_imux_hook* || ${PROMPT_COMMAND@a} == *[Acilnru]* || $(declare -p PROMPT_COMMAND) == "declare -n"* ]] || echo 1 >&3; } 3>&1 >&- 2>&-)}]:+${PROMPT_COMMAND[999]:=_imux_hook}};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; [[ ${PS1+${PS1@a}} == *x* || ${PS1-} == *'133;A;imux_token='* ]] || PS1='\[\e]133;A;imux_token='"$_imux_t"'\a\]'"${PS1-}"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x != *u* ]] || set -u; [[ $x == *x* ]] && set -x; return "$s"; }"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -623,11 +623,18 @@ mod tests {
         }
         for set in [
             "PROMPT_COMMAND=true; readonly PROMPT_COMMAND",
+            "PROMPT_COMMAND=true\nreadonly PROMPT_COMMAND",
+            "unset PROMPT_COMMAND; readonly PROMPT_COMMAND",
+            "set -u; unset PROMPT_COMMAND; readonly PROMPT_COMMAND",
+            "PROMPT_COMMAND=(); readonly PROMPT_COMMAND",
             "PROMPT_COMMAND=\"$PROMPT_COMMAND; true\"; readonly PROMPT_COMMAND",
         ] {
             let out = run(&format!("{set}\necho a''b\necho c''d\nexit\n")).unwrap_or_default();
             assert!(out.contains("ab") && out.contains("cd"), "{out:?}");
-            assert!(!out.contains("readonly variable"), "{out:?}");
+            assert!(
+                !out.contains("readonly variable") && !out.contains("cannot unset"),
+                "{out:?}"
+            );
         }
     }
 

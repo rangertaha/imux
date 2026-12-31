@@ -703,7 +703,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let run = || -> Result<(), String> {
         let mut wanted = None;
         let embedder = Embedder::load(&cli.model).unwrap_or_else(|err| {
-            eprintln!("imux search: {err}; searching by hashed words until it is had");
+            imux_kernel::complain!("imux search: {err}; searching by hashed words until it is had");
             wanted = cfg!(feature = "models").then(|| Wanted {
                 model: cli.model.clone(),
                 tried: Instant::now(),
@@ -726,7 +726,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("imux search: {err}");
+            imux_kernel::complain!("imux search: {err}");
             ExitCode::FAILURE
         }
     }

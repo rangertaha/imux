@@ -460,7 +460,7 @@ fn the_mesh_keeps_its_records_in_the_store() {
 #[test]
 fn the_node_key_is_sealed_to_a_token_into_the_store_and_moves_with_export_and_import() {
     let Ok(module) = std::env::var("IMUX_TEST_PKCS11") else {
-        eprintln!("no IMUX_TEST_PKCS11: no token to seal to");
+        println!("no IMUX_TEST_PKCS11: no token to seal to");
         return;
     };
     let dir = std::env::temp_dir().join(format!("imux-mesh-keys-{}", std::process::id()));
@@ -600,7 +600,7 @@ fn the_node_key_is_sealed_to_a_token_into_the_store_and_moves_with_export_and_im
 #[test]
 fn a_node_whose_key_is_on_a_token_starts_locked_and_runs_with_a_key_of_its_own_once_unlocked() {
     let Ok(module) = std::env::var("IMUX_TEST_PKCS11") else {
-        eprintln!("no IMUX_TEST_PKCS11: no token to keep the key on");
+        println!("no IMUX_TEST_PKCS11: no token to keep the key on");
         return;
     };
     let dir = std::env::temp_dir().join(format!("imux-mesh-tokenkey-{}", std::process::id()));

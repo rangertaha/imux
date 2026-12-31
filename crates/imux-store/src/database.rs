@@ -433,12 +433,12 @@ impl Database {
         let job: Job = Box::new(move |conn: Conn| {
             Box::pin(async move {
                 if let Err(err) = work(conn).await {
-                    eprintln!("imux store: {what}: {err}");
+                    imux_kernel::complain!("imux store: {what}: {err}");
                 }
             })
         });
         if self.jobs.blocking_send(job).is_err() {
-            eprintln!("imux store: the database stopped: a write lost");
+            imux_kernel::complain!("imux store: the database stopped: a write lost");
         }
     }
 
@@ -1854,7 +1854,7 @@ async fn encrypt(file: &Path, key: &crate::key::Key) -> Result<(), String> {
             file.display()
         )
     })?;
-    eprintln!(
+    imux_kernel::complain!(
         "imux store: the database is encrypted now, its key in the system keychain; the old one, still readable, is {}: delete it once you have seen your history",
         plain.display()
     );

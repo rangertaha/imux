@@ -783,7 +783,7 @@ impl Components for Parts {
         {
             // Deleted since: a shell in its place, never the panes closed
             // with it refused, nor its editor on an empty file.
-            eprintln!("imux: {why}");
+            imux_kernel::complain!("imux: {why}");
             spawn = Spawn::default();
         }
         // A warm shell is any plain one's: an iterm's too, shown so.
@@ -802,7 +802,7 @@ impl Components for Parts {
                 Some(Box::new(pane))
             }
             Err(why) => {
-                eprintln!("imux: {why}");
+                imux_kernel::complain!("imux: {why}");
                 self.shell.not_started(Some(why));
                 None
             }
@@ -4613,7 +4613,7 @@ impl Session {
                 Err(why) => {
                     self.saver.unmoved = Some(moved);
                     let why = format!("the layout is still saved as {}: {why}", self.name);
-                    eprintln!("imux: rename: {why}");
+                    imux_kernel::complain!("imux: rename: {why}");
                     let error = i3tui_tiles::Level::Error;
                     self.manager.notify(error, None, &why, None, "imux");
                 }
@@ -5704,7 +5704,7 @@ impl Session {
 
     /// `why` the layout could not be saved: logged, and told on the bar.
     fn tell_unsaved(&mut self, why: &str) {
-        eprintln!("imux: {why}");
+        imux_kernel::complain!("imux: {why}");
         self.manager.notify(
             i3tui_tiles::Level::Error,
             Some("the layout is not saved".to_owned()),
@@ -5788,7 +5788,7 @@ impl Session {
             if let Some(path) = &self.saved
                 && let Err(why) = crate::layouts::remove(path)
             {
-                eprintln!("imux: the layout is not forgotten: {why}");
+                imux_kernel::complain!("imux: the layout is not forgotten: {why}");
             }
             // Ended on purpose: its extensions' logs go with its layout,
             // and what they kept by its id.
@@ -6127,7 +6127,7 @@ impl Session {
         said.extend(self.supervisor.poll(now, &env));
         drop(env);
         for line in &said {
-            eprintln!("imux: {line}");
+            imux_kernel::complain!("imux: {line}");
         }
         if let Some(last) = said.last() {
             self.manager.say(last.clone());
@@ -6529,7 +6529,7 @@ impl Session {
         }
         let warn = i3tui_tiles::Level::Warn;
         for line in skipped {
-            eprintln!("imux: {line} (left out)");
+            imux_kernel::complain!("imux: {line} (left out)");
         }
         for line in skipped.iter().take(MOST_SKIPPED) {
             self.manager
@@ -6545,7 +6545,7 @@ impl Session {
     /// one's first line as what is said on screen, given back.
     fn warn(warnings: &[String]) -> Option<String> {
         for warning in warnings {
-            eprintln!("imux: {warning}");
+            imux_kernel::complain!("imux: {warning}");
         }
         let last = warnings.last()?;
         let first = last.lines().next().unwrap_or(last);
@@ -8363,7 +8363,7 @@ fn layout_to_start(options: &Options, named: bool) -> Start {
     match &options.saved {
         Some(path) if options.fresh => {
             if let Err(why) = crate::layouts::remove(path) {
-                eprintln!("imux: the layout before: {why}");
+                imux_kernel::complain!("imux: the layout before: {why}");
             }
             Start::Fresh
         }
@@ -8372,14 +8372,14 @@ fn layout_to_start(options: &Options, named: bool) -> Start {
             Ok(i3tui_tiles::persist::Loaded::Session(state)) => Start::Restore(state),
             Ok(i3tui_tiles::persist::Loaded::Missing) => Start::Fresh,
             Ok(i3tui_tiles::persist::Loaded::SetAside { to, why }) => {
-                eprintln!(
+                imux_kernel::complain!(
                     "imux: the saved layout did not read ({why:?}); moved to {}",
                     to.display()
                 );
                 Start::Fresh
             }
             Err(err) => {
-                eprintln!(
+                imux_kernel::complain!(
                     "imux: {}: {err}; it is left as it is, this session not saved over it",
                     path.display()
                 );
@@ -8437,7 +8437,7 @@ fn restore(session: &mut Session, mut state: i3tui_tiles::State) {
             }
         }
         Err(err) => {
-            eprintln!("imux: the saved layout: {err:?}");
+            imux_kernel::complain!("imux: the saved layout: {err:?}");
             session.manager.say("the saved layout did not restore");
             // Left as it is, not saved over by the empty session.
             session.saved = None;
@@ -8587,10 +8587,10 @@ fn forget_records_in(state: &Path, id: &str, held_here: bool) {
     }
     let place = crate::kept::place(state);
     if let Err(err) = imux_dag::cli::forget_runs(&place, id) {
-        eprintln!("imux: the records of a session's runs forgotten: {err}");
+        imux_kernel::complain!("imux: the records of a session's runs forgotten: {err}");
     }
     if let Err(err) = imux_agents::cli::forget_record(&place, id) {
-        eprintln!("imux: the agents' record of a session forgotten: {err}");
+        imux_kernel::complain!("imux: the agents' record of a session forgotten: {err}");
     }
 }
 

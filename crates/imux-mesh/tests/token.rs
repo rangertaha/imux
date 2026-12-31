@@ -111,7 +111,7 @@ fn a_persons_chain_kept_on_the_token_is_read_back_for_login() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(module) = std::env::var("IMUX_TEST_PKCS11") else {
-        eprintln!("no IMUX_TEST_PKCS11: no token to test with");
+        println!("no IMUX_TEST_PKCS11: no token to test with");
         return;
     };
     let pin = std::env::var("IMUX_TEST_PKCS11_PIN").unwrap_or_else(|_| "123456".to_owned());
@@ -178,7 +178,7 @@ fn a_ca_on_a_token_signs_what_checks_out() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(module) = std::env::var("IMUX_TEST_PKCS11") else {
-        eprintln!("no IMUX_TEST_PKCS11: no token to test with");
+        println!("no IMUX_TEST_PKCS11: no token to test with");
         return;
     };
     let pin = std::env::var("IMUX_TEST_PKCS11_PIN").unwrap_or_else(|_| "123456".to_owned());
@@ -280,7 +280,7 @@ fn a_node_whose_key_is_on_the_token_is_admitted_by_its_days_session() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(module) = std::env::var("IMUX_TEST_PKCS11") else {
-        eprintln!("no IMUX_TEST_PKCS11: no token to test with");
+        println!("no IMUX_TEST_PKCS11: no token to test with");
         return;
     };
     let pin = std::env::var("IMUX_TEST_PKCS11_PIN").unwrap_or_else(|_| "123456".to_owned());
