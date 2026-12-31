@@ -253,6 +253,9 @@ version may break things).
 - Chat, `share`d events and `mesh.say` reach a peer nothing had connected to
   yet: one with an `addr` in mesh.toml is called. They were lost, and nothing
   said so.
+- A session no longer ends when its log cannot be written, on a full disk.
+- `set -e` in a bash pane no longer closes the shell at the first prompt after a
+  status that is not 0.
 - What a service, a peer or a file says is printed with its control characters
   written out, in every command's errors, `imux services` and `imux ext list`. A
   file's name in a copy from a peer could act on the terminal.

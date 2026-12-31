@@ -139,9 +139,10 @@ fi
 /// on). It puts the prompt's mark (`133;A`, signed) first in `PS1`
 /// unless it is there, or `PS1` is exported (a program could read the
 /// secret there). Tracing
-/// is off while it runs; every variable read is one it may find unset
-/// (`set -u`).
-const BASH: &str = r#"() { local s=$? x=$- a=; set +ux; (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404 )) || a=${PROMPT_COMMAND@a}; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ $a == *r* ]]; then :; elif [[ -n ${PROMPT_COMMAND[999]-} ]]; then unset 'PROMPT_COMMAND[999]'; local k="${!PROMPT_COMMAND[*]}"; if [[ -z $k || $k == 0 ]]; then local q=${PROMPT_COMMAND-} e=; [[ -z $k ]] || e=${PROMPT_COMMAND@a}; unset PROMPT_COMMAND; PROMPT_COMMAND=$q; [[ $e != *x* ]] || export PROMPT_COMMAND; fi; fi; if [[ $a != *r* && ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then _imux_back=([1]=1); fi; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};h=${_imux_back[0${_imux_ran:+$({ set +ux; shopt -u nocasematch; [[ ${PROMPT_COMMAND[*]} == *_imux_hook* || ${PROMPT_COMMAND@a} == *[Acilnru]* || $(declare -p PROMPT_COMMAND) == "declare -n"* ]] || echo 1 >&3; } 3>&1 >&- 2>&-)}]:+${PROMPT_COMMAND[999]:=_imux_hook}};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; [[ ${PS1+${PS1@a}} == *x* || ${PS1-} == *'133;A;imux_token='* ]] || PS1='\[\e]133;A;imux_token='"$_imux_t"'\a\]'"${PS1-}"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x != *u* ]] || set -u; [[ $x == *x* ]] && set -x; return "$s"; }"#;
+/// is off while it runs, and `set -u`, both its own to turn off (`local -`):
+/// a Ctrl+C in it leaves the person's as they were. Under `set -e` it gives
+/// no status back, which would end the shell.
+const BASH: &str = r#"() { local s=$? x=$- a=; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then local -; set +ux; a=${PROMPT_COMMAND@a}; else set +ux; fi; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ $a == *r* ]]; then :; elif [[ -n ${PROMPT_COMMAND[999]-} ]]; then unset 'PROMPT_COMMAND[999]'; local k="${!PROMPT_COMMAND[*]}"; if [[ -z $k || $k == 0 ]]; then local q=${PROMPT_COMMAND-} e=; [[ -z $k ]] || e=${PROMPT_COMMAND@a}; unset PROMPT_COMMAND; PROMPT_COMMAND=$q; [[ $e != *x* ]] || export PROMPT_COMMAND; fi; fi; if [[ $a != *r* && ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then _imux_back=([1]=1); fi; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};h=${_imux_back[0${_imux_ran:+$({ set +ux; shopt -u nocasematch; [[ ${PROMPT_COMMAND[*]} == *_imux_hook* || ${PROMPT_COMMAND@a} == *[Acilnru]* || $(declare -p PROMPT_COMMAND) == "declare -n"* ]] || builtin echo 1 >&3; } 3>&1 >&- 2>&-)}]:+${PROMPT_COMMAND[999]:=_imux_hook}};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; [[ ${PS1+${PS1@a}} == *x* || ${PS1-} == *'133;A;imux_token='* ]] || PS1='\[\e]133;A;imux_token='"$_imux_t"'\a\]'"${PS1-}"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x != *u* ]] || set -u; [[ $x == *x* ]] && set -x; [[ $x == *e* ]] && return 0; return "$s"; }"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -636,6 +637,25 @@ mod tests {
                 "{out:?}"
             );
         }
+    }
+
+    /// Under `set -e` a status that ends no shell on its own ends none
+    /// for the hook's having it either; the options are left as they were.
+    #[test]
+    fn bash_under_set_e_outlives_a_status() {
+        let Some(out) = hooked(
+            Shell::Bash,
+            "bash",
+            &["--norc", "-i"],
+            "set -eu\n[ -f /nonexist ] && true\n! true\necho \"<$?>\"\necho \"still $-\"\nexit\n",
+        ) else {
+            return;
+        };
+        assert_eq!(said(&out)[..3], ["0", "1", "1"], "{out:?}");
+        assert!(out.contains("<1>"), "{out:?}");
+        let on = out.lines().find_map(|line| line.split_once("still "));
+        let on = on.map(|(_, on)| on).unwrap_or_default();
+        assert!(on.contains('e') && on.contains('u'), "{out:?}");
     }
 
     /// Under `set -a` (zsh's allexport), which exports each variable set,

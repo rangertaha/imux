@@ -7774,8 +7774,10 @@ fn a_view_only_followed_keeps_one_size() {
 fn a_program_that_leaves_its_terminal_runs_to_its_end() {
     let session = Session::start("leaves");
     let done = session.dir.join("done");
+    let go = session.dir.join("go");
     let line = format!(
-        "sleep 1; echo back again > $0; sleep 6; echo ran > {}",
+        "sleep 1; echo back again > $0; until [ -e {} ]; do sleep 0.1; done; echo ran > {}",
+        go.display(),
         done.display()
     );
     let line = format!("t=$(tty); exec setsid -w sh -c '{line}' $t >/dev/null 2>&1 </dev/null");
@@ -7791,14 +7793,12 @@ fn a_program_that_leaves_its_terminal_runs_to_its_end() {
             .any(|is| is["pane"] == pane),
         "its pane is there: {panes}"
     );
-    let read = session.call(
-        "pane.read",
-        &serde_json::json!({ "pane": pane }).to_string(),
-    );
-    assert!(
-        read["text"].as_str().unwrap().contains("back again"),
-        "{read}"
-    );
+    let read = serde_json::json!({ "pane": pane }).to_string();
+    wait_for("what it wrote when it came back", || {
+        let read = session.call("pane.read", &read);
+        read["text"].as_str().unwrap().contains("back again")
+    });
+    std::fs::write(&go, "").unwrap();
     let since = Instant::now();
     while !done.exists() {
         assert!(since.elapsed() < Duration::from_secs(15), "it runs on");
@@ -8307,6 +8307,38 @@ fn an_iterm_takes_no_prompt_drawn_again_for_output() {
     });
     let shown = client.shown();
     assert_eq!(shown.matches("true rm").count(), 1, "{shown}");
+}
+
+/// A log that takes no more (its disk full) loses the line, not the
+/// session and all it runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_outlives_a_log_that_cannot_be_written() {
+    let session = Session::start("log-full");
+    std::fs::write(
+        session.dir.join("config/imux/init.rn"),
+        r#"pub fn main() { imux::define("e", |a| { let v = imux::after(-1, || ()); }); }"#,
+    )
+    .unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut server = session
+        .command(&["server", "-s", "full"])
+        .stdin(Stdio::null())
+        .stderr(full)
+        .spawn()
+        .unwrap();
+    let up = || session.imux(&["call", "-t", "full", "pane.list", "{}"]);
+    wait_for("the session up", || up().status.success());
+    session.imux(&["run", "-t", "full", "e"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let ended = server.try_wait().unwrap();
+    session.imux(&["kill", "-t", "full"]);
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(ended.is_none(), "{ended:?}");
 }
 
 /// What went wrong is printed with its control characters written out.

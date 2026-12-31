@@ -23,5 +23,5 @@ disallowed-methods = [
 ]
 
 disallowed-macros = [
-  { path = "std::eprintln", reason = "imux_kernel::complain!: what it says may hold a peer's words, or a file's, and their escapes" },
+  { path = "std::eprintln", reason = "imux_kernel::complain!: what it says may hold a peer's words, or a file's, and their escapes; and eprintln! panics where it cannot write" },
 ]

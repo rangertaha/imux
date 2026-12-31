@@ -29,9 +29,13 @@ pub fn printable(text: &str) -> String {
 }
 
 /// `text`, [`printable`], on standard error: [`complain!`](crate::complain).
-#[expect(clippy::disallowed_macros, reason = "the one place it is printed")]
+///
+/// Lost where it cannot be written (a session's log on a full disk):
+/// `eprintln!` would panic, and end the session with all it runs.
 pub fn complained(text: &std::fmt::Arguments<'_>) {
-    eprintln!("{}", printable(&text.to_string()));
+    use std::io::Write as _;
+    let line = printable(&text.to_string()) + "\n";
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 /// `eprintln!`, its control characters written out: what it says may hold
