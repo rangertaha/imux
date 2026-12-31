@@ -303,7 +303,7 @@ impl Inner {
     /// Calls `peer` once for all the events that wait for it, then says
     /// them one after another; lost when it does not answer.
     async fn send_waiting(self: &Arc<Self>, peer: PeerId) {
-        let link = tokio::time::timeout(SEND_WAIT, self.reach(peer)).await;
+        let link = tokio::time::timeout(SEND_WAIT, self.reach_key(peer)).await;
         loop {
             let next = {
                 let mut said = held(&self.said);

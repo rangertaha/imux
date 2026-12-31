@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use crate::{Fleet, quote};
@@ -296,6 +297,9 @@ type Loaded = Result<(Fleet, Vec<String>), String>;
 /// How long after a source did not answer it is first asked again.
 const SOURCES_AGAIN: Duration = Duration::from_secs(30);
 
+/// How long the first call waits for the sources, started just now.
+const FIRST_WAIT: Duration = Duration::from_secs(3);
+
 /// `attach`, a line attaching to session `session`, as a pane of a
 /// session there runs it (a mesh node's command does): told to nest, but
 /// never in the session it runs in, which would draw itself.
@@ -509,6 +513,17 @@ impl Extension {
         Ok(self.take(read))
     }
 
+    /// The inventory taken as it is written, and its sources being asked:
+    /// one that hangs keeps none of the other nodes from being used.
+    fn first(&mut self) -> Result<(), String> {
+        let (fleet, said, unasked) = self.written()?.at_once()?;
+        self.take((fleet, if unasked { Vec::new() } else { said }));
+        if unasked {
+            self.ask();
+        }
+        Ok(())
+    }
+
     /// The inventory as it is written now, its sources not asked.
     fn written(&mut self) -> Result<crate::Unasked, String> {
         match &self.inventory {
@@ -520,41 +535,45 @@ impl Extension {
     /// The sources that did not answer asked again, when it is time, and
     /// what they say taken once they have.
     fn ask_again(&mut self) {
-        use std::sync::mpsc::TryRecvError;
         if let Some(asking) = &self.asking {
             let read = match asking.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => Err("the inventory was not read".to_owned()),
                 Ok(read) => read,
             };
-            self.asking = None;
-            match read {
-                Ok(read) => {
-                    self.take(read);
-                }
-                Err(err) => {
-                    imux_kernel::complain!("imux fleet: {err}");
-                    self.looked = Instant::now();
-                }
-            }
+            self.answered(read);
         } else if !self.fleet.failed.is_empty() && self.looked.elapsed() >= self.wait {
-            match self.written() {
-                Ok(written) => {
-                    let (tell, asking) = std::sync::mpsc::channel();
-                    let reading = imux_kernel::process::thread(move || {
-                        let _ = tell.send(written.load());
-                    });
-                    if let Err(err) = reading {
-                        imux_kernel::complain!("imux fleet: {err}");
-                        self.looked = Instant::now();
-                    } else {
-                        self.asking = Some(asking);
-                    }
-                }
-                Err(err) => {
-                    imux_kernel::complain!("imux fleet: {err}");
-                    self.looked = Instant::now();
-                }
+            self.ask();
+        }
+    }
+
+    /// The sources asked, on a thread of their own.
+    fn ask(&mut self) {
+        let (tell, asking) = std::sync::mpsc::channel();
+        let reading = self.written().and_then(|written| {
+            imux_kernel::process::thread(move || {
+                let _ = tell.send(written.load());
+            })
+        });
+        match reading {
+            Ok(_) => self.asking = Some(asking),
+            Err(err) => {
+                imux_kernel::complain!("imux fleet: {err}");
+                self.looked = Instant::now();
+            }
+        }
+    }
+
+    /// What asking them came to.
+    fn answered(&mut self, read: Loaded) {
+        self.asking = None;
+        match read {
+            Ok(read) => {
+                self.take(read);
+            }
+            Err(err) => {
+                imux_kernel::complain!("imux fleet: {err}");
+                self.looked = Instant::now();
             }
         }
     }
@@ -753,6 +772,13 @@ impl Extension {
             "command.register",
             json!({ "name": "fleet", "help": "the fleet: run SELECTOR COMMAND | open NODE | attach NODE | nodes" }),
         )?;
+        // Sources that answer soon are waited for: what is asked first
+        // finds their nodes.
+        if let Some(asking) = &self.asking
+            && let Ok(read) = asking.recv_timeout(FIRST_WAIT)
+        {
+            self.answered(read);
+        }
         loop {
             self.ask_again();
             match self.session.next(Duration::from_secs(1)) {
@@ -846,7 +872,7 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             wait: SOURCES_AGAIN / 2,
             asking: None,
         };
-        extension.reload()?;
+        extension.first()?;
         let served = extension.serve();
         // A source being asked is let end, or its program would outlive this.
         if let Some(asking) = extension.asking.take() {

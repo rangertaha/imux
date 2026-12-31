@@ -64,6 +64,8 @@ fn node_at(part: &Value, depth: usize) -> Node {
         Node::cols(parts(cols))
     } else if let Some(inside) = object.get("box") {
         Node::card(node_at(inside, depth + 1)).title(text("title").unwrap_or(""))
+    } else if object.contains_key("gauge") && number("gauge").is_none() {
+        why("gauge is a number")
     } else if object.contains_key("gauge") {
         let mut gauge = Node::gauge(number("gauge").unwrap_or(0.0))
             .label(label)
@@ -79,10 +81,17 @@ fn node_at(part: &Value, depth: usize) -> Node {
             gauge = gauge.falling();
         }
         gauge
+    } else if object
+        .get("progress")
+        .is_some_and(|at| !at.is_null() && !at.is_number())
+    {
+        why("progress is a number, or () while it is not known")
     } else if object.contains_key("progress") {
         number("progress")
             .map_or_else(Node::busy, |done| Node::progress(done.clamp(0.0, 100.0)))
             .label(label)
+    } else if list("sparkline").is_some_and(|values| !values.iter().all(Value::is_number)) {
+        why("sparkline is a list of numbers")
     } else if let Some(values) = list("sparkline") {
         Node::sparkline(values.iter().filter_map(Value::as_f64).collect()).label(label)
     } else if let Some(items) = list("list") {
@@ -247,6 +256,14 @@ mod tests {
             said.contains("a part is text") && said.contains("Danger"),
             "{said}"
         );
+        for wrong in [
+            json!({"gauge": "x"}),
+            json!({"progress": "x"}),
+            json!({"sparkline": [1, "a"]}),
+        ] {
+            let said = format!("{:?}", node(&wrong));
+            assert!(said.contains("Danger") && said.contains("number"), "{said}");
+        }
         let mut deep = json!("end");
         for _ in 0..=DEEPEST {
             deep = json!({ "rows": [deep] });

@@ -174,7 +174,15 @@ impl crate::streams::Input for Feeding {
 /// each in chunks cut anywhere: one buffer for all would splice one's
 /// half line onto another's.
 #[derive(Debug, Default)]
-pub(crate) struct Partial(HashMap<u64, Vec<u8>>);
+pub(crate) struct Partial(HashMap<u64, Unended>);
+
+/// What came of a line not yet ended.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Unended {
+    pub(crate) bytes: Vec<u8>,
+    /// It is too long: said, and the rest of it is passed over.
+    dropped: bool,
+}
 
 impl Partial {
     /// The lines `bytes` from connection `from` end ([`read_lines`]),
@@ -182,7 +190,7 @@ impl Partial {
     pub(crate) fn read(&mut self, from: u64, bytes: &[u8]) -> Vec<Result<Value, String>> {
         let partial = self.0.entry(from).or_default();
         let read = read_lines(partial, bytes);
-        if partial.is_empty() {
+        if *partial == Unended::default() {
             // Nothing waits: nothing kept for a connection that may not
             // write again.
             self.0.remove(&from);
@@ -205,7 +213,7 @@ impl Partial {
 /// The lines `bytes` end, after `partial` (what came before of the
 /// first), each as JSON or why not; what is left of a line kept in
 /// `partial`. A line past [`LONGEST_LINE`] is dropped, and said.
-pub(crate) fn read_lines(partial: &mut Vec<u8>, bytes: &[u8]) -> Vec<Result<Value, String>> {
+pub(crate) fn read_lines(partial: &mut Unended, bytes: &[u8]) -> Vec<Result<Value, String>> {
     let too_long = || {
         Err(format!(
             "a line of more than {} MiB, dropped",
@@ -217,10 +225,13 @@ pub(crate) fn read_lines(partial: &mut Vec<u8>, bytes: &[u8]) -> Vec<Result<Valu
     while let Some(end) = rest.iter().position(|b| *b == b'\n') {
         let (line, after) = rest.split_at(end);
         rest = &after[1..];
-        let whole = if partial.is_empty() {
+        if std::mem::take(&mut partial.dropped) {
+            continue;
+        }
+        let whole = if partial.bytes.is_empty() {
             Cow::Borrowed(line)
         } else {
-            let mut whole = std::mem::take(partial);
+            let mut whole = std::mem::take(&mut partial.bytes);
             whole.extend_from_slice(line);
             Cow::Owned(whole)
         };
@@ -235,12 +246,17 @@ pub(crate) fn read_lines(partial: &mut Vec<u8>, bytes: &[u8]) -> Vec<Result<Valu
             serde_json::from_str(text).map_err(|err| format!("a line is not JSON: {err}"))
         });
     }
-    if partial.len() + rest.len() > LONGEST_LINE {
-        // Too long to be a line: what came so far dropped.
-        partial.clear();
+    if partial.dropped {
+        return read;
+    }
+    if partial.bytes.len() + rest.len() > LONGEST_LINE {
+        *partial = Unended {
+            bytes: Vec::new(),
+            dropped: true,
+        };
         read.push(too_long());
     } else {
-        partial.extend_from_slice(rest);
+        partial.bytes.extend_from_slice(rest);
     }
     read
 }

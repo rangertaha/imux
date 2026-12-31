@@ -271,9 +271,14 @@ version may break things).
 - A program that inserts text (`CSI 4 h`) no longer writes over what is there, and
   one that opens the alternate screen without placing the cursor starts where it was.
 - `w`, `b` and `e` in copy mode take a word whole where its line wrapped.
-- `agent.result` gives a plain patch whatever git's settings (`diff.external`,
-  `color.ui`). An agent in a repository with no commit yet starts, without a
-  worktree.
+- `agent.result` gives a patch `git apply` takes, whatever git's settings
+  (`diff.external`, `color.ui`, `diff.submodule`), its last blank lines kept; a
+  binary file is named in it, not carried. An
+  agent in a repository with no commit yet starts, without a worktree. One given
+  a folder within a repository starts in that folder of its worktree.
+- A node whose key was rotated is reached by its name before it is started again.
+- `imux mesh proxy` finds a node with capitals in its name from a browser.
+- A fleet source that hangs no longer keeps the other nodes from being used.
 - A message past 16 MiB between a session and an extension is an error to its
   caller, and no longer ends the extension: a wide `store.query`, or notes past
   that in all, which kept the store from starting.

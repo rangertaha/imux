@@ -816,8 +816,11 @@ fn ready(
             .collect(),
     );
     let mut placed = Vec::new();
-    let read = open(file, passphrase, |(name, path), runs, bytes| {
+    let mut left = (0, 0);
+    let mut read = open(file, passphrase, |(name, path), runs, bytes| {
         if how.keep_config && name == "config" {
+            left.0 += 1;
+            left.1 += std::io::copy(bytes, &mut std::io::sink()).map_err(|err| err.to_string())?;
             return Ok(());
         }
         let root = folders.named(name).ok_or("no such folder")?;
@@ -836,6 +839,12 @@ fn ready(
         placed.push((to.into(), root.join(path).into()));
         Ok(())
     })?;
+    // Said to be restored: what was.
+    if how.keep_config {
+        read.folders.remove("config");
+        read.files -= left.0;
+        read.bytes -= left.1;
+    }
     // From here on, wherever a session's socket is; one that has the
     // database is not written under.
     #[cfg(feature = "store")]

@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Fed, LONGEST_LINE, Partial, TablePane, read_lines};
+use super::{Fed, LONGEST_LINE, Partial, TablePane, Unended, read_lines};
 
 fn read(line: Option<&Result<Value, String>>) -> Value {
     match line {
@@ -11,7 +11,7 @@ fn read(line: Option<&Result<Value, String>>) -> Value {
 
 #[test]
 fn lines_are_read_whole_across_writes_and_one_not_json_is_said_not_lost() {
-    let mut partial = Vec::new();
+    let mut partial = Unended::default();
     assert_eq!(
         read_lines(&mut partial, br#"{"rows": [{"key": "a","#),
         Vec::new(),
@@ -25,18 +25,19 @@ fn lines_are_read_whole_across_writes_and_one_not_json_is_said_not_lost() {
     assert_eq!(read(lines.first())["rows"][0]["x"], 1);
     assert!(lines[1].as_ref().is_err_and(|why| why.contains("not JSON")));
     assert_eq!(read(lines.get(2))["title"], "T");
-    assert_eq!(partial, Vec::<u8>::new());
+    assert_eq!(partial, Unended::default());
 }
 
 #[test]
 fn a_line_too_long_is_dropped_and_said_and_the_next_reads() {
-    let mut partial = Vec::new();
+    let mut partial = Unended::default();
     let chunk = vec![b'x'; 1 << 20];
     let mut lines = Vec::new();
-    for _ in 0..=(LONGEST_LINE >> 20) {
+    for _ in 0..=(LONGEST_LINE >> 20) + 5 {
         lines.extend(read_lines(&mut partial, &chunk));
     }
     lines.extend(read_lines(&mut partial, b"\n{\"title\": \"after\"}\n"));
+    assert_eq!(lines.len(), 2, "said once: {lines:?}");
     assert!(
         lines
             .first()
@@ -45,7 +46,7 @@ fn a_line_too_long_is_dropped_and_said_and_the_next_reads() {
         lines.first()
     );
     assert_eq!(read(lines.last())["title"], "after");
-    assert!(partial.len() <= LONGEST_LINE, "nothing kept growing");
+    assert!(partial.bytes.len() <= LONGEST_LINE, "nothing kept growing");
 }
 
 #[test]

@@ -2411,10 +2411,17 @@ impl Node {
         let away: Vec<PeerId> = self
             .file
             .peers
-            .values()
-            .filter(|peer| !peer.addrs.is_empty())
-            .map(|peer| peer.id)
-            .filter(|id| self.config.peers.values().any(|peer| peer.id == *id))
+            .iter()
+            .filter(|(_, peer)| !peer.addrs.is_empty())
+            // By its name: its key may have been handed over; the old one
+            // is told too while it may still run it.
+            .flat_map(|(name, was)| {
+                let now = self.config.peers.get(name).map(|peer| peer.id);
+                let old = self.config.peers.values().map(|peer| peer.id);
+                now.into_iter().chain(old.filter(|id| *id == was.id))
+            })
+            .collect::<HashSet<_>>()
+            .into_iter()
             .filter(|id| !self.net.wg.is_connected(id))
             .collect();
         if to == 0 && away.is_empty() {
@@ -2783,6 +2790,10 @@ impl Node {
             if self.handed.iter().any(|handover| handover.new == peer)
                 && self.handed_seen.keys.insert(peer)
             {
+                // Presented to its old key, if at all.
+                if matches!(self.presented.get(&peer), Some(None)) {
+                    self.presented.remove(&peer);
+                }
                 let _ = self.rebuild();
             }
             // This node's handover given to a peer that has yet to take it.
@@ -2860,6 +2871,7 @@ impl Node {
         // (by a reload, a certificate) while connected is let in on its
         // connection as it is, no longer given a time to prove itself.
         self.gate.set(admitted(&self.config));
+        self.net.wg.handed_over(self.may_run_still());
         let gate = &self.gate;
         self.unproven.retain(|peer, _| !gate.lets_in(peer));
         for (_, peer) in &gone {
@@ -2891,6 +2903,22 @@ impl Node {
             now_s,
         );
         effective(&file, &self.admitted, &bars, now_s)
+    }
+
+    /// The peers' new keys, each with the old one let in beside it
+    /// ([`handed_over`]); called where the new one is.
+    fn may_run_still(&self) -> HashMap<PeerId, PeerId> {
+        let known = |id: &PeerId| self.config.peers.values().find(|peer| peer.id == *id);
+        let mut before = HashMap::new();
+        for handover in &self.handed {
+            if let (Some(_), Some(old)) = (known(&handover.new), known(&handover.old)) {
+                for addr in &old.addrs {
+                    self.net.add_address(old.id, addr);
+                }
+                before.insert(handover.new, handover.old);
+            }
+        }
+        before
     }
 
     /// A certificate's time up: the peers made again, those it admitted

@@ -865,12 +865,21 @@ impl Config {
         }
     }
 
-    /// The peer named `name` (or with peer ID `name`).
+    /// The peer named `name` (or with peer ID `name`); else the only one
+    /// so named but for its capitals: a browser asks for a host in small
+    /// letters.
     #[must_use]
     pub fn peer(&self, name: &str) -> Option<(&str, &Peer)> {
-        self.peers
+        let exact = self
+            .peers
             .iter()
-            .find(|(known, peer)| *known == name || peer.id.to_string() == name)
+            .find(|(known, peer)| *known == name || peer.id.to_string() == name);
+        let mut alike = self
+            .peers
+            .iter()
+            .filter(|(known, _)| known.eq_ignore_ascii_case(name));
+        exact
+            .or_else(|| alike.next().filter(|_| alike.next().is_none()))
             .map(|(known, peer)| (known.as_str(), peer))
     }
 
@@ -1157,6 +1166,7 @@ id = \"12D3KooWLaptop\"
         // Its reads five times its rate and burst, unless said.
         assert_eq!((peer.reads, peer.reads_burst), (25.0, BURST * READS));
         assert_eq!(config.peer(&one.to_string()).unwrap().0, "laptop");
+        assert_eq!(config.peer("LapTop").unwrap().0, "laptop");
         assert_eq!(config.name_of(&one), Some("laptop"));
 
         // A viewer unless said; nothing unknown, nothing malformed.

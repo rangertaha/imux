@@ -288,8 +288,15 @@ fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// `git -C dir ARGS`: its output, or why not.
+/// `git -C dir ARGS`: its output without its last line's end, or why not.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let said = git_whole(dir, args)?;
+    let line = said.strip_suffix('\n').unwrap_or(&said);
+    Ok(line.strip_suffix('\r').unwrap_or(line).to_owned())
+}
+
+/// [`git`], its output as it is: a patch's last lines may be blank ones.
+fn git_whole(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -297,7 +304,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|err| format!("git: {err}"))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(format!(
             "git {}: {}",
@@ -314,12 +321,14 @@ fn has_commit(dir: &Path) -> bool {
 
 /// `git diff` as a patch, whatever the person's settings make of it for
 /// their own eyes.
-const DIFF: [&str; 8] = [
+const DIFF: [&str; 10] = [
     "-c",
-    "diff.noprefix=false",
-    "-c",
-    "diff.mnemonicPrefix=false",
+    "diff.context=3",
     "diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--submodule=short",
+    "--no-relative",
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
@@ -488,7 +497,10 @@ impl Agents {
         } else {
             None
         };
-        let dir = worktree.as_ref().map_or(cwd, |(path, _, _)| path.clone());
+        let dir = match &worktree {
+            Some((path, _, _)) => Self::same_folder(&cwd, path),
+            None => cwd,
+        };
         let label = format!(
             "agent {name}{}",
             node.as_deref()
@@ -754,6 +766,18 @@ impl Agents {
         Ok((path, repo, base))
     }
 
+    /// The folder of `worktree` that `cwd` is of its repository, made when
+    /// nothing in it is committed.
+    fn same_folder(cwd: &Path, worktree: &Path) -> PathBuf {
+        let within = git(cwd, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+        let folder = worktree.join(within);
+        if folder.is_dir() || imux_kernel::dirs::own_dir(&folder).is_ok() {
+            folder
+        } else {
+            worktree.to_owned()
+        }
+    }
+
     /// Takes away agent `name`'s worktree at `path` of `repo`, and its
     /// branch, as far as it can: what is left, to be said after why it was
     /// taken away.
@@ -883,7 +907,7 @@ impl Agents {
                         Ok(json!({
                             "status": git(path, &["status", "--porcelain", "--untracked-files=normal"])?,
                             "stat": git(path, &[&DIFF[..], &["--stat", base]].concat())?,
-                            "diff": truncate(&git(path, &[&DIFF[..], &[base]].concat())?, 200_000),
+                            "diff": truncate(&git_whole(path, &[&DIFF[..], &[base]].concat())?, 200_000),
                         }))
                     };
                     // Not known is said, never taken for none.

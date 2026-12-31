@@ -1025,19 +1025,27 @@ fn ssh_config(fleet: &Fleet) -> Result<Option<String>, String> {
 /// not do; an empty fleet when there is no inventory, or only the default
 /// one is missing (one named that is not there is an error).
 pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), String> {
+    load_with(path, &run_program)
+}
+
+/// [`load`], its sources' programs run by `run`.
+fn load_with(
+    path: Option<&std::path::Path>,
+    run: Runner<'_>,
+) -> Result<(Fleet, Vec<String>), String> {
     let Some(path) = path else {
-        return from_text("", "no inventory");
+        return from_text("", "no inventory", run);
     };
     if !path.exists() && default_path().as_deref() == Some(path) {
-        return from_text("", "no inventory");
+        return from_text("", "no inventory", run);
     }
     let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
-    from_text(&text, &path.display().to_string())
+    from_text(&text, &path.display().to_string(), run)
 }
 
 /// The inventory written `text` (from `from`, as its errors say), its
 /// sources' nodes found, and what they could not do.
-fn from_text(text: &str, from: &str) -> Result<(Fleet, Vec<String>), String> {
+fn from_text(text: &str, from: &str, run: Runner<'_>) -> Result<(Fleet, Vec<String>), String> {
     let mut fleet = Fleet::read(text).map_err(|err| format!("{from}: {err}"))?;
     fleet.imux = Some(
         imux_kernel::client::imux_program(None)
@@ -1051,7 +1059,7 @@ fn from_text(text: &str, from: &str) -> Result<(Fleet, Vec<String>), String> {
             (None, vec![err])
         }
     };
-    said.extend(fleet.find(config.as_deref(), &run_program));
+    said.extend(fleet.find(config.as_deref(), run));
     Ok((fleet, said))
 }
 
@@ -1079,9 +1087,24 @@ impl Unasked {
     /// It read, and its sources asked: as long as they take to answer.
     pub fn load(self) -> Result<(Fleet, Vec<String>), String> {
         match self {
-            Self::Text(text, from) => from_text(&text, from),
-            Self::File(path) => load(path.as_deref()),
+            Self::Text(text, from) => from_text(&text, from, &run_program),
+            Self::File(path) => load_with(path.as_deref(), &run_program),
         }
+    }
+
+    /// It read, none of its sources' programs run: those are among what
+    /// did not answer ([`Fleet::failed`]), and whether there are any.
+    pub fn at_once(self) -> Result<(Fleet, Vec<String>, bool), String> {
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let not_yet = |_: &[String]| {
+            asked.store(true, std::sync::atomic::Ordering::Relaxed);
+            Err("not asked yet".to_owned())
+        };
+        let (fleet, said) = match self {
+            Self::Text(text, from) => from_text(&text, from, &not_yet),
+            Self::File(path) => load_with(path.as_deref(), &not_yet),
+        }?;
+        Ok((fleet, said, asked.into_inner()))
     }
 }
 

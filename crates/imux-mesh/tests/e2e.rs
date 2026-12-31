@@ -2273,6 +2273,10 @@ fn a_node_s_key_rotated_is_followed_by_its_peer_with_its_role_until_the_old_key_
         beside["peer"].as_str().unwrap().starts_with("a@"),
         "{beside}"
     );
+    // Until a is started again it runs the old one: called by its name, it
+    // answers.
+    b.call("mesh.call", r#"{"node":"a","method":"pane.list"}"#)
+        .unwrap();
     // A second rotation while one is under way: refused.
     let again = a.mesh(&["key", "rotate"]);
     assert!(!again.status.success(), "{again:?}");

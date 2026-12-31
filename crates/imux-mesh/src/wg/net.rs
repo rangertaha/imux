@@ -257,6 +257,9 @@ struct Inner {
     vouch: Mutex<Vouch>,
     allowed: Mutex<Option<HashSet<PeerId>>>,
     peers: Mutex<HashMap<PeerId, Peer>>,
+    /// Keys handed over to, each with the one it may still run: a peer
+    /// takes its new one as it is started again.
+    before: Mutex<HashMap<PeerId, PeerId>>,
     served: &'static [&'static str],
     gate: Arc<Gate>,
     hub: bool,
@@ -327,6 +330,7 @@ impl Net {
             links,
             vouch: Mutex::new(vouch),
             allowed: Mutex::new(setup.allowed),
+            before: Mutex::default(),
             peers: Mutex::default(),
             served: setup.served,
             gate: setup.gate,
@@ -396,6 +400,12 @@ impl Net {
         if let Some(allowed) = held(&self.inner.allowed).as_mut() {
             allowed.remove(peer);
         }
+    }
+
+    /// The keys handed over to, each with the one its peer may still run:
+    /// a call to the new one goes to whichever answers.
+    pub fn handed_over(&self, before: HashMap<PeerId, PeerId>) {
+        *held(&self.inner.before) = before;
     }
 
     /// Calls `peer` at `at` from now on, too.
@@ -710,9 +720,22 @@ impl Inner {
             .map(|(_, link)| link.clone())
     }
 
+    /// A connection to `peer`, by the key it had before too while it may
+    /// still run that one.
+    async fn reach(self: &Arc<Self>, peer: PeerId) -> Result<Link, String> {
+        let before = held(&self.before).get(&peer).copied();
+        let Some(before) = before else {
+            return self.reach_key(peer).await;
+        };
+        if let Some(link) = self.linked(&peer).or_else(|| self.linked(&before)) {
+            return Ok(link);
+        }
+        first_ok([peer, before].map(|key| Box::pin(self.reach_key(key)))).await
+    }
+
     /// A connection to `peer`: the one there is, or one made now, at
     /// whichever of its addresses answers first.
-    async fn reach(self: &Arc<Self>, peer: PeerId) -> Result<Link, String> {
+    async fn reach_key(self: &Arc<Self>, peer: PeerId) -> Result<Link, String> {
         if let Some(link) = self.linked(&peer) {
             return Ok(link);
         }
