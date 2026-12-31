@@ -307,6 +307,7 @@ pub(crate) fn stream(
     pane: Option<u32>,
     name: &str,
     send: bool,
+    say_open: bool,
 ) -> Result<(), String> {
     if send && crate::streams::read_only(name) {
         return Err(format!("{name} is only read: nothing can be sent to it"));
@@ -327,6 +328,9 @@ pub(crate) fn stream(
         Ok(Some(Reply::Control(Err(why)))) => return Err(why),
         _ => return Err("the session gave no answer".to_owned()),
     };
+    if say_open {
+        let _ = writeln!(io::stderr(), "{}", imux_kernel::stream::OPEN);
+    }
     // Written only by the pane: nothing of this program's is sent.
     let read_only = crate::streams::read_only(name);
     if send || name == crate::streams::INPUT {

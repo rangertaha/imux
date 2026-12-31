@@ -2217,7 +2217,14 @@ mod tests {
         assert!(super::forget_runs(&place, "abc").is_ok());
         assert_eq!(theirs.recorded(), Ok(["p-1".to_owned()].into()));
         drop(lock);
-        assert!(super::forget_runs(&place, "abc").is_ok());
+        // A program another test starts holds a copy of it until it runs.
+        for _ in 0..500 {
+            assert!(super::forget_runs(&place, "abc").is_ok());
+            if theirs.recorded() == Ok([].into()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(theirs.recorded() == Ok([].into()) && !theirs.dir().exists());
         imux_state::kept::close();
         let _ = std::fs::remove_dir_all(&state);

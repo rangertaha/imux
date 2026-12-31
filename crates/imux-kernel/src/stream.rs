@@ -5,7 +5,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -15,6 +15,30 @@ use crate::client::Session;
 /// Said by `imux stream` when a pane's program ended with input it was
 /// sent still to be read.
 pub const UNTAKEN: &str = "the pane did not take all of it";
+
+/// Said by `imux stream --say-open` on stderr once the stream is open:
+/// what the pane writes from then on is read.
+pub const OPEN: &str = "open";
+
+/// A stream being read ([`Streams::read`]).
+#[derive(Debug)]
+pub struct Read {
+    /// `imux stream`, reading it.
+    pub child: Child,
+    /// What it reads.
+    pub out: ChildStdout,
+    said: ChildStderr,
+}
+
+impl Read {
+    /// Waits until the stream is open: from then on nothing the pane
+    /// writes is missed, so what is taken of its screen after this and
+    /// what is read leave no gap. False when it never opened.
+    pub fn wait_open(&mut self) -> bool {
+        let mut said = [0; OPEN.len()];
+        std::io::Read::read_exact(&mut self.said, &mut said).is_ok() && said == *OPEN.as_bytes()
+    }
+}
 
 /// The streams of a session's panes: the `imux` program and the session
 /// (none: the one `imux` finds).
@@ -50,20 +74,26 @@ impl Streams {
         command
     }
 
-    /// Reads pane `pane`'s stream `name`: the reader, and what it reads.
-    pub fn read(&self, pane: u32, name: &str) -> Result<(Child, ChildStdout), String> {
+    /// Reads pane `pane`'s stream `name`, open a moment after this
+    /// ([`Read::wait_open`]).
+    pub fn read(&self, pane: u32, name: &str) -> Result<Read, String> {
         let mut child = self
             .command(pane, name, false)
+            .arg("--say-open")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|err| format!("pane {pane}'s {name}: {}: {err}", self.imux.display()))?;
         let out = child
             .stdout
             .take()
             .ok_or_else(|| format!("pane {pane}'s {name}: no output"))?;
-        Ok((child, out))
+        let said = child
+            .stderr
+            .take()
+            .ok_or_else(|| format!("pane {pane}'s {name}: no errors"))?;
+        Ok(Read { child, out, said })
     }
 
     /// Writes `bytes` to pane `pane`'s stream `name`, and waits for it to

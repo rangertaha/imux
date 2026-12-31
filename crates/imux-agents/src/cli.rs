@@ -665,16 +665,17 @@ impl Agents {
     /// Keeps what pane `pane` writes in `transcript`, as text, on a
     /// thread of its own till the pane's output ends.
     fn transcribe(&self, pane: u32, transcript: &Arc<Mutex<Plain>>) -> Result<(), String> {
-        let (mut child, mut out) = self.streams.read(pane, "output:wait")?;
+        let mut reading = self.streams.read(pane, "output:wait")?;
         let transcript = Arc::clone(transcript);
         std::thread::spawn(move || {
-            let _ = imux_kernel::read::each_chunk(&mut out, 16 * 1024, |chunk| {
+            let _ = reading.wait_open();
+            let _ = imux_kernel::read::each_chunk(&mut reading.out, 16 * 1024, |chunk| {
                 let mut text = transcript.lock().unwrap_or_else(PoisonError::into_inner);
                 text.feed(chunk);
                 text.keep_last(TRANSCRIPT_MOST);
                 true
             });
-            let _ = child.wait();
+            let _ = reading.child.wait();
         });
         Ok(())
     }

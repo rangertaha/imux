@@ -441,13 +441,12 @@ impl Store {
         if let Some(name) = self.session.name_now() {
             self.target = Some(name);
         }
-        let (mut child, mut out) =
-            imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref())
-                .read(pane, "output")?;
+        let mut reading = imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref())
+            .read(pane, "output")?;
         let feed = self.feed.clone();
-        // What the pane shows already, with its scrollback: the stream,
-        // open before it, holds what comes after (a line may be kept twice,
-        // none lost).
+        // What the pane shows already, with its scrollback, taken once the
+        // stream is open: that holds what comes after (a line may be kept
+        // twice, none lost).
         let mut capture = Command::new(&self.imux);
         capture.arg("capture");
         if let Some(target) = &self.target {
@@ -455,6 +454,7 @@ impl Store {
         }
         capture.args(["-p", &pane.to_string(), "-S", "100000"]);
         std::thread::spawn(move || {
+            let _ = reading.wait_open();
             if let Ok(shown) = capture.stderr(Stdio::null()).output()
                 && shown.status.success()
                 && !shown.stdout.is_empty()
@@ -467,13 +467,13 @@ impl Store {
                 }
             }
             // The bytes as they come: the pane's parser makes them text.
-            let read = imux_kernel::read::each_chunk(&mut out, 16 * 1024, |chunk| {
+            let read = imux_kernel::read::each_chunk(&mut reading.out, 16 * 1024, |chunk| {
                 feed.send((pane, chunk.to_vec())).is_ok()
             });
             if let Err(err) = read {
                 eprintln!("imux store: pane {pane}'s stream: {err}");
             }
-            let _ = child.wait();
+            let _ = reading.child.wait();
         });
         self.watched.insert(pane, Pane::new(title, Instant::now()));
         Ok(())

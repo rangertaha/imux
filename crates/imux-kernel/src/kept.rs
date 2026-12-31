@@ -78,7 +78,12 @@ mod tests {
         assert!(!may_forget(&state, "abc", false), "held");
         assert!(may_forget(&state, "abc", true), "held by the one asking");
         drop(lock);
-        assert!(may_forget(&state, "abc", false), "let go");
+        // A program another test starts holds a copy of it until it runs.
+        let since = std::time::Instant::now();
+        while !may_forget(&state, "abc", false) {
+            assert!(since.elapsed().as_secs() < 5, "let go");
+            std::thread::yield_now();
+        }
         let _ = std::fs::remove_dir_all(&state);
     }
 }

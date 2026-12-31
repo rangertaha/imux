@@ -378,6 +378,9 @@ enum Command {
         /// Only write stdin to it, ending with stdin
         #[arg(long)]
         send: bool,
+        /// Says so on stderr once it is open
+        #[arg(long, hide = true)]
+        say_open: bool,
         /// The stream
         stream: String,
     },
@@ -2395,9 +2398,14 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             println!("{}", opened["pane"]);
             Ok(())
         }
-        Command::Stream { at, send, stream } => {
+        Command::Stream {
+            at,
+            send,
+            say_open,
+            stream,
+        } => {
             let (socket, pane) = at.found(dir)?;
-            client::stream(&socket, pane, &stream, send)
+            client::stream(&socket, pane, &stream, send, say_open)
         }
         Command::Streams { at } => list_streams(dir, at),
         Command::Services { name } => list_services(dir, name),

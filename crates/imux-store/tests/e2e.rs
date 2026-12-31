@@ -498,3 +498,48 @@ fn a_store_started_again_goes_on_with_the_panes_it_archived() {
     });
     assert_eq!(hits[0]["title"], "long", "{hits}");
 }
+
+/// A reader slow to connect to the pane's stream: what the pane writes
+/// meanwhile is archived all the same.
+#[test]
+fn what_a_pane_writes_as_its_stream_opens_is_archived() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let session = session("opening");
+    let slow = session.dir.join("slow-imux");
+    std::fs::write(
+        &slow,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = stream ] && sleep 2\nexec '{}' \"$@\"\n",
+            imux_bin().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        session.dir.join("config/imux/extensions/store.toml"),
+        format!(
+            "command = {}\nrole = \"admin\"\n",
+            serde_json::json!([env!("CARGO_BIN_EXE_imux-store"), "--imux", slow])
+        ),
+    )
+    .unwrap();
+    session.new_session("store");
+    session.until("store.events", "{}", |_| true);
+    let opened = session
+        .call(
+            "pane.open",
+            &serde_json::json!({
+                "command": ["sh", "-c", "echo before; sleep 1; echo quokka between; sleep 60"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let pane = opened["pane"].as_u64().unwrap();
+    session
+        .call("store.watch", &format!(r#"{{"pane": {pane}}}"#))
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    session.until("store.search", r#"{"text": "quokka"}"#, |hits| {
+        hits.as_array().is_some_and(|hits| !hits.is_empty())
+    });
+}
