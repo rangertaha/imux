@@ -403,7 +403,7 @@ another can slot in without changes to imux: whoever provides them is the
 session's store, fleet, agents, DAG runner or search (providing them
 needs an `operator`, and below admin only the extension of that name
 may). Calling one while
-none is running answers `METHOD: no store extension is running`.
+none is running answers `METHOD: no store extension is running, or it has no such method`.
 
 | namespace | for | e.g. |
 |---|---|---|

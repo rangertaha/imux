@@ -440,7 +440,7 @@ impl Extension {
             gates
                 .chunks(gates.len().div_ceil(GATES_AT_ONCE).max(1))
                 .map(|chunk| {
-                    scope.spawn(move || {
+                    imux_kernel::process::scoped(scope, move || {
                         chunk
                             .iter()
                             .copied()
@@ -450,7 +450,10 @@ impl Extension {
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
-                .flat_map(|handle| handle.join().unwrap_or_default())
+                .flat_map(|shut| match shut {
+                    Ok(handle) => handle.join().unwrap_or_default(),
+                    Err(shut) => shut,
+                })
                 .collect()
         });
         for pane in shut {

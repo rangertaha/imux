@@ -1287,10 +1287,26 @@ fn link(_: &Path, _: &str, _: bool) -> Result<(), String> {
 /// Where file `path` is written until it is whole: `.NAME.imux-part`
 /// beside it.
 fn part_name(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".{}.imux-part", short_name(path)))
+}
+
+/// The longest a file's name is on most systems, in bytes.
+const NAME_MOST: usize = 255;
+
+/// `path`'s name, as a name made of it holds it (`.NAME.imux-part-old`
+/// the longest): one too long for that cut, with a hash of the whole in
+/// place of the rest.
+fn short_name(path: &Path) -> String {
     let name = path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    path.with_file_name(format!(".{name}.imux-part"))
+    let most = NAME_MOST - "..imux-part-old".len();
+    if name.len() <= most {
+        return name;
+    }
+    let whole = blake3::hash(name.as_bytes()).to_hex();
+    let cut = name.floor_char_boundary(most - 1 - 16);
+    format!("{}-{}", &name[..cut], &whole[..16])
 }
 
 /// Chunks found, by hash: each in what file, where.
@@ -1686,11 +1702,7 @@ impl Drop for LandLock {
 /// `path` held to land on, or none: another copy lands there now. Never
 /// through a link at the lock's place ([`imux_kernel::dirs::private_file`]).
 fn land_lock(path: &Path) -> Result<Option<LandLock>, String> {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let at = path.with_file_name(format!(".{name}.imux-lock"));
+    let at = path.with_file_name(format!(".{}.imux-lock", short_name(path)));
     // A bare name's folder is the one it is in: here.
     let folder = at
         .parent()
@@ -2052,6 +2064,22 @@ impl Shares {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_as_long_as_may_be_leaves_room_for_the_names_made_of_it() {
+        let longest = "\u{65e5}".repeat(85);
+        let part = part_name(Path::new(&longest)).with_extension("imux-part-old");
+        let made = part.to_string_lossy().into_owned();
+        assert!(made.len() <= NAME_MOST, "{}", made.len());
+        assert!(not_ours(Path::new(&made)).is_err());
+        // Two alike up to where they are cut are not one.
+        let other = "\u{65e5}".repeat(84) + "abc";
+        assert_ne!(
+            short_name(Path::new(&longest)),
+            short_name(Path::new(&other))
+        );
+        assert_eq!(short_name(Path::new("a/short")), "short");
+    }
 
     #[test]
     fn a_name_is_plain_parts_only() {

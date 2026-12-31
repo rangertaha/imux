@@ -75,7 +75,8 @@ folder, `follow` and actions with the session.
 ### Limits
 
 nushell's MCP server answers a table of one row as that row's record,
-so such a table is shown as a record: names and values.
+so such a table is shown as a record: names and values. It answers a
+program that failed (`^false`) as one that did not, so its block shows ✓.
 
 A pane keeps its newest 200 blocks. A text block keeps its last 2000
 lines. A table block keeps 100,000 rows and 64 columns, and shows 12

@@ -434,7 +434,9 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         "progress.list" => Control::Tasks,
         _ => {
             return Err(match crate::api::reserved(method) {
-                Some(what) => format!("{method}: no {what} extension is running"),
+                Some(what) => {
+                    format!("{method}: no {what} extension is running, or it has no such method")
+                }
                 None => format!("no method {method}"),
             });
         }

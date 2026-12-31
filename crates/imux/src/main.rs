@@ -3197,6 +3197,21 @@ fn mesh_command(word: &str, args: Vec<std::ffi::OsString>) -> ExitCode {
     }
 }
 
+/// The words after a command that hands them on, as they were typed: the
+/// first `--` is taken away in reading them (`cp -- -odd-name bee:`).
+fn as_typed(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let typed: Vec<_> = std::env::args_os().collect();
+    let taken = typed.len().checked_sub(args.len() + 1);
+    if taken
+        .and_then(|at| typed.get(at))
+        .is_some_and(|word| word == "--")
+    {
+        std::iter::once("--".into()).chain(args).collect()
+    } else {
+        args
+    }
+}
+
 /// `imux cloud ARGS…`.
 fn cloud_command(args: Vec<std::ffi::OsString>) -> ExitCode {
     #[cfg(feature = "cloud")]
@@ -3236,13 +3251,13 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     if let Some(Command::Cp { args }) = cli.command {
-        return mesh_command("cp", args);
+        return mesh_command("cp", as_typed(args));
     }
     if let Some(Command::Cloud { args }) = cli.command {
-        return cloud_command(args);
+        return cloud_command(as_typed(args));
     }
     if let Some(Command::Forward { args }) = cli.command {
-        return mesh_command("forward", args);
+        return mesh_command("forward", as_typed(args));
     }
     if let Some(Command::TaskWrap {
         split,

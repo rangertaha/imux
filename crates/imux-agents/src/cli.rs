@@ -479,10 +479,10 @@ impl Agents {
             Ok(opened) => opened,
             Err(err) => {
                 // Nothing runs: its worktree goes.
-                if let Some((path, repo, _)) = &worktree {
-                    Self::drop_worktree(repo, path, &name);
-                }
-                return Err(err);
+                let left = worktree
+                    .as_ref()
+                    .and_then(|(path, repo, _)| Self::drop_worktree(repo, path, &name));
+                return Err(err + &left.unwrap_or_default());
             }
         };
         // The name claimed where it is final: one taken meanwhile is
@@ -490,10 +490,13 @@ impl Agents {
         let std::collections::btree_map::Entry::Vacant(vacant) = self.known.entry(name.clone())
         else {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
-            if let Some((path, repo, _)) = &worktree {
-                Self::drop_worktree(repo, path, &name);
-            }
-            return Err(format!("there is an agent {name} already"));
+            let left = worktree
+                .as_ref()
+                .and_then(|(path, repo, _)| Self::drop_worktree(repo, path, &name));
+            return Err(format!(
+                "there is an agent {name} already{}",
+                left.unwrap_or_default()
+            ));
         };
         vacant.insert(Agent {
             title: label,
@@ -720,23 +723,31 @@ impl Agents {
         if let Err(why) = made {
             // What a checkout cut short left (its branch stays) would have
             // the name refused from then on.
-            if ours {
-                Self::drop_worktree(&repo, &path, name);
-            }
+            let left = ours
+                .then(|| Self::drop_worktree(&repo, &path, name))
+                .flatten();
             let _ = std::fs::remove_dir(&path);
-            return Err(why);
+            return Err(why + &left.unwrap_or_default());
         }
         Ok((path, repo, base))
     }
 
     /// Takes away agent `name`'s worktree at `path` of `repo`, and its
-    /// branch, as far as it can.
-    fn drop_worktree(repo: &Path, path: &Path, name: &str) {
-        let _ = git(
-            repo,
-            &["worktree", "remove", "--force", &path.display().to_string()],
-        );
-        let _ = git(repo, &["branch", "-D", &format!("imux/agent/{name}")]);
+    /// branch, as far as it can: what is left, to be said after why it was
+    /// taken away.
+    fn drop_worktree(repo: &Path, path: &Path, name: &str) -> Option<String> {
+        let at = path.display().to_string();
+        let branch = format!("imux/agent/{name}");
+        let folder = git(repo, &["worktree", "remove", "--force", &at]);
+        let gone = git(repo, &["branch", "-D", &branch]);
+        let mut left = Vec::new();
+        if folder.is_err() && path.exists() {
+            left.push(format!("its worktree {at}"));
+        }
+        if gone.is_err_and(|why| !why.contains("not found")) {
+            left.push(format!("its branch {branch}"));
+        }
+        (!left.is_empty()).then(|| format!(" (left in {}: {})", repo.display(), left.join(", ")))
     }
 
     /// The agent named in `params`.

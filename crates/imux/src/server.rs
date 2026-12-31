@@ -6769,6 +6769,11 @@ impl Session {
                 {
                     let why = session.not_opened();
                     session.manager.say(format!("script: {why}"));
+                    // A task's, its end told as any's.
+                    if hold {
+                        let said = format!("task not started: {why}");
+                        let _ = session.post_notice("error", None, &said, None, "script");
+                    }
                 }
             }),
             // What the terminal does next (its output, its exit) is heard

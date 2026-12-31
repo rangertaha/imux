@@ -104,6 +104,21 @@ pub fn thread<T: Send + 'static>(
         .map_err(|err| format!("no thread to be had: {err}"))
 }
 
+/// `run` on a thread of `scope`'s, or here and now where there is none to
+/// be had: what it gave, then.
+///
+/// # Errors
+///
+/// What `run` gave, done on this thread.
+pub fn scoped<'scope, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    run: impl FnOnce() -> T + Copy + Send + 'scope,
+) -> Result<std::thread::ScopedJoinHandle<'scope, T>, T> {
+    std::thread::Builder::new()
+        .spawn_scoped(scope, run)
+        .map_err(|_| run())
+}
+
 /// Stops `child` and what it left running in its group (a child started
 /// by [`own_group`]), and waits for it: the error if the group could not
 /// be stopped (one already gone is stopped).

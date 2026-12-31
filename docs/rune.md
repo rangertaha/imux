@@ -223,8 +223,8 @@ output and exit code. `name` is the command when left out, and `cwd` is
 taken from the script's folder. With `pane: true` it runs in a terminal
 pane of its own instead, in the same folder, to watch and type into;
 `done` is not told then: the pane stays and shows how it ended, till a key
-closes it. One that cannot start has a notice too, and its `done` is told why,
-and -1. `imux::run`'s bounds hold: a viewer's call starts none, and 32 programs run at most.
+closes it. One that cannot start has a notice too; beside the session, its
+`done` is told why, and -1. `imux::run`'s bounds hold: a viewer's call starts none, and 32 programs run at most.
 
 ```rust
 imux::define("build", |args| imux::task(#{ name: "build", command: "cargo build" }));

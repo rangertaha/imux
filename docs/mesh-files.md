@@ -80,7 +80,8 @@ What lands, lands safely:
 - A name in the tree is plain parts only (no `..`, nothing absolute),
   and nothing is written through a link, one there already or one the
   tree made.
-- Each file is written as `.NAME.imux-part` beside its place and moved
+- Each file is written as `.NAME.imux-part` (a very long name cut short)
+  beside its place and moved
   over it once whole: never half a file. One copy lands on a file at a
   time (`.NAME.imux-lock` held while it does); a second at once is
   refused, `another copy lands there now`.

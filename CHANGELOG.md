@@ -259,6 +259,12 @@ version may break things).
   that cannot start says so in a notice, and tells its `done`.
 - zsh's prompt no longer grows by a mark at each Enter. The hooks work under
   `ksharrays` and `emulate sh`, and after `.zshrc` sets `precmd_functions` anew.
+- The shell hooks print no errors where a prompt or a list of hooks is readonly,
+  and zsh's are put back after `.zshrc` unsets either list or sets it anew.
+- The fleet extension no longer ends when the system has no more threads for it.
+- `imux cp` takes file names up to the system's own limit, and `--` before a name
+  that begins with a dash.
+- A failed `agent.spawn` says what it could not take away of its worktree.
 - The secret a pane's shell signs its marks with is not exported with `PS1` under
   `set -a`, in bash or zsh.
 - A session no longer ends when its log cannot be written, on a full disk.

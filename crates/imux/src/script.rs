@@ -2734,10 +2734,13 @@ fn task(def: &Object) {
             if pane {
                 // In the folder it would run in beside the session.
                 let dir = cwd.map_or_else(|| r.script.dir.clone(), |cwd| r.script.dir.join(cwd));
-                if !dir.is_dir() {
-                    return Err(format!("no such folder: {}", dir.display()));
-                }
                 let chain = r.chain;
+                if !dir.is_dir() {
+                    let why = format!("no such folder: {}", dir.display());
+                    let said = format!("task {name} not started: {why}");
+                    r.queue(Action::Notice("error".to_owned(), said, chain));
+                    return Err(why);
+                }
                 r.queue(Action::Open(command, Some(dir), true, chain));
                 return Ok(());
             }

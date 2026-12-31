@@ -457,10 +457,18 @@ pub fn unquoted(name: &str) -> &str {
 
 /// Runs a program (its words) and gives what it printed.
 /// What a source's thread found: its error when the thread panicked.
-fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
-    handle
-        .join()
-        .unwrap_or_else(|_| Err("its thread panicked".to_owned()))
+/// One asked on this thread, no other to be had, has its answer already.
+fn joined<T>(
+    asked: Result<std::thread::ScopedJoinHandle<'_, Result<T, String>>, Result<T, String>>,
+) -> Result<T, String> {
+    asked.map_or_else(
+        |answer| answer,
+        |handle| {
+            handle
+                .join()
+                .unwrap_or_else(|_| Err("its thread panicked".to_owned()))
+        },
+    )
 }
 
 /// Runs a source's program: shared by the sources' threads, each asked
@@ -505,16 +513,18 @@ impl Fleet {
                 .sources
                 .kube
                 .iter()
-                .map(|(name, source)| scope.spawn(move || kube_pods(name, source, run)))
+                .map(|(name, source)| {
+                    imux_kernel::process::scoped(scope, move || kube_pods(name, source, run))
+                })
                 .collect();
             let docker = docker_words
                 .as_ref()
-                .map(|words| scope.spawn(move || run(words)));
+                .map(|words| imux_kernel::process::scoped(scope, move || run(words)));
             let commands: Vec<_> = self
                 .sources
                 .command
                 .values()
-                .map(|source| scope.spawn(move || run(&source.command)))
+                .map(|source| imux_kernel::process::scoped(scope, move || run(&source.command)))
                 .collect();
             (
                 kube.into_iter().map(joined).collect::<Vec<_>>(),
