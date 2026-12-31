@@ -31,9 +31,13 @@ pub fn given<T>(
 ) -> Result<Option<T>, String> {
     match params.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => read(value)
-            .map(Some)
-            .ok_or_else(|| format!("\"{key}\" is {what}, not {}", kind(value))),
+        Some(value) => read(value).map(Some).ok_or_else(|| match value {
+            // A list of text with a number in it is a list all the same.
+            Value::Array(_) | Value::Object(_) if what.starts_with(kind(value)) => {
+                format!("\"{key}\" is {what}, all of it")
+            }
+            _ => format!("\"{key}\" is {what}, not {}", kind(value)),
+        }),
     }
 }
 
@@ -209,7 +213,10 @@ mod tests {
         assert!(flag(&params, "hold").is_err());
         assert_eq!(flag(&params, "split"), Ok(true));
         assert_eq!(flag(&params, "missing"), Ok(false));
-        assert!(words(&params, "command").is_err());
+        assert_eq!(
+            words(&params, "command"),
+            Err("\"command\" is a list of text, all of it".to_owned())
+        );
         assert_eq!(
             words(&params, "words"),
             Ok(vec!["ls".to_owned(), "-l".to_owned()])

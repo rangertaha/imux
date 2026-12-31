@@ -98,6 +98,44 @@ async fn until(heard: &Heard, done: impl Fn(&(String, Value)) -> bool) {
     panic!("never heard it: {:?}", heard.lock().unwrap());
 }
 
+/// An event reaches a peer nothing has connected to yet: it is called.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_calls_the_peers_not_connected() {
+    let (a_key, b_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let (a, b) = (a_key.public().to_peer_id(), b_key.public().to_peer_id());
+    let (b_node, b_heard) = node(
+        &format!(
+            "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\nsubscribe = [\"message\"]\n\
+             [peer.a]\nid = \"{a}\"\npublish = [\"message\"]\n"
+        ),
+        b_key,
+    )
+    .await;
+    let (a_node, _) = node(
+        &format!(
+            "[peer.b]\nid = \"{b}\"\naddr = [\"{}\"]\n",
+            b_node.listening[0]
+        ),
+        a_key,
+    )
+    .await;
+    let (reply, answer) = oneshot::channel();
+    a_node
+        .asks
+        .send(Ask::Publish {
+            topic: "message".into(),
+            data: json!({"text": "first"}),
+            reply,
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer.await.unwrap(), Ok(()));
+    until(&b_heard, |(topic, data)| {
+        topic == "message" && data.to_string().contains("first")
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn events_are_taken_from_those_allowed_and_revocations_hold() {
     let (a_key, b_key, c_key) = (

@@ -249,6 +249,16 @@ version may break things).
 
 - What a pane wrote just as the store began to archive it could be missing from
   the archive.
+- `:uname "ann"` names you ann. The quotes were in the name.
+- Chat, `share`d events and `mesh.say` reach a peer nothing had connected to
+  yet: one with an `addr` in mesh.toml is called. They were lost, and nothing
+  said so.
+- `Y` on an iterm's block copies its command. It copied its output, as `y` does.
+- `imux forward` and `imux mesh proxy --via` say at their start that no peer
+  has the name given. It showed only once something connected.
+- A `:forward`, `:proxy` or `:cp` pane brought back after its session was
+  renamed asks that session for the mesh's settings, not one that has taken
+  its old name since.
 - Output with no newline at its end stays shown in an iterm once the next
   command is sent, in a shell without command marks (`sh`) too.
 - `chat; split h` runs both commands, and so does any other that takes text

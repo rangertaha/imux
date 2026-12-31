@@ -156,18 +156,23 @@ impl Events {
 
 impl Net {
     /// Says `said`, signed by `author`, to every peer connected and let
-    /// in, each passing it on.
+    /// in, each passing it on: the event, for [`Net::say_to`], and how
+    /// many it goes to.
     ///
     /// # Errors
     ///
-    /// When there is none, or the key does not sign.
-    pub fn publish(&self, said: &[u8], author: &dyn Signer) -> Result<(), String> {
+    /// When the key does not sign.
+    pub fn publish(&self, said: &[u8], author: &dyn Signer) -> Result<(Signed, usize), String> {
         let event = Signed::new(said, author)?;
         held(&self.inner.said).new_one(event.id(), Instant::now());
-        if self.inner.send_on(&event, None) == 0 {
-            return Err("no peer is connected".to_owned());
-        }
-        Ok(())
+        let to = self.inner.send_on(&event, None);
+        Ok((event, to))
+    }
+
+    /// Says `event` to `peer`, called when it is not connected: lost when
+    /// it does not answer.
+    pub fn say_to(&self, peer: PeerId, event: Signed) {
+        self.inner.send_event(peer, event);
     }
 
     /// Says `said` to `peer` alone, again and again until it has it or is
@@ -238,9 +243,6 @@ impl Inner {
     }
 
     fn send_event(self: &Arc<Self>, peer: PeerId, event: Signed) {
-        let Some(link) = self.linked(&peer) else {
-            return;
-        };
         let turns = Arc::clone(
             held(&self.said)
                 .sending
@@ -250,8 +252,13 @@ impl Inner {
         let Ok(turn) = turns.try_acquire_owned() else {
             return;
         };
+        let inner = Arc::clone(self);
         tokio::spawn(async move {
-            let _ = tokio::time::timeout(SEND_WAIT, say(&link, &event)).await;
+            let said = async { say(&inner.reach(peer).await?, &event).await };
+            tokio::select! {
+                _ = tokio::time::timeout(SEND_WAIT, said) => {}
+                () = inner.ended.cancelled() => {}
+            }
             drop(turn);
         });
     }

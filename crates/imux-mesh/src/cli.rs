@@ -1197,11 +1197,12 @@ impl Extension {
             words
         };
         let title = [&[name.to_owned()], &words[..]].concat().join(" ");
+        // No session named: the pane's own is found whatever its name is by
+        // the time it is brought back.
         let mut command = vec![
             self.imux.display().to_string(),
             "mesh".to_owned(),
             name.to_owned(),
-            format!("--target={}", self.session.name),
         ];
         command.extend(words);
         let mut asked = json!({ "command": command, "name": title, "hold": true });
@@ -3004,9 +3005,10 @@ fn copy_there(cli: &Cli) -> Result<(), String> {
     )]
     let rate = (done.sent as f64 / secs) as u64;
     eprintln!(
-        "{} in {secs:.1} s ({}/s)",
-        done.said(),
-        crate::files::bytes(rate)
+        "{} in {secs:.1} s ({}/s){}",
+        done.copied(),
+        crate::files::bytes(rate),
+        done.refusals()
     );
     if done.refused.is_empty() {
         Ok(())

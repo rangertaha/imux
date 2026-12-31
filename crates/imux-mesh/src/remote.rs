@@ -479,7 +479,10 @@ pub(crate) fn forward(
             asked.service.said()
         );
         let one = |conn| forward_one(&link, asked, conn);
-        each(&listener, "imux forward", usize::MAX, one).await;
+        tokio::select! {
+            () = each(&listener, "imux forward", usize::MAX, one) => {}
+            () = say_unknown(&link, "imux forward", &asked.node) => {}
+        }
         Ok(())
     })
 }
@@ -500,15 +503,33 @@ pub(crate) fn proxy(
                 .unwrap_or_default()
         );
         let one = |conn| proxy_one(&link, via, conn);
-        each(
+        let serving = each(
             &listener,
             "imux mesh proxy",
             crate::forward::socks::MOST,
             one,
-        )
-        .await;
+        );
+        match via {
+            Some(via) => tokio::select! {
+                () = serving => {}
+                () = say_unknown(&link, "imux mesh proxy", via) => {}
+            },
+            None => serving.await,
+        }
         Ok(())
     })
+}
+
+/// Says, as `name`, that no peer is called `node`, when none is: a
+/// mistyped name shows before the first connection fails. Goes on
+/// waiting, never an end: one may become known yet.
+async fn say_unknown(link: &Link, name: &str, node: &str) {
+    if let Err(why) = link.look(node, "mesh.peers", json!({})).await
+        && why.contains("no such peer")
+    {
+        eprintln!("{name}: {why}");
+    }
+    std::future::pending::<()>().await;
 }
 
 /// One connection to the proxy: where it asks to go, its stream opened on

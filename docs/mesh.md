@@ -288,7 +288,9 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    node `subscribe`s to it; else it is dropped, and audited.
    Taken events are published in the
    session as `mesh.event.TOPIC` with who sent them; `message` is
-   a notice (`mesh.say`). `share` sends a session's events out.
+   a notice (`mesh.say`). `share` sends a session's events out. An
+   event goes to the peers connected, and those `mesh.toml` gives an
+   `addr` are called for it; one that does not answer misses it.
    `mesh.revoke` revokes a peer here (closed at once, kept across
    restarts, in imux's own database and in imux store's
    too, over whatever the configuration says: as a peer or a hub; no

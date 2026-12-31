@@ -519,9 +519,13 @@ impl Chat {
         Ok(id)
     }
 
-    /// `uname NAME`.
+    /// `uname NAME`, in quotes or not.
     pub(crate) fn rename(&mut self, name: &str, now: u64) -> Result<String, String> {
         self.activate(now);
+        let name = name
+            .strip_prefix('"')
+            .and_then(|name| name.strip_suffix('"'))
+            .unwrap_or(name);
         let name = short(name.trim_start_matches('@'));
         if name.is_empty() || name.contains(char::is_whitespace) {
             return Err("uname NAME: one word".to_owned());
@@ -1451,6 +1455,11 @@ mod tests {
         assert!(ann.typed("/uname annie", 1000).is_ok());
         assert_eq!(ann.name(), "annie");
         assert!(ann.typed("/uname two words", 1000).is_err());
+        assert!(ann.typed("/uname \"\"", 1000).is_err());
+        assert_eq!(
+            ann.typed("/uname \"annie\"", 1000),
+            Ok("you are annie in the chat".to_owned())
+        );
         assert!(ann.typed("/status busy", 1000).is_ok());
         ann.heard(
             "chat.presence",

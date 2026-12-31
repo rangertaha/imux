@@ -939,7 +939,7 @@ impl Transport {
     }
 
     /// Publishes `payload`, signed by this node.
-    fn publish(&self, payload: &str) -> Result<(), String> {
+    fn publish(&self, payload: &str) -> Result<(crate::wg::net::Signed, usize), String> {
         if payload.len() > MOST_EVENT {
             return Err("too long".to_owned());
         }
@@ -1550,8 +1550,12 @@ impl Node {
         let told = self.publish("revoke", &json!({ "id": id.to_string(), "why": why }));
         Ok(json!({
             "revoked": id.to_string(),
-            "told": told.is_ok(),
-            "why_not": told.err(),
+            "told": told == Ok(true),
+            "why_not": match told {
+                Ok(true) => None,
+                Ok(false) => Some("no peer is connected: those with an address are called".to_owned()),
+                Err(why) => Some(why),
+            },
         }))
     }
 
@@ -1924,7 +1928,7 @@ impl Node {
                 self.open(node, protocol, header, reply);
             }
             Ask::Publish { topic, data, reply } => {
-                let _ = reply.send(self.publish(&topic, &data));
+                let _ = reply.send(self.publish(&topic, &data).map(drop));
             }
             Ask::Revoke { peer, why, reply } => {
                 let _ = reply.send(self.revoke_asked(&peer, &why));
@@ -2390,13 +2394,38 @@ impl Node {
         }
     }
 
-    /// Publishes `data` on mesh topic `topic`.
-    fn publish(&mut self, topic: &str, data: &Value) -> Result<(), String> {
+    /// Publishes `data` on mesh topic `topic`: to the peers connected, and
+    /// to those the configuration gives an address, called now. Whether
+    /// any was connected.
+    fn publish(&mut self, topic: &str, data: &Value) -> Result<bool, String> {
         // Its time signed with it: a copy sent again later is stale.
         let payload = json!({ "topic": topic, "data": data, "at_ms": now_ms() }).to_string();
-        self.net
+        let (event, to) = self
+            .net
             .publish(&payload)
-            .map_err(|err| format!("{topic}: {err}"))
+            .map_err(|err| format!("{topic}: {err}"))?;
+        // The file's own, never every node a certificate admits: those are
+        // many, and hear it through the hubs.
+        let away: Vec<PeerId> = self
+            .file
+            .peers
+            .values()
+            .filter(|peer| !peer.addrs.is_empty())
+            .map(|peer| peer.id)
+            .filter(|id| self.config.peers.values().any(|peer| peer.id == *id))
+            .filter(|id| !self.net.wg.is_connected(id))
+            .collect();
+        if to == 0 && away.is_empty() {
+            return Err(format!("{topic}: no peer is connected"));
+        }
+        for peer in away {
+            let event = event.clone();
+            self.reach(
+                peer,
+                Box::new(move |node: &mut Self| node.net.wg.say_to(peer, event)),
+            );
+        }
+        Ok(to > 0)
     }
 
     /// An event heard: taken (and passed on) when its author, proved by

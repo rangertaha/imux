@@ -884,6 +884,8 @@ fn perf_tools(session: &Value) -> Vec<Value> {
 /// method, `of` passed as its `session`.
 fn perf_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
     let method = format!("perf.{}", name.trim_start_matches("perf_"));
+    // Said by the name given here, not the store's.
+    imux_kernel::params::text(args, "of")?;
     let mut params = args.clone();
     if let Some(params) = params.as_object_mut() {
         params.remove("session");

@@ -70,8 +70,8 @@ source writes it on one, as the examples further down are.)
   row), `checks` (`options` as checkboxes, any checked: a list is sent),
   `bool` (a toggle), `password` (typed hidden, Ctrl+r shows it; `least`
   characters), `slider` (`min`, `max`, `step`) or `date` (`2026-12-13`,
-  `min` and `max` days if given; the arrows step it a day or a week,
-  PageUp and PageDown a month). `required` (of a `string`, `number` or
+  `min` and `max` days if given; the arrows go a day or a week,
+  PageUp and PageDown a month, and Enter picks the day). `required` (of a `string`, `number` or
   `password`), `message` (what a refused `number` or `password` says),
   `default` (for `checks` a list) and `from` are optional. `from` names a column: the field
   starts with the row's cell in it, so an edit form shows what is there.

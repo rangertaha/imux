@@ -1600,7 +1600,7 @@ fn files_go_both_ways_only_inside_a_shared_folder_and_only_what_changed() {
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "reads /proc")]
 fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
-    use std::io::{Read as _, Write as _};
+    use std::io::{BufRead as _, Read as _, Write as _};
     let (a, b) = (Node::new("forwarda"), Node::new("forwardb"));
     let (a_id, b_id) = (a.id(), b.id());
     let tcp = || {
@@ -1813,8 +1813,11 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     ]);
     assert!(ran.status.success(), "{ran:?}");
     drop(connect(local));
-    assert!(a.imux(&["kill", "-t", a.name, "--keep"]).status.success());
-    assert!(a.imux(&["new", "-s", a.name, "-d"]).status.success());
+    // Under a new name too.
+    let renamed = format!("{}-too", a.name);
+    assert!(a.imux(&["rename", "-t", a.name, &renamed]).status.success());
+    assert!(a.imux(&["kill", "-t", &renamed, "--keep"]).status.success());
+    assert!(a.imux(&["new", "-s", &renamed, "-d"]).status.success());
     let mut listening = false;
     for _ in 0..150 {
         if std::net::TcpStream::connect(("127.0.0.1", local)).is_ok() {
@@ -1843,6 +1846,11 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
     let mut back = [0; 4];
     conn.read_exact(&mut back).unwrap();
     assert_eq!(&back, b"back");
+    assert!(a.imux(&["rename", "-t", &renamed, a.name]).status.success());
+    a.until("mesh.peers", "{}", |peers| {
+        peers.as_ref().is_ok_and(|peers| peers["id"].is_string())
+    })
+    .unwrap();
     drop(conn);
     // The other way (-R): b listens where it says, and each connection
     // there reaches the service here.
@@ -1981,6 +1989,18 @@ fn a_port_here_reaches_a_service_there_only_where_it_is_let() {
         String::from_utf8_lossy(&out.stderr).contains("not where this node forwards"),
         "{out:?}"
     );
+    // A name no peer has is said at once, nothing connected yet; it
+    // listens still.
+    let local = tcp();
+    let mut mistyped = forward(format!("bb:127.0.0.1:{service_port}"), local);
+    let said = std::io::BufReader::new(mistyped.stderr.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find(|line| line.contains("no such peer"));
+    assert!(said.is_some_and(|said| said.contains("bb")));
+    drop(connect(local));
+    let _ = mistyped.kill();
+    let _ = mistyped.wait();
     let log = b.audit(|log| log.contains("\"forward.connect\""));
     assert!(log.contains("\"forward.connect\""), "{log}");
 }

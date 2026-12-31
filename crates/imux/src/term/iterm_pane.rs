@@ -1151,6 +1151,14 @@ impl Terminal {
                     pane.folded.insert(said.key());
                 }
             }
+            Key::Char('y') if chord.shift => {
+                let Some(command) = said.command.clone().filter(|line| !line.is_empty()) else {
+                    ctx.say("its command was not said: nothing to copy");
+                    return Outcome::Handled;
+                };
+                ctx.say("copied the block's command");
+                return Outcome::Copy(command);
+            }
             Key::Char('y') => {
                 let output = self.block_output(said, blocks.get(n + 1));
                 // Copied, nothing would empty the clipboard.
@@ -1160,14 +1168,6 @@ impl Terminal {
                 }
                 ctx.say("copied the block's output");
                 return Outcome::Copy(output);
-            }
-            Key::Char('Y') => {
-                let Some(command) = said.command.clone().filter(|line| !line.is_empty()) else {
-                    ctx.say("its command was not said: nothing to copy");
-                    return Outcome::Handled;
-                };
-                ctx.say("copied the block's command");
-                return Outcome::Copy(command);
             }
             Key::Char('r') => {
                 let Some(command) = said.command.clone() else {

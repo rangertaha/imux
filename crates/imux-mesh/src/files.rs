@@ -722,9 +722,15 @@ impl Done {
         }
     }
 
-    /// In words, for the person.
+    /// In words, for the person: what was copied, then what was refused.
     #[must_use]
     pub fn said(&self) -> String {
+        self.copied() + &self.refusals()
+    }
+
+    /// What was copied, in a line.
+    #[must_use]
+    pub fn copied(&self) -> String {
         use std::fmt::Write as _;
         let mut said = format!(
             "{} file{}, {} sent, {} already there",
@@ -739,6 +745,14 @@ impl Done {
         if self.same > 0 {
             let _ = write!(said, ", {} unchanged", self.same);
         }
+        said
+    }
+
+    /// Those refused, each on a line after [`Done::copied`]'s.
+    #[must_use]
+    pub fn refusals(&self) -> String {
+        use std::fmt::Write as _;
+        let mut said = String::new();
         for refused in &self.refused {
             let _ = write!(said, "\nrefused: {refused}");
         }

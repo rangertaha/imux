@@ -4549,6 +4549,15 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     // hidden; Escape back to the box.
     client.type_in("\x1b[1;5A");
     client.shows("the blocks walked", |shown| shown.contains("blocks: j/k"));
+    // `Y` copies its command, `y` what it said.
+    client.type_in("Y");
+    wait_for("its command copied", || {
+        client.copied().as_deref() == Some("read -p 'name? ' n; echo hi-$n")
+    });
+    client.type_in("y");
+    wait_for("its output copied", || {
+        client.copied().is_some_and(|said| said.contains("hi-bob"))
+    });
     client.type_in("\r");
     client.shows("the block folded", |shown| !shown.contains("hi-bob"));
     client.type_in("\x1b");
