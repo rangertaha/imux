@@ -6658,7 +6658,7 @@ fn a_note_s_editor_undone_has_the_note_and_its_name() {
         editor(&session).is_some_and(|pane| read_pane(&session, pane).contains("zebra crossing"))
     });
     let pane = editor(&session).unwrap();
-    session.call("pane.close", &format!(r#"{{"pane":{pane}}}"#));
+    closed_by_hand(&session, pane);
     std::thread::sleep(Duration::from_secs(3));
     let out = session.imux(&["run", "-t", "noteundo", "undo"]);
     assert!(out.status.success(), "{out:?}");
@@ -6674,7 +6674,7 @@ fn a_note_s_editor_undone_has_the_note_and_its_name() {
     );
     // Deleted meanwhile: `undo` goes on, a shell where its editor was.
     let pane = editor(&session).unwrap();
-    session.call("pane.close", &format!(r#"{{"pane":{pane}}}"#));
+    closed_by_hand(&session, pane);
     session.call("note.delete", &format!(r#"{{"id":"{id}"}}"#));
     let out = session.imux(&["run", "-t", "noteundo", "undo"]);
     assert!(out.status.success(), "{out:?}");
@@ -6704,6 +6704,13 @@ fn a_wrapped_program_that_takes_a_quit_runs_on() {
     assert_eq!(status_of(&session, pane)["exited"], false);
 }
 
+/// Pane `pane` closed as a person closes it, for `undo` to bring back.
+fn closed_by_hand(session: &Session, pane: u64) {
+    session.call("pane.focus", &format!(r#"{{"pane":{pane}}}"#));
+    let out = session.imux(&["run", "-t", &session.name, "kill"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// A command brought back starts in the folder it was started in, not
 /// the one it went to itself: it goes there again.
 #[cfg(target_os = "linux")]
@@ -6722,18 +6729,27 @@ fn a_command_undone_starts_where_it_was_started() {
     wait_for("it in its folder", || {
         read_pane(&session, pane).contains("in web")
     });
-    session.call("pane.close", &format!(r#"{{"pane":{pane}}}"#));
+    closed_by_hand(&session, pane);
     let out = session.imux(&["run", "-t", "undocwd", "undo"]);
     assert!(out.status.success(), "{out:?}");
-    wait_for("it there again", || {
+    let back = || {
         session
             .call("pane.list", "{}")
             .as_array()
             .unwrap()
             .iter()
-            .filter(|pane| pane["title"] == "dev")
-            .filter_map(|pane| pane["pane"].as_u64())
-            .any(|pane| read_pane(&session, pane).contains("in web"))
+            .find(|pane| pane["title"] == "dev")
+            .and_then(|pane| pane["pane"].as_u64())
+    };
+    wait_for("it back", || back().is_some());
+    let pane = back().unwrap();
+    // It is not run again until told to.
+    wait_for("it asks", || read_pane(&session, pane).contains("Enter"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!read_pane(&session, pane).contains("in web"));
+    session.call("pane.type", &format!(r#"{{"pane":{pane},"text":"\n"}}"#));
+    wait_for("it there again", || {
+        read_pane(&session, pane).contains("in web")
     });
 }
 
@@ -8220,6 +8236,68 @@ fn an_iterm_shows_output_that_ends_without_a_newline() {
             .iter()
             .all(|what| line(shown, what))
     });
+}
+
+/// Bash, resized, draws its prompt again over output that ended without a
+/// newline: neither that prompt nor what is typed at it is that output.
+#[test]
+fn an_iterm_takes_no_prompt_drawn_again_for_output() {
+    let session = with_iterm("iterm-redrawn", bash());
+    let mut client = Attached::to(&session, 24, 100);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    client.type_in("printf 'the answer is %s' 42\r");
+    client.shows("its output", |shown| shown.contains("the answer is 42"));
+    // Narrower, then as wide again.
+    for line in ["split h", "open"] {
+        session.imux(&["run", "-t", &session.name, line]);
+    }
+    client.shows("narrower", |shown| !shown.contains("the answer is 42"));
+    session.imux(&["run", "-t", &session.name, "kill"]);
+    wait_for("alone again", || {
+        session.call("pane.list", "{}").as_array().unwrap().len() == 1
+    });
+    client.type_in("true rm -rf secret\r");
+    client.shows("the next one's header", |shown| {
+        shown.contains("❯ true rm -rf secret")
+    });
+    let shown = client.shown();
+    assert_eq!(shown.matches("true rm").count(), 1, "{shown}");
+}
+
+/// Output without a newline stays shown with the shell's own editor, and
+/// in a shell without marks, once the next command is sent.
+#[test]
+fn output_without_a_newline_stays_in_any_iterm() {
+    let line = |shown: &str, what: &str| shown.lines().any(|line| line.trim_end() == what);
+    for (name, shell) in [
+        ("unended-editor", bash()),
+        ("unended-bare", "/bin/dash".into()),
+    ] {
+        let session = with_iterm(name, &shell);
+        let mut client = Attached::to(&session, 24, 100);
+        if name == "unended-editor" {
+            wait_for("the shell hooked", || {
+                session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+            });
+            session.imux(&["run", "-t", name, "pane iterm editor shell"]);
+        } else {
+            client.shows("blocks off", |shown| shown.contains("no command marks"));
+        }
+        client.type_in("printf 'un%s' ended\r");
+        client.shows("it ended", |shown| shown.contains("unended"));
+        std::thread::sleep(Duration::from_millis(300));
+        client.type_in("printf 'one\\n%s' two\r");
+        client.shows("the next", |shown| line(shown, "one"));
+        std::thread::sleep(Duration::from_millis(300));
+        client.type_in("echo next\r");
+        client.shows("each still there", |shown| {
+            ["unended", "one", "two", "next"]
+                .iter()
+                .all(|what| line(shown, what))
+        });
+    }
 }
 
 /// Who types in a view they follow may answer who else would follow it.

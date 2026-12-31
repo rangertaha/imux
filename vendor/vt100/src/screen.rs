@@ -348,6 +348,13 @@ impl Screen {
         self.grid.all_rows().map(move |row| row.whole_text(width))
     }
 
+    /// Row `n` of [`Self::main_rows`], found without reading the others
+    /// (imux's patch).
+    #[must_use]
+    pub fn main_row(&self, n: usize, width: u16) -> Option<(String, bool)> {
+        self.grid.nth_row(n).map(|row| row.whole_text(width))
+    }
+
     /// The lines the main screen's scrollback keeps, whichever screen is
     /// shown (imux's patch).
     #[must_use]

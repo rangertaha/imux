@@ -269,7 +269,7 @@ impl Row {
         let hides = self.used > width;
         let hidden = cursors.map(|col| {
             let col = col.filter(|col| **col >= len)?;
-            if *col == len && !hides {
+            if *col == len && self.used == width {
                 // After a line that now just fills the row: about to wrap.
                 return None;
             }
@@ -329,6 +329,11 @@ impl Row {
     pub fn wrap(&mut self, wrap: bool) {
         self.wrapped = wrap;
         self.went_on = None;
+        // Hiding only a cursor, it is all here: it goes on as it does now.
+        let went_on = self.joined();
+        if let Some(cut) = self.cut.as_mut().filter(|cut| cut.cells.is_empty()) {
+            cut.went_on = went_on;
+        }
     }
 
     /// Where it went on into the next row, if it did and does: at the edge

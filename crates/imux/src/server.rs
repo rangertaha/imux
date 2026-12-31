@@ -495,28 +495,13 @@ fn ask_first(state: &mut i3tui_tiles::State) {
             saved.remove(term::ALONE);
         }
         let spawn = Spawn::from_saved(Some(&pane.state));
-        if !spawn.command.is_empty()
-            && !spawn.gate
-            && !term::is_shell(&spawn.command)
-            && !forwards(&spawn.command)
+        if !spawn.gate
+            && spawn.done_twice()
             && let Some(saved) = pane.state.as_object_mut()
         {
             saved.insert("ask".to_owned(), true.into());
         }
     }
-}
-
-/// Whether `command` is imux's own way into the mesh (`:forward`,
-/// `:proxy`): it only listens here, so running it again does nothing
-/// twice, and what uses its port expects it back.
-fn forwards(command: &[String]) -> bool {
-    matches!(
-        command,
-        [program, mesh, what, ..]
-            if Path::new(program).file_stem().is_some_and(|name| name == "imux")
-                && mesh == "mesh"
-                && matches!(what.as_str(), "forward" | "proxy")
-    )
 }
 
 /// What a session killed does with its saved layout: said by every way
@@ -8951,7 +8936,12 @@ mod id_tests {
         assert!(held.try_lock().is_ok());
         assert!(runs_held(&dir));
         drop(held);
-        assert!(!runs_held(&dir));
+        // A program another test starts holds a copy of it until it runs.
+        let since = std::time::Instant::now();
+        while runs_held(&dir) {
+            assert!(since.elapsed().as_secs() < 5, "let go");
+            std::thread::yield_now();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

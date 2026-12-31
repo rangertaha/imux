@@ -68,6 +68,9 @@ pub(super) struct Said {
     /// how long it took; and where its output was.
     ended: Option<(Option<u32>, Option<u64>)>,
     output: OutputRows,
+    /// What the output's last row said, when it ended with no newline
+    /// ([`super::row_said`]).
+    unended: u64,
 }
 
 /// The command started at `line` (in `numbering`), `command` as the shell
@@ -87,27 +90,29 @@ pub(super) fn said_started(
         started_ms: now_ms(),
         ended: None,
         output: (None, None),
+        unended: 0,
     });
     while said.len() > KEPT_LINES {
         said.pop_front();
     }
 }
 
-/// The command last started (in `numbering`) ended: `code` after `took`
-/// ms, its output at `output`.
+/// The command last started ended at `at` (in the same numbering):
+/// `code` after `took` ms, its output at `output`.
 pub(super) fn said_ended(
     said: &mut VecDeque<Said>,
     code: Option<u32>,
     took: Option<u64>,
     output: OutputRows,
-    numbering: (u64, u64),
+    at: super::MarkedAt,
 ) {
     if let Some(last) = said.back_mut()
         && last.ended.is_none()
-        && last.numbering == numbering
+        && last.numbering == at.numbering
     {
         last.ended = Some((code, took));
         last.output = output;
+        last.unended = at.said;
     }
 }
 
@@ -130,6 +135,20 @@ type BlockKey = (u64, u64, u64);
 impl Said {
     fn key(&self) -> BlockKey {
         (self.numbering.0, self.numbering.1, self.line.0)
+    }
+
+    /// The end of its output's rows, once it ended, and how much of the
+    /// last is its own when it ended with no newline. A shell resized
+    /// draws its prompt again from the row's start (bash): that row is no
+    /// longer its output then.
+    fn output_end(&self, screen: &vt100::Screen) -> Option<(u64, Option<u16>)> {
+        let (to, cols) = self.output.1?;
+        match cols {
+            Some(cols) if super::row_said(screen, to.saturating_sub(1), cols) != self.unended => {
+                Some((to.saturating_sub(1), None))
+            }
+            cols => Some((to, cols)),
+        }
     }
 
     /// Its command on one line, as its header shows it.
@@ -240,6 +259,17 @@ enum Piece {
 /// and when.
 type Branch = (Instant, Option<PathBuf>, Option<String>);
 
+/// A line sent from the box to a shell without marks.
+struct Sent {
+    /// The row it was sent at, and the numbering that was counted in.
+    row: u64,
+    numbering: (u64, u64),
+    line: String,
+    /// The columns before the prompt there: the output before it, when it
+    /// ended with no newline.
+    unended: u16,
+}
+
 /// An iterm's state beside its terminal's: the box, and how its output
 /// is shown.
 #[derive(Default)]
@@ -286,8 +316,8 @@ pub(super) struct ItermPane {
     shell_editor: bool,
     /// A shell without command marks: the rows the box's lines were sent
     /// at, each drawn as `❯ ` and the line, not the shell's prompt and
-    /// its echo, in the numbering they were counted in.
-    sent: Vec<(u64, String, (u64, u64))>,
+    /// its echo.
+    sent: Vec<Sent>,
     /// The shell's own line may hold what was typed to it (by the shell's
     /// editor, before this pane was an iterm, or a Tab handed to it): it
     /// is emptied before the box sends it anything.
@@ -301,6 +331,8 @@ pub(super) struct ItermPane {
     /// cursor's row while it says only that is the shell waiting, not
     /// output, and is not shown.
     bare_prompt: Option<String>,
+    /// The row's text up to the cursor as that line was sent.
+    bare_row: String,
     /// Last drawn as a terminal, the pane too small for the box: what
     /// comes in (keys, pastes, the mouse) is the terminal's, as what it
     /// shows is, never the box's drawn nowhere.
@@ -614,7 +646,7 @@ impl Terminal {
         let mut parser = self.shared.parser();
         let cursor = row_of(parser.screen());
         let prompt = prompt_from(&parser, &self.shared, hooked, running)
-            .or_else(|| (!hooked && waits_bare(pane, &parser)).then_some(cursor));
+            .or_else(|| (!hooked && waits_bare(pane, &parser).is_some()).then_some(cursor));
         let (out_end, box_rows) = box_size(pane, cursor, prompt, echo, area.height);
         let out_rows = area.height - box_rows - 1;
         pane.out_rows = out_rows;
@@ -1177,7 +1209,7 @@ impl Terminal {
     fn block_output(&self, said: &Said, next: Option<&Said>) -> String {
         let parser = self.shared.parser();
         let screen = parser.screen();
-        let (from, to, cols) = match said.output {
+        let (from, to, cols) = match (said.output.0, said.output_end(screen)) {
             (Some(from), Some((to, cols))) => (from, to, cols),
             _ => (
                 said.line.1,
@@ -1625,11 +1657,22 @@ fn note_sent(pane: &mut ItermPane, parser: &vt100::Parser<Events>, text: &str) {
     if said.is_empty() || !prompted {
         return;
     }
-    pane.bare_prompt = Some(prompt);
-    let first = text.lines().next().unwrap_or_default().to_owned();
+    // The prompt known, after output that ended with no newline; the same
+    // twice over, it is the prompt that changed.
+    let unended = unended_before(pane, &prompt).filter(|_| pane.bare_row != prompt);
+    if unended.is_none() {
+        pane.bare_prompt = Some(prompt.clone());
+    }
+    pane.bare_row = prompt;
+    let line = text.lines().next().unwrap_or_default().to_owned();
     pane.sent
-        .retain(|(at, _, counted)| *at != row || *counted != numbering);
-    pane.sent.push((row, first, numbering));
+        .retain(|sent| sent.row != row || sent.numbering != numbering);
+    pane.sent.push(Sent {
+        row,
+        numbering,
+        line,
+        unended: unended.unwrap_or(0),
+    });
     if pane.sent.len() > SENT_KEPT {
         pane.sent.drain(..pane.sent.len() - SENT_KEPT);
     }
@@ -1649,20 +1692,35 @@ fn sent_at<'a>(
     pane.sent
         .iter()
         .rev()
-        .find(|(at, _, counted)| *at == row && *counted == numbering)
-        .map(|(_, line, _)| line.as_str())
+        .find(|sent| sent.row == row && sent.numbering == numbering)
+        .map(|sent| sent.line.as_str())
 }
 
-/// Whether a shell without marks waits at its prompt: the cursor's row
-/// says what it did when the last line was sent, nothing after it.
-fn waits_bare(pane: &ItermPane, parser: &vt100::Parser<Events>) -> bool {
-    let Some(prompt) = pane.bare_prompt.as_deref() else {
-        return false;
-    };
+/// The columns before the prompt of a shell without marks, in `row`, a
+/// row's text up to the cursor: more than none when it follows output
+/// that ended with no newline. None when the prompt is not at its end.
+fn unended_before(pane: &ItermPane, row: &str) -> Option<u16> {
+    let prompt = pane.bare_prompt.as_deref()?;
+    let before = row.strip_suffix(prompt)?;
+    (!prompt.trim().is_empty()).then(|| i3tui_text::cells::width(before).get())
+}
+
+/// A shell without marks waiting at its prompt: the cursor's row says
+/// what it did when the last line was sent, nothing after it. The columns
+/// before the prompt ([`unended_before`]).
+fn waits_bare(pane: &ItermPane, parser: &vt100::Parser<Events>) -> Option<u16> {
+    let prompt = pane.bare_prompt.as_deref()?;
     let screen = parser.screen();
     let row = row_of(screen);
     let (whole, _) = super::rows_of(screen, row, row + 1, None);
-    !prompt.trim().is_empty() && whole.trim_end() == prompt.trim_end()
+    if !prompt.trim().is_empty() && whole.trim_end() == prompt.trim_end() {
+        return Some(0);
+    }
+    let col = screen.main_cursor_position().1;
+    let (typed, _) = super::rows_of(screen, row, row + 1, Some(col));
+    (whole.trim_end() == typed.trim_end())
+        .then(|| unended_before(pane, &typed))
+        .flatten()
 }
 
 /// Screen row `row` (counted as [`row_of`] counts) drawn in `at`: from the
@@ -1764,15 +1822,17 @@ fn pieces(
     end: u64,
 ) -> (Vec<Piece>, Vec<Said>) {
     let (start, blocks) = shown_blocks(parser, shared, pane, hooked, end);
+    if !hooked {
+        return (bare_pieces(parser, pane, start, end), blocks);
+    }
     let mut out = Vec::new();
     let mut row = start;
     // The end of block `n`'s output on row `at`, where the prompt after it
-    // begins, when it ended with no newline. The shell's editor's box
-    // shows that row whole.
+    // begins, when it ended with no newline.
     let part = |n: Option<usize>, at: u64| {
         let said = &blocks[n?];
-        let (to, cols) = said.output.1?;
-        let shown = !pane.shell_editor && !pane.folded.contains(&said.key());
+        let (to, cols) = said.output_end(parser.screen())?;
+        let shown = !pane.folded.contains(&said.key());
         (shown && to == at + 1 && at >= start).then_some(Piece::Part(at, cols?))
     };
     for (n, said) in blocks.iter().enumerate() {
@@ -1794,8 +1854,49 @@ fn pieces(
     if row < end {
         out.push(Piece::Rows(row, end));
     }
-    out.extend(part(blocks.len().checked_sub(1), end));
+    // The shell's editor's box shows the row its prompt is on whole.
+    if !pane.shell_editor {
+        out.extend(part(blocks.len().checked_sub(1), end));
+    }
     (out, blocks)
+}
+
+/// [`pieces`] from row `start` for a shell without marks: its rows, and
+/// before each line sent the output that ended on its row.
+fn bare_pieces(
+    parser: &vt100::Parser<Events>,
+    pane: &ItermPane,
+    start: u64,
+    end: u64,
+) -> Vec<Piece> {
+    let numbering = (parser.callbacks().resets, parser.screen().epoch());
+    let shown = |row: u64, cols: u16| {
+        (cols > 0 && pane.cleared != Some((numbering, row))).then_some(Piece::Part(row, cols))
+    };
+    let mut out = Vec::new();
+    let mut row = start;
+    for sent in &pane.sent {
+        if sent.numbering == numbering
+            && (row..end).contains(&sent.row)
+            && let Some(part) = shown(sent.row, sent.unended)
+        {
+            if row < sent.row {
+                out.push(Piece::Rows(row, sent.row));
+            }
+            out.push(part);
+            row = sent.row;
+        }
+    }
+    if row < end {
+        out.push(Piece::Rows(row, end));
+    }
+    if !pane.shell_editor
+        && end == row_of(parser.screen())
+        && let Some(cols) = waits_bare(pane, parser)
+    {
+        out.extend(shown(end, cols));
+    }
+    out
 }
 
 /// The last `want` lines of `pieces`, in order.
@@ -2007,6 +2108,20 @@ mod tests {
             started_ms: 0,
             ended: Some((Some(0), Some(5))),
             output: (None, None),
+            unended: 0,
+        }
+    }
+
+    /// A mark in `numbering`.
+    fn at(numbering: (u64, u64)) -> super::super::MarkedAt {
+        super::super::MarkedAt {
+            row: 5,
+            col: 0,
+            top: 0,
+            numbering,
+            erases: 0,
+            alternate: false,
+            said: 0,
         }
     }
 
@@ -2035,7 +2150,7 @@ mod tests {
             Some(2),
             Some(40),
             (Some(2), Some((5, None))),
-            (1, 0),
+            at((1, 0)),
         );
         assert!(
             list[0].ended.is_none(),
@@ -2046,11 +2161,11 @@ mod tests {
             Some(2),
             Some(40),
             (Some(2), Some((5, None))),
-            (0, 0),
+            at((0, 0)),
         );
         assert_eq!(list[0].ended, Some((Some(2), Some(40))));
         // An end said twice is the first's.
-        said_ended(&mut list, Some(0), Some(1), (None, None), (0, 0));
+        said_ended(&mut list, Some(0), Some(1), (None, None), at((0, 0)));
         assert_eq!(list[0].ended, Some((Some(2), Some(40))));
         for n in 0..KEPT_LINES + 3 {
             said_started(&mut list, (n as u64, n as u64 + 1), (0, 0), None, None);

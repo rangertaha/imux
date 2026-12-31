@@ -351,6 +351,15 @@ impl Grid {
             .chain(&self.rows)
     }
 
+    /// Row `n` of [`Self::all_rows`] (imux's patch).
+    pub fn nth_row(&self, n: usize) -> Option<&crate::row::Row> {
+        let kept = self.scrollback.as_ref().map_or(0, |s| s.rows.len());
+        match n.checked_sub(kept) {
+            Some(n) => self.rows.get(n),
+            None => self.scrollback.as_ref()?.rows.get(n),
+        }
+    }
+
     /// Ensures every visible row of scrollback is at least the width of the
     /// screen.
     fn grow_visible_scrollback(scrollback: &mut ScrollbackState, size: Size) {

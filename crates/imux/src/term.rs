@@ -114,8 +114,8 @@ pub(crate) fn size_of(value: &serde_json::Value) -> Option<PaneSize> {
     serde_json::from_value(value.clone()).ok()
 }
 
-/// Marks a gated pane as saved: still there as it is made, no session
-/// came back with it ([`Spawn::alone`]).
+/// Marks a pane as saved: still there as it is made, no session came back
+/// with it ([`Spawn::alone`]).
 pub(crate) const ALONE: &str = "alone";
 
 /// What a terminal pane runs, and where: kept with the layout.
@@ -304,15 +304,32 @@ impl Spawn {
         spawn
     }
 
-    /// What a pane made again alone (`undo`) runs: what would open its
-    /// gate does so only as a session comes back, so it asks instead.
+    /// What a pane made again alone (`undo`) runs: its command once asked
+    /// about, as a session brought back asks ([`Spawn::done_twice`]). What
+    /// would open its gate does so only as a session comes back, so it
+    /// asks instead. A note's editor opens the note again.
     pub(crate) fn alone(mut self, saved: Option<&serde_json::Value>) -> Self {
-        if self.gate && saved.is_some_and(|saved| saved[ALONE] == true) {
+        if saved.is_some_and(|saved| saved[ALONE] == true) {
+            self.ask |= self.gate || (self.note.is_none() && self.done_twice());
             self.gate = false;
             self.restore_gated = false;
-            self.ask = true;
         }
         self
+    }
+
+    /// Whether running it again may do something twice (a deploy, a mail
+    /// sent): a command, not a shell alone, nor imux's own way into the
+    /// mesh (`:forward`, `:proxy`), which only listens here and what uses
+    /// its port expects back.
+    pub(crate) fn done_twice(&self) -> bool {
+        let forwards = matches!(
+            self.command.as_slice(),
+            [program, mesh, what, ..]
+                if std::path::Path::new(program).file_stem().is_some_and(|name| name == "imux")
+                    && mesh == "mesh"
+                    && matches!(what.as_str(), "forward" | "proxy")
+        );
+        !self.command.is_empty() && !is_shell(&self.command) && !forwards
     }
 
     /// The name of what it runs: the program's file name.
@@ -364,6 +381,8 @@ struct MarkedAt {
     /// How many erases came before ([`erases`]).
     erases: u64,
     alternate: bool,
+    /// What its row said up to there ([`row_said`]).
+    said: u64,
 }
 
 impl Events {
@@ -407,6 +426,7 @@ impl vt100::Callbacks for Events {
                 numbering: (self.resets, screen.epoch()),
                 erases: erases(screen),
                 alternate: screen.alternate_screen(),
+                said: row_said(screen, row_of(screen), screen.main_cursor_position().1),
             };
             self.oscs.push((osc, token, at));
         }
@@ -775,7 +795,7 @@ impl Shared {
         let line = lock(&self.line_rows).filter(|(_, numbering, _)| *numbering == at.numbering);
         *lock(&self.prompt_row) = Some((at.row, at.numbering));
         let shown = code.filter(|code| !is_stop(*code));
-        iterm_pane::said_ended(&mut lock(&self.said), shown, took, output, at.numbering);
+        iterm_pane::said_ended(&mut lock(&self.said), shown, took, output, at);
         keep_ended(
             &mut lock(&self.recent),
             Ended {
@@ -2720,6 +2740,7 @@ fn marked_now(shared: &Shared) -> MarkedAt {
         numbering: (parser.callbacks().resets, screen.epoch()),
         erases: erases(screen),
         alternate: screen.alternate_screen(),
+        said: row_said(screen, row_of(screen), screen.main_cursor_position().1),
     }
 }
 
@@ -3828,6 +3849,21 @@ fn row_of(screen: &vt100::Screen) -> u64 {
         .wrapping_add(u64::from(screen.main_cursor_position().0))
 }
 
+/// What the first `cols` columns of row `row` (counted as [`row_of`]
+/// counts) say, as a number to tell by whether they say it still.
+fn row_said(screen: &vt100::Screen, row: u64, cols: u16) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let first = screen
+        .scrolled()
+        .saturating_sub(screen.main_scrollback_len() as u64);
+    let text = row
+        .checked_sub(first)
+        .and_then(|nth| screen.main_row(usize::try_from(nth).ok()?, cols));
+    let mut hasher = DefaultHasher::new();
+    text.map(|(text, _)| text).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The text of rows `from` up to (not with) `to`, counted as [`row_of`]
 /// counts, and how many of them are no longer kept (scrolled out of the
 /// scrollback, or the screen made anew). With `last_cols`, only as many
@@ -4863,7 +4899,7 @@ impl Component for Terminal {
             spawn.cwd = Some(cwd);
         }
         let mut saved = spawn.to_saved();
-        if spawn.gate
+        if (spawn.gate || spawn.done_twice())
             && let Some(saved) = saved.as_object_mut()
         {
             saved.insert(ALONE.to_owned(), true.into());
@@ -5540,6 +5576,18 @@ mod tests {
             again.ask && !again.gate && !again.restore_gated,
             "{again:?}"
         );
+        // A command asks too; a shell, a port forwarded or a note's editor
+        // comes back as it was.
+        let mut saved = serde_json::json!({ "alone": true });
+        let asks = |command: &[&str], saved: &mut serde_json::Value| {
+            saved["command"] = serde_json::json!(command);
+            Spawn::from_saved(Some(saved)).alone(Some(saved)).ask
+        };
+        assert!(asks(&["make", "deploy"], &mut saved));
+        assert!(!asks(&["zsh"], &mut saved));
+        assert!(!asks(&["imux", "mesh", "forward", "bee:80"], &mut saved));
+        saved["note"] = "n1".into();
+        assert!(!asks(&["nvim", "/tmp/n1"], &mut saved));
     }
 
     #[test]
@@ -6164,6 +6212,19 @@ mod tests {
             screen.process(b"NEXT");
             assert_eq!(text_of(&mut screen, 0), "012345NEXT\n", "at {back}");
         }
+        // Not filled, its cursor put just past the edge: the last column.
+        let mut screen = parser(3, 10, 100);
+        screen.process(b"ab\x1b[7G");
+        screen.screen_mut().set_size(size(3), size(6));
+        screen.process(b"X");
+        assert_eq!(text_of(&mut screen, 0), "ab   X\n");
+        // A saved cursor hidden past the edge splits no line gone on.
+        let mut screen = parser(3, 10, 100);
+        screen.process(b"012345\x1b[9G\x1b7\x1b[7G");
+        screen.screen_mut().set_size(size(3), size(6));
+        screen.process(b"NEXT");
+        screen.screen_mut().set_size(size(3), size(10));
+        assert_eq!(text_of(&mut screen, 10), "012345NEXT\n");
     }
 
     /// A cursor past the end of its line is where it was once its pane is
@@ -7229,6 +7290,7 @@ mod tests {
         numbering: (0, 0),
         erases: 0,
         alternate: false,
+        said: 0,
     };
 
     /// A line's rows erased since are another's: what is written there

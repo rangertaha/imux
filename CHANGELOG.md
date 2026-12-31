@@ -132,6 +132,9 @@ version may break things).
 
 ### Changed
 
+- A command `undo` brings back waits for Enter before it runs again, as one in
+  a session brought back does. Shells, `:forward`, `:proxy` and a note's editor
+  come back as they were.
 - Ctrl+C on `imux dag PLAN` stops its tasks: each is interrupted, its pane
   closed 5 s later if it has not ended. They ran on. Ctrl+C again closes
   their panes at once.
@@ -237,6 +240,10 @@ version may break things).
 
 ### Fixed
 
+- What a pane wrote just as the store began to archive it could be missing from
+  the archive.
+- Output with no newline at its end stays shown in an iterm once the next
+  command is sent, in a shell without command marks (`sh`) too.
 - `chat; split h` runs both commands, and so does any other that takes text
   (`note`, `msg`) given none.
 - An agent waiting for new text (`wait_for` with `fresh`) reads whole lines
