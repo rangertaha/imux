@@ -8309,6 +8309,19 @@ fn an_iterm_takes_no_prompt_drawn_again_for_output() {
     assert_eq!(shown.matches("true rm").count(), 1, "{shown}");
 }
 
+/// What went wrong is printed with its control characters written out.
+#[test]
+fn an_error_printed_sends_no_escape_to_the_terminal() {
+    let session = Session::start("err-escape");
+    let out = session
+        .command(&["call", "-t", "err-escape", "no\u{1b}]2;OWN\u{7}pe.x"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(said.contains("OWN") && !said.contains('\u{1b}'), "{said:?}");
+}
+
 /// A file sourced that sets the prompt's command anew drops the hook: the
 /// next command puts it back, and those after are said each with its end.
 #[test]

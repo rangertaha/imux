@@ -795,7 +795,16 @@ fn ready(
     how: &Restore,
     passphrase: &Passphrase,
 ) -> Result<Ready, String> {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    // Another's, made this second, holds what that one set aside.
+    let now = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let free = |stamp: &String| {
+        let mut roots = folders.0.iter().map(|(_, root)| root);
+        !roots.any(|root| root.join(format!("{ASIDE}{stamp}")).exists())
+    };
+    let stamp = std::iter::once(now.clone())
+        .chain((2..100).map(|n| format!("{now}-{n}")))
+        .find(free)
+        .unwrap_or(now);
     // Unpacked whole, inside each folder (so on its disk), before
     // anything here is touched.
     let staging = format!("{STAGED}{}", std::process::id());

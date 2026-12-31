@@ -3276,7 +3276,9 @@ fn main() -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("imux: {why}");
+            // It may be a service's words, or a peer's.
+            let why: Vec<String> = why.lines().map(printable).collect();
+            eprintln!("imux: {}", why.join("\n"));
             ExitCode::FAILURE
         }
     }

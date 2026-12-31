@@ -192,6 +192,14 @@ fn a_restore_over_something_is_refused_or_sets_it_aside() {
             "another"
         );
     }
+    // Again at once: what the first set aside is kept, in its own folder.
+    for _ in 0..3 {
+        new.restore(&file, &how).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(Path::new(aside).join("work.json")).unwrap(),
+        "newer layout"
+    );
     // What was set aside is not in the next backup.
     let said = open(&new.write(), &words(), |(_, path), _, _| {
         assert!(!path.display().to_string().contains(ASIDE), "{path:?}");
