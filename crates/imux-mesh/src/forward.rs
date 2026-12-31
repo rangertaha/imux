@@ -705,6 +705,16 @@ pub fn here(text: &str, host: &str, udp: bool) -> Result<Service, String> {
     if cfg!(not(unix)) {
         return Err(format!("{text}: a port (no Unix sockets on this system)"));
     }
+    // `localhost:8080`, as ssh takes one: never a socket's file so named.
+    if let Some((_, port)) = text.rsplit_once(':')
+        && !text.starts_with("unix:")
+        && !text.contains('/')
+        && port_of(port).is_ok()
+    {
+        return Err(format!(
+            "{text}: a port alone here ({port}, on {host}), or a socket's path"
+        ));
+    }
     let path = text.strip_prefix("unix:").unwrap_or(text);
     let path = std::path::absolute(path).map_err(|err| format!("{text}: {err}"))?;
     let path = path
@@ -1067,6 +1077,9 @@ mod tests {
             here("unix:/tmp/a.sock", "127.0.0.1", false),
             Ok(Service::Unix("/tmp/a.sock".to_owned()))
         );
+        // As ssh takes one: said, never a socket's file so named.
+        assert!(here("localhost:5556", "127.0.0.1", false).is_err());
+        assert!(here("unix:a:5556", "127.0.0.1", false).is_ok());
     }
 
     #[cfg(unix)]

@@ -6155,6 +6155,30 @@ mod tests {
         screen.screen_mut().set_size(size(5), size(10));
         screen.process(b"NEXT");
         assert_eq!(text_of(&mut screen, 0), "0123456789NEXT\n");
+        // One that just fills the narrower pane, there or wide again.
+        for back in [6, 10] {
+            let mut screen = parser(3, 10, 100);
+            screen.process(b"012345");
+            screen.screen_mut().set_size(size(3), size(6));
+            screen.screen_mut().set_size(size(3), size(back));
+            screen.process(b"NEXT");
+            assert_eq!(text_of(&mut screen, 0), "012345NEXT\n", "at {back}");
+        }
+    }
+
+    /// A cursor past the end of its line is where it was once its pane is
+    /// as wide again, nothing of the line hidden meanwhile.
+    #[test]
+    fn a_cursor_a_narrower_pane_moves_goes_back() {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut screen = parser(3, 10, 100);
+        screen.process(b"ab\x1b[8G");
+        screen.screen_mut().set_size(size(3), size(4));
+        assert_eq!(screen.screen().cursor_position(), (0, 3));
+        screen.screen_mut().set_size(size(3), size(10));
+        assert_eq!(screen.screen().cursor_position(), (0, 7));
+        screen.process(b"X");
+        assert_eq!(text_of(&mut screen, 0), "ab     X\n");
     }
 
     #[test]

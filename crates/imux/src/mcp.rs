@@ -1133,7 +1133,7 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         }
         "perf_graph" | "perf_hot" | "perf_compare" => perf_call(dir, name, args),
         "session_overview" => context::overview(dir, args),
-        "list_methods" => Ok(context::list_methods(dir, args)),
+        "list_methods" => context::list_methods(dir, args),
         "call_method" => context::call_method(dir, args),
         "list_services" => context::list_services(dir, args),
         "start_service" => start_service(dir, args),

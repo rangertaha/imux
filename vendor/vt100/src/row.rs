@@ -263,13 +263,27 @@ impl Row {
                 }
             }
         }
-        let hidden = cursors.map(|col| col.map(|col| *col).filter(|col| *col >= len));
         self.whole();
         let went_on = self.joined();
         let width = usize::from(len);
-        let cut = (width > 0 && self.used > width).then(|| {
+        let hides = self.used > width;
+        let hidden = cursors.map(|col| {
+            let col = col.filter(|col| **col >= len)?;
+            if *col == len && !hides {
+                // After a line that now just fills the row: about to wrap.
+                return None;
+            }
+            let was = *col;
+            *col = len.saturating_sub(1);
+            Some(was)
+        });
+        let cut = (width > 0 && (hides || hidden != [None, None])).then(|| {
             // A wide character the edge splits goes whole.
-            let from = width - usize::from(self.cells[width - 1].is_wide());
+            let from = if hides {
+                width - usize::from(self.cells[width - 1].is_wide())
+            } else {
+                self.used
+            };
             Box::new(Cut {
                 from,
                 cells: self.cells[from..self.used].to_vec(),
@@ -281,7 +295,7 @@ impl Row {
         // As wide again as where it wrapped, it wraps; else it goes on into
         // the next all the same. It can have ended a cell short, its next
         // character wide.
-        let went_on = went_on.filter(|_| cut.is_none());
+        let went_on = went_on.filter(|_| !hides);
         self.wrapped = went_on.is_some_and(|at| at.cols == len);
         self.went_on = went_on.filter(|at| at.cols != len);
         self.cut = cut;

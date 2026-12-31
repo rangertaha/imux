@@ -8158,6 +8158,108 @@ fn a_drag_in_an_iterm_copies_a_wrapped_line_as_one() {
     assert_eq!(client.copied(), Some(format!("start-{whole}-end")));
 }
 
+/// Written in a narrower pane, a line is copied as one all the same.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_drag_in_an_iterm_made_wider_leaves_no_blanks_in_a_line() {
+    let session = with_iterm("iterm-wider", bash());
+    let mut client = Attached::to(&session, 20, 100);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    let pane = focused_pane(&session);
+    let beside = session.call("pane.open", r#"{"command":["sleep","60"]}"#)["pane"].clone();
+    session.call("pane.focus", &format!(r#"{{"pane":{pane}}}"#));
+    client.type_in("echo start-$(seq -s- 1 30)-end\r");
+    client.shows("the line", |shown| shown.contains("-end"));
+    session.call("pane.close", &format!(r#"{{"pane":{beside}}}"#));
+    let whole = (1..=30)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("-");
+    let row = |shown: &str, what: &str| {
+        let at = shown.lines().position(|line| line.starts_with(what));
+        at.map(|at| at + 1)
+    };
+    client.shows("the pane wider", |shown| {
+        row(shown, "start-1-2").is_some() && !shown.contains("sleep")
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let shown = client.shown();
+    let from = row(&shown, "start-1-2").unwrap();
+    let to = 1 + shown
+        .lines()
+        .position(|line| line.trim_end().ends_with("-end"))
+        .unwrap();
+    assert!(to > from, "{shown}");
+    client.type_in(&format!(
+        "\x1b[<0;2;{from}M\x1b[<32;30;{to}M\x1b[<32;98;{to}M\x1b[<0;98;{to}m"
+    ));
+    client.shows("it copied", |_| client.copied().is_some());
+    assert_eq!(client.copied(), Some(format!("start-{whole}-end")));
+}
+
+/// Output with no newline at its end is shown to its end, now and after
+/// later commands.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_iterm_shows_output_that_ends_without_a_newline() {
+    let session = with_iterm("iterm-unended", bash());
+    let mut client = Attached::to(&session, 24, 80);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    let line = |shown: &str, what: &str| shown.lines().any(|line| line.trim_end() == what);
+    client.type_in("printf 'un%s' ended\r");
+    client.shows("all of it", |shown| line(shown, "unended"));
+    client.type_in("printf 'one\\n%s' two\r");
+    client.shows("its last line", |shown| line(shown, "two"));
+    client.type_in("echo next\r");
+    client.shows("each still there", |shown| {
+        ["unended", "one", "two", "next"]
+            .iter()
+            .all(|what| line(shown, what))
+    });
+}
+
+/// Who types in a view they follow may answer who else would follow it.
+#[test]
+fn a_follower_who_types_answers_a_follow_question() {
+    let session = configured(
+        "follow-answer",
+        "bindsym $mod+z host view follow ann type\n",
+    );
+    let mut ann = Attached::seeing(&session, 24, 100, Some("ann"));
+    ann.shows("the session", |shown| shown.contains("Input"));
+    let mut cy = Attached::seeing(&session, 24, 100, Some("cy"));
+    cy.shows("the session", |shown| shown.contains("Input"));
+    let mut bob = Attached::seeing(&session, 24, 100, Some("bob"));
+    bob.shows("the session", |shown| shown.contains("Input"));
+    cy.type_in("\x1bz");
+    ann.shows("cy asks", |shown| shown.contains("asks to follow"));
+    ann.type_in("\x1b[A\r");
+    let views = || {
+        let said = session.imux(&["views", "-t", &session.name]);
+        String::from_utf8_lossy(&said.stdout).into_owned()
+    };
+    wait_for("cy follows", || views().contains("followed by cy"));
+    bob.type_in("\x1bz");
+    cy.shows("bob asks", |shown| shown.contains("asks to follow"));
+    cy.type_in("\x1b[A\r");
+    wait_for("bob follows", || views().contains("followed by cy, bob"));
+}
+
+/// A session named that there is not is an error, not one with nothing.
+#[test]
+fn mcp_lists_no_methods_of_a_session_there_is_not() {
+    let session = Session::start("methods");
+    let (text, error) = mcp_tool(&session, "list_methods", &serde_json::json!({}));
+    assert!(!error && text.contains("pane.open"), "{text}");
+    let gone = serde_json::json!({ "session": "gone" });
+    let (text, error) = mcp_tool(&session, "list_methods", &gone);
+    assert!(error && text.contains("gone"), "{text}");
+}
+
 /// A session restored while its script does not run keeps the script's
 /// panes, drawn again once it does.
 #[test]

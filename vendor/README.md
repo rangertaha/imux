@@ -66,7 +66,9 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
   none, as shown.
 - **A full line keeps its last character past a resize**
   (`Grid::set_size`): the wrap it waited for is still to come, where
-  0.18.1 put the cursor back on the character.
+  0.18.1 put the cursor back on the character. A cursor a narrower
+  screen moves goes back once it is as wide again, whether it hid any
+  of the line or not.
 - **The cursor stops at the scroll region's far edge from outside it too**
   (`Grid::row_inc_clamp`, `Grid::row_dec_clamp`), and a backspace after the
   last column with wrapping off goes back from that column.

@@ -222,6 +222,8 @@ enum Line {
     Row(u64),
     /// The header of block `n` (of the blocks read with the rows).
     Header(usize),
+    /// A row's first columns ([`Piece::Part`]).
+    Part(u64, u16),
 }
 
 /// The output's rows in pieces: runs of rows, and blocks' headers.
@@ -229,6 +231,9 @@ enum Line {
 enum Piece {
     Rows(u64, u64),
     Header(usize),
+    /// A row's first columns: an output's end with no newline, the next
+    /// prompt after it on the row.
+    Part(u64, u16),
 }
 
 /// The folder the shell was in and its git branch, as last looked at,
@@ -307,8 +312,14 @@ const SENT_KEPT: usize = 2000;
 
 /// A line of the output, in the order shown: a screen row (counted as
 /// [`row_of`] counts) after the header of a block whose line began
-/// there or before.
+/// there or before, and after the last row of the block before, when
+/// that is the start of the same one.
 type LineKey = (u64, u8);
+
+/// What a [`LineKey`] is of, in the order one row's are shown.
+const PART: u8 = 0;
+const HEADER: u8 = 1;
+const ROW: u8 = 2;
 
 /// A place in the output: its line and column.
 type Spot = (LineKey, u16);
@@ -327,9 +338,9 @@ struct Seen {
 struct RowEnd {
     /// It wraps on to the next row.
     wrapped: bool,
-    /// Its last cell is only the room a wide character left, going on to
-    /// the next row: no text.
-    room: bool,
+    /// How many cells at its end are no text, it going on to the next row:
+    /// the room a wide character left, or a pane since wider.
+    room: u16,
 }
 
 /// Row `row` of `buf` drawn as line `key`: its cells kept while the
@@ -339,7 +350,7 @@ fn keep_chosen(pane: &mut ItermPane, key: LineKey, end: RowEnd, row: Rect, buf: 
     if pane.chosen.is_none() && pane.press.is_none() {
         return;
     }
-    let cells = (row.x..row.right().saturating_sub(u16::from(end.room)))
+    let cells = (row.x..row.right().saturating_sub(end.room))
         .map(|x| buf[(x, row.y)].symbol().to_owned())
         .collect();
     let wrapped = end.wrapped;
@@ -403,7 +414,7 @@ fn chosen_text(seen: &BTreeMap<LineKey, Seen>, a: Spot, b: Spot) -> String {
             }
         }
         let next = chosen_rows.peek().map(|(next, _)| **next);
-        let runs_on = *wrapped && next == Some((key.0 + 1, 1));
+        let runs_on = *wrapped && next.is_some_and(|(row, of)| row == key.0 + 1 && of != HEADER);
         text.push_str(row_end(&line, runs_on));
         if next.is_some() && !runs_on {
             text.push('\n');
@@ -624,8 +635,9 @@ impl Terminal {
         };
         let lines = last_lines(&pieces, want);
         let key_of = |line: &Line| match *line {
-            Line::Row(row) => (row, 1),
-            Line::Header(n) => (blocks[n].line.0, 0),
+            Line::Row(row) => (row, ROW),
+            Line::Part(row, _) => (row, PART),
+            Line::Header(n) => (blocks[n].line.0, HEADER),
         };
         hold_place(pane, &lines, key_of);
         let back = read_back(pane, &lines, selected, out_rows);
@@ -651,6 +663,10 @@ impl Terminal {
                         }
                         None => ends = draw_row(&mut parser, top, row, at, buf),
                     }
+                }
+                Line::Part(row, cols) => {
+                    let at = Rect::new(area.x, y, area.width.min(cols), 1);
+                    let _ = draw_row(&mut parser, top, row, at, buf);
                 }
                 Line::Header(n) => {
                     let said = &blocks[n];
@@ -1669,13 +1685,21 @@ fn draw_row(
     };
     draw_cells(cells, at.x, at.y, at.width, buf);
     let wrapped = u16::try_from(nth).is_ok_and(|nth| screen.row_wrapped(nth));
-    let last = usize::from(at.width).checked_sub(1);
-    let blank = last
-        .and_then(|last| cells.get(last))
-        .is_some_and(|cell| !cell.has_contents() && !cell.is_wide_continuation());
+    let room = (0..at.width)
+        .rev()
+        .take_while(|col| {
+            cells
+                .get(usize::from(*col))
+                .is_none_or(|cell| !cell.has_contents() && !cell.is_wide_continuation())
+        })
+        .count();
     RowEnd {
         wrapped,
-        room: wrapped && blank,
+        room: if wrapped {
+            u16::try_from(room).unwrap_or(at.width)
+        } else {
+            0
+        },
     }
 }
 
@@ -1742,6 +1766,15 @@ fn pieces(
     let (start, blocks) = shown_blocks(parser, shared, pane, hooked, end);
     let mut out = Vec::new();
     let mut row = start;
+    // The end of block `n`'s output on row `at`, where the prompt after it
+    // begins, when it ended with no newline. The shell's editor's box
+    // shows that row whole.
+    let part = |n: Option<usize>, at: u64| {
+        let said = &blocks[n?];
+        let (to, cols) = said.output.1?;
+        let shown = !pane.shell_editor && !pane.folded.contains(&said.key());
+        (shown && to == at + 1 && at >= start).then_some(Piece::Part(at, cols?))
+    };
     for (n, said) in blocks.iter().enumerate() {
         let (from, to) = said.line;
         if from >= end {
@@ -1750,6 +1783,7 @@ fn pieces(
         if row < from {
             out.push(Piece::Rows(row, from));
         }
+        out.extend(part(n.checked_sub(1), from));
         out.push(Piece::Header(n));
         row = row.max(to);
         if pane.folded.contains(&said.key()) {
@@ -1760,6 +1794,7 @@ fn pieces(
     if row < end {
         out.push(Piece::Rows(row, end));
     }
+    out.extend(part(blocks.len().checked_sub(1), end));
     (out, blocks)
 }
 
@@ -1772,6 +1807,7 @@ fn last_lines(pieces: &[Piece], want: usize) -> Vec<Line> {
         }
         match *piece {
             Piece::Header(n) => lines.push(Line::Header(n)),
+            Piece::Part(row, cols) => lines.push(Line::Part(row, cols)),
             Piece::Rows(from, to) => {
                 let mut row = to;
                 while row > from && lines.len() < want {
@@ -1928,19 +1964,19 @@ mod tests {
     #[test]
     fn a_drag_copies_from_its_first_cell_to_its_last_either_way_blanks_dropped() {
         let mut seen = BTreeMap::new();
-        seen.insert((5, 0), cells("❯ ls      "));
-        seen.insert((7, 1), cells("a 漢字 b  "));
-        seen.insert((8, 1), cells("last line "));
-        let from = ((5, 0), 2);
-        let to = ((8, 1), 3);
+        seen.insert((5, HEADER), cells("❯ ls      "));
+        seen.insert((7, ROW), cells("a 漢字 b  "));
+        seen.insert((8, ROW), cells("last line "));
+        let from = ((5, HEADER), 2);
+        let to = ((8, ROW), 3);
         assert_eq!(chosen_text(&seen, from, to), "ls\na 漢字 b\nlast");
         assert_eq!(chosen_text(&seen, to, from), "ls\na 漢字 b\nlast");
         // Within a line, past a wide character.
-        assert_eq!(chosen_text(&seen, ((7, 1), 2), ((7, 1), 5)), "漢字");
+        assert_eq!(chosen_text(&seen, ((7, ROW), 2), ((7, ROW), 5)), "漢字");
         // From a wide character's right half: that character kept, as
         // ending on it keeps it.
-        assert_eq!(chosen_text(&seen, ((7, 1), 3), ((7, 1), 4)), "漢字");
-        assert_eq!(chosen_text(&seen, ((7, 1), 5), ((7, 1), 7)), "字 b");
+        assert_eq!(chosen_text(&seen, ((7, ROW), 3), ((7, ROW), 4)), "漢字");
+        assert_eq!(chosen_text(&seen, ((7, ROW), 5), ((7, ROW), 7)), "字 b");
         // A line wrapped over two rows is one, the blank it wrapped at
         // kept, and ends where it ends.
         let mut long = BTreeMap::new();
@@ -1949,11 +1985,14 @@ mod tests {
                 wrapped,
                 ..cells(text)
             };
-            long.insert((row, 1), seen);
+            long.insert((row, ROW), seen);
         }
-        assert_eq!(chosen_text(&long, ((3, 1), 0), ((5, 1), 9)), "one two\nsix");
-        assert!(covers(Some((to, from)), ((7, 1), 0)));
-        assert!(!covers(Some((from, to)), ((8, 1), 4)));
+        assert_eq!(
+            chosen_text(&long, ((3, ROW), 0), ((5, ROW), 9)),
+            "one two\nsix"
+        );
+        assert!(covers(Some((to, from)), ((7, ROW), 0)));
+        assert!(!covers(Some((from, to)), ((8, ROW), 4)));
         assert!(!covers(None, from));
     }
 

@@ -2012,26 +2012,7 @@ impl Session {
                     Ok(format!("following {name}"))
                 }
             }
-            "answer" => {
-                let asker: u64 = name.parse().map_err(|_| "view answer: which client?")?;
-                // Only an ask still open is answered, and only by someone
-                // in the view it asked: the answer takes it away.
-                let open = self
-                    .pending
-                    .get(&asker)
-                    .filter(|open| own.as_deref() == Some(open.view.as_str()))
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!("view answer: client {asker} asks nothing of your view")
-                    })?;
-                self.pending.remove(&asker);
-                if words.next() == Some("yes") {
-                    self.follow(asker, open);
-                    Ok("they follow your view".to_owned())
-                } else {
-                    Ok("refused".to_owned())
-                }
-            }
+            "answer" => self.view_answer(by, &name, words.next() == Some("yes")),
             "copy" => {
                 let theirs = if self.active == name {
                     self.manager.arrangement()
@@ -2049,6 +2030,32 @@ impl Session {
             }
             "leave" => self.view_leave(by),
             _ => Err("view follow NAME [type] | copy NAME | leave".to_owned()),
+        }
+    }
+
+    /// `view answer CLIENT yes|no`, from client `by`. Only an ask still
+    /// open is answered, and only by someone in the view it asked, or who
+    /// types in it (the question is before them too, and closed once they
+    /// answer): the answer takes it away.
+    fn view_answer(&mut self, by: Option<u64>, asker: &str, yes: bool) -> Result<String, String> {
+        let asker: u64 = asker.parse().map_err(|_| "view answer: which client?")?;
+        let client = by.and_then(|by| self.clients.get(&by));
+        let open = self
+            .pending
+            .get(&asker)
+            .filter(|open| {
+                client.is_some_and(|client| {
+                    client.view == open.view || client.may_input() && client.shown() == open.view
+                })
+            })
+            .cloned()
+            .ok_or_else(|| format!("view answer: client {asker} asks nothing of your view"))?;
+        self.pending.remove(&asker);
+        if yes {
+            self.follow(asker, open);
+            Ok("they follow your view".to_owned())
+        } else {
+            Ok("refused".to_owned())
         }
     }
 

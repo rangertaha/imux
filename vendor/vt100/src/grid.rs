@@ -202,8 +202,10 @@ impl Grid {
         }
 
         // One past the edge of a full line, about to wrap, stays there: on
-        // its last character the next would replace it (imux's patch).
-        let edge = size.cols() - u16::from(size.cols() < self.size.cols());
+        // its last character the next would replace it (imux's patch). A
+        // narrower row that hides more has put it back already.
+        let narrower = size.cols() < self.size.cols();
+        let edge = size.cols() - u16::from(narrower && !keeps);
         for col in [&mut self.pos.col, &mut self.saved_pos.col] {
             if *col != edge {
                 *col = (*col).min(size.cols() - 1);

@@ -191,7 +191,7 @@ pub(super) fn switch_service(dir: &Path, args: &Value, on: bool) -> Result<Strin
 
 /// `list_methods`: the host's methods, with the role each needs, what it
 /// takes and gives; and each service's, by who provides them.
-pub(super) fn list_methods(dir: &Path, args: &Value) -> String {
+pub(super) fn list_methods(dir: &Path, args: &Value) -> Result<String, String> {
     let host: Vec<Value> = crate::api::METHODS
         .iter()
         .map(|method| {
@@ -204,9 +204,12 @@ pub(super) fn list_methods(dir: &Path, args: &Value) -> String {
             })
         })
         .collect();
-    let provided: Vec<Value> = super::socket(dir, args)
-        .and_then(|socket| client::control(&socket, Control::Services))
-        .ok()
+    // A session named is one there is; none named and none running, the
+    // host's own are still listed.
+    let answer =
+        super::socket(dir, args).and_then(|socket| client::control(&socket, Control::Services));
+    let named = args.get("session").is_some_and(|name| !name.is_null());
+    let provided: Vec<Value> = if named { Some(answer?) } else { answer.ok() }
         .and_then(|answer| answer["services"].as_array().cloned())
         .into_iter()
         .flatten()
@@ -220,7 +223,7 @@ pub(super) fn list_methods(dir: &Path, args: &Value) -> String {
                 .map(move |method| json!({ "method": method, "provided_by": by }))
         })
         .collect();
-    json!({ "session": host, "services": provided }).to_string()
+    Ok(json!({ "session": host, "services": provided }).to_string())
 }
 
 /// `call_method {method, params?}`: any method, the session's or a
