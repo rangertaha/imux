@@ -339,7 +339,17 @@ impl Fed for CandleFeed {
         let Some(fields) = line.as_object() else {
             return Err("a line is a JSON object".to_owned());
         };
-        self.look = self.look.read(fields)?;
+        // All of it read before any is taken: a line is, or is not.
+        let look = self.look.read(fields)?;
+        let all: Option<Vec<Candle>> = match fields.get("candles") {
+            Some(all) => {
+                let all = all.as_array().ok_or("candles is a list")?;
+                Some(all.iter().map(candle_of).collect::<Result<_, _>>()?)
+            }
+            None => None,
+        };
+        let one = fields.get("candle").map(candle_of).transpose()?;
+        self.look = look;
         if let Some(title) = fields.get("title") {
             self.title = title.as_str().map(str::to_owned);
         }
@@ -348,9 +358,7 @@ impl Fed for CandleFeed {
             self.look.last = None;
             out.send(json!({"rows": []}));
         }
-        if let Some(all) = fields.get("candles") {
-            let all = all.as_array().ok_or("candles is a list")?;
-            let read: Vec<Candle> = all.iter().map(candle_of).collect::<Result<_, _>>()?;
+        if let Some(read) = all {
             self.candles.clear();
             for candle in read {
                 if self.replace(&candle).is_none() {
@@ -360,8 +368,7 @@ impl Fed for CandleFeed {
             let rows: Vec<Value> = self.candles.iter().map(Placed::row).collect();
             out.send(json!({ "rows": rows }));
         }
-        if let Some(one) = fields.get("candle") {
-            let one = candle_of(one)?;
+        if let Some(one) = one {
             if let Some(row) = self.replace(&one) {
                 out.send(json!({ "upsert": [row] }));
             } else {
@@ -534,10 +541,20 @@ impl Fed for LadderFeed {
         let Some(fields) = line.as_object() else {
             return Err("a line is a JSON object".to_owned());
         };
-        self.look = self.look.read(fields)?;
+        // All of it read before any is taken: a line is, or is not.
+        let look = self.look.read(fields)?;
+        let bids = fields.get("bids").map(levels_of).transpose()?;
+        let asks = fields.get("asks").map(levels_of).transpose()?;
+        let orders = match fields.get("orders") {
+            Some(orders) => Some(orders.as_array().ok_or("orders is a list")?),
+            None => None,
+        };
+        self.look = look;
         if let Some(title) = fields.get("title") {
             self.title = title.as_str().map(str::to_owned);
         }
+        // The last trade forgotten: the ladder is centred on it.
+        let forget = json!({"remove": ["trade"]});
         if fields.get("clear") == Some(&Value::Bool(true)) {
             self.bids.clear();
             self.asks.clear();
@@ -545,10 +562,8 @@ impl Fed for LadderFeed {
             self.last = None;
             out.send(self.book());
             out.send(json!({"orders": []}));
+            out.send(forget.clone());
         }
-        // Both sides read before either is taken: a line is, or is not.
-        let bids = fields.get("bids").map(levels_of).transpose()?;
-        let asks = fields.get("asks").map(levels_of).transpose()?;
         let book = bids.is_some() || asks.is_some();
         self.bids = bids.unwrap_or_else(|| std::mem::take(&mut self.bids));
         self.asks = asks.unwrap_or_else(|| std::mem::take(&mut self.asks));
@@ -562,9 +577,11 @@ impl Fed for LadderFeed {
             let size = number(fields.get("last_size")).unwrap_or(0.0);
             self.last = Some((last, size));
             out.send(json!({"trade": {"price": last, "size": size}}));
+        } else if fields.get("last") == Some(&Value::Null) {
+            self.last = None;
+            out.send(forget);
         }
-        if let Some(orders) = fields.get("orders") {
-            let orders = orders.as_array().ok_or("orders is a list")?;
+        if let Some(orders) = orders {
             self.orders = orders
                 .iter()
                 .enumerate()
@@ -649,7 +666,7 @@ impl Fed for LadderFeed {
     fn commands() -> Vec<(String, String)> {
         vec![(
             "centre".to_owned(),
-            "centre the ladder on the inside market".to_owned(),
+            "centre the ladder on the last trade again".to_owned(),
         )]
     }
 
@@ -1061,6 +1078,43 @@ mod tests {
         let bid = ladder.report()["bid"].clone();
         assert!(ladder.apply(&half, &out).is_err());
         assert_eq!(ladder.report()["bid"], bid);
+    }
+
+    /// A line refused changes nothing: no title, no setting, nothing
+    /// cleared.
+    #[test]
+    fn a_line_refused_is_not_taken_in_part() {
+        let (out, _changes) = feed_channel();
+        let mut chart = CandleFeed::new();
+        let kept = json!({"title": "kept", "candle": ["1", 1, 2, 0.5, 1.5]});
+        assert_eq!(chart.apply(&kept, &out), Ok(()));
+        for bad in [
+            json!({"title": "X", "clear": true, "decimals": 4, "candles": "bad"}),
+            json!({"title": "X", "clear": true, "candles": [["1", 5, 4, 3, 2]]}),
+            json!({"title": "X", "candles": [], "candle": ["1", 5, 4, 3, 2]}),
+        ] {
+            assert!(chart.apply(&bad, &out).is_err(), "{bad}");
+            assert_eq!(chart.title(), Some("kept"));
+            assert_eq!(chart.report()["candles"], 1);
+            assert_eq!(chart.look().decimals, None);
+        }
+        let mut ladder = LadderFeed::new();
+        let kept = json!({"title": "kept", "bids": [[1, 2]], "last": 1});
+        assert_eq!(ladder.apply(&kept, &out), Ok(()));
+        for bad in [
+            json!({"title": "X", "clear": true, "bids": "x"}),
+            json!({"title": "X", "clear": true, "orders": "x"}),
+        ] {
+            assert!(ladder.apply(&bad, &out).is_err(), "{bad}");
+            assert_eq!(ladder.title(), Some("kept"));
+            assert_eq!(ladder.report()["bid"], 1.0);
+        }
+        // The last trade goes with the rest, or on its own.
+        assert_eq!(ladder.apply(&json!({"clear": true}), &out), Ok(()));
+        assert_eq!(ladder.last, None);
+        assert_eq!(ladder.apply(&kept, &out), Ok(()));
+        assert_eq!(ladder.apply(&json!({"last": null}), &out), Ok(()));
+        assert_eq!(ladder.last, None);
     }
 
     /// The candles `times` name, one a line, as the chart orders them.

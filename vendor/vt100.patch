@@ -14,8 +14,8 @@ diff --color -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_inf
  [lib]
  name = "vt100"
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/attrs.rs vt100/src/attrs.rs
---- a/vt100/src/attrs.rs	2026-12-30 16:23:24.870062857 -0500
-+++ vt100/src/attrs.rs	2026-12-30 16:23:24.872488150 -0500
+--- a/vt100/src/attrs.rs	2026-12-31 03:26:15.436795455 -0500
++++ vt100/src/attrs.rs	2026-12-31 03:26:15.439888278 -0500
 @@ -21,6 +21,8 @@
  const TEXT_MODE_ITALIC: u8 = 0b0000_0100;
  const TEXT_MODE_UNDERLINE: u8 = 0b0000_1000;
@@ -88,8 +88,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          attrs.write_fmt(writer)
      }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/callbacks.rs vt100/src/callbacks.rs
---- a/vt100/src/callbacks.rs	2026-12-30 16:23:24.870495272 -0500
-+++ vt100/src/callbacks.rs	2026-12-30 16:23:24.872514196 -0500
+--- a/vt100/src/callbacks.rs	2026-12-31 03:26:15.437390826 -0500
++++ vt100/src/callbacks.rs	2026-12-31 03:26:15.439950951 -0500
 @@ -15,25 +15,14 @@
      fn resize(&mut self, _: &mut crate::Screen, _request: (u16, u16)) {}
      /// This callback is called when the terminal requests the window title
@@ -133,8 +133,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
  impl Callbacks for () {}
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/capture.rs vt100/src/capture.rs
---- a/vt100/src/capture.rs	2026-12-30 16:23:24.870640384 -0500
-+++ vt100/src/capture.rs	2026-12-30 16:23:24.872541170 -0500
+--- a/vt100/src/capture.rs	2026-12-31 03:26:15.437584185 -0500
++++ vt100/src/capture.rs	2026-12-31 03:26:15.440020394 -0500
 @@ -105,21 +105,19 @@
      fn next(&mut self) -> Option<Self::Item> {
          while !self.capture.is_empty() {
@@ -202,8 +202,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          capture: Some(capture),
          width: screen_width,
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/cell.rs vt100/src/cell.rs
---- a/vt100/src/cell.rs	2026-12-30 16:23:24.870786407 -0500
-+++ vt100/src/cell.rs	2026-12-30 16:23:24.872703185 -0500
+--- a/vt100/src/cell.rs	2026-12-31 03:26:15.437720284 -0500
++++ vt100/src/cell.rs	2026-12-31 03:26:15.440214729 -0500
 @@ -53,6 +53,17 @@
          self.attrs = a;
      }
@@ -236,8 +236,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// attribute.
      #[must_use]
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/grid.rs vt100/src/grid.rs
---- a/vt100/src/grid.rs	2026-12-30 16:23:24.870895032 -0500
-+++ vt100/src/grid.rs	2026-12-30 16:23:24.872449565 -0500
+--- a/vt100/src/grid.rs	2026-12-31 03:26:15.437933385 -0500
++++ vt100/src/grid.rs	2026-12-31 03:26:15.439834649 -0500
 @@ -6,12 +6,21 @@
      size: Size,
      pos: Pos,
@@ -387,7 +387,35 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
  
          // Maintain the cursor position relative to the bottom-left corner of
-@@ -174,6 +219,19 @@
+@@ -156,8 +201,14 @@
+             self.saved_pos.row += pos_diff;
+         }
+ 
+-        self.pos.col = self.pos.col.min(size.cols() - 1);
+-        self.saved_pos.col = self.saved_pos.col.min(size.cols() - 1);
++        // One past the edge of a full line, about to wrap, stays there: on
++        // its last character the next would replace it (imux's patch).
++        let edge = size.cols() - u16::from(size.cols() < self.size.cols());
++        for col in [&mut self.pos.col, &mut self.saved_pos.col] {
++            if *col != edge {
++                *col = (*col).min(size.cols() - 1);
++            }
++        }
+         self.scroll_bottom = size.rows() - 1;
+         self.size = size;
+ 
+@@ -165,15 +216,28 @@
+             debug_assert_eq!(self.rows.len(), usize::from(self.size.rows()));
+         }
+         debug_assert!(self.pos.row < self.size.rows());
+-        debug_assert!(self.pos.col < self.size.cols());
++        debug_assert!(self.pos.col <= self.size.cols());
+         debug_assert!(self.saved_pos.row < self.size.rows());
+-        debug_assert!(self.saved_pos.col < self.size.cols());
++        debug_assert!(self.saved_pos.col <= self.size.cols());
+     }
+ 
+     pub fn pos(&self) -> Pos {
          self.pos
      }
  
@@ -407,7 +435,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      pub fn set_pos(&mut self, mut pos: Pos) {
          if self.origin_mode {
              pos.row = pos.row.saturating_add(self.scroll_top);
-@@ -184,14 +242,19 @@
+@@ -184,14 +248,19 @@
          self.col_clamp();
      }
  
@@ -429,7 +457,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
-@@ -208,9 +271,7 @@
+@@ -208,9 +277,7 @@
          self.rows.iter()
      }
  
@@ -440,7 +468,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.rows.iter_mut()
      }
  
-@@ -222,10 +283,7 @@
+@@ -222,10 +289,7 @@
          self.drawing_rows().nth(usize::from(row))
      }
  
@@ -452,7 +480,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.drawing_rows_mut().nth(usize::from(row))
      }
  
-@@ -260,6 +318,31 @@
+@@ -260,6 +324,31 @@
          self.scrollback.as_ref().map_or(0, |s| s.offset)
      }
  
@@ -484,7 +512,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Ensures every visible row of scrollback is at least the width of the
      /// screen.
      fn grow_visible_scrollback(scrollback: &mut ScrollbackState, size: Size) {
-@@ -297,10 +380,7 @@
+@@ -297,10 +386,7 @@
          }
      }
  
@@ -496,7 +524,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          crate::term::ClearAttrs.write_buf(contents);
          crate::term::ClearScreen.write_buf(contents);
  
-@@ -326,11 +406,7 @@
+@@ -326,11 +412,7 @@
              wrapping = row.wrapped();
          }
  
@@ -509,7 +537,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
          prev_attrs
      }
-@@ -372,9 +448,7 @@
+@@ -372,9 +454,7 @@
          let mut prev_pos = prev.pos;
          let mut wrapping = false;
          let mut prev_wrapping = false;
@@ -520,7 +548,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              // we limit the number of cols to a u16 (see Size), so
              // visible_rows() can never return more rows than will fit
              let i = i.try_into().unwrap();
-@@ -395,11 +469,7 @@
+@@ -395,11 +475,7 @@
              prev_wrapping = prev_row.wrapped();
          }
  
@@ -533,7 +561,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
          prev_attrs
      }
-@@ -440,8 +510,7 @@
+@@ -440,8 +516,7 @@
                  self.drawing_cell(pos).unwrap();
              if cell.has_contents() {
                  if let Some(prev_pos) = prev_pos {
@@ -543,7 +571,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  } else {
                      crate::term::MoveTo::new(pos).write_buf(contents);
                  }
-@@ -484,36 +553,19 @@
+@@ -484,36 +559,19 @@
                          .unwrap();
                      if cell.has_contents() {
                          if let Some(prev_pos) = prev_pos {
@@ -587,7 +615,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                          found = true;
                          break;
                      }
-@@ -531,8 +583,7 @@
+@@ -531,8 +589,7 @@
                          col: self.size.cols() - 1,
                      };
                      if let Some(prev_pos) = prev_pos {
@@ -597,7 +625,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      } else {
                          crate::term::MoveTo::new(pos).write_buf(contents);
                      }
-@@ -551,13 +602,11 @@
+@@ -551,13 +608,11 @@
                      crate::term::Backspace.write_buf(contents);
                      crate::term::EraseChar::new(1).write_buf(contents);
                      crate::term::RestoreCursor.write_buf(contents);
@@ -613,7 +641,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          } else {
              crate::term::MoveTo::new(self.pos).write_buf(contents);
          }
-@@ -606,7 +655,7 @@
+@@ -606,7 +661,7 @@
  
      pub fn erase_row_forward(&mut self, attrs: crate::attrs::Attrs) {
          let size = self.size;
@@ -622,7 +650,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let row = self.current_row_mut();
          for col in pos.col..size.cols() {
              row.erase(col, attrs);
-@@ -622,25 +671,53 @@
+@@ -622,25 +677,53 @@
          }
      }
  
@@ -683,7 +711,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              row.erase(col, attrs);
          }
      }
-@@ -652,13 +729,12 @@
+@@ -652,13 +735,12 @@
          if !(self.scroll_top..=self.scroll_bottom).contains(&self.pos.row) {
              return;
          }
@@ -699,7 +727,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
          // self.scroll_bottom is maintained to always be a valid row
          self.rows[usize::from(self.scroll_bottom)].wrap(false);
-@@ -668,12 +744,11 @@
+@@ -668,12 +750,11 @@
          if !(self.scroll_top..=self.scroll_bottom).contains(&self.pos.row) {
              return;
          }
@@ -714,7 +742,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
          between.rotate_left(num_removed);
      }
-@@ -685,8 +760,9 @@
+@@ -685,8 +766,9 @@
          // This can be true even when `self.scrollback` is `None`; it controls
          // whether we call the `on_row` callback.
          let scrollback_enabled = self.scroll_top == 0;
@@ -726,7 +754,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let num_between = between.len();
          let count = usize::from(count).min(num_between);
  
-@@ -694,38 +770,58 @@
+@@ -694,38 +776,58 @@
          let num_removed = count.min(num_between);
          let new_row = || crate::row::Row::new(self.size.cols());
  
@@ -805,7 +833,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
              if scrollback.offset > 0 {
                  scrollback.offset = scrollback
-@@ -739,7 +835,7 @@
+@@ -739,7 +841,7 @@
                  if scrollback_enabled {
                      on_row(row);
                  }
@@ -814,7 +842,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              }
          }
  
-@@ -752,13 +848,13 @@
+@@ -752,13 +854,13 @@
          if count == 0 {
              return;
          }
@@ -831,7 +859,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
          // self.scroll_bottom is maintained to always be a valid row
          self.rows[usize::from(self.scroll_bottom)].wrap(false);
-@@ -773,7 +869,9 @@
+@@ -773,7 +875,9 @@
              self.scroll_top = 0;
              self.scroll_bottom = self.size().rows() - 1;
          }
@@ -842,7 +870,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.pos.col = 0;
      }
  
-@@ -787,9 +885,11 @@
+@@ -787,9 +891,11 @@
      }
  
      pub fn row_inc_clamp(&mut self, count: u16) {
@@ -856,7 +884,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      pub fn row_inc_scroll<F>(&mut self, count: u16, on_row: F) -> u16
-@@ -808,13 +908,21 @@
+@@ -808,13 +914,21 @@
      }
  
      pub fn row_dec_clamp(&mut self, count: u16) {
@@ -880,7 +908,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          // need to account for clamping by both row_clamp_top and by
          // saturating_sub
          let extra_lines = count.saturating_sub(self.pos.row);
-@@ -824,6 +932,14 @@
+@@ -824,6 +938,14 @@
      }
  
      pub fn row_set(&mut self, i: u16) {
@@ -895,7 +923,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.pos.row = i;
          self.row_clamp();
      }
-@@ -841,24 +957,21 @@
+@@ -841,24 +963,21 @@
          self.pos.col = self.pos.col.saturating_sub(count);
      }
  
@@ -925,7 +953,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
  
          let mut prev_pos = self.pos;
-@@ -870,7 +983,7 @@
+@@ -870,7 +989,7 @@
              // this case, we want to do the scrolling (via row_inc_scroll)
              // but don't want to set the wrap state (since it never makes
              // sense on a 1-height grid).
@@ -934,7 +962,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
  
          prev_pos.row -= scrolled;
-@@ -881,6 +994,7 @@
+@@ -881,6 +1000,7 @@
              // self.pos.row
              .unwrap()
              .wrap(wrap && prev_pos.row + 1 == new_pos.row);
@@ -942,7 +970,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      fn row_clamp_top(&mut self, limit_to_scroll_region: bool) -> u16 {
-@@ -928,6 +1042,22 @@
+@@ -928,6 +1048,22 @@
  }
  
  impl Size {
@@ -966,8 +994,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.rows.get()
      }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/lib.rs vt100/src/lib.rs
---- a/vt100/src/lib.rs	2026-12-30 16:23:24.870962043 -0500
-+++ vt100/src/lib.rs	2026-12-30 16:23:24.872631077 -0500
+--- a/vt100/src/lib.rs	2026-12-31 03:26:15.438027450 -0500
++++ vt100/src/lib.rs	2026-12-31 03:26:15.440143173 -0500
 @@ -66,6 +66,400 @@
  pub use callbacks::Callbacks;
  pub use cell::Cell;
@@ -1373,8 +1401,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +    }
 +}
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/parser.rs vt100/src/parser.rs
---- a/vt100/src/parser.rs	2026-12-30 16:23:24.871023642 -0500
-+++ vt100/src/parser.rs	2026-12-30 16:23:24.872567826 -0500
+--- a/vt100/src/parser.rs	2026-12-31 03:26:15.438128644 -0500
++++ vt100/src/parser.rs	2026-12-31 03:26:15.440047325 -0500
 @@ -2,30 +2,49 @@
  /// the terminal contents.
  pub struct Parser<CB: crate::Callbacks = ()> {
@@ -1506,8 +1534,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          Ok(buf.len())
      }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/perform.rs vt100/src/perform.rs
---- a/vt100/src/perform.rs	2026-12-30 16:23:24.871095655 -0500
-+++ vt100/src/perform.rs	2026-12-30 16:23:24.872413791 -0500
+--- a/vt100/src/perform.rs	2026-12-31 03:26:15.438238146 -0500
++++ vt100/src/perform.rs	2026-12-31 03:26:15.439797855 -0500
 @@ -1,15 +1,16 @@
  use alloc::vec::Vec;
  
@@ -1745,9 +1773,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      let top = iter.next().map_or(0, |x| *x.first().unwrap_or(&0));
      let top = if top == 0 { 1 } else { top };
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/row.rs vt100/src/row.rs
---- a/vt100/src/row.rs	2026-12-30 16:23:24.871181621 -0500
-+++ vt100/src/row.rs	2026-12-30 16:23:24.872667098 -0500
-@@ -1,10 +1,30 @@
+--- a/vt100/src/row.rs	2026-12-31 03:26:15.438365428 -0500
++++ vt100/src/row.rs	2026-12-31 03:26:15.440178863 -0500
+@@ -1,10 +1,38 @@
  use crate::term::BufWrite as _;
 -use alloc::{string::String, vec::Vec};
 +use alloc::{boxed::Box, string::String, vec::Vec};
@@ -1760,35 +1788,44 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +    /// to clear, so that scrolling a short line clears its few cells, not
 +    /// the row's whole width (imux's patch).
 +    used: usize,
++    /// It wrapped on a screen as wide as this, its cells used then so many
++    /// (imux's patch): it still goes on into the next while no more are.
++    went_on: Option<WentOn>,
 +    /// What a narrower screen hides of it, until it is written to (imux's
 +    /// patch).
 +    cut: Option<Box<Cut>>,
 +}
 +
++/// Where a row wrapped (imux's patch).
++#[derive(Clone, Copy, Debug)]
++struct WentOn {
++    used: usize,
++    cols: u16,
++}
++
 +/// The end of a row a narrower screen hides: its cells from column `from`
-+/// on, and whether it wrapped (imux's patch).
++/// on, and where it wrapped if it did (imux's patch).
 +#[derive(Clone, Debug)]
 +struct Cut {
 +    from: usize,
 +    cells: Vec<crate::Cell>,
-+    wrapped: bool,
-+    /// How many columns the row had, whole.
-+    cols: u16,
++    went_on: Option<WentOn>,
 +    /// The cursor's column and the saved one's, when hidden too.
 +    cursors: [Option<u16>; 2],
  }
  
  impl Row {
-@@ -12,6 +32,8 @@
+@@ -12,6 +40,9 @@
          Self {
              cells: vec![crate::Cell::new(); usize::from(cols)],
              wrapped: false,
 +            used: 0,
++            went_on: None,
 +            cut: None,
          }
      }
  
-@@ -24,14 +46,19 @@
+@@ -24,40 +55,79 @@
      }
  
      pub fn clear(&mut self, attrs: crate::attrs::Attrs) {
@@ -1796,20 +1833,22 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          for cell in &mut self.cells {
              cell.clear(attrs);
          }
+-        self.wrapped = false;
 +        self.used = self.cells.len();
-         self.wrapped = false;
++        self.wrap(false);
      }
  
      pub fn reset(&mut self) {
 -        self.cells.fill(crate::Cell::new());
+-        self.wrapped = false;
 +        self.cut = None;
 +        let used = self.used.min(self.cells.len());
 +        self.cells[..used].fill(crate::Cell::new());
 +        self.used = 0;
-         self.wrapped = false;
++        self.wrap(false);
      }
  
-@@ -39,18 +66,52 @@
+     fn cells(&self) -> impl Iterator<Item = &crate::Cell> {
          self.cells.iter()
      }
  
@@ -1864,7 +1903,15 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let count = usize::from(count).min(self.cells.len() - usize::from(i));
          if count == 0 {
              // Always "truncate", even when `count` is 0. However, because we
-@@ -69,9 +130,11 @@
+             // didn't actually insert any cells, we don't need to follow the
+             // whole truncation procedure in `Self::set_truncated`; we can just
+             // clear the `wrapped` flag.
+-            self.wrapped = false;
++            self.wrap(false);
+             return;
+         }
+ 
+@@ -69,9 +139,11 @@
              is_wc
          });
  
@@ -1877,17 +1924,19 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          if is_wide_continuation {
              self.get_mut(i).unwrap().set_wide_continuation(true);
          }
-@@ -81,7 +144,8 @@
+@@ -81,8 +153,9 @@
      /// Removes cells without changing the size of the row.
      ///
      /// Empty cells are added to the end.
 -    pub fn remove(&mut self, range: core::ops::Range<u16>) {
+-        self.wrapped = false;
 +    pub fn remove(&mut self, range: core::ops::Range<u16>, blank: crate::attrs::Attrs) {
 +        self.cut = None;
-         self.wrapped = false;
++        self.wrap(false);
          if range.start >= range.end {
              return;
-@@ -95,13 +159,26 @@
+         }
+@@ -95,30 +168,47 @@
  
          let count = usize::from(range.end - range.start);
          let slice = &mut self.cells[usize::from(range.start)..];
@@ -1911,11 +1960,20 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        self.cut = None;
          let wide = self.cells[usize::from(i)].is_wide();
          self.clear_wide(i);
++        if usize::from(i) + if wide { 2 } else { 1 } >= self.used {
++            self.went_on = None;
++        }
 +        self.used = self.used.max(usize::from(i) + 1);
          self.cells[usize::from(i)].clear(attrs);
          // `wide` is captured pre-erase on purpose: a 2-wide char occupies the
          // logical last column at cols() - 2. saturating_sub guards the
-@@ -114,6 +191,7 @@
+         // degenerate case of an orphaned wide cell in a one-column row, where
+         // cols() - 2 would underflow.
+         if i == self.cols().saturating_sub(if wide { 2 } else { 1 }) {
+-            self.wrapped = false;
++            self.wrap(false);
+         }
+     }
  
      pub fn truncate(&mut self, len: u16) {
          self.cells.truncate(usize::from(len));
@@ -1923,17 +1981,28 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.set_truncated();
      }
  
-@@ -128,6 +206,9 @@
+     fn set_truncated(&mut self) {
+-        self.wrapped = false;
++        self.wrap(false);
+         if let Some(last_cell) = self.cells.last_mut() {
+             if last_cell.is_wide() {
+                 last_cell.clear(*last_cell.attrs());
+@@ -128,8 +218,13 @@
  
      fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
          debug_assert!(self.cells.len() < usize::from(len));
+-        self.cells.resize(len.into(), cell);
++        // Wider, it still goes on into the next (imux's patch).
++        self.went_on = self.joined();
+         self.wrapped = false;
 +        if cell != crate::Cell::new() {
 +            self.used = usize::from(len);
 +        }
-         self.cells.resize(len.into(), cell);
-         self.wrapped = false;
++        self.cells.resize(len.into(), cell);
      }
-@@ -151,16 +232,70 @@
+ 
+     /// Like [`Self::resize`], but never decreases the size of the row.
+@@ -151,20 +246,93 @@
          }
      }
  
@@ -1965,10 +2034,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +            }
 +        }
 +        let hidden = cursors.map(|col| col.map(|col| *col).filter(|col| *col >= len));
-+        // How wide it was whole, and whether it went on into the next.
-+        let whole = self.cut.as_ref().map_or(self.cols(), |cut| cut.cols);
-+        let wrapped = self.cut.as_ref().map_or(self.wrapped, |cut| cut.wrapped);
 +        self.whole();
++        let went_on = self.joined();
 +        let width = usize::from(len);
 +        let cut = (width > 0 && self.used > width).then(|| {
 +            // A wide character the edge splits goes whole.
@@ -1976,16 +2043,17 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +            Box::new(Cut {
 +                from,
 +                cells: self.cells[from..self.used].to_vec(),
-+                wrapped,
-+                cols: whole,
++                went_on,
 +                cursors: hidden,
 +            })
 +        });
 +        self.resize(len, crate::Cell::new());
-+        if cut.is_none() && len == whole {
-+            // A line can end a cell short, its next character wide.
-+            self.wrapped = wrapped;
-+        }
++        // As wide again as where it wrapped, it wraps; else it goes on into
++        // the next all the same. It can have ended a cell short, its next
++        // character wide.
++        let went_on = went_on.filter(|_| cut.is_none());
++        self.wrapped = went_on.is_some_and(|at| at.cols == len);
++        self.went_on = went_on.filter(|at| at.cols != len);
 +        self.cut = cut;
 +    }
 +
@@ -1995,7 +2063,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +            self.cells.truncate(cut.from);
 +            self.cells.extend(cut.cells);
 +            self.used = self.cells.len();
-+            self.wrapped = cut.wrapped;
++            self.wrapped = false;
++            self.went_on = cut.went_on;
 +        }
 +    }
 +
@@ -2005,16 +2074,39 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        let mut contents = String::new();
 +        if self.cut.is_none() {
 +            self.write_contents(&mut contents, 0, width, false);
-+            return (contents, self.wrapped);
++            return (contents, self.joined().is_some());
 +        }
 +        let mut row = self.clone();
 +        row.whole();
 +        row.write_contents(&mut contents, 0, width, false);
-+        (contents, row.wrapped)
++        (contents, row.joined().is_some())
      }
  
      pub fn wrap(&mut self, wrap: bool) {
-@@ -194,13 +329,7 @@
+         self.wrapped = wrap;
++        self.went_on = None;
++    }
++
++    /// Where it went on into the next row, if it did and does: at the edge
++    /// now, or at one of a screen of another width (imux's patch).
++    fn joined(&self) -> Option<WentOn> {
++        if self.wrapped {
++            return Some(WentOn {
++                used: self.used,
++                cols: self.cols(),
++            });
++        }
++        self.went_on.filter(|at| at.used == self.used)
++    }
++
++    /// Whether its first `cols` columns are all of its text, and it goes on
++    /// into the next (imux's patch).
++    pub fn joins(&self, cols: u16) -> bool {
++        self.joined().is_some_and(|at| at.used <= usize::from(cols))
+     }
+ 
+     pub fn wrapped(&self) -> bool {
+@@ -194,13 +362,7 @@
          other.clear(*other.attrs());
      }
  
@@ -2029,7 +2121,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let mut prev_was_wide = false;
  
          let mut prev_col = start;
-@@ -290,29 +419,22 @@
+@@ -290,29 +452,22 @@
              if let Some((prev_col, attrs)) = erase {
                  if cell.has_contents() || cell.attrs() != attrs {
                      let new_pos = crate::grid::Pos { row, col: prev_col };
@@ -2063,7 +2155,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      erase = None;
                  }
              }
-@@ -323,12 +445,10 @@
+@@ -323,12 +478,10 @@
                      if pos != prev_pos {
                          if !wrapping
                              || prev_pos.row + 1 != pos.row
@@ -2078,7 +2170,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                          }
                          prev_pos = pos;
                      }
-@@ -348,10 +468,7 @@
+@@ -348,10 +501,7 @@
          }
          if let Some((prev_col, attrs)) = erase {
              let new_pos = crate::grid::Pos { row, col: prev_col };
@@ -2090,7 +2182,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  if new_pos.col > 0 {
                      contents.push_str(&" ".repeat(usize::from(new_pos.col)));
                  } else {
-@@ -359,8 +476,7 @@
+@@ -359,8 +509,7 @@
                      crate::term::Backspace.write_buf(contents);
                  }
              } else {
@@ -2100,7 +2192,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              }
              prev_pos = new_pos;
              if &prev_attrs != attrs {
-@@ -431,13 +547,11 @@
+@@ -431,13 +580,11 @@
              && !prev_wrapping
              && first_cell == prev_first_cell
              && prev_pos.row + 1 == row
@@ -2116,7 +2208,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  prev_attrs = *first_cell_attrs;
              }
              let mut cell_contents = prev_first_cell.contents();
-@@ -479,29 +593,22 @@
+@@ -479,29 +626,22 @@
              if let Some((prev_col, attrs)) = erase {
                  if cell.has_contents() || cell.attrs() != attrs {
                      let new_pos = crate::grid::Pos { row, col: prev_col };
@@ -2150,7 +2242,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      erase = None;
                  }
              }
-@@ -512,12 +619,10 @@
+@@ -512,12 +652,10 @@
                      if pos != prev_pos {
                          if !wrapping
                              || prev_pos.row + 1 != pos.row
@@ -2165,7 +2257,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                          }
                          prev_pos = pos;
                      }
-@@ -536,10 +641,7 @@
+@@ -536,10 +674,7 @@
          }
          if let Some((prev_col, attrs)) = erase {
              let new_pos = crate::grid::Pos { row, col: prev_col };
@@ -2177,7 +2269,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  if new_pos.col > 0 {
                      contents.push_str(&" ".repeat(usize::from(new_pos.col)));
                  } else {
-@@ -547,8 +649,7 @@
+@@ -547,8 +682,7 @@
                      crate::term::Backspace.write_buf(contents);
                  }
              } else {
@@ -2187,7 +2279,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              }
              prev_pos = new_pos;
              if &prev_attrs != attrs {
-@@ -563,11 +664,8 @@
+@@ -563,11 +697,8 @@
          // wrapped, we need to redraw the last character without erasing it to
          // position the cursor after the end of the line correctly so that
          // drawing the next line can just start writing and be wrapped.
@@ -2201,7 +2293,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  crate::grid::Pos {
                      row,
                      col: self.cols() - 2,
-@@ -578,8 +676,7 @@
+@@ -578,8 +709,7 @@
                      col: self.cols() - 1,
                  }
              };
@@ -2211,7 +2303,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
              prev_pos = end_pos;
              if !self.wrapped {
                  crate::term::EraseChar::new(1).write_buf(contents);
-@@ -604,12 +701,82 @@
+@@ -604,12 +734,115 @@
  mod tests {
      use super::*;
  
@@ -2263,7 +2355,40 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        row.resize_kept(6, [None, None]);
 +        assert!(row.wrapped());
 +        row.resize_kept(9, [None, None]);
-+        assert!(!row.wrapped());
++        assert!(!row.wrapped(), "not at this edge");
++        assert!(row.joins(9), "joined all the same");
++        assert!(!row.joins(4), "its end out of view");
++        // A cell narrower, all of its text still shown.
++        for cols in [5, 6, 3, 9, 6] {
++            row.resize_kept(cols, [None, None]);
++            assert_eq!(row.whole_text(u16::MAX).1, true, "at {cols}");
++        }
++        assert!(row.wrapped());
++    }
++
++    /// A line kept above a wider screen is one still, until written on.
++    #[test]
++    fn a_wider_line_goes_on_until_it_is_written_to() {
++        let attrs = crate::attrs::Attrs::default();
++        let made = || {
++            let mut row = Row::new(4);
++            for col in 0..4 {
++                assert!(row.set_ascii(col, b'a', attrs));
++            }
++            row.wrap(true);
++            row.grow(8, crate::Cell::new());
++            assert!(row.joins(8) && !row.wrapped());
++            row
++        };
++        let mut row = made();
++        assert!(row.set_ascii(4, b'b', attrs));
++        assert!(!row.joins(8), "more written after it");
++        let mut row = made();
++        row.erase(3, attrs);
++        assert!(!row.joins(8), "its end erased");
++        let mut row = made();
++        row.reset();
++        assert!(!row.joins(8));
 +    }
 +
      // An orphaned wide cell (wide flag set, no continuation) in a
@@ -2295,8 +2420,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let attrs = crate::attrs::Attrs::default();
          let mut row = Row::new(1);
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/screen.rs vt100/src/screen.rs
---- a/vt100/src/screen.rs	2026-12-30 16:23:24.871315551 -0500
-+++ vt100/src/screen.rs	2026-12-30 16:23:24.872330329 -0500
+--- a/vt100/src/screen.rs	2026-12-31 03:26:15.438495069 -0500
++++ vt100/src/screen.rs	2026-12-31 03:26:15.439694708 -0500
 @@ -7,6 +7,27 @@
  const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
  const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
@@ -2756,10 +2881,11 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Returns terminal escape sequences sufficient to set the current
      /// cursor state of the terminal.
      ///
-@@ -670,6 +791,13 @@
+@@ -670,12 +791,21 @@
          self.grid().visible_cell(crate::grid::Pos { row, col })
      }
  
+-    /// Returns whether the text in row `row` should wrap to the next line.
 +    /// The visible rows' cells, top to bottom, each row left to right:
 +    /// a whole screen walked once, not found again for each cell as
 +    /// `cell` does (imux's patch).
@@ -2767,10 +2893,19 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        self.grid().visible_rows().map(crate::row::Row::cell_slice)
 +    }
 +
-     /// Returns whether the text in row `row` should wrap to the next line.
++    /// Returns whether the text in row `row` should wrap to the next line:
++    /// so on a screen wider than where it wrapped too, never when this one
++    /// hides its end (imux's patch).
      #[must_use]
      pub fn row_wrapped(&self, row: u16) -> bool {
-@@ -708,6 +836,13 @@
+         self.grid()
+             .visible_row(row)
+-            .is_some_and(crate::row::Row::wrapped)
++            .is_some_and(|row| row.joins(self.grid().size().cols()))
+     }
+ 
+     /// Returns whether the alternate screen is currently in use.
+@@ -708,6 +838,13 @@
          self.mode(MODE_BRACKETED_PASTE)
      }
  
@@ -2784,7 +2919,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Returns the currently active [`MouseProtocolMode`].
      #[must_use]
      pub fn mouse_protocol_mode(&self) -> MouseProtocolMode {
-@@ -782,11 +917,16 @@
+@@ -782,11 +919,16 @@
      }
  
      fn grid_mut(&mut self) -> &mut crate::grid::Grid {
@@ -2803,7 +2938,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      fn enter_alternate_grid(&mut self) {
-@@ -799,14 +939,40 @@
+@@ -799,14 +941,40 @@
          self.clear_mode(MODE_ALTERNATE_SCREEN);
      }
  
@@ -2848,7 +2983,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      fn set_mode(&mut self, mode: u8) {
-@@ -851,7 +1017,8 @@
+@@ -851,7 +1019,8 @@
          let pos = self.grid().pos();
          let size = self.grid().size();
  
@@ -2858,7 +2993,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          if width.is_none() && (u32::from(c)) < 256 {
              // don't even try to draw control characters
              return None;
-@@ -911,6 +1078,22 @@
+@@ -911,6 +1080,22 @@
              if last_cell.has_contents() || last_cell.is_wide_continuation() {
                  wrap = true;
              }
@@ -2881,7 +3016,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
  
          wrap
-@@ -919,11 +1102,7 @@
+@@ -919,11 +1104,7 @@
      // if we already have a character in a cell, but adding a continuation
      // character widened the cell off the end of the row, we need to move the
      // base character to the beginning of the next row
@@ -2894,7 +3029,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          if new_pos.col == 0 {
              let attrs = self.attrs;
              let contents = self
-@@ -972,51 +1151,39 @@
+@@ -972,51 +1153,39 @@
              }
          }
  
@@ -2970,7 +3105,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  }
              }
          }
-@@ -1031,14 +1198,10 @@
+@@ -1031,14 +1200,10 @@
  impl<CB: crate::Callbacks> WrappedScreen<CB> {
      /// Gets the `on_row` callback for methods like
      /// [`crate::grid::Grid::scroll_up`].
@@ -2987,7 +3122,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          }
      }
  
-@@ -1046,23 +1209,18 @@
+@@ -1046,23 +1211,18 @@
      /// off the top of the screen's scrollback.
      ///
      /// [`on_scroll`]: crate::Callbacks::on_scroll
@@ -3016,7 +3151,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      pub fn text(&mut self, c: char) {
-@@ -1070,6 +1228,22 @@
+@@ -1070,6 +1230,22 @@
          let pos = screen.grid().pos();
          let attrs = screen.attrs;
  
@@ -3039,7 +3174,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          let Some(width) = screen.calculate_width(c) else {
              return;
          };
-@@ -1079,14 +1253,19 @@
+@@ -1079,14 +1255,19 @@
          let mut base_pos;
          let cell_was_wide;
  
@@ -3062,7 +3197,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
              screen
                  .grid_mut()
-@@ -1100,16 +1279,18 @@
+@@ -1100,16 +1281,18 @@
              // self.grid().pos() which we assume to always have a
              // valid row value. pos.col - 1 is valid because we just
              // returned early if pos.col == 0.
@@ -3088,7 +3223,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  // pos.row is valid, since it comes directly from
                  // self.grid().pos() which we assume to always have a
                  // valid row value. we know pos.col - 2 is valid
-@@ -1118,22 +1299,24 @@
+@@ -1118,22 +1301,24 @@
                  // the first half of the wide character before it.
                  base_pos = crate::grid::Pos {
                      row: pos.row,
@@ -3120,7 +3255,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  // col_wrap always leaves self.grid().pos() on a valid cell,
                  // so .drawing_cell(new_pos).unwrap() will always be valid.
                  let new_pos = screen.grid().pos();
-@@ -1144,8 +1327,7 @@
+@@ -1144,8 +1329,7 @@
              }
          }
  
@@ -3130,7 +3265,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
          screen.text_cleanup(base_pos, cell_was_wide, cell_is_wide);
      }
-@@ -1153,11 +1335,102 @@
+@@ -1153,11 +1337,102 @@
      // control codes
  
      pub fn bs(&mut self) {
@@ -3235,7 +3370,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      pub fn lf(&mut self) {
-@@ -1206,20 +1479,26 @@
+@@ -1206,20 +1481,26 @@
  
      // ESC c
      pub fn ris(&mut self) {
@@ -3267,7 +3402,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          match cursor_style {
              0 => self.screen.set_cursor_style(CursorStyle::Default),
              1 => self.screen.set_cursor_style(CursorStyle::BlinkBlock),
-@@ -1254,6 +1533,11 @@
+@@ -1254,6 +1535,11 @@
  
      // CSI D
      pub fn cub(&mut self, offset: u16) {
@@ -3279,7 +3414,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.screen.grid_mut().col_dec(offset);
      }
  
-@@ -1282,7 +1566,14 @@
+@@ -1282,7 +1568,14 @@
      // CSI b (REP - Repeat last printed character)
      pub(crate) fn rep(&mut self, count: u16) {
          if let Some(c) = self.screen.last_char {
@@ -3295,7 +3430,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  self.text(c);
              }
          }
-@@ -1298,12 +1589,33 @@
+@@ -1298,12 +1591,33 @@
  
      // CSI J
      pub fn ed(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
@@ -3330,7 +3465,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  let on_row = Self::on_row(&self.screen, &mut self.callbacks);
                  self.screen.grid_mut().erase_all_scrollback(on_row);
              }
-@@ -1318,7 +1630,8 @@
+@@ -1318,7 +1632,8 @@
  
      // CSI K
      pub fn el(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
@@ -3340,7 +3475,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          match mode {
              0 => self.screen.grid_mut().erase_row_forward(attrs),
              1 => self.screen.grid_mut().erase_row_backward(attrs),
-@@ -1360,7 +1673,8 @@
+@@ -1360,7 +1675,8 @@
  
      // CSI X
      pub fn ech(&mut self, count: u16) {
@@ -3350,7 +3485,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.screen.grid_mut().erase_cells(count, attrs);
      }
  
-@@ -1370,19 +1684,28 @@
+@@ -1370,19 +1686,28 @@
      }
  
      // CSI ? h
@@ -3385,7 +3520,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [1000] => {
                      screen.set_mouse_mode(MouseProtocolMode::PressRelease);
                  }
-@@ -1401,6 +1724,7 @@
+@@ -1401,6 +1726,7 @@
                      self.screen.alternate_grid.clear();
                      self.screen.enter_alternate_grid();
                  }
@@ -3393,7 +3528,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [2004] => screen.set_mode(MODE_BRACKETED_PASTE),
                  _ => unhandled(self),
              }
-@@ -1408,21 +1732,29 @@
+@@ -1408,21 +1734,29 @@
      }
  
      // CSI ? l
@@ -3428,7 +3563,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [1000] => {
                      screen.clear_mouse_mode(MouseProtocolMode::PressRelease);
                  }
-@@ -1442,6 +1774,7 @@
+@@ -1442,6 +1776,7 @@
                      screen.exit_alternate_grid();
                      self.decrc();
                  }
@@ -3436,7 +3571,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [2004] => screen.clear_mode(MODE_BRACKETED_PASTE),
                  _ => unhandled(self),
              }
-@@ -1449,11 +1782,7 @@
+@@ -1449,11 +1784,7 @@
      }
  
      // CSI m
@@ -3449,7 +3584,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          // XXX really i want to just be able to pass in a default Params
          // instance with a 0 in it, but vte doesn't allow creating new Params
          // instances
-@@ -1500,7 +1829,12 @@
+@@ -1500,7 +1831,12 @@
                  [1] => screen.attrs.set_bold(),
                  [2] => screen.attrs.set_dim(),
                  [3] => screen.attrs.set_italic(true),
@@ -3463,7 +3598,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [7] => screen.attrs.set_inverse(true),
                  [22] => screen.attrs.set_normal_intensity(),
                  [23] => screen.attrs.set_italic(false),
-@@ -1509,9 +1843,8 @@
+@@ -1509,9 +1845,8 @@
                  [n] if (30..=37).contains(n) => {
                      screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 30);
                  }
@@ -3475,7 +3610,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  }
                  [38, 5, i] => {
                      screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*i));
-@@ -1524,8 +1857,7 @@
+@@ -1524,8 +1859,7 @@
                          screen.attrs.fgcolor = crate::Color::Rgb(r, g, b);
                      }
                      [5] => {
@@ -3485,7 +3620,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      }
                      _ => {
                          unhandled(self);
-@@ -1538,9 +1870,8 @@
+@@ -1538,9 +1872,8 @@
                  [n] if (40..=47).contains(n) => {
                      screen.attrs.bgcolor = crate::Color::Idx(to_u8!(*n) - 40);
                  }
@@ -3497,7 +3632,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  }
                  [48, 5, i] => {
                      screen.attrs.bgcolor = crate::Color::Idx(to_u8!(*i));
-@@ -1553,8 +1884,7 @@
+@@ -1553,8 +1886,7 @@
                          screen.attrs.bgcolor = crate::Color::Rgb(r, g, b);
                      }
                      [5] => {
@@ -3507,7 +3642,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      }
                      _ => {
                          unhandled(self);
-@@ -1564,6 +1894,21 @@
+@@ -1564,6 +1896,21 @@
                  [49] => {
                      screen.attrs.bgcolor = crate::Color::Default;
                  }
@@ -3530,8 +3665,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                      screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 82);
                  }
 diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/term.rs vt100/src/term.rs
---- a/vt100/src/term.rs	2026-12-30 16:23:24.871411827 -0500
-+++ vt100/src/term.rs	2026-12-30 16:23:24.872599208 -0500
+--- a/vt100/src/term.rs	2026-12-31 03:26:15.438587145 -0500
++++ vt100/src/term.rs	2026-12-31 03:26:15.440078080 -0500
 @@ -2,10 +2,7 @@
  use alloc::string::String;
  

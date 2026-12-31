@@ -798,12 +798,14 @@ impl Screen {
         self.grid().visible_rows().map(crate::row::Row::cell_slice)
     }
 
-    /// Returns whether the text in row `row` should wrap to the next line.
+    /// Returns whether the text in row `row` should wrap to the next line:
+    /// so on a screen wider than where it wrapped too, never when this one
+    /// hides its end (imux's patch).
     #[must_use]
     pub fn row_wrapped(&self, row: u16) -> bool {
         self.grid()
             .visible_row(row)
-            .is_some_and(crate::row::Row::wrapped)
+            .is_some_and(|row| row.joins(self.grid().size().cols()))
     }
 
     /// Returns whether the alternate screen is currently in use.

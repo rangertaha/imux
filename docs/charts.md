@@ -81,17 +81,18 @@ and each size sits on a bar as long as its share of the largest level.
 The best bid and the best ask are drawn as buy and sell rows. ▶ points
 at the last trade's price. Your working orders sit in the outer columns
 in blue (info). The top line gives the spread and the size on each side.
-The ladder stays centred on the inside market until the cursor moves.
+The ladder stays centred on the last trade (on the inside market while
+there is none) until the cursor moves.
 
 | field | is |
 |-------|----|
 | `bids` | the bid levels, `[[price, size], ...]` (or `{"price", "size"}`), in any order |
 | `asks` | the ask levels, the same way |
 | `tick` | the price step: with one, every step between the lowest and highest level gets a row |
-| `last`, `last_size` | the last trade |
+| `last`, `last_size` | the last trade (`null`: none) |
 | `orders` | your working orders: `[{"side": "buy", "price": 99.5, "qty": 100}, ...]` |
 | `title`, `decimals` | as for candles (decimals default from the tick) |
-| `clear` | `true`: forget the book and the orders first |
+| `clear` | `true`: forget the book, the orders and the last trade first |
 
 A side given replaces that side. Each side takes at most 1,000 levels.
 
@@ -102,7 +103,7 @@ A side given replaces that side. Each side takes at most 1,000 levels.
 | keys | do |
 |------|----|
 | `j` `k`, ↓ ↑ | the cursor a price down or up |
-| `c` | back to the inside market, following it |
+| `c` | back to the last trade, following it |
 | `+` `-` | a lot more or less in the next order |
 | `b`, `s` | ask for a buy or a sell at the cursor's price |
 | `x` | ask to cancel your orders at the cursor's price |

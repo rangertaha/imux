@@ -9,20 +9,28 @@ pub struct Row {
     /// to clear, so that scrolling a short line clears its few cells, not
     /// the row's whole width (imux's patch).
     used: usize,
+    /// It wrapped on a screen as wide as this, its cells used then so many
+    /// (imux's patch): it still goes on into the next while no more are.
+    went_on: Option<WentOn>,
     /// What a narrower screen hides of it, until it is written to (imux's
     /// patch).
     cut: Option<Box<Cut>>,
 }
 
+/// Where a row wrapped (imux's patch).
+#[derive(Clone, Copy, Debug)]
+struct WentOn {
+    used: usize,
+    cols: u16,
+}
+
 /// The end of a row a narrower screen hides: its cells from column `from`
-/// on, and whether it wrapped (imux's patch).
+/// on, and where it wrapped if it did (imux's patch).
 #[derive(Clone, Debug)]
 struct Cut {
     from: usize,
     cells: Vec<crate::Cell>,
-    wrapped: bool,
-    /// How many columns the row had, whole.
-    cols: u16,
+    went_on: Option<WentOn>,
     /// The cursor's column and the saved one's, when hidden too.
     cursors: [Option<u16>; 2],
 }
@@ -33,6 +41,7 @@ impl Row {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
             used: 0,
+            went_on: None,
             cut: None,
         }
     }
@@ -51,7 +60,7 @@ impl Row {
             cell.clear(attrs);
         }
         self.used = self.cells.len();
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     pub fn reset(&mut self) {
@@ -59,7 +68,7 @@ impl Row {
         let used = self.used.min(self.cells.len());
         self.cells[..used].fill(crate::Cell::new());
         self.used = 0;
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     fn cells(&self) -> impl Iterator<Item = &crate::Cell> {
@@ -118,7 +127,7 @@ impl Row {
             // didn't actually insert any cells, we don't need to follow the
             // whole truncation procedure in `Self::set_truncated`; we can just
             // clear the `wrapped` flag.
-            self.wrapped = false;
+            self.wrap(false);
             return;
         }
 
@@ -146,7 +155,7 @@ impl Row {
     /// Empty cells are added to the end.
     pub fn remove(&mut self, range: core::ops::Range<u16>, blank: crate::attrs::Attrs) {
         self.cut = None;
-        self.wrapped = false;
+        self.wrap(false);
         if range.start >= range.end {
             return;
         }
@@ -178,6 +187,9 @@ impl Row {
         self.cut = None;
         let wide = self.cells[usize::from(i)].is_wide();
         self.clear_wide(i);
+        if usize::from(i) + if wide { 2 } else { 1 } >= self.used {
+            self.went_on = None;
+        }
         self.used = self.used.max(usize::from(i) + 1);
         self.cells[usize::from(i)].clear(attrs);
         // `wide` is captured pre-erase on purpose: a 2-wide char occupies the
@@ -185,7 +197,7 @@ impl Row {
         // degenerate case of an orphaned wide cell in a one-column row, where
         // cols() - 2 would underflow.
         if i == self.cols().saturating_sub(if wide { 2 } else { 1 }) {
-            self.wrapped = false;
+            self.wrap(false);
         }
     }
 
@@ -196,7 +208,7 @@ impl Row {
     }
 
     fn set_truncated(&mut self) {
-        self.wrapped = false;
+        self.wrap(false);
         if let Some(last_cell) = self.cells.last_mut() {
             if last_cell.is_wide() {
                 last_cell.clear(*last_cell.attrs());
@@ -206,11 +218,13 @@ impl Row {
 
     fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
         debug_assert!(self.cells.len() < usize::from(len));
+        // Wider, it still goes on into the next (imux's patch).
+        self.went_on = self.joined();
+        self.wrapped = false;
         if cell != crate::Cell::new() {
             self.used = usize::from(len);
         }
         self.cells.resize(len.into(), cell);
-        self.wrapped = false;
     }
 
     /// Like [`Self::resize`], but never decreases the size of the row.
@@ -250,10 +264,8 @@ impl Row {
             }
         }
         let hidden = cursors.map(|col| col.map(|col| *col).filter(|col| *col >= len));
-        // How wide it was whole, and whether it went on into the next.
-        let whole = self.cut.as_ref().map_or(self.cols(), |cut| cut.cols);
-        let wrapped = self.cut.as_ref().map_or(self.wrapped, |cut| cut.wrapped);
         self.whole();
+        let went_on = self.joined();
         let width = usize::from(len);
         let cut = (width > 0 && self.used > width).then(|| {
             // A wide character the edge splits goes whole.
@@ -261,16 +273,17 @@ impl Row {
             Box::new(Cut {
                 from,
                 cells: self.cells[from..self.used].to_vec(),
-                wrapped,
-                cols: whole,
+                went_on,
                 cursors: hidden,
             })
         });
         self.resize(len, crate::Cell::new());
-        if cut.is_none() && len == whole {
-            // A line can end a cell short, its next character wide.
-            self.wrapped = wrapped;
-        }
+        // As wide again as where it wrapped, it wraps; else it goes on into
+        // the next all the same. It can have ended a cell short, its next
+        // character wide.
+        let went_on = went_on.filter(|_| cut.is_none());
+        self.wrapped = went_on.is_some_and(|at| at.cols == len);
+        self.went_on = went_on.filter(|at| at.cols != len);
         self.cut = cut;
     }
 
@@ -280,7 +293,8 @@ impl Row {
             self.cells.truncate(cut.from);
             self.cells.extend(cut.cells);
             self.used = self.cells.len();
-            self.wrapped = cut.wrapped;
+            self.wrapped = false;
+            self.went_on = cut.went_on;
         }
     }
 
@@ -290,16 +304,35 @@ impl Row {
         let mut contents = String::new();
         if self.cut.is_none() {
             self.write_contents(&mut contents, 0, width, false);
-            return (contents, self.wrapped);
+            return (contents, self.joined().is_some());
         }
         let mut row = self.clone();
         row.whole();
         row.write_contents(&mut contents, 0, width, false);
-        (contents, row.wrapped)
+        (contents, row.joined().is_some())
     }
 
     pub fn wrap(&mut self, wrap: bool) {
         self.wrapped = wrap;
+        self.went_on = None;
+    }
+
+    /// Where it went on into the next row, if it did and does: at the edge
+    /// now, or at one of a screen of another width (imux's patch).
+    fn joined(&self) -> Option<WentOn> {
+        if self.wrapped {
+            return Some(WentOn {
+                used: self.used,
+                cols: self.cols(),
+            });
+        }
+        self.went_on.filter(|at| at.used == self.used)
+    }
+
+    /// Whether its first `cols` columns are all of its text, and it goes on
+    /// into the next (imux's patch).
+    pub fn joins(&self, cols: u16) -> bool {
+        self.joined().is_some_and(|at| at.used <= usize::from(cols))
     }
 
     pub fn wrapped(&self) -> bool {
@@ -749,7 +782,40 @@ mod tests {
         row.resize_kept(6, [None, None]);
         assert!(row.wrapped());
         row.resize_kept(9, [None, None]);
-        assert!(!row.wrapped());
+        assert!(!row.wrapped(), "not at this edge");
+        assert!(row.joins(9), "joined all the same");
+        assert!(!row.joins(4), "its end out of view");
+        // A cell narrower, all of its text still shown.
+        for cols in [5, 6, 3, 9, 6] {
+            row.resize_kept(cols, [None, None]);
+            assert_eq!(row.whole_text(u16::MAX).1, true, "at {cols}");
+        }
+        assert!(row.wrapped());
+    }
+
+    /// A line kept above a wider screen is one still, until written on.
+    #[test]
+    fn a_wider_line_goes_on_until_it_is_written_to() {
+        let attrs = crate::attrs::Attrs::default();
+        let made = || {
+            let mut row = Row::new(4);
+            for col in 0..4 {
+                assert!(row.set_ascii(col, b'a', attrs));
+            }
+            row.wrap(true);
+            row.grow(8, crate::Cell::new());
+            assert!(row.joins(8) && !row.wrapped());
+            row
+        };
+        let mut row = made();
+        assert!(row.set_ascii(4, b'b', attrs));
+        assert!(!row.joins(8), "more written after it");
+        let mut row = made();
+        row.erase(3, attrs);
+        assert!(!row.joins(8), "its end erased");
+        let mut row = made();
+        row.reset();
+        assert!(!row.joins(8));
     }
 
     // An orphaned wide cell (wide flag set, no continuation) in a

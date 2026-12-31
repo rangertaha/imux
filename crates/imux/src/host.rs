@@ -377,7 +377,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         "pane.open" => Control::Open {
             command: words("command")?,
             cwd: text("cwd")?.map(std::path::PathBuf::from),
-            env: params::names(params, "env")?.into_iter().collect(),
+            env: params::environment(params, "env")?,
             hold: flag("hold")?,
             beside: pane_number(params.get("beside"))?,
             name: text("name")?,

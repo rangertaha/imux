@@ -201,8 +201,14 @@ impl Grid {
             self.saved_pos.row += pos_diff;
         }
 
-        self.pos.col = self.pos.col.min(size.cols() - 1);
-        self.saved_pos.col = self.saved_pos.col.min(size.cols() - 1);
+        // One past the edge of a full line, about to wrap, stays there: on
+        // its last character the next would replace it (imux's patch).
+        let edge = size.cols() - u16::from(size.cols() < self.size.cols());
+        for col in [&mut self.pos.col, &mut self.saved_pos.col] {
+            if *col != edge {
+                *col = (*col).min(size.cols() - 1);
+            }
+        }
         self.scroll_bottom = size.rows() - 1;
         self.size = size;
 
@@ -210,9 +216,9 @@ impl Grid {
             debug_assert_eq!(self.rows.len(), usize::from(self.size.rows()));
         }
         debug_assert!(self.pos.row < self.size.rows());
-        debug_assert!(self.pos.col < self.size.cols());
+        debug_assert!(self.pos.col <= self.size.cols());
         debug_assert!(self.saved_pos.row < self.size.rows());
-        debug_assert!(self.saved_pos.col < self.size.cols());
+        debug_assert!(self.saved_pos.col <= self.size.cols());
     }
 
     pub fn pos(&self) -> Pos {

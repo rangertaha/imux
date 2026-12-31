@@ -115,6 +115,23 @@ pub fn names(params: &Value, key: &str) -> Result<Vec<(String, String)>, String>
     .unwrap_or_default())
 }
 
+/// [`names`] of an environment: a name a program could not look up (empty,
+/// with `=` or NUL in it), or a value with NUL, is an error.
+pub fn environment(params: &Value, key: &str) -> Result<Vec<(String, String)>, String> {
+    let vars = names(params, key)?;
+    for (name, value) in &vars {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(format!(
+                "\"{key}\" {name:?}: a variable's name, never empty, without '='"
+            ));
+        }
+        if value.contains('\0') {
+            return Err(format!("\"{key}\" {name}: a value without NUL"));
+        }
+    }
+    Ok(vars)
+}
+
 /// `line` cut at spaces, a part in double quotes one word with its
 /// spaces, its quotes taken off (`msg="a b"` is `msg=a b`).
 #[must_use]
@@ -157,6 +174,23 @@ mod tests {
             split_line(r#""my file.txt"  web1:/tmp/ "" msg="a b""#),
             ["my file.txt", "web1:/tmp/", "", "msg=a b"]
         );
+    }
+
+    #[test]
+    fn a_variable_no_program_could_look_up_is_refused() {
+        for env in [
+            json!({"": "1"}),
+            json!({"A=B": "1"}),
+            json!({"A\0": "1"}),
+            json!({"A": "1\0"}),
+        ] {
+            assert!(environment(&json!({ "env": env }), "env").is_err(), "{env}");
+        }
+        assert_eq!(
+            environment(&json!({"env": {"A": "x=y"}}), "env"),
+            Ok(vec![("A".to_owned(), "x=y".to_owned())])
+        );
+        assert_eq!(environment(&json!({}), "env"), Ok(Vec::new()));
     }
 
     #[test]

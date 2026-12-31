@@ -60,6 +60,13 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **What a narrower screen hides comes back** (`Row::resize_kept`): the
   main screen's lines keep their ends when it is made wider again, and in
   the scrollback, unless written to since.
+- **A line that wrapped is one line at any width** (`Row::joins`): made
+  wider, or as wide again, its rows still go on into each other, unless
+  written to since. A row whose end a narrower screen hides goes on into
+  none, as shown.
+- **A full line keeps its last character past a resize**
+  (`Grid::set_size`): the wrap it waited for is still to come, where
+  0.18.1 put the cursor back on the character.
 - **The cursor stops at the scroll region's far edge from outside it too**
   (`Grid::row_inc_clamp`, `Grid::row_dec_clamp`), and a backspace after the
   last column with wrapping off goes back from that column.

@@ -571,6 +571,13 @@ fn contract_an_extension_runs_from_its_manifest_with_its_role() {
         listed.contains("sleeper: an exec-service line [admin, autostart]"),
         "{listed}"
     );
+    // One not running is said, not listed as if it had none.
+    let gone = session.imux(&["ext", "list", "-t", "gone"]);
+    assert!(!gone.status.success(), "{gone:?}");
+    assert!(
+        String::from_utf8_lossy(&gone.stderr).contains("no session gone"),
+        "{gone:?}"
+    );
     let refused = session.imux(&["ext", "disable", "-t", session_name, "sleeper"]);
     assert!(!refused.status.success());
     assert!(
@@ -4440,6 +4447,16 @@ fn the_tutor_goes_on_as_each_lesson_is_done_and_leaves_what_was_open() {
     std::thread::sleep(Duration::from_millis(300));
     client.type_in("tutor next\r");
     shows("Another workspace");
+    // What another person does in a view of their own is no lesson done.
+    let mut other = Attached::seeing(&session, 50, 160, Some("other"));
+    other.shows("the session", |shown| shown.contains("Input"));
+    other.type_in("\x1b2");
+    std::thread::sleep(Duration::from_millis(300));
+    other.type_in("\x1b1");
+    std::thread::sleep(Duration::from_millis(300));
+    shows("Another workspace");
+    drop(other);
+    client.type_in("\x1b");
     // Hidden, `tutor` shows it again.
     session.call("pane.focus", &format!(r#"{{"pane":{tutor}}}"#));
     run("hide");
@@ -8845,6 +8862,14 @@ fn a_key_that_waited_to_exit_detaches_who_typed_it() {
     std::thread::sleep(Duration::from_millis(100));
     erin.type_in("k");
     dave.shows("dave gone", |shown| shown.contains("detached"));
+    assert!(!erin.shown().contains("detached"), "{}", erin.shown());
+    // Nor who clicks there.
+    let mut dave = Attached::seeing(&session, 30, 100, Some("shared"));
+    dave.shows("the session", |shown| shown.contains("Input"));
+    dave.type_in("\x1bz");
+    std::thread::sleep(Duration::from_millis(100));
+    erin.type_in("\x1b[<0;20;10M\x1b[<0;20;10m");
+    dave.shows("dave gone again", |shown| shown.contains("detached"));
     assert!(!erin.shown().contains("detached"), "{}", erin.shown());
     // Nor when who typed it is gone by the time it runs.
     let mut carol = Attached::seeing(&session, 30, 100, Some("carol"));

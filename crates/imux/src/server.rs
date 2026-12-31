@@ -2354,19 +2354,7 @@ impl Session {
             // As its system's terminal meant it (a Mac's Option, when
             // `option_as_alt` and the key it makes is bound now).
             Event::Key(key) => {
-                // Read in the mode of the view it types into, not the
-                // view swapped in last (another client's).
-                if let Some(view) = self
-                    .clients
-                    .get(&id)
-                    .filter(|client| client.may_input())
-                    .map(|client| client.shown().to_owned())
-                {
-                    self.enter(&view);
-                    let waits = !self.manager.pending_keys().is_empty();
-                    let before = self.typists.insert(view, id);
-                    self.end_waiting_key(before.filter(|before| waits && *before != id));
-                }
+                self.typist(id);
                 let config = self.manager.config();
                 let os = self
                     .clients
@@ -2388,7 +2376,17 @@ impl Session {
                 };
                 i3tui_tiles::Event::Key(crate::os_keys::read(os, config.option_as_alt, key, bound))
             }
-            Event::Mouse(mouse) => i3tui_tiles::Event::Mouse(mouse),
+            Event::Mouse(mouse) => {
+                use ratatui::crossterm::event::MouseEventKind as Kind;
+                // A press or a turn of the wheel is a key too.
+                if matches!(
+                    mouse.kind,
+                    Kind::Down(_) | Kind::ScrollUp | Kind::ScrollDown
+                ) {
+                    self.typist(id);
+                }
+                i3tui_tiles::Event::Mouse(mouse)
+            }
             Event::Paste(text) => i3tui_tiles::Event::Paste(text),
             Event::FocusGained | Event::FocusLost => {
                 if let Some(client) = self.clients.get_mut(&id) {
@@ -2453,6 +2451,24 @@ impl Session {
             self.sizers.worked_in.insert(focused, self.active.clone());
         }
         self.effects(Some(id), effects);
+    }
+
+    /// Client `id`'s key or press, about to be read: in the mode of the
+    /// view it types into, not the view swapped in last (another
+    /// client's), and another's key waiting there ended first.
+    fn typist(&mut self, id: u64) {
+        let Some(view) = self
+            .clients
+            .get(&id)
+            .filter(|client| client.may_input())
+            .map(|client| client.shown().to_owned())
+        else {
+            return;
+        };
+        self.enter(&view);
+        let waits = !self.manager.pending_keys().is_empty();
+        let before = self.typists.insert(view, id);
+        self.end_waiting_key(before.filter(|before| waits && *before != id));
     }
 
     /// Ends the wait of a key client `theirs` typed, before another's: what
@@ -3201,7 +3217,7 @@ impl Session {
                 if self.tutor.as_ref().is_none_or(|(of, _)| *of != pane) {
                     self.tutor_turn();
                 }
-                let now = crate::tutor::Now::of(&self.manager);
+                let now = self.tutor_now(pane);
                 let on = step == "next";
                 let moved = self
                     .tutor
@@ -3216,6 +3232,15 @@ impl Session {
             _ => return Err("tutor, tutor next, tutor back or tutor stop".to_owned()),
         }
         Ok(String::new())
+    }
+
+    /// The session as the lesson of tutor pane `pane` looks at it: none
+    /// in a view without the pane, another person's.
+    fn tutor_now(&self, pane: i3tui_tiles::PaneId) -> Option<crate::tutor::Now> {
+        let tree = self.manager.tree();
+        tree.panes()
+            .contains(&pane)
+            .then(|| crate::tutor::Now::of(&self.manager))
     }
 
     /// The lesson looked at: the next shown once it is done. Nothing
@@ -3238,7 +3263,7 @@ impl Session {
                     .and_then(|lesson| usize::try_from(lesson).ok())
                     .unwrap_or(0);
                 let simple = self.manager.config().home == INPUT;
-                let now = crate::tutor::Now::of(&self.manager);
+                let now = self.tutor_now(pane);
                 self.tutor = Some((
                     pane,
                     crate::tutor::Tutor::new(pane.get(), lesson, simple, now),
@@ -3247,11 +3272,13 @@ impl Session {
                 return;
             }
         };
-        let now = crate::tutor::Now::of(&self.manager);
+        let Some(now) = self.tutor_now(pane) else {
+            return;
+        };
         if let Some((_, tutor)) = &mut self.tutor
             && tutor.done(&now)
         {
-            tutor.step(true, now);
+            tutor.step(true, Some(now));
             self.tutor_shows(pane);
         }
     }

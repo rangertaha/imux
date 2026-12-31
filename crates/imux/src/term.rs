@@ -3871,35 +3871,26 @@ fn rows_of(screen: &vt100::Screen, from: u64, to: u64, last_cols: Option<u16>) -
     (text, lost)
 }
 
+/// The screen's text as it shows, or with the last `scrollback` rows above
+/// it, whole lines then, what a narrower pane hides of them too.
 fn text_of<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, scrollback: usize) -> String {
-    // The person's place as it is now (output moves it on), put back
-    // as it was found.
-    let was = parser.screen().scrollback();
-    let (rows, cols) = parser.screen().size();
-    let (height, cols) = (usize::from(rows.get()), cols.get());
     // Each row, and whether it goes on into the next.
     let mut lines: Vec<(String, bool)> = Vec::new();
-    let window = |parser: &mut vt100::Parser<C>, take: usize, lines: &mut Vec<(String, bool)>| {
+    if scrollback > 0 && !parser.screen().alternate_screen() {
         let screen = parser.screen();
-        for (row, text) in screen.rows(0, cols).take(take).enumerate() {
-            let wrapped = u16::try_from(row).is_ok_and(|row| screen.row_wrapped(row));
-            lines.push((text, wrapped));
+        let skip = screen.main_scrollback_len().saturating_sub(scrollback);
+        lines.extend(screen.main_rows(u16::MAX).skip(skip));
+    } else {
+        // The person's place as it is now (output moves it on), put back
+        // as it was found.
+        let was = parser.screen().scrollback();
+        parser.screen_mut().set_scrollback(0);
+        let screen = parser.screen();
+        for (row, text) in (0..).zip(screen.rows(0, screen.size().1.get())) {
+            lines.push((text, screen.row_wrapped(row)));
         }
-    };
-    if scrollback > 0 {
-        // A window `back` lines up shows them first, oldest at the top.
-        parser.screen_mut().set_scrollback(usize::MAX);
-        let mut back = parser.screen().scrollback().min(scrollback);
-        while back > 0 {
-            parser.screen_mut().set_scrollback(back);
-            let take = back.min(height);
-            window(parser, take, &mut lines);
-            back -= take;
-        }
+        parser.screen_mut().set_scrollback(was);
     }
-    parser.screen_mut().set_scrollback(0);
-    window(parser, height, &mut lines);
-    parser.screen_mut().set_scrollback(was);
     while lines.last().is_some_and(|(line, _)| line.trim().is_empty()) {
         lines.pop();
     }
@@ -6115,6 +6106,57 @@ mod tests {
         assert_eq!(number(3, 1, -2, 4), ("   2 ".to_owned(), false));
     }
 
+    /// A line longer than its pane is one line however wide the pane has
+    /// been since, and none of it goes missing.
+    #[test]
+    fn a_line_is_one_line_at_any_width() {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let long = "0123456789abcdefghijklmno";
+        let mut screen = parser(3, 10, 100);
+        screen.process(format!("{long}\r\none\r\ntwo\r\n").as_bytes());
+        for cols in [10, 30, 9, 10, 12, 5, 10] {
+            screen.screen_mut().set_size(size(3), size(cols));
+            assert_eq!(
+                text_of(&mut screen, 100),
+                format!("{long}\none\ntwo\n"),
+                "at {cols}"
+            );
+        }
+        // Copied from a wider pane too, with no blanks where it went on.
+        screen.screen_mut().set_size(size(3), size(30));
+        let mut lines = crate::copy::Lines::new(&mut screen);
+        let first = crate::copy::At {
+            line: lines.first(),
+            col: 0,
+        };
+        assert_eq!(lines.between(first, first, true), format!("{long}\n"));
+        // Where a pane hides its end, a copy never joins what is either
+        // side of it.
+        let mut wide = parser(3, 10, 100);
+        wide.process(format!("{long}\r\n\r\n\r\n").as_bytes());
+        wide.screen_mut().set_size(size(3), size(5));
+        let mut lines = crate::copy::Lines::new(&mut wide);
+        let first = crate::copy::At {
+            line: lines.first(),
+            col: 0,
+        };
+        assert_eq!(lines.between(first, first, true), "01234\n");
+    }
+
+    /// A line that just fills its pane, the pane's height changed: what
+    /// comes next goes on after it, not over its last character.
+    #[test]
+    fn a_full_line_keeps_its_last_character_past_a_resize() {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut screen = parser(3, 10, 100);
+        screen.process(b"0123456789");
+        screen.screen_mut().set_size(size(5), size(10));
+        screen.screen_mut().set_size(size(5), size(6));
+        screen.screen_mut().set_size(size(5), size(10));
+        screen.process(b"NEXT");
+        assert_eq!(text_of(&mut screen, 0), "0123456789NEXT\n");
+    }
+
     #[test]
     fn a_wide_character_that_does_not_fit_the_last_column_goes_on_the_same_line() {
         let mut screen = parser(3, 10, 10);
@@ -7693,8 +7735,7 @@ mod edge_tests {
     #[test]
     fn a_wrapped_line_is_found_whatever_width_the_pane_has_now() {
         // Written 20 wide, shown floating 30 wide: the rows keep their
-        // wrap (vt100 wraps nothing again), so the line's first 30
-        // columns are on no row.
+        // wrap (vt100 wraps nothing again), and are one line still.
         let mut parser = tests::parser(6, 20, 0);
         let long = "  0123456789abcdefghijKLMNOPQRSTUVWXYZ!?";
         parser.process(format!("{long}\r\nnext\r\n{long}\r\n").as_bytes());
@@ -7706,14 +7747,14 @@ mod edge_tests {
         };
         assert_eq!(at, At { line: 3, col: 2 }, "the newest of the two");
         assert_eq!((head.as_str(), whole), ("0123456789abcdefgh", false));
-        // Its first 30 columns, as the pane is wide now, are on no row.
+        // Its first 30 columns, as the pane is wide now, run over two rows.
         let cut = first_row(long.trim(), 30);
         let from = At {
             line: lines.last(),
             col: u16::MAX,
         };
         let by_cut = Pattern::row(cut, false).map(|p| lines.search(&p, from, true));
-        assert_eq!(by_cut, Some(None));
+        assert_eq!(by_cut, Some(Some(At { line: 3, col: 0 })));
     }
 
     #[test]

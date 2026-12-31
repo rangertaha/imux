@@ -203,9 +203,12 @@ impl Service {
     pub async fn listen(&self) -> Result<Listener, String> {
         let said = |err: std::io::Error| format!("{}: {err}", self.said());
         match self {
+            Self::Tcp { host, port } if host.eq_ignore_ascii_case("localhost") => {
+                on_loopback(*port).await.map(Listener::Tcp).map_err(said)
+            }
             Self::Tcp { host, port } => tokio::net::TcpListener::bind((host.as_str(), *port))
                 .await
-                .map(Listener::Tcp)
+                .map(|listener| Listener::Tcp(vec![listener]))
                 .map_err(said),
             #[cfg(unix)]
             Self::Unix(path) => {
@@ -247,10 +250,31 @@ fn unix_path(path: &str) -> Result<String, String> {
     Ok(path.to_owned())
 }
 
+/// `localhost:port` listened on, at both of its addresses: a program that
+/// calls either is taken, whichever the name is looked up to first. One
+/// this machine does not have (no IPv6) is left out; one taken by another
+/// program is an error, never half of a `localhost`.
+async fn on_loopback(port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let first = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await;
+    // A port the system chose is the same at both.
+    let port = match &first {
+        Ok(listener) => listener.local_addr()?.port(),
+        Err(_) => port,
+    };
+    let second = tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await;
+    match (first, second) {
+        (Ok(first), Ok(second)) => Ok(vec![first, second]),
+        (Err(err), _) | (_, Err(err)) if err.kind() == std::io::ErrorKind::AddrInUse => Err(err),
+        (Ok(one), Err(_)) | (Err(_), Ok(one)) => Ok(vec![one]),
+        (Err(err), Err(_)) => Err(err),
+    }
+}
+
 /// A port or socket listened on. A socket's file is removed as it ends.
 pub enum Listener {
-    /// A TCP port.
-    Tcp(tokio::net::TcpListener),
+    /// A TCP port, at each address it is listened on.
+    Tcp(Vec<tokio::net::TcpListener>),
     /// A UDP port: each client an association.
     Udp(udp::Listen),
     /// A Unix socket, and its path.
@@ -265,8 +289,15 @@ impl Listener {
     /// As the system's accept fails.
     pub async fn accept(&self) -> std::io::Result<Conn> {
         match self {
-            Self::Tcp(listener) => {
-                let (tcp, _) = listener.accept().await?;
+            Self::Tcp(listeners) => {
+                let (tcp, _) = std::future::poll_fn(|cx| {
+                    listeners
+                        .iter()
+                        .map(|listener| listener.poll_accept(cx))
+                        .find(std::task::Poll::is_ready)
+                        .unwrap_or(std::task::Poll::Pending)
+                })
+                .await?;
                 let _ = tcp.set_nodelay(true);
                 Ok(Box::new(tcp))
             }
@@ -280,9 +311,11 @@ impl Listener {
     #[must_use]
     pub fn at(&self) -> String {
         match self {
-            Self::Tcp(listener) => listener
-                .local_addr()
-                .map_or_else(|err| err.to_string(), |at| at.to_string()),
+            Self::Tcp(listeners) => listeners.first().map_or_else(String::new, |listener| {
+                listener
+                    .local_addr()
+                    .map_or_else(|err| err.to_string(), |at| at.to_string())
+            }),
             #[cfg(unix)]
             Self::Unix(_, path) => format!("unix:{}", path.display()),
             Self::Udp(listen) => listen.at(),
@@ -789,6 +822,31 @@ mod tests {
         );
         drop(again);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `localhost` is both of its addresses, whichever a program calls.
+    #[tokio::test]
+    async fn localhost_is_listened_on_at_each_of_its_addresses() {
+        let listener = tcp("localhost", 0)
+            .listen()
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        let Listener::Tcp(sockets) = &listener else {
+            panic!("a TCP port");
+        };
+        for socket in sockets {
+            let at = socket.local_addr().unwrap_or_else(|err| panic!("{err}"));
+            let (called, taken) =
+                tokio::join!(tokio::net::TcpStream::connect(at), listener.accept());
+            assert!(called.is_ok() && taken.is_ok(), "{at}");
+        }
+        let four = sockets[0]
+            .local_addr()
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(four.is_ipv4(), "{four}");
+        // Half of it another program's: refused, never the other half.
+        let taken = tcp("localhost", four.port()).listen().await;
+        assert!(taken.is_err());
     }
 
     fn tcp(host: &str, port: u16) -> Service {

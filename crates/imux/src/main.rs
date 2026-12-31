@@ -1845,6 +1845,10 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
     // The session picked as `imux NAME start|stop|status|logs` pick it.
     // A list asked with several running and none named lists the
     // manifests alone, no session's state.
+    // One named that is not running is said, never listed as if it were.
+    if let (Some(name), ExtAction::List) = (&name, &action) {
+        live(dir, session_name(name)?)?;
+    }
     let name = match own_target(dir, name) {
         Ok(name) => name,
         Err(_) if matches!(action, ExtAction::List) => String::new(),
@@ -1872,25 +1876,7 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
                 println!("no extensions in {}", folder.display());
             }
             for manifest in manifests.iter().chain(&from_config) {
-                let state = session_extension(running.as_ref(), &manifest.name)
-                    .map(|found| format!(" ({})", extension_state(found)));
-                println!(
-                    "{}: {} [{}{}]{}\n    {}",
-                    manifest.name,
-                    if manifest.description.is_empty() {
-                        "-"
-                    } else {
-                        &manifest.description
-                    },
-                    manifest.role.name(),
-                    if manifest.autostart {
-                        ", autostart"
-                    } else {
-                        ""
-                    },
-                    state.as_deref().unwrap_or_default(),
-                    manifest.command.join(" ")
-                );
+                print_extension(manifest, running.as_ref());
             }
             for error in errors {
                 eprintln!("imux: {error}");
@@ -2014,6 +2000,29 @@ fn own_target(dir: &Path, name: Option<String>) -> Result<String, String> {
             many.join(", ")
         )),
     }
+}
+
+/// `manifest` as `imux ext list` lists it, its state as session answer
+/// `services` has it.
+fn print_extension(manifest: &ext::Manifest, services: Option<&serde_json::Value>) {
+    let state = session_extension(services, &manifest.name)
+        .map(|found| format!(" ({})", extension_state(found)));
+    let description = match manifest.description.as_str() {
+        "" => "-",
+        said => said,
+    };
+    let autostart = if manifest.autostart {
+        ", autostart"
+    } else {
+        ""
+    };
+    println!(
+        "{}: {description} [{}{autostart}]{}\n    {}",
+        manifest.name,
+        manifest.role.name(),
+        state.as_deref().unwrap_or_default(),
+        manifest.command.join(" ")
+    );
 }
 
 /// The extensions session answer `services` says it has.

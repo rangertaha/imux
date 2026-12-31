@@ -66,7 +66,8 @@ impl Now {
         let tree = manager.tree();
         Self {
             focused: tree.focused().map(i3tui_tiles::PaneId::get),
-            panes: manager.all_panes().len(),
+            // This view's: another person's are not the learner's.
+            panes: tree.panes().len(),
             workspace: tree.current(),
             zoomed: tree
                 .current_workspace()
@@ -84,8 +85,9 @@ pub(crate) struct Tutor {
     pane: u32,
     /// The lesson, from 0; past the last when all are done.
     lesson: usize,
-    /// The session as the lesson began.
-    was: Now,
+    /// The session as the lesson began, none until it is seen (begun from
+    /// another view).
+    was: Option<Now>,
     /// Of a lesson there and back: there already.
     there: bool,
     /// Whether typing is the panes' from the start (`keys simple`): no
@@ -94,7 +96,7 @@ pub(crate) struct Tutor {
 }
 
 impl Tutor {
-    pub(crate) fn new(pane: u32, lesson: usize, simple: bool, now: Now) -> Self {
+    pub(crate) fn new(pane: u32, lesson: usize, simple: bool, now: Option<Now>) -> Self {
         let mut tutor = Self {
             pane,
             lesson: lesson.min(LESSONS.len()),
@@ -114,7 +116,7 @@ impl Tutor {
     }
 
     /// The next lesson (`on`) or the one before; whether there was one.
-    pub(crate) fn step(&mut self, on: bool, now: Now) -> bool {
+    pub(crate) fn step(&mut self, on: bool, now: Option<Now>) -> bool {
         if on && self.lesson == LESSONS.len() || !on && self.lesson == 0 {
             return false;
         }
@@ -130,27 +132,28 @@ impl Tutor {
         let Some(goal) = LESSONS.get(self.lesson) else {
             return false;
         };
+        let was = self.was.get_or_insert_with(|| now.clone());
         let there = match goal {
             Goal::Terminal => return now.focused.is_some_and(|pane| pane != self.pane),
             Goal::Open => {
-                self.was.panes = self.was.panes.min(now.panes);
-                return now.panes > self.was.panes;
+                was.panes = was.panes.min(now.panes);
+                return now.panes > was.panes;
             }
             Goal::Close => {
-                self.was.panes = self.was.panes.max(now.panes);
-                return now.panes < self.was.panes;
+                was.panes = was.panes.max(now.panes);
+                return now.panes < was.panes;
             }
             Goal::Focus => {
                 // Moved by a pane opened or closed: not by the person.
-                if now.panes != self.was.panes {
-                    self.was = now.clone();
+                if now.panes != was.panes {
+                    *was = now.clone();
                 }
-                return now.focused != self.was.focused;
+                return now.focused != was.focused;
             }
             Goal::Input => now.input,
             Goal::Zoom => now.zoomed,
             Goal::Menu => now.menu,
-            Goal::Workspace => now.workspace != self.was.workspace,
+            Goal::Workspace => now.workspace != was.workspace,
         };
         self.there |= there;
         self.there && !there
@@ -214,7 +217,7 @@ impl Tutor {
                 ),
             ),
             Some(Goal::Workspace) => {
-                let here = self.was.workspace;
+                let here = self.was.as_ref().map_or(1, |was| was.workspace);
                 let other = if here == 2 { 1 } else { 2 };
                 (
                     "Another workspace",
@@ -459,7 +462,7 @@ mod tests {
 
     fn at(goal: Goal) -> Tutor {
         let lesson = LESSONS.iter().position(|is| *is == goal).unwrap_or(0);
-        Tutor::new(2, lesson, false, now())
+        Tutor::new(2, lesson, false, Some(now()))
     }
 
     #[test]
@@ -514,6 +517,20 @@ mod tests {
         assert!(tutor.done(&with(2)));
     }
 
+    /// A lesson gone to from another view begins as its own is next seen.
+    #[test]
+    fn a_lesson_begun_from_another_view_is_not_done_by_it() {
+        let mut tutor = at(Goal::Open);
+        assert!(tutor.step(true, None));
+        assert_eq!(LESSONS[tutor.lesson], Goal::Focus);
+        let elsewhere = Now {
+            focused: Some(1),
+            ..now()
+        };
+        assert!(!tutor.done(&elsewhere), "where it begins");
+        assert!(tutor.done(&now()));
+    }
+
     #[test]
     fn a_focus_moved_by_a_pane_opening_is_not_the_person_s() {
         let mut tutor = at(Goal::Focus);
@@ -531,16 +548,16 @@ mod tests {
 
     #[test]
     fn typing_keys_have_no_lesson_on_input() {
-        let mut tutor = Tutor::new(2, 0, true, now());
+        let mut tutor = Tutor::new(2, 0, true, Some(now()));
         assert_eq!(tutor.place(), (1, 7));
-        assert!(tutor.step(true, now()));
+        assert!(tutor.step(true, Some(now())));
         assert_eq!(LESSONS.get(tutor.lesson), Some(&Goal::Open));
         assert_eq!(tutor.place(), (2, 7));
-        assert!(tutor.step(false, now()));
-        assert_eq!((tutor.lesson, tutor.step(false, now())), (0, false));
+        assert!(tutor.step(false, Some(now())));
+        assert_eq!((tutor.lesson, tutor.step(false, Some(now()))), (0, false));
         for _ in 0..7 {
-            assert!(tutor.step(true, now()));
+            assert!(tutor.step(true, Some(now())));
         }
-        assert!(!tutor.step(true, now()));
+        assert!(!tutor.step(true, Some(now())));
     }
 }

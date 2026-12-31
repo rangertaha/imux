@@ -359,15 +359,23 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
             .nth(usize::from(row))
             .unwrap_or_default();
         let wrapped = screen.row_wrapped(row);
-        let last = usize::from(cols).saturating_sub(1);
+        // A wrapped row's cells never written at its end are no text: the
+        // room a wide character left going on to the next row, or a screen
+        // since wider (a space written there has contents). As `text_of`
+        // reads it.
+        let end = if wrapped {
+            found
+                .iter()
+                .rposition(|cell| cell.has_contents() || cell.is_wide_continuation())
+                .map_or(0, |at| at + 1)
+        } else {
+            usize::from(cols)
+        };
         Line::new(
             (0..usize::from(cols)).map(|col| match found.get(col) {
                 Some(cell) if cell.is_wide_continuation() => "",
                 Some(cell) if cell.has_contents() => cell.contents(),
-                // A wrapped row's last cell never written is no text: the
-                // room a wide character left going on to the next row (a
-                // space written there has contents). As `text_of` reads it.
-                _ if wrapped && col == last => "",
+                _ if col >= end => "",
                 _ => " ",
             }),
             wrapped,
