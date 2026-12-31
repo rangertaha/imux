@@ -187,9 +187,10 @@ impl imux_kernel::Service for ScriptService {
             // A publish of its refused (a topic kept for another
             // extension): never heard, so never kept as heard deeper.
             FromKernel::Refused {
-                topic: Some(topic), ..
+                topic: Some(topic),
+                message,
             } => {
-                script::publish_refused(&self.def.name, &topic);
+                script::publish_refused(&self.def.name, &topic, &message);
                 Vec::new()
             }
             _ => Vec::new(),

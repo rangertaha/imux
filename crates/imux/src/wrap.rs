@@ -26,6 +26,33 @@ fn here() -> Option<(PathBuf, u64)> {
     Some((socket, terminal))
 }
 
+/// How long a session renamed meanwhile is looked for again.
+const MOVED: Duration = Duration::from_secs(2);
+
+/// Stream `name` of the terminal `here` is, for writing or reading. The
+/// session renamed between its socket found and reached (its socket
+/// moved, no more where it was) is found again: its task never fails for
+/// a rename.
+fn stream_of(
+    here: &(PathBuf, u64),
+    name: &str,
+    send: bool,
+) -> Result<crate::transport::Stream, String> {
+    let since = Instant::now();
+    let mut at = here.clone();
+    loop {
+        match client::terminal_stream(&at.0, at.1, name, send) {
+            Err(_) if !at.0.exists() && since.elapsed() < MOVED => {
+                std::thread::sleep(Duration::from_millis(20));
+                if let Some(now) = self::here() {
+                    at = now;
+                }
+            }
+            reached => return reached,
+        }
+    }
+}
+
 /// How long the copies of a program's output may sit idle once it
 /// ended before they are no longer waited for: a program it started in
 /// the background, holding its pipes, keeps them open. A copy held back
@@ -76,11 +103,11 @@ fn tee(
 /// Waits at this terminal's gate: whether it was opened (a byte written
 /// to it). Not reached, or ended unopened: said, and false.
 fn opened(here: Option<&(std::path::PathBuf, u64)>) -> bool {
-    let Some((socket, terminal)) = here else {
+    let Some(here) = here else {
         imux_kernel::complain!("imux task-wrap: the gate: not in an imux terminal");
         return false;
     };
-    match client::terminal_stream(socket, *terminal, crate::streams::GATE, false) {
+    match stream_of(here, crate::streams::GATE, false) {
         Ok(mut stream) => {
             let mut opened = false;
             let _ = imux_kernel::read::each_chunk(&mut stream, 64, |_| {
@@ -197,9 +224,9 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
     // Its streams first: a program whose output reaches no one who reads
     // it is not run as if it did.
     let mut streams = Vec::new();
-    if let (true, Some((socket, terminal))) = (split, here.as_ref()) {
+    if let (true, Some(here)) = (split, here.as_ref()) {
         for name in ["stdout", "stderr"] {
-            match client::terminal_stream(socket, *terminal, name, true) {
+            match stream_of(here, name, true) {
                 Ok(stream) => streams.push((name, stream)),
                 Err(err) => {
                     imux_kernel::complain!("imux task-wrap: its {name}: {err}: not run");

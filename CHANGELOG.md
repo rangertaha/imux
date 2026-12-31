@@ -249,6 +249,14 @@ version may break things).
 
 - What a pane wrote just as the store began to archive it could be missing from
   the archive.
+- A plugin answering an `agent.` or a `perf.` method is left out, and said. It
+  kept the agents or the store extension from answering anything.
+- What a plugin's service publishes under a name that is not its own is logged as
+  refused.
+- A plan's task starting at the very moment its session is renamed runs. It could
+  be given up as not run.
+- Thousands of notes no longer slow a session down each second.
+- An attached client whose terminal takes no more output ends when told to.
 - `:uname "ann"` names you ann. The quotes were in the name.
 - Chat, `share`d events and `mesh.say` reach a peer nothing had connected to
   yet: one with an `addr` in mesh.toml is called. They were lost, and nothing

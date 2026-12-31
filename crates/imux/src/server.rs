@@ -8526,9 +8526,6 @@ fn kernel_of(
     plugins: &[crate::script_service::ServiceDef],
 ) -> imux_kernel::Kernel {
     let mut kernel = imux_kernel::Kernel::new(name);
-    for def in plugins {
-        kernel.add_local(script_service_maker(def.clone()));
-    }
     let heard_by = Arc::clone(shell);
     kernel.add_local(Box::new(move || {
         Box::new(crate::chat::Listener(Arc::clone(&heard_by)))
@@ -8543,6 +8540,10 @@ fn kernel_of(
             .iter()
             .map(|method| method.name.to_owned()),
     );
+    // Last: what they provide is checked against the names kept above.
+    for def in plugins {
+        kernel.add_local(script_service_maker(def.clone()));
+    }
     kernel
 }
 
@@ -8602,7 +8603,14 @@ fn plugins_named_apart(
                             .split_once('.')
                             .is_some_and(|(of, _)| of == space)
                     });
-                    if host {
+                    // Kept for an extension by another name (`agent.` for
+                    // agents, `perf.` for the store).
+                    let kept_for = crate::api::reserved(method).filter(|owner| *owner != def.name);
+                    if let Some(owner) = kept_for {
+                        Some(format!(
+                            "{method} is in the namespace of imux's own extension {owner}, {space}."
+                        ))
+                    } else if host {
                         Some(format!(
                             "{method} is in the session's own namespace, {space}."
                         ))
@@ -10394,6 +10402,8 @@ mod setting_tests {
         let services = [
             ("mine", "mine.ok"),
             ("bare", "bare"),
+            ("crew", "agent.list"),
+            ("hot", "perf.hot"),
             ("joiner", "mesh.join"),
             ("lister", "pane.everything"),
             ("ext", "other.thing"),
@@ -10422,6 +10432,8 @@ mod setting_tests {
         assert_eq!(names, ["mine", "bare"], "{warnings:?}");
         for said in [
             "mesh.join is in the namespace of imux's own extension",
+            "agent.list is in the namespace of imux's own extension agents",
+            "perf.hot is in the namespace of imux's own extension store",
             "pane.everything is in the session's own namespace",
             "other.thing is in the namespace of an extension",
             "mine.too is in the namespace of another plugin's service",

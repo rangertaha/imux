@@ -285,10 +285,12 @@ impl Notes {
                 told.insert(id.clone(), *was);
             }
         }
+        // By a set: this runs each second, however many notes there are.
+        let here: std::collections::HashSet<&str> = now.iter().map(|(id, _)| id.as_str()).collect();
         let gone = self
             .told
             .keys()
-            .filter(|id| !now.iter().any(|(now, _)| now == *id))
+            .filter(|id| !here.contains(id.as_str()))
             .cloned()
             .collect();
         self.told = told;

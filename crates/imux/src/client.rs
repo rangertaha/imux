@@ -789,8 +789,32 @@ fn stopped() -> &'static Arc<AtomicBool> {
         ] {
             let _ = signal_hook::flag::register(signal, Arc::clone(&flag));
         }
+        #[cfg(unix)]
+        end_when_stuck();
         flag
     })
+}
+
+/// How long a client asked to end has to put its terminal back.
+#[cfg(unix)]
+const STUCK: Duration = Duration::from_secs(2);
+
+/// Ends a client asked to that is still here [`STUCK`] later: held by a
+/// terminal that takes no more output (one stopped with Ctrl+S, a link
+/// that hangs), it would stay for ever.
+#[cfg(unix)]
+fn end_when_stuck() {
+    use signal_hook::consts::{SIGHUP, SIGQUIT, SIGTERM};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGQUIT]) else {
+        return;
+    };
+    let _ = imux_kernel::process::thread(move || {
+        if signals.forever().next().is_some() {
+            std::thread::sleep(STUCK);
+            let _ = terminal::disable_raw_mode();
+            std::process::exit(1);
+        }
+    });
 }
 
 /// Refuses a session to be started and shown here when this is no

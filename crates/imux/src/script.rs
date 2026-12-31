@@ -1402,9 +1402,10 @@ fn publish(topic: &str, data: Value) {
 
 /// Service `service`'s publish of `topic` refused by the kernel (a topic
 /// kept for another extension, one of the session's own): never heard,
-/// so it leaves no mark on the next event of its topic.
-pub(crate) fn publish_refused(service: &str, topic: &str) {
+/// so it leaves no mark on the next event of its topic; `why` is said.
+pub(crate) fn publish_refused(service: &str, topic: &str, why: &str) {
     with(|r| {
+        r.errors.push(format!("{service}: imux::publish: {why}"));
         if let Some(at) = r
             .publishing
             .iter()
@@ -6971,6 +6972,10 @@ mod tests {
                 message: "publishing dag.done: kept for the dag extension".to_owned(),
                 topic: Some("dag.done".to_owned()),
             },
+        );
+        assert_eq!(
+            take_errors(),
+            ["kept: imux::publish: publishing dag.done: kept for the dag extension"]
         );
         assert!(heard_now(), "{:?}", take_errors());
         // One dropped, never heard: forgotten as the turn ends.
