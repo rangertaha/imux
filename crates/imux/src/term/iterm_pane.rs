@@ -1658,8 +1658,11 @@ fn note_sent(pane: &mut ItermPane, parser: &vt100::Parser<Events>, text: &str) {
         return;
     }
     // The prompt known, after output that ended with no newline; the same
-    // twice over, it is the prompt that changed.
-    let unended = unended_before(pane, &prompt).filter(|_| pane.bare_row != prompt);
+    // after two different lines, it is the prompt that changed.
+    let mut sent = pane.sent.iter().rev().map(|sent| sent.line.as_str());
+    let repeated =
+        matches!((sent.next(), sent.next()), (Some(last), Some(before)) if last == before);
+    let unended = unended_before(pane, &prompt).filter(|_| repeated || pane.bare_row != prompt);
     if unended.is_none() {
         pane.bare_prompt = Some(prompt.clone());
     }

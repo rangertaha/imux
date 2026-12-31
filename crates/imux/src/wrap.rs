@@ -122,7 +122,7 @@ fn asked(command: &[String]) -> bool {
     let mut out = io::stdout();
     let _ = write!(
         out,
-        "\x1b[1m{}\x1b[0m\r\nran here before the session was restored.\r\nEnter runs it again, Ctrl+C does not. ",
+        "\x1b[1m{}\x1b[0m\r\nran here before.\r\nEnter runs it again, Ctrl+C does not. ",
         line_of(command)
     );
     let _ = out.flush();

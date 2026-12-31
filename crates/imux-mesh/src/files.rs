@@ -547,8 +547,8 @@ pub type Walked = (Vec<(Entry, PathBuf)>, Vec<String>);
 
 /// The tree at `root` (a file, a folder or a link), each entry named
 /// from `root`'s own name, with where it is here, and those it cannot
-/// send (a name no [`Name`]), each with why. Links are listed, never
-/// followed; anything else (a socket, a device) is left out.
+/// send (a name no [`Name`], a socket, a device), each with why. Links
+/// are listed, never followed.
 pub fn walk(root: &Path) -> Result<Walked, String> {
     walk_as(root, None)
 }
@@ -659,6 +659,8 @@ fn walk_as(root: &Path, named: Option<&str>) -> Result<Walked, String> {
                 },
                 path,
             ));
+        } else {
+            skipped.push(format!("{name}: not sent: no file, folder or link"));
         }
     }
     Ok((found, skipped))
@@ -2597,6 +2599,32 @@ mod tests {
                 seen.windows(2).all(|two| two[0].0 <= two[1].0),
                 "never back: {seen:?}"
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_socket_in_a_tree_is_said_not_to_be_sent() {
+        let dir = std::env::temp_dir().join(format!("imux-files-sock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir.join("src/a.txt"), b"a");
+        let Ok(_socket) = std::os::unix::net::UnixListener::bind(dir.join("src/s")) else {
+            panic!("a socket");
+        };
+        let landing = Landing {
+            dest: dir.join("out"),
+            force: false,
+            most: None,
+            index: None,
+            tally: None,
+        };
+        let (Ok(sent), Ok(took)) = copy(dir.join("src"), landing).await else {
+            panic!("the copy");
+        };
+        assert_eq!(took.files, 1);
+        for done in [sent, took] {
+            assert_eq!(done.refused, ["src/s: not sent: no file, folder or link"]);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

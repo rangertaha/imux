@@ -6753,6 +6753,40 @@ fn a_command_undone_starts_where_it_was_started() {
     });
 }
 
+/// Undo brings back the pane closed by hand, not one a program closed
+/// after it.
+#[test]
+fn undo_leaves_out_a_pane_a_program_closed() {
+    let session = Session::start("undoown");
+    let open = |name: &str| {
+        let open = serde_json::json!({ "command": ["sleep", "60"], "name": name });
+        session.call("pane.open", &open.to_string())["pane"]
+            .as_u64()
+            .unwrap()
+    };
+    let titled = |name: &str| {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pane| pane["title"] == name)
+    };
+    let mine = open("mine");
+    let programs = open("programs");
+    closed_by_hand(&session, mine);
+    wait_for("mine closed", || !titled("mine"));
+    session.call("pane.close", &format!(r#"{{"pane":{programs}}}"#));
+    wait_for("the other closed", || !titled("programs"));
+    let out = session.imux(&["run", "-t", "undoown", "undo"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("mine back", || titled("mine"));
+    assert!(!titled("programs"));
+    let out = session.imux(&["run", "-t", "undoown", "undo"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(!titled("programs"));
+}
+
 /// Variable `name` as the program in pane `pane` was started with it.
 #[cfg(target_os = "linux")]
 fn pane_variable(session: &Session, pane: u64, name: &str) -> String {
@@ -7392,7 +7426,7 @@ fn a_command_brought_back_with_its_session_asks_before_it_runs_again() {
     wait_for("told to, it runs", || count() == 2);
     // Closed unanswered and undone, it asks still.
     let pane = again();
-    session.call("pane.close", &format!(r#"{{"pane": {pane}}}"#));
+    closed_by_hand(&session, pane);
     session.call("command.run", r#"{"line": "undo"}"#);
     let pane = named(&session, "deploy");
     wait_for("undone, it asks", || {
@@ -8296,6 +8330,20 @@ fn output_without_a_newline_stays_in_any_iterm() {
             ["unended", "one", "two", "next"]
                 .iter()
                 .all(|what| line(shown, what))
+        });
+        // The same twice over is the output of each.
+        for _ in 0..2 {
+            client.type_in("printf 'sa%s' me\r");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        client.type_in("echo last\r");
+        client.shows("both", |shown| {
+            line(shown, "last")
+                && shown
+                    .lines()
+                    .filter(|line| line.trim_end() == "same")
+                    .count()
+                    == 2
         });
     }
 }

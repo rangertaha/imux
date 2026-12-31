@@ -135,6 +135,13 @@ version may break things).
 - A command `undo` brings back waits for Enter before it runs again, as one in
   a session brought back does. Shells, `:forward`, `:proxy` and a note's editor
   come back as they were.
+- `undo` brings back what you closed. A pane a program closed, or one whose
+  program ended, is left out; it came back first.
+- What follows a command that takes text is its text after `host` too:
+  `:host chat hi, open` sends `hi, open`. It sent `hi` and ran `open`.
+- `imux mesh cp` of a folder says which sockets, pipes and devices in it were
+  not sent, and fails as it does for a file it cannot read. It left them out
+  and said nothing.
 - Ctrl+C on `imux dag PLAN` stops its tasks: each is interrupted, its pane
   closed 5 s later if it has not ended. They ran on. Ctrl+C again closes
   their panes at once.
