@@ -271,8 +271,9 @@ struct Peer {
     lan_said: u64,
     /// Its connections, oldest first.
     links: Vec<(u64, Link)>,
-    /// Held while it is called, so two calls to it make one connection.
-    calling: Arc<tokio::sync::Mutex<()>>,
+    /// Held while it is called, so two calls to it make one connection:
+    /// when the last one failed, and why.
+    calling: Arc<tokio::sync::Mutex<Option<(Instant, String)>>>,
 }
 
 impl Peer {
@@ -668,10 +669,27 @@ impl Inner {
             let mut peers = held(&self.peers);
             Arc::clone(&peers.entry(peer).or_default().calling)
         };
-        let _calling = calling.lock().await;
+        let asked = Instant::now();
+        let mut failed = calling.lock().await;
         if let Some(link) = self.linked(&peer) {
             return Ok(link);
         }
+        // Called while this waited, and no answer: not called again for it.
+        if let Some((at, why)) = &*failed
+            && *at >= asked
+        {
+            return Err(why.clone());
+        }
+        let called = self.reach_now(peer).await;
+        *failed = called
+            .as_ref()
+            .err()
+            .map(|why| (Instant::now(), why.clone()));
+        called
+    }
+
+    /// [`Inner::reach`], `peer` called and by no one else meanwhile.
+    async fn reach_now(self: &Arc<Self>, peer: PeerId) -> Result<Link, String> {
         if !self.allows(&peer) {
             return Err("not a peer allowed here".to_owned());
         }

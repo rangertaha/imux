@@ -1146,7 +1146,7 @@ impl Terminal {
                 pane.edit.block = Some((from_last + 1).min(blocks.len() - 1));
             }
             Key::Char('j' | ']') | Key::Down => pane.edit.block = Some(from_last.saturating_sub(1)),
-            Key::Enter | Key::Char(' ') => {
+            Key::Enter | Key::Space => {
                 if !pane.folded.remove(&said.key()) {
                     pane.folded.insert(said.key());
                 }

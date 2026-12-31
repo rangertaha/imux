@@ -5,7 +5,7 @@
 //! Whether an event is taken is the node's to say ([`Event::Heard`], then
 //! [`Net::pass_on`]); here it is only shown to be its author's, and new.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -128,7 +128,26 @@ pub(super) struct Events {
     from: Counts,
     by: Counts,
     strangers: Counts,
-    sending: HashMap<PeerId, Arc<Semaphore>>,
+    sending: HashMap<PeerId, Sending>,
+}
+
+/// What is being sent to one peer.
+#[derive(Debug)]
+struct Sending {
+    /// One for each event on its way: [`SENDING`] at once.
+    turns: Arc<Semaphore>,
+    /// Events that wait for the peer to be called, in order; and those
+    /// that came since, until all of them are said.
+    waiting: Option<VecDeque<Signed>>,
+}
+
+impl Default for Sending {
+    fn default() -> Self {
+        Self {
+            turns: Arc::new(Semaphore::new(SENDING)),
+            waiting: None,
+        }
+    }
 }
 
 impl Events {
@@ -150,7 +169,13 @@ impl Events {
 
     /// `peer` is gone.
     pub(super) fn left(&mut self, peer: &PeerId) {
-        self.sending.remove(peer);
+        if self
+            .sending
+            .get(peer)
+            .is_some_and(|sending| sending.waiting.is_none())
+        {
+            self.sending.remove(peer);
+        }
     }
 }
 
@@ -243,24 +268,59 @@ impl Inner {
     }
 
     fn send_event(self: &Arc<Self>, peer: PeerId, event: Signed) {
-        let turns = Arc::clone(
-            held(&self.said)
-                .sending
-                .entry(peer)
-                .or_insert_with(|| Arc::new(Semaphore::new(SENDING))),
-        );
-        let Ok(turn) = turns.try_acquire_owned() else {
+        let link = self.linked(&peer);
+        let mut said = held(&self.said);
+        let sending = said.sending.entry(peer).or_default();
+        if let Some(waiting) = &mut sending.waiting {
+            if waiting.len() < SENDING {
+                waiting.push_back(event);
+            }
+            return;
+        }
+        let Some(link) = link else {
+            sending.waiting = Some(VecDeque::from([event]));
+            drop(said);
+            let inner = Arc::clone(self);
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = inner.send_waiting(peer) => {}
+                    () = inner.ended.cancelled() => {}
+                }
+            });
             return;
         };
-        let inner = Arc::clone(self);
+        let turn = Arc::clone(&sending.turns).try_acquire_owned();
+        drop(said);
+        let Ok(turn) = turn else {
+            return;
+        };
         tokio::spawn(async move {
-            let said = async { say(&inner.reach(peer).await?, &event).await };
-            tokio::select! {
-                _ = tokio::time::timeout(SEND_WAIT, said) => {}
-                () = inner.ended.cancelled() => {}
-            }
+            let _ = tokio::time::timeout(SEND_WAIT, say(&link, &event)).await;
             drop(turn);
         });
+    }
+
+    /// Calls `peer` once for all the events that wait for it, then says
+    /// them one after another; lost when it does not answer.
+    async fn send_waiting(self: &Arc<Self>, peer: PeerId) {
+        let link = tokio::time::timeout(SEND_WAIT, self.reach(peer)).await;
+        loop {
+            let next = {
+                let mut said = held(&self.said);
+                let Some(sending) = said.sending.get_mut(&peer) else {
+                    return;
+                };
+                let next = sending.waiting.as_mut().and_then(VecDeque::pop_front);
+                if next.is_none() || !matches!(link, Ok(Ok(_))) {
+                    sending.waiting = None;
+                    return;
+                }
+                next
+            };
+            if let (Some(event), Ok(Ok(link))) = (next, &link) {
+                let _ = tokio::time::timeout(SEND_WAIT, say(link, &event)).await;
+            }
+        }
     }
 
     /// An event from `peer`, on `stream`: told when it is new and its

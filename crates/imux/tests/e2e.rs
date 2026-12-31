@@ -8309,6 +8309,29 @@ fn an_iterm_takes_no_prompt_drawn_again_for_output() {
     assert_eq!(shown.matches("true rm").count(), 1, "{shown}");
 }
 
+/// Lines pasted together are one command: all they said is in its block,
+/// which ends, named by the whole.
+#[test]
+fn an_iterm_shows_what_several_lines_pasted_to_bash_said() {
+    let session = with_iterm("iterm-lines", bash());
+    let mut client = Attached::to(&session, 24, 100);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    client.type_in("\x1b[200~seq 1 5\necho two\x1b[201~");
+    client.type_in("\r");
+    client.shows("all of it, ended", |shown| {
+        ["1", "5", "two"]
+            .iter()
+            .all(|what| shown.lines().any(|line| line.trim_end() == *what))
+            && shown
+                .lines()
+                .any(|line| line.contains("seq 1 5") && line.contains('✓'))
+            && !shown.contains("running")
+            && !shown.contains("(a command)")
+    });
+}
+
 /// Output without a newline stays shown with the shell's own editor, and
 /// in a shell without marks, once the next command is sent.
 #[test]

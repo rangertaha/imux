@@ -3006,6 +3006,9 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
             *lock(&shared.prompt_row) = Some((at.row, at.numbering));
             shared.marks.fetch_add(1, Ordering::AcqRel);
         }
+        // Several lines given bash at once: PS0 says a start for each, the
+        // prompt one end for them all. One command, as its line is one.
+        Osc::Started(None) if signed && lock(&shared.running_since).is_some() => {}
         Osc::Started(cmdline) => {
             let (rows, began) = output_started(at);
             *lock(&shared.output_rows) = rows;

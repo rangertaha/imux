@@ -130,10 +130,31 @@ async fn an_event_calls_the_peers_not_connected() {
         .await
         .unwrap();
     assert_eq!(answer.await.unwrap(), Ok(()));
+    // Those said while it is called come after, in order.
+    for n in 0..20 {
+        let (reply, _) = oneshot::channel();
+        let ask = Ask::Publish {
+            topic: "message".into(),
+            data: json!({"text": n}),
+            reply,
+        };
+        a_node.asks.send(ask).await.unwrap();
+    }
     until(&b_heard, |(topic, data)| {
-        topic == "message" && data.to_string().contains("first")
+        topic == "message" && data["data"]["text"] == 19
     })
     .await;
+    let heard: Vec<Value> = b_heard
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(topic, _)| topic == "message")
+        .map(|(_, data)| data["data"]["text"].clone())
+        .collect();
+    let said: Vec<Value> = std::iter::once(json!("first"))
+        .chain((0..20).map(|n| json!(n)))
+        .collect();
+    assert_eq!(heard, said);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -253,6 +253,10 @@ version may break things).
 - Chat, `share`d events and `mesh.say` reach a peer nothing had connected to
   yet: one with an `addr` in mesh.toml is called. They were lost, and nothing
   said so.
+- Several lines pasted into an iterm on bash are one block, with all they said.
+  The first block ran on for good, and some of the output was not shown.
+- `: ` on an iterm's empty box goes to the shell with its colon, as its guide
+  says. `: rm x`, a line that does nothing, ran `rm x`.
 - `Y` on an iterm's block copies its command. It copied its output, as `y` does.
 - `imux forward` and `imux mesh proxy --via` say at their start that no peer
   has the name given. It showed only once something connected.

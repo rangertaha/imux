@@ -247,10 +247,15 @@ impl Iterm {
         match chord.key {
             // `::` and `: `: the shell's (its `:` builtin, a word with a
             // colon), typed on as text.
-            Key::Char(c @ (':' | ' ')) => {
-                self.line.set(if c == ':' { ":" } else { ": " });
+            Key::Char(':') => {
+                self.line.set(":");
                 Did::Edited
             }
+            Key::Space => {
+                self.line.set(": ");
+                Did::Edited
+            }
+            Key::Char(c) if chord.shift => Did::CommandLine(c.to_uppercase().to_string()),
             Key::Char(c) => Did::CommandLine(c.to_string()),
             Key::Tab | Key::Enter => Did::CommandLine(String::new()),
             _ => Did::Edited,
@@ -761,8 +766,18 @@ mod tests {
         assert_eq!(box_.line.text(), ":", "`::` is a `:` for the shell");
         let mut box_ = Iterm::default();
         box_.key(chord(Key::Char(':')), false, Vec::new);
-        box_.key(chord(Key::Char(' ')), false, Vec::new);
+        box_.key(chord(Key::Space), false, Vec::new);
         assert_eq!(box_.line.text(), ": ");
+        let mut box_ = Iterm::default();
+        box_.key(chord(Key::Char(':')), false, Vec::new);
+        let capital = Chord {
+            shift: true,
+            ..chord(Key::Char('w'))
+        };
+        assert_eq!(
+            box_.key(capital, false, Vec::new),
+            Did::CommandLine("W".to_owned())
+        );
         // Mid-line, and while a program reads, a `:` is a `:`.
         let mut box_ = Iterm::holding("a");
         box_.key(chord(Key::Char(':')), false, Vec::new);
