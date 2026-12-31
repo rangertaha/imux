@@ -58,8 +58,17 @@ if [[ -o interactive && -n ${_imux_t-} ]]; then
     _imux_e=${_imux_e//$'\n'/%0A}
     _imux_e=${_imux_e//[[:cntrl:]]/?}
   }
+  # Each runs under options of its own: arrays whole and from 1, nothing
+  # exported or matched as a pattern unasked, no warnings.
+  _imux_own=(localoptions noxtrace noksharrays noallexport noglobsubst unset)
+  _imux_own+=(nowarncreateglobal)
+  [[ -n ${options[warnnestedvar]-} ]] && _imux_own+=(nowarnnestedvar)
   _imux_preexec() {
-    setopt localoptions noxtrace
+    setopt ${_imux_own[@]}
+    # A file sourced may have set the list anew: the end would go unsaid.
+    if (( ! ${precmd_functions[(Ie)_imux_precmd]} )); then
+      precmd_functions=(_imux_precmd _imux_nosp "${precmd_functions[@]}" _imux_mark)
+    fi
     _imux_ran=1
     _imux_enc "$1"
     printf '\e]133;C;imux_token=%s;cmdline_url=%s\a' "$_imux_t" "$_imux_e"
@@ -67,7 +76,7 @@ if [[ -o interactive && -n ${_imux_t-} ]]; then
   }
   _imux_precmd() {
     local s=$?
-    setopt localoptions noxtrace
+    setopt ${_imux_own[@]}
     (( ${_imux_ran:-0} )) && printf '\e]133;D;imux_token=%s;%d\a' "$_imux_t" $s
     _imux_ran=0
     # zsh marks a line a command left unended (PROMPT_SP) before this
@@ -93,13 +102,15 @@ if [[ -o interactive && -n ${_imux_t-} ]]; then
   # it begins now, and what was written above it is output. First in
   # PS1, put there by the last precmd hook, after a theme's has made it
   # (it puts itself last for the next prompt); never in an exported PS1,
-  # which a program could read the secret from.
+  # which a program could read the secret from: taken out of one
+  # exported since.
   _imux_mark() {
-    setopt localoptions noxtrace
-    precmd_functions=(${precmd_functions:#_imux_mark} _imux_mark)
-    [[ -o promptpercent && ${(t)PS1} != *export* ]] || return 0
+    setopt ${_imux_own[@]}
+    precmd_functions=("${(@)precmd_functions:#_imux_mark}" _imux_mark)
     local m=$'%{\e]133;A;imux_token='$_imux_t$'\a%}'
-    PS1=$m${PS1//${(b)m}/}
+    local p=${PS1//"$m"/}
+    [[ -o promptpercent && ${(t)PS1} != *export* ]] && p=$m$p
+    [[ $PS1 == "$p" ]] || PS1=$p
     return 0
   }
   autoload -Uz add-zsh-hook
@@ -139,10 +150,11 @@ fi
 /// on). It puts the prompt's mark (`133;A`, signed) first in `PS1`
 /// unless it is there, or `PS1` is exported (a program could read the
 /// secret there). Tracing
-/// is off while it runs, and `set -u`, both its own to turn off (`local -`):
-/// a Ctrl+C in it leaves the person's as they were. Under `set -e` it gives
+/// is off while it runs, and `set -a` (it would export `PS1`, the secret in
+/// it), `-e` and `-u`, its own to turn off (`local -`): a Ctrl+C in it leaves
+/// the person's as they were. Under `set -e` it gives
 /// no status back, which would end the shell.
-const BASH: &str = r#"() { local s=$? x=$- a=; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then local -; set +ux; a=${PROMPT_COMMAND@a}; else set +ux; fi; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ $a == *r* ]]; then :; elif [[ -n ${PROMPT_COMMAND[999]-} ]]; then unset 'PROMPT_COMMAND[999]'; local k="${!PROMPT_COMMAND[*]}"; if [[ -z $k || $k == 0 ]]; then local q=${PROMPT_COMMAND-} e=; [[ -z $k ]] || e=${PROMPT_COMMAND@a}; unset PROMPT_COMMAND; PROMPT_COMMAND=$q; [[ $e != *x* ]] || export PROMPT_COMMAND; fi; fi; if [[ $a != *r* && ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then _imux_back=([1]=1); fi; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};h=${_imux_back[0${_imux_ran:+$({ set +ux; shopt -u nocasematch; [[ ${PROMPT_COMMAND[*]} == *_imux_hook* || ${PROMPT_COMMAND@a} == *[Acilnru]* || $(declare -p PROMPT_COMMAND) == "declare -n"* ]] || builtin echo 1 >&3; } 3>&1 >&- 2>&-)}]:+${PROMPT_COMMAND[999]:=_imux_hook}};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; [[ ${PS1+${PS1@a}} == *x* || ${PS1-} == *'133;A;imux_token='* ]] || PS1='\[\e]133;A;imux_token='"$_imux_t"'\a\]'"${PS1-}"; fi; export -n _imux_t _imux_h _imux_ran; [[ $x != *u* ]] || set -u; [[ $x == *x* ]] && set -x; [[ $x == *e* ]] && return 0; return "$s"; }"#;
+const BASH: &str = r#"() { local s=$? x=$- a=; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then local -; set +aeux; a=${PROMPT_COMMAND@a}; else set +aeux; fi; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || builtin printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ $a == *r* ]]; then :; elif [[ -n ${PROMPT_COMMAND[999]-} ]]; then unset 'PROMPT_COMMAND[999]'; local k="${!PROMPT_COMMAND[*]}"; if [[ -z $k || $k == 0 ]]; then local q=${PROMPT_COMMAND-} e=; [[ -z $k ]] || e=${PROMPT_COMMAND@a}; unset PROMPT_COMMAND; PROMPT_COMMAND=$q; [[ $e != *x* ]] || export PROMPT_COMMAND; fi; fi; if [[ $a != *r* && ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; builtin printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=(); if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then _imux_back=([1]=1); fi; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};h=${_imux_back[0${_imux_ran:+$({ set +ux; shopt -u nocasematch; [[ ${PROMPT_COMMAND[*]} == *_imux_hook* || ${PROMPT_COMMAND@a} == *[Acilnru]* || $(declare -p PROMPT_COMMAND) == "declare -n"* ]] || builtin echo 1 >&3; } 3>&1 >&- 2>&-)}]:+${PROMPT_COMMAND[999]:=_imux_hook}};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; builtin printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; local m='\[\e]133;A;imux_token='"$_imux_t"'\a\]'; if [[ ${PS1+${PS1@a}} == *x* ]]; then [[ $PS1 != *"$m"* ]] || PS1=${PS1//"$m"/}; elif [[ ${PS1-} != *'133;A;imux_token='* ]]; then PS1=$m${PS1-}; fi; fi; export -n _imux_t _imux_h _imux_ran; [[ $x != *a* ]] || set -a; [[ $x != *u* ]] || set -u; [[ $x == *x* ]] && set -x; [[ $x == *e* ]] && { set -e; return 0; }; return "$s"; }"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -636,6 +648,49 @@ mod tests {
                 !out.contains("readonly variable") && !out.contains("cannot unset"),
                 "{out:?}"
             );
+        }
+    }
+
+    /// zsh's prompt is marked once however often it is drawn, the
+    /// person's own hooks kept whatever options arrays go by, and the end
+    /// of each command said after a file sets the hooks' list anew.
+    #[test]
+    fn zsh_s_hooks_stand_under_the_person_s_options() {
+        let run = |script: &str, rc: &str| {
+            hooked_with(Shell::Zsh, "zsh", &["-i"], script, &[(".zshrc", rc)])
+        };
+        let rc = "PS1='P> '\nmine() { : }\nprecmd_functions+=(mine)\n";
+        let Some(out) = run(
+            "true\ntrue\necho len-${#PS1}\nsetopt ksharrays\ntrue\nunsetopt ksharrays\necho list-$precmd_functions\nexit\n",
+            rc,
+        ) else {
+            return;
+        };
+        let mark = "%{\u{1b}]133;A;imux_token=s3cret\u{7}%}P> ".len();
+        assert!(out.contains(&format!("len-{mark}\n")), "{out:?}");
+        let list = out.lines().find(|line| line.contains("list-"));
+        assert!(list.is_some_and(|list| list.contains(" mine ")), "{out:?}");
+        let out = run("(exit 3)\n(exit 4)\nexit\n", "precmd_functions=()\n");
+        assert_eq!(said(&out.unwrap_or_default())[..2], ["3", "4"]);
+    }
+
+    /// The secret stays out of the environment where the shell exports
+    /// what is set, `PS1` with it.
+    #[test]
+    fn ps1_exported_has_no_secret_in_it() {
+        let look = "env | grep -q s3''cret && echo leak-$((1+1)) || echo clean-$((1+1))\n";
+        for (shell, program, args, on) in [
+            (Shell::Bash, "bash", &["--norc", "-i"][..], "set -a"),
+            (Shell::Zsh, "zsh", &["-i"][..], "setopt allexport"),
+        ] {
+            let script = format!(
+                "{on}\ntrue\n{look}PS1='x> '\ntrue\n{look}PS1=\"y$PS1\"\ntrue\n{look}exit\n"
+            );
+            let Some(out) = hooked(shell, program, args, &script) else {
+                continue;
+            };
+            assert_eq!(out.matches("clean-2").count(), 3, "{program}: {out:?}");
+            assert!(!out.contains("leak-2"), "{program}: {out:?}");
         }
     }
 

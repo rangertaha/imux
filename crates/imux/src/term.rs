@@ -1190,7 +1190,7 @@ impl Terminal {
             hook_token.zip(hook_file),
         ));
         shell.causes.keep(id, &shared);
-        read_output(
+        let reading = read_output(
             Reader {
                 id,
                 program: spawn.program(),
@@ -1201,6 +1201,15 @@ impl Terminal {
             },
             reader,
         );
+        if let Err(why) = reading {
+            // No one would read it: it is not left running.
+            shell.streams.remove_terminal(id);
+            let mut child = lock(&shared.child);
+            let _ = child.kill();
+            let _ = child.wait();
+            shared.reaped.store(true, Ordering::Release);
+            return Err(format!("{}: {why}", spawn.program()));
+        }
         let iterm = spawn
             .iterm
             .then(|| Box::new(iterm_pane::ItermPane::new(shell)));
@@ -2208,8 +2217,8 @@ struct Reader {
 /// Reads the program's output into the screen on a thread of its own,
 /// answering its queries, telling the scripts of watched lines, and
 /// waking the loop, until it ends.
-fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
-    std::thread::spawn(move || {
+fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) -> Result<(), String> {
+    imux_kernel::process::thread(move || {
         // Its terminal read to the end: a signal's interruption read
         // again, never the end of a pane's output.
         // Its error is how a terminal ends (EIO once its program goes):
@@ -2222,7 +2231,8 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
         };
         read(&reading);
         pane_ended(reading, read);
-    });
+    })
+    .map(drop)
 }
 
 /// Scrolls `screen` to `offset` lines back, counted when `seen` rows had

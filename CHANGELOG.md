@@ -253,6 +253,14 @@ version may break things).
 - Chat, `share`d events and `mesh.say` reach a peer nothing had connected to
   yet: one with an `addr` in mesh.toml is called. They were lost, and nothing
   said so.
+- A session no longer ends when the system has no more threads for it: the pane,
+  program or task is refused. The extensions neither.
+- `imux::task` in a pane (`pane: true`) leaves the pane to show how it ended. One
+  that cannot start says so in a notice, and tells its `done`.
+- zsh's prompt no longer grows by a mark at each Enter. The hooks work under
+  `ksharrays` and `emulate sh`, and after `.zshrc` sets `precmd_functions` anew.
+- The secret a pane's shell signs its marks with is not exported with `PS1` under
+  `set -a`, in bash or zsh.
 - A session no longer ends when its log cannot be written, on a full disk.
 - `set -e` in a bash pane no longer closes the shell at the first prompt after a
   status that is not 0.

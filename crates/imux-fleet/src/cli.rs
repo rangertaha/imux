@@ -538,10 +538,15 @@ impl Extension {
             match self.written() {
                 Ok(written) => {
                     let (tell, asking) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
+                    let reading = imux_kernel::process::thread(move || {
                         let _ = tell.send(written.load());
                     });
-                    self.asking = Some(asking);
+                    if let Err(err) = reading {
+                        imux_kernel::complain!("imux fleet: {err}");
+                        self.looked = Instant::now();
+                    } else {
+                        self.asking = Some(asking);
+                    }
                 }
                 Err(err) => {
                     imux_kernel::complain!("imux fleet: {err}");

@@ -72,7 +72,7 @@ fn send(level: i3tui_tiles::Level, title: &str, text: &str) {
         .stderr(Stdio::null());
     // No desktop to tell (no notify-send, no session bus): nothing said.
     if let Ok(mut child) = command.spawn() {
-        std::thread::spawn(move || {
+        let _ = imux_kernel::process::thread(move || {
             let _ = child.wait();
         });
     }

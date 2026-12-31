@@ -65,8 +65,8 @@ pub(crate) enum Action {
     /// in it is as deep, in the same chain.
     Command(String, Chain),
     /// A terminal running this (the shell when empty), in this folder
-    /// (the session's when none).
-    Open(Vec<String>, Option<PathBuf>, Chain),
+    /// (the session's when none), kept once it ended or not.
+    Open(Vec<String>, Option<PathBuf>, bool, Chain),
     /// Text typed into the focused terminal.
     Send(String, Chain),
     /// Something to say on the command line.
@@ -909,7 +909,7 @@ fn command(line: &str) {
 fn open(command: Vec<String>) {
     with(|r| {
         let chain = r.chain;
-        r.queue(Action::Open(command, None, chain));
+        r.queue(Action::Open(command, None, false, chain));
     });
 }
 
@@ -2738,15 +2738,32 @@ fn task(def: &Object) {
                     return Err(format!("no such folder: {}", dir.display()));
                 }
                 let chain = r.chain;
-                r.queue(Action::Open(command, Some(dir), chain));
+                r.queue(Action::Open(command, Some(dir), true, chain));
                 return Ok(());
             }
-            may_start(r)?;
-            let mut running = start_program(r, &command, cwd.as_deref(), &[])?;
+            let done = done.map(|f| Callback::of(r, f));
+            let started =
+                may_start(r).and_then(|()| start_program(r, &command, cwd.as_deref(), &[]));
+            let mut running = match started {
+                Ok(running) => running,
+                Err(why) => {
+                    // Its end told as any task's: a notice, and `done`.
+                    let (chain, said) = (r.chain, format!("task {name} not started: {why}"));
+                    r.queue(Action::Notice("error".to_owned(), said, chain));
+                    if let Some(done) = done {
+                        let told = format!("imux::task: {why}");
+                        r.unstarted.push((done, told, r.role, r.chain));
+                    }
+                    if let Some(waker) = WAKER.with(|waker| waker.borrow().clone()) {
+                        waker.wake();
+                    }
+                    return Err(why);
+                }
+            };
             running.process.close();
             running.name.clone_from(&name);
             running.task = true;
-            running.collect = Some((String::new(), false, done.map(|f| Callback::of(r, f))));
+            running.collect = Some((String::new(), false, done));
             let id = next_id(r);
             r.programs.insert(id, running);
             let script = r.script.name.clone();
@@ -4192,7 +4209,7 @@ mod tests {
             take_actions(),
             [
                 Action::Command("split v".to_owned(), Chain::NONE),
-                Action::Open(vec!["htop".to_owned()], None, Chain::default()),
+                Action::Open(vec!["htop".to_owned()], None, false, Chain::default()),
                 Action::Send("ls\n".to_owned(), Chain::default()),
                 Action::Say("hello test".to_owned()),
                 Action::Notice("warn".to_owned(), "disk\n90%".to_owned(), Chain::NONE),
@@ -4854,7 +4871,7 @@ mod tests {
         assert_eq!(take_errors(), Vec::<String>::new());
         assert!(
             take_actions().iter().any(|action| matches!(action,
-                Action::Open(command, Some(_), _) if command.last().map(String::as_str) == Some("df -h ."))),
+                Action::Open(command, Some(_), true, _) if command.last().map(String::as_str) == Some("df -h ."))),
             "df run in a pane"
         );
     }
@@ -4925,7 +4942,7 @@ mod tests {
         start("fresh", std::slice::from_ref(&file), false);
         assert_eq!(
             take_actions(),
-            [Action::Open(Vec::new(), None, Chain::default())]
+            [Action::Open(Vec::new(), None, false, Chain::default())]
         );
         start("back", &[file], true);
         let _ = std::fs::remove_dir_all(dir);

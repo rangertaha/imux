@@ -401,7 +401,7 @@ impl Plumbing {
                     .map_err(|err| format!("{}: {err}", imux.display()))?;
                 let stdin = child.stdin.take().ok_or("no way into the pipe")?;
                 if let Some(said) = child.stderr.take() {
-                    std::thread::spawn(move || {
+                    imux_kernel::process::thread(move || {
                         // A task may end having read what it wanted: no error.
                         for line in std::io::BufRead::lines(BufReader::new(said))
                             .map_while(Result::ok)
@@ -409,7 +409,7 @@ impl Plumbing {
                         {
                             imux_kernel::complain!("{line}");
                         }
-                    });
+                    })?;
                 }
                 self.children.push(child);
                 (Box::new(stdin), stream == "input")
@@ -462,13 +462,14 @@ impl Plumbing {
     /// ([`Kept::give`]), on a thread of its own as any pipe is copied: the
     /// task reads nothing till its gate opens, and more than its input
     /// holds would wait for that. Counted already in what feeds it.
-    fn give(&mut self, pipe: Pipe, sink: Arc<Target>, kept: &Kept) {
+    fn give(&mut self, pipe: Pipe, sink: Arc<Target>, kept: &Kept) -> Result<(), String> {
         let drained = Arc::clone(&self.drained);
         let kept = kept.clone();
-        self.copies.push(std::thread::spawn(move || {
+        self.copies.push(imux_kernel::process::thread(move || {
             kept.give(&pipe, &sink);
             fed(sink, &drained);
-        }));
+        })?);
+        Ok(())
     }
 
     /// Connects `pipes`, their tasks in `panes`: readers on every source,
@@ -527,7 +528,7 @@ impl Plumbing {
             }
         }
         for (pipe, sink) in given {
-            self.give(pipe, sink, kept);
+            self.give(pipe, sink, kept)?;
         }
         // The pipes kept for so far: a second block the same as one
         // before it carries as the first does, kept once (given again by
@@ -543,7 +544,7 @@ impl Plumbing {
                 && let Some(sink) = targets.get(&pipe.to)
                 && sink.eof.load(Ordering::Acquire)
             {
-                self.give(pipe, Arc::clone(sink), kept);
+                self.give(pipe, Arc::clone(sink), kept)?;
                 continue;
             }
             // A run afresh: what it carries kept anew, for a task tried
@@ -571,7 +572,7 @@ impl Plumbing {
             let out = reader.stdout.take().ok_or("no way out of the pipe")?;
             self.children.push(reader);
             let filter = pipe.filter.clone();
-            self.copies.push(std::thread::spawn(move || {
+            self.copies.push(imux_kernel::process::thread(move || {
                 // Read on past a target gone (it failed, reading no more):
                 // what it is given when it is tried again.
                 copy(out, &sink, filter.as_deref(), |bytes| {
@@ -584,7 +585,7 @@ impl Plumbing {
                     kept.of_run(&key, source, |carried| carried.whole = true);
                 }
                 fed(sink, &drained);
-            }));
+            })?);
         }
         Ok(())
     }

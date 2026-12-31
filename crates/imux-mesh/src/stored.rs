@@ -66,7 +66,7 @@ pub fn call_waiting(
     // Read as it writes: an answer past what a pipe holds (64 KiB) would
     // otherwise keep the call from ending, and be taken for none.
     let read_all = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
+        imux_kernel::process::thread(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
@@ -90,8 +90,8 @@ pub fn call_waiting(
             }
         }
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    let stdout = stdout?.join().unwrap_or_default();
+    let stderr = stderr?.join().unwrap_or_default();
     if status.success() {
         serde_json::from_slice(&stdout).map_err(|err| format!("{method}: {err}"))
     } else {

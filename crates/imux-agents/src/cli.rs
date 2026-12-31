@@ -667,7 +667,7 @@ impl Agents {
     fn transcribe(&self, pane: u32, transcript: &Arc<Mutex<Plain>>) -> Result<(), String> {
         let mut reading = self.streams.read(pane, "output:wait")?;
         let transcript = Arc::clone(transcript);
-        std::thread::spawn(move || {
+        imux_kernel::process::thread(move || {
             let _ = reading.wait_open();
             let _ = imux_kernel::read::each_chunk(&mut reading.out, 16 * 1024, |chunk| {
                 let mut text = transcript.lock().unwrap_or_else(PoisonError::into_inner);
@@ -676,8 +676,8 @@ impl Agents {
                 true
             });
             let _ = reading.child.wait();
-        });
-        Ok(())
+        })
+        .map(drop)
     }
 
     /// A worktree for agent `name` of the repository `cwd` is in: its

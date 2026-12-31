@@ -89,6 +89,21 @@ pub fn own_group(command: &mut Command) {
     let _ = command;
 }
 
+/// A thread running `run`: what `std::thread::spawn` makes, but where no
+/// more threads are to be had an error, not a panic (which would end a
+/// session with all it runs).
+///
+/// # Errors
+///
+/// When there is none to be had.
+pub fn thread<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<std::thread::JoinHandle<T>, String> {
+    std::thread::Builder::new()
+        .spawn(run)
+        .map_err(|err| format!("no thread to be had: {err}"))
+}
+
 /// Stops `child` and what it left running in its group (a child started
 /// by [`own_group`]), and waits for it: the error if the group could not
 /// be stopped (one already gone is stopped).

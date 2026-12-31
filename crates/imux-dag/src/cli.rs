@@ -1955,7 +1955,7 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                 let outcomes = outcomes.clone();
                 let tasks = plan.tasks.len();
                 let said = format!("running {path}: {tasks} tasks");
-                std::thread::spawn(move || {
+                imux_kernel::process::thread(move || {
                     let title = Path::new(&path).file_stem().map_or_else(
                         || "plan".to_owned(),
                         |stem| stem.to_string_lossy().into_owned(),
@@ -1972,8 +1972,8 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                         Err(err) => ("error", format!("dag: {path}: {err}")),
                     };
                     let _ = outcomes.send(outcome);
-                });
-                Ok(Value::from(said))
+                })
+                .map(|_| Value::from(said))
             }
             Err(err) => Err(err),
         };

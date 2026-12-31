@@ -6755,10 +6755,11 @@ impl Session {
                     self.manager.say(format!("script: {err}"));
                 }
             }
-            Action::Open(command, cwd, chain) => self.caused(chain, |session| {
+            Action::Open(command, cwd, hold, chain) => self.caused(chain, |session| {
                 let spawn = Spawn {
                     command,
                     cwd,
+                    hold,
                     ..Spawn::default()
                 };
                 if session
@@ -7816,7 +7817,7 @@ fn connect_stream(
     let mut sender = None;
     let mut reading = subscribed.map(|(reading, chunks)| {
         let mut writer = writer;
-        sender = Some(std::thread::spawn(move || {
+        let sending = imux_kernel::process::thread(move || {
             for chunk in chunks {
                 if writer
                     .write_all(&chunk)
@@ -7827,7 +7828,12 @@ fn connect_stream(
                 }
             }
             let _ = writer.shutdown(std::net::Shutdown::Both);
-        }));
+        });
+        // None to be had: its end closed, as the pane's would be.
+        if sending.is_err() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        sender = sending.ok();
         reading
     });
     // Known by a number (its reader's, if it reads); its unended input line goes with it.
@@ -7936,7 +7942,7 @@ fn connect_service(
         from,
     };
     let writer = counted(writer, false);
-    std::thread::spawn(move || {
+    let writing = imux_kernel::process::thread(move || {
         let mut writer = io::BufWriter::new(writer);
         // What waits goes out together: one write a burst, not a
         // message.
@@ -7954,6 +7960,11 @@ fn connect_service(
         }
         let _ = writer.get_ref().inner.shutdown(std::net::Shutdown::Both);
     });
+    if writing.is_err() {
+        // Nothing could be said to it: gone again.
+        let _ = msgs.send(Msg::Left { id });
+        return;
+    }
     let mut reader = io::BufReader::new(counted(stream, true));
     // A message that does not read ends the connection, as its end does.
     while let Ok(Some(message)) = imux_kernel::wire::read_to_kernel(&mut reader) {

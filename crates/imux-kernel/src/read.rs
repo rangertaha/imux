@@ -87,7 +87,7 @@ impl Drained {
         let read = Arc::new(Mutex::new(Ok(Vec::new())));
         let (done, ended) = mpsc::channel();
         let into = Arc::clone(&read);
-        std::thread::spawn(move || {
+        let reading = crate::process::thread(move || {
             if let Some(mut pipe) = pipe {
                 let said = each_chunk(&mut pipe, 8192, |chunk| {
                     let Ok(mut read) = into.lock() else {
@@ -113,6 +113,9 @@ impl Drained {
             }
             let _ = done.send(());
         });
+        if let (Err(err), Ok(mut read)) = (reading, read.lock()) {
+            *read = Err(err);
+        }
         Self { read, ended }
     }
 

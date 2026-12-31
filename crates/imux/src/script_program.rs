@@ -131,21 +131,30 @@ impl Process {
             .spawn()
             .map_err(|err| format!("{program}: {err} (in {})", cwd.display()))?;
         let (to, from) = mpsc::sync_channel(WAITING);
-        if let Some(stdout) = child.stdout.take() {
-            read_lines(stdout, to.clone(), false, waker.clone());
-        } else {
-            let _ = to.try_send(Out::Ended);
-        }
-        if let Some(stderr) = child.stderr.take() {
-            read_lines(stderr, to, true, waker);
-        } else {
-            let _ = to.try_send(Out::Ended);
-        }
         let queued = Arc::new(AtomicUsize::new(0));
-        let stdin = child
-            .stdin
-            .take()
-            .map(|stdin| write_lines(stdin, Arc::clone(&queued)));
+        let connect = || {
+            if let Some(stdout) = child.stdout.take() {
+                read_lines(stdout, to.clone(), false, waker.clone())?;
+            } else {
+                let _ = to.try_send(Out::Ended);
+            }
+            if let Some(stderr) = child.stderr.take() {
+                read_lines(stderr, to, true, waker)?;
+            } else {
+                let _ = to.try_send(Out::Ended);
+            }
+            let stdin = child.stdin.take();
+            stdin
+                .map(|stdin| write_lines(stdin, Arc::clone(&queued)))
+                .transpose()
+        };
+        let stdin = match connect() {
+            Ok(stdin) => stdin,
+            Err(why) => {
+                let _ = imux_kernel::process::stop_group(&mut child);
+                return Err(format!("{program}: {why}"));
+            }
+        };
         Ok(Self {
             command: command.to_vec(),
             pid: child.id(),
@@ -260,9 +269,11 @@ impl Process {
         if let Some(child) = self.child.take() {
             self.ending = true;
             self.gone_since.get_or_insert_with(Instant::now);
-            return Some(std::thread::spawn(move || {
+            let group = self.pid;
+            let ending = imux_kernel::process::thread(move || {
                 let _ = imux_kernel::process::end_group(child, GRACE);
-            }));
+            });
+            return Self::ending(group, ending);
         }
         // Its leader waited for: what it started may run on, its group.
         if !imux_kernel::process::group_runs(self.pid) {
@@ -270,9 +281,22 @@ impl Process {
         }
         self.ending = true;
         let group = self.pid;
-        Some(std::thread::spawn(move || {
+        let ending = imux_kernel::process::thread(move || {
             let _ = imux_kernel::process::end_group_of(group, GRACE);
-        }))
+        });
+        Self::ending(group, ending)
+    }
+
+    /// The thread `ending` `group`; with none to be had, it is stopped at
+    /// once.
+    fn ending(
+        group: u32,
+        ending: Result<std::thread::JoinHandle<()>, String>,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        if ending.is_err() {
+            let _ = imux_kernel::process::end_group_of(group, std::time::Duration::ZERO);
+        }
+        ending.ok()
     }
 }
 
@@ -293,8 +317,8 @@ fn read_lines(
     to: SyncSender<Out>,
     error: bool,
     waker: Option<Waker>,
-) {
-    std::thread::spawn(move || {
+) -> Result<(), String> {
+    imux_kernel::process::thread(move || {
         let mut reader = std::io::BufReader::new(pipe);
         let mut line = Vec::new();
         // The rest of a line cut at its most, skipped.
@@ -327,15 +351,19 @@ fn read_lines(
         }
         let _ = to.send(Out::Ended);
         wake();
-    });
+    })
+    .map(drop)
 }
 
 /// Writes what comes to `stdin`, on a thread of its own, until the queue
 /// is closed or the program stops reading for good: `queued` less each
 /// write's bytes once written.
-fn write_lines(mut stdin: ChildStdin, queued: Arc<AtomicUsize>) -> SyncSender<Vec<u8>> {
+fn write_lines(
+    mut stdin: ChildStdin,
+    queued: Arc<AtomicUsize>,
+) -> Result<SyncSender<Vec<u8>>, String> {
     let (to, from) = mpsc::sync_channel::<Vec<u8>>(WRITES);
-    std::thread::spawn(move || {
+    imux_kernel::process::thread(move || {
         for bytes in from {
             let written = stdin.write_all(&bytes).and_then(|()| stdin.flush());
             queued.fetch_sub(bytes.len(), Ordering::AcqRel);
@@ -343,8 +371,8 @@ fn write_lines(mut stdin: ChildStdin, queued: Arc<AtomicUsize>) -> SyncSender<Ve
                 return;
             }
         }
-    });
-    to
+    })?;
+    Ok(to)
 }
 
 /// How a program's stdout is read (`parse` in `imux::spawn`).

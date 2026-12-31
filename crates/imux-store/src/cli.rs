@@ -453,7 +453,7 @@ impl Store {
             capture.arg(format!("--target={target}"));
         }
         capture.args(["-p", &pane.to_string(), "-S", "100000"]);
-        std::thread::spawn(move || {
+        imux_kernel::process::thread(move || {
             let _ = reading.wait_open();
             if let Ok(shown) = capture.stderr(Stdio::null()).output()
                 && shown.status.success()
@@ -474,7 +474,7 @@ impl Store {
                 imux_kernel::complain!("imux store: pane {pane}'s stream: {err}");
             }
             let _ = reading.child.wait();
-        });
+        })?;
         self.watched.insert(pane, Pane::new(title, Instant::now()));
         Ok(())
     }

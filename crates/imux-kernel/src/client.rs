@@ -140,7 +140,7 @@ impl Session {
             role: crate::Role::default(),
             name: String::new(),
         };
-        std::thread::spawn(move || {
+        crate::process::thread(move || {
             let mut reader = BufReader::new(output);
             // Read to the relay's end, what no one takes any more dropped:
             // a relay whose output were closed early could end before it
@@ -149,7 +149,7 @@ impl Session {
             while let Ok(Some(message)) = crate::wire::read_from_kernel(&mut reader) {
                 taken = taken && tx.send(message).is_ok();
             }
-        });
+        })?;
         match session.messages.recv_timeout(CALL) {
             Ok(FromKernel::Welcome {
                 role,
