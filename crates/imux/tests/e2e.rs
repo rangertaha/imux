@@ -8309,6 +8309,45 @@ fn an_iterm_takes_no_prompt_drawn_again_for_output() {
     assert_eq!(shown.matches("true rm").count(), 1, "{shown}");
 }
 
+/// A file sourced that sets the prompt's command anew drops the hook: the
+/// next command puts it back, and those after are said each with its end.
+#[test]
+fn bash_is_still_heard_after_its_prompt_command_is_set_anew() {
+    let session = Session::start("hook-reset");
+    let pane = hooked_bash(&session);
+    std::fs::write(
+        session.dir.join("rc"),
+        "__pc(){ PS1='new> '; }\nPROMPT_COMMAND=__pc\n",
+    )
+    .unwrap();
+    let shell = || {
+        let panes = session.call("pane.list", "{}");
+        let one = panes.as_array().unwrap().iter().find(|p| p["pane"] == pane);
+        one.unwrap()["status"]["shell"].clone()
+    };
+    let write = |text: String| {
+        let params = serde_json::json!({ "pane": pane, "text": text });
+        session.call("pane.type", &params.to_string());
+    };
+    let rc = session.dir.join("rc");
+    write(format!("set -u; . '{}'\n", rc.display()));
+    wait_for("the new prompt", || {
+        read_pane(&session, pane).contains("new>")
+    });
+    write("echo one\n".to_owned());
+    wait_for("the first after it ended", || shell()["running"] == false);
+    let before = shell()["ended"].as_u64().unwrap();
+    write("(exit 3)\n".to_owned());
+    wait_for("the next ended, on its own", || {
+        let now = shell();
+        now["running"] == false && now["ended"] == before + 1 && now["last_exit"] == 3
+    });
+    write("declare -p PROMPT_COMMAND\n".to_owned());
+    wait_for("a string again, the person's kept", || {
+        read_pane(&session, pane).contains("PROMPT_COMMAND=\"_imux_hook; __pc\"")
+    });
+}
+
 /// Lines pasted together are one command: all they said is in its block,
 /// which ends, named by the whole.
 #[test]

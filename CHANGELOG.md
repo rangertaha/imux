@@ -253,6 +253,11 @@ version may break things).
 - Chat, `share`d events and `mesh.say` reach a peer nothing had connected to
   yet: one with an `addr` in mesh.toml is called. They were lost, and nothing
   said so.
+- bash's commands are still marked after a file is sourced that sets
+  `PROMPT_COMMAND` (`. ~/.bashrc`), from the next command on, with bash 5.1 or
+  later. They were all taken for one that never ended.
+- A mesh request made after a peer's address was corrected calls the new one.
+  It could fail with an older call's error.
 - Several lines pasted into an iterm on bash are one block, with all they said.
   The first block ran on for good, and some of the output was not shown.
 - `: ` on an iterm's empty box goes to the shell with its colon, as its guide

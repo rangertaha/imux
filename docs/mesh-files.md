@@ -36,7 +36,9 @@ file's chunks with it; the side that receives asks only for the chunks
 it has nowhere else (the file it replaces, a copy cut short before) and
 checks each one's hash as it lands. So a copy made again sends nothing,
 a file changed in the middle sends only the chunks near the change, and
-a copy cut short goes on where it stopped. Whichever side opened the
+a copy cut short goes on where it stopped, given the same folder to land
+in. (A folder copied to a name not there yet takes that name; copied
+there again, it lands inside it, as with `scp`.) Whichever side opened the
 stream, the one that receives drives it.
 
 With a store, each side keeps where the chunks of the files it sent or

@@ -261,6 +261,15 @@ struct Inner {
     next: AtomicU64,
 }
 
+/// A call no one answered.
+#[derive(Debug)]
+struct Failed {
+    at: Instant,
+    /// Where the peer was called.
+    places: Vec<Place>,
+    why: String,
+}
+
 #[derive(Debug, Default)]
 struct Peer {
     /// Where to call it.
@@ -273,7 +282,7 @@ struct Peer {
     links: Vec<(u64, Link)>,
     /// Held while it is called, so two calls to it make one connection:
     /// when the last one failed, and why.
-    calling: Arc<tokio::sync::Mutex<Option<(Instant, String)>>>,
+    calling: Arc<tokio::sync::Mutex<Option<Failed>>>,
 }
 
 impl Peer {
@@ -674,17 +683,21 @@ impl Inner {
         if let Some(link) = self.linked(&peer) {
             return Ok(link);
         }
-        // Called while this waited, and no answer: not called again for it.
-        if let Some((at, why)) = &*failed
-            && *at >= asked
+        // Called while this waited, where it is still said to be, and no
+        // answer: not called again for it.
+        let places = self.addresses(&peer);
+        if let Some(failed) = &*failed
+            && failed.at >= asked
+            && failed.places == places
         {
-            return Err(why.clone());
+            return Err(failed.why.clone());
         }
         let called = self.reach_now(peer).await;
-        *failed = called
-            .as_ref()
-            .err()
-            .map(|why| (Instant::now(), why.clone()));
+        *failed = called.as_ref().err().map(|why| Failed {
+            at: Instant::now(),
+            places,
+            why: why.clone(),
+        });
         called
     }
 
@@ -1287,6 +1300,29 @@ mod tests {
         };
         let freed = tokio::time::timeout(Duration::from_secs(3), free).await;
         assert!(freed.is_ok(), "its address is still taken");
+    }
+
+    /// Told where a peer is while it is called where it is not: who waits
+    /// on that call calls it there, not failed with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_address_learned_while_a_call_fails_is_called() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let place = Place {
+            tcp: true,
+            ..Place::from(silent.local_addr().unwrap())
+        };
+        let (one, two) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let far = id(&two);
+        let a = node(&one, Some(&[far])).await;
+        let b = node(&two, Some(&[id(&one)])).await;
+        a.add_address(far, place);
+        let first = a.opener();
+        let first = tokio::spawn(async move { first.open(far, wire::FILE).await.is_err() });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        a.add_address(far, b.at().unwrap());
+        let opened = a.opener().open(far, wire::FILE).await;
+        assert!(first.await.unwrap(), "the first had only the old address");
+        assert_eq!(opened.err(), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
