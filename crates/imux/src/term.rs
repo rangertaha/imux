@@ -1462,11 +1462,21 @@ impl Terminal {
     /// that line since.
     fn pressed(&self) -> Option<At> {
         let (at, was) = self.press?;
-        let now = self.shared.parser().screen().scrolled();
+        let (now, first) = {
+            let mut parser = self.shared.parser();
+            let now = parser.screen().scrolled();
+            (now, Lines::new(&mut parser).first())
+        };
         let up = isize::try_from(now.wrapping_sub(was).cast_signed()).unwrap_or(0);
-        Some(At {
-            line: at.line.saturating_sub(up),
-            ..at
+        let line = at.line.saturating_sub(up);
+        // Gone from the scrollback: the start of what is left.
+        Some(if line < first {
+            At {
+                line: first,
+                col: 0,
+            }
+        } else {
+            At { line, ..at }
         })
     }
 
@@ -1474,6 +1484,11 @@ impl Terminal {
     /// selection's start or the cursor, to `cell`.
     fn select_cells(&mut self, cell: ratatui::layout::Position, how: Pick) {
         self.sync();
+        // What a Shift+click would move the end of is gone: said as it is
+        // copied, never begun anew from wherever the cursor was put.
+        if self.copy.lost && how == Pick::Extend {
+            return;
+        }
         if self.copy.anchor.is_none() {
             self.copy.lines = false;
             self.copy.anchor = Some(match how {

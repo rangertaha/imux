@@ -73,7 +73,8 @@ key of the box and the blocks is in [keys](../keys.md#the-iterm).
 **Copying.** Drag over the output, headers and all, to choose it as the
 iterm shows it: it is highlighted, and copied as you let go (`copied 3
 lines` on the border). Dragging past the top or the foot reads the
-output back as it goes; `Shift+click` moves the end of what is chosen;
+output back as it goes; `Shift+click` moves the end of what is chosen and
+copies it;
 a key, or a click, drops it (`Esc` only that). A program that takes the
 mouse has it, as in a terminal. VISUAL's scrollback (`$mod+Space y`) reads
 the terminal as it is, prompts and all.

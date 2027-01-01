@@ -395,6 +395,55 @@ fn keep_chosen(pane: &mut ItermPane, key: LineKey, end: RowEnd, row: Rect, buf: 
     }
 }
 
+/// The output being drawn: what its lines are of.
+struct Output<'a> {
+    blocks: &'a [Said],
+    hooked: bool,
+    /// The block picked.
+    selected: Option<usize>,
+    /// The screen's first row, scrolled.
+    top: u64,
+    theme: &'a i3tui_tiles::Theme,
+}
+
+impl Output<'_> {
+    /// `line` drawn into the row `at`: how it ends.
+    fn draw(
+        &self,
+        pane: &ItermPane,
+        parser: &mut vt100::Parser<Events>,
+        line: Line,
+        at: Rect,
+        buf: &mut Buffer,
+    ) -> RowEnd {
+        match line {
+            Line::Row(row) => {
+                let Some(line) = sent_at(pane, parser, self.hooked, row) else {
+                    return draw_row(parser, self.top, row, at, buf);
+                };
+                // How it went is not known.
+                PromptBox::new([line]).draw(at, buf, self.theme);
+            }
+            Line::Part(row, cols) => {
+                let width = at.width.min(cols);
+                let _ = draw_row(parser, self.top, row, Rect { width, ..at }, buf);
+            }
+            Line::Header(n) => {
+                let said = &self.blocks[n];
+                let folded = pane.folded.contains(&said.key());
+                let picked = self.selected == Some(n);
+                said.head(folded, picked).draw(at, buf, self.theme);
+            }
+        }
+        RowEnd::default()
+    }
+}
+
+/// Whether line `key` is between `chosen`'s ends, in either order.
+fn in_chosen(chosen: Option<(Spot, Spot)>, key: LineKey) -> bool {
+    chosen.is_some_and(|(a, b)| (a.0.min(b.0)..=a.0.max(b.0)).contains(&key))
+}
+
 /// What was seen, once the button is up, kept only for what is chosen
 /// and the rows shown now (where a Shift+click may move its end): not
 /// every row that goes by while it stays chosen.
@@ -631,12 +680,15 @@ impl Terminal {
         if view.focused {
             self.shared.bell.store(false, Ordering::Release);
         }
-        self.draw_iterm(&mut pane, area, buf);
+        self.draw_iterm(&mut pane, area, buf, false);
         self.iterm = Some(pane);
         true
     }
 
-    fn draw_iterm(&mut self, pane: &mut ItermPane, area: Rect, buf: &mut Buffer) {
+    /// The iterm drawn into `area`. `copying`: every line chosen kept
+    /// ([`keep_chosen`]) as it is now, those no drawing showed, or that
+    /// were written since one did, among them.
+    fn draw_iterm(&mut self, pane: &mut ItermPane, area: Rect, buf: &mut Buffer, copying: bool) {
         self.gutter = 0;
         self.shared.dirty.store(false, Ordering::Release);
         self.finish_handoff(pane);
@@ -659,7 +711,7 @@ impl Terminal {
             .and_then(|from_last| blocks.len().checked_sub(from_last + 1));
         // Read back, or walking the blocks: all of it, so the last line
         // drawn is found again, and the block picked is shown.
-        let all = pane.edit.back > 0 || selected.is_some();
+        let all = pane.edit.back > 0 || selected.is_some() || copying;
         let want = if all {
             usize::MAX
         } else {
@@ -679,39 +731,35 @@ impl Terminal {
         let screen = parser.screen();
         let top = screen.scrolled();
         let was = screen.scrollback();
+        let output = Output {
+            blocks: &blocks,
+            hooked,
+            selected,
+            top,
+            theme: &self.theme,
+        };
         pane.headers.clear();
         pane.rows.clear();
         for (y, line) in (area.y..).zip(&lines[start..end]) {
             let key = key_of(line);
             pane.rows.push(key);
-            let mut ends = RowEnd::default();
-            match *line {
-                Line::Row(row) => {
-                    let at = Rect::new(area.x, y, area.width, 1);
-                    match sent_at(pane, &parser, hooked, row) {
-                        Some(line) => {
-                            // How it went is not known.
-                            PromptBox::new([line]).draw(at, buf, &self.theme);
-                        }
-                        None => ends = draw_row(&mut parser, top, row, at, buf),
-                    }
-                }
-                Line::Part(row, cols) => {
-                    let at = Rect::new(area.x, y, area.width.min(cols), 1);
-                    let _ = draw_row(&mut parser, top, row, at, buf);
-                }
-                Line::Header(n) => {
-                    let said = &blocks[n];
-                    let folded = pane.folded.contains(&said.key());
-                    said.head(folded, selected == Some(n)).draw(
-                        Rect::new(area.x, y, area.width, 1),
-                        buf,
-                        &self.theme,
-                    );
-                    pane.headers.push((y - area.y, said.key()));
+            let at = Rect::new(area.x, y, area.width, 1);
+            if let Line::Header(n) = *line {
+                pane.headers.push((y - area.y, blocks[n].key()));
+            }
+            let ends = output.draw(pane, &mut parser, *line, at, buf);
+            keep_chosen(pane, key, ends, at, buf);
+        }
+        if copying {
+            let at = Rect::new(area.x, area.y, area.width, 1);
+            for line in &lines {
+                let key = key_of(line);
+                if in_chosen(pane.chosen, key) {
+                    let mut row = Buffer::empty(at);
+                    let ends = output.draw(pane, &mut parser, *line, at, &mut row);
+                    keep_chosen(pane, key, ends, at, &mut row);
                 }
             }
-            keep_chosen(pane, key, ends, Rect::new(area.x, y, area.width, 1), buf);
         }
         forget_unchosen(pane);
         let border_y = area.y + out_rows;
@@ -1344,6 +1392,7 @@ impl Terminal {
                     return Some(Outcome::Handled);
                 };
                 pane.chosen = Some((from, spot));
+                return Some(self.copy_chosen());
             }
             i3tui_tiles::Pick::Toggle => return Some(Outcome::Ignored),
         }
@@ -1351,25 +1400,33 @@ impl Terminal {
         Some(Outcome::Handled)
     }
 
-    /// The rows shown that a drag chose, kept if no drawing since the press
-    /// kept them (a press, a drag and a release come at once): the pane
-    /// drawn once more, off the screen.
-    fn keep_unseen(&mut self) {
-        let unseen = self.iterm.as_ref().is_some_and(|pane| {
-            pane.chosen.is_some_and(|(a, b)| {
-                let (from, to) = if a <= b { (a.0, b.0) } else { (b.0, a.0) };
-                pane.rows
-                    .iter()
-                    .any(|key| (from..=to).contains(key) && !pane.seen.contains_key(key))
-            })
-        });
-        let Some(mut pane) = self.iterm.take_if(|_| unseen) else {
-            return;
+    /// What is chosen copied, still shown chosen until a key or a press:
+    /// every line of it, drawn while it was chosen or not (a wheel turned
+    /// fast, output that came at once), from the output, those gone from
+    /// it since as they were drawn.
+    fn copy_chosen(&mut self) -> Outcome {
+        if let Some(mut pane) = self.iterm.take() {
+            let area = pane.area;
+            self.draw_iterm(&mut pane, area, &mut Buffer::empty(area), true);
+            self.iterm = Some(pane);
+            self.shared.dirty.store(true, Ordering::Release);
+        }
+        let Some(pane) = self.iterm.as_mut() else {
+            return Outcome::Handled;
         };
-        let area = pane.area;
-        self.draw_iterm(&mut pane, area, &mut Buffer::empty(area));
-        self.iterm = Some(pane);
-        self.shared.dirty.store(true, Ordering::Release);
+        let text = pane
+            .chosen
+            .map_or_else(String::new, |(a, b)| chosen_text(&pane.seen, a, b));
+        if text.is_empty() {
+            return Outcome::Handled;
+        }
+        let lines = text.lines().count();
+        pane.note = Some(if lines > 1 {
+            format!("copied {lines} lines")
+        } else {
+            "copied".to_owned()
+        });
+        Outcome::Copy(text)
     }
 
     /// The button let go: what a drag chose copied, still shown chosen
@@ -1378,11 +1435,10 @@ impl Terminal {
         if self.iterm_hidden() {
             return None;
         }
-        self.keep_unseen();
         let pane = self.iterm.as_mut()?;
         pane.press = None;
         let folding = pane.folding.take();
-        let Some((a, b)) = pane.chosen.filter(|(a, b)| a != b) else {
+        if pane.chosen.is_none_or(|(a, b)| a == b) {
             // A click: a header's block folded or unfolded.
             pane.chosen = None;
             let key = folding?;
@@ -1391,18 +1447,8 @@ impl Terminal {
             }
             self.shared.dirty.store(true, Ordering::Release);
             return Some(Outcome::Handled);
-        };
-        let text = chosen_text(&pane.seen, a, b);
-        if text.is_empty() {
-            return Some(Outcome::Handled);
         }
-        let lines = text.lines().count();
-        pane.note = Some(if lines > 1 {
-            format!("copied {lines} lines")
-        } else {
-            "copied".to_owned()
-        });
-        Some(Outcome::Copy(text))
+        Some(self.copy_chosen())
     }
 
     /// `pane iterm [on|off]`: the pane shown as an iterm, or as a
@@ -1968,6 +2014,79 @@ mod tests {
             ("\x1b[200~a\rb\x1b[201~".to_owned(), true)
         );
         assert_eq!(keys("a\nb", false, false), ("a\rb".to_owned(), false));
+    }
+
+    #[test]
+    fn what_no_drawing_showed_is_copied_too() {
+        use std::sync::Arc;
+        let shell = Arc::new(crate::shell::Shell::new(
+            i3tui_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = super::super::Spawn {
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            ..super::super::Spawn::default()
+        };
+        let Ok(mut pane) = super::Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        pane.resize(8, 40);
+        for n in 0..90 {
+            let line = format!("line {n}\r\n");
+            pane.shared.parser().process(line.as_bytes());
+        }
+        pane.set_iterm(true);
+        let Ok(id) = serde_json::from_str::<i3tui_tiles::PaneId>("1") else {
+            panic!("a pane id");
+        };
+        let (table, book) = (
+            i3tui_tiles::Table::default(),
+            i3tui_tiles::metrics::Book::default(),
+        );
+        let view = i3tui_tiles::PaneView {
+            id,
+            name: "t",
+            focused: true,
+            model: &table,
+            stats: &[],
+            metrics: &book,
+            sizes: true,
+            numbers: false,
+        };
+        let draw = |pane: &mut super::Terminal, width: u16, height: u16| {
+            let area = ratatui::layout::Rect::new(0, 0, width, height);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            pane.render_iterm(area, &mut buf, &view)
+        };
+        assert!(draw(&mut pane, 40, 10));
+        // Down on a row, then read back past what one drawing shows.
+        let at = |x, y| ratatui::layout::Position::new(x, y);
+        assert!(pane.iterm_click(at(0, 3)));
+        assert!(pane.iterm_scroll(false, 60));
+        assert!(draw(&mut pane, 40, 10));
+        assert!(
+            pane.iterm_select(at(0, 2), i3tui_tiles::Pick::Drag)
+                .is_some()
+        );
+        let Some(super::Outcome::Copy(text)) = pane.iterm_released() else {
+            panic!("copied");
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() > 50, "{lines:?}");
+        let first = lines[0]
+            .strip_prefix("line ")
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or_default();
+        for (n, line) in (first..).zip(&lines[..lines.len() - 1]) {
+            assert_eq!(*line, format!("line {n}"));
+        }
+        // A Shift+click further on copies what it chooses.
+        let extend = i3tui_tiles::Pick::Extend;
+        let Some(super::Outcome::Copy(more)) = pane.iterm_select(at(5, 0), extend) else {
+            panic!("copied");
+        };
+        assert!(!more.is_empty() && more != text);
     }
 
     #[test]

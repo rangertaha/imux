@@ -36,6 +36,8 @@ pub fn given<T>(
             Value::Array(_) | Value::Object(_) if what.starts_with(kind(value)) => {
                 format!("\"{key}\" is {what}, all of it")
             }
+            // A number all the same, not one it takes.
+            Value::Number(_) if what.contains("number") => format!("\"{key}\" is {what}"),
             _ => format!("\"{key}\" is {what}, not {}", kind(value)),
         }),
     }
@@ -78,7 +80,7 @@ pub fn maybe(params: &Value, key: &str) -> Result<Option<bool>, String> {
 
 /// A whole number at `key`.
 pub fn count(params: &Value, key: &str) -> Result<Option<u64>, String> {
-    given(params, key, "a whole number", Value::as_u64)
+    given(params, key, "a whole number of 0 or more", Value::as_u64)
 }
 
 /// How many results at `key` a reply holds: `default` when not given,

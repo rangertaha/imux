@@ -247,6 +247,9 @@ version may break things).
 
 ### Fixed
 
+- iterm: a drag copies every line it went over. Those that went by between two drawings, as the wheel turned fast or output came at once, were left out of the copy
+- iterm: `Shift+click` copies what it chooses, as a drag does
+- Copy mode: a drag whose first line left the scrollback copies the first line left whole, and a `Shift+click` after the selection went begins none elsewhere
 - `mesh forward -R`: a connection the other side refuses to hand over (its rate limit, say) is closed at once. It was left waiting, and every later one was served only when the next came
 - `dag`: a session renamed as a piped task starts no longer fails the plan with "streams were not connected in time"
 - Copy mode: a selection dropped as the screen is cleared or another shown is said, not another line copied; a selection partly gone from the scrollback copies its first line whole
