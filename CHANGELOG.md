@@ -247,6 +247,13 @@ version may break things).
 
 ### Fixed
 
+- Panes on an FDC3 channel that only listen hear the desktop's broadcasts again
+  once the session or the desktop agent was started again.
+- Copying a selection all of whose lines had gone from the scrollback copied
+  another line: it is said instead.
+- A dag plan piping a node's output into another task was refused with advice that
+  was refused in turn.
+- A request a session's older imux does not know is answered so, never by nothing.
 - A session killed just after a plan's task ended or was tried again, or an agent
   was removed, could bring its pane back from the saved layout waiting at its
   gate for ever. The dag and agents extensions close such a pane as they start.

@@ -343,7 +343,7 @@ impl Plan {
             if self.tasks[name].node.is_some() && self.splits(name) {
                 return Err(format!(
                     "task {name}: on a node its stdout and stderr are one stream (its \
-                     terminal there): pipe {name}.output, never split"
+                     terminal there): pipe {name}.output, to a file or a channel"
                 ));
             }
         }
@@ -368,9 +368,9 @@ impl Plan {
                     pipe.from
                 ));
             }
-            if let End::Task { task, stream } = &pipe.to {
-                if !self.tasks.contains_key(task) {
-                    return Err(format!("pipe to {}: no task {task}", pipe.to));
+            if let End::Task { task: to, stream } = &pipe.to {
+                if !self.tasks.contains_key(to) {
+                    return Err(format!("pipe to {}: no task {to}", pipe.to));
                 }
                 if matches!(
                     stream.as_str(),
@@ -390,9 +390,16 @@ impl Plan {
                     && read == "output"
                     && stream == "input"
                 {
+                    let instead = if self.tasks[from].node.is_some() {
+                        format!(
+                            "on a node it is all there is: pipe it to a file, or to a channel of {to}"
+                        )
+                    } else {
+                        format!("pipe {from}.stdout")
+                    };
                     return Err(format!(
                         "pipe from {}: a terminal's output typed into {} ends each line twice; \
-                         pipe {from}.stdout",
+                         {instead}",
                         pipe.from, pipe.to
                     ));
                 }
@@ -1597,6 +1604,13 @@ mod tests {
     fn a_node_task_split_and_a_task_fed_itself_are_refused() {
         let node = Plan::load("[task.a]\nrun = \"make\"\nnode = \"web1\"\nsplit = true\n");
         assert!(node.is_err_and(|err| err.contains("one stream")));
+        // Nor is its one output piped into another task, said without naming
+        // a stream it has not.
+        let node = Plan::load(
+            "[task.a]\nrun = \"x\"\nnode = \"web1\"\n[task.b]\nrun = \"y\"\n\
+             [[pipe]]\nfrom = \"a.output\"\nto = \"b.input\"\n",
+        );
+        assert!(node.is_err_and(|err| err.contains("channel of b") && !err.contains("stdout")));
         let itself = Plan::load(
             "[task.a]\nrun = \"cat\"\n[[pipe]]\nfrom = \"a.stdout\"\nto = \"a.input\"\n",
         );

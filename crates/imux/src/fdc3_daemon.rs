@@ -179,6 +179,13 @@ impl Daemon {
         self.stream.is_some()
     }
 
+    /// Whether [`Daemon::connect`] would look for one at `now`.
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        self.stream.is_none()
+            && self.inbox.is_none()
+            && self.tried.is_none_or(|at| now.duration_since(at) >= RETRY)
+    }
+
     /// Whether the session handles any intent: worth connecting for.
     pub(crate) fn wants(&self) -> bool {
         !self.wanted.is_empty()
@@ -204,7 +211,7 @@ impl Daemon {
             return true;
         }
         // What the last one said comes first.
-        if self.inbox.is_some() || self.tried.is_some_and(|at| now.duration_since(at) < RETRY) {
+        if !self.due(now) {
             return false;
         }
         self.tried = Some(now);

@@ -7632,6 +7632,15 @@ fn serve(id: u64, stream: Stream, waiting: Waiting, msgs: &mpsc::SyncSender<Msg>
             return;
         }
         Ok(Some(first)) => first,
+        Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+            let why = format!(
+                "this session's imux ({}) does not know that request: started by another \
+                 version, it takes the new one once it is started again",
+                env!("CARGO_PKG_VERSION")
+            );
+            let _ = proto::send_reply(&mut reader, &Reply::Control(Err(why)));
+            return;
+        }
         Ok(None) | Err(_) => return,
     };
     let Ok(mut writer) = reader.try_clone() else {
@@ -7712,6 +7721,8 @@ fn serve_attached(id: u64, reader: &mut Stream, msgs: &mpsc::SyncSender<Msg>) {
             Ok(Some(Request::Event(event))) => Msg::Event { id, event },
             Ok(Some(Request::PasteTooLarge(bytes))) => Msg::PasteTooLarge { id, bytes },
             Ok(Some(_)) => continue,
+            // Another imux's event, not known here: left out.
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => continue,
             Ok(None) | Err(_) => break,
         };
         if msgs.send(msg).is_err() {

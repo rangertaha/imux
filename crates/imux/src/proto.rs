@@ -583,14 +583,19 @@ pub(crate) fn send_request(out: &mut impl Write, request: &Request) -> io::Resul
     write_frame(out, REQUEST, &payload)
 }
 
-/// Reads a request: none when the client has gone.
+/// Reads a request: none when the client has gone. One whole but not
+/// known here (another imux's) is an error of `InvalidData`, and what
+/// follows it can be read.
 pub(crate) fn read_request(input: &mut impl Read) -> io::Result<Option<Request>> {
     match read_frame(input)? {
         None => Ok(None),
         Some((REQUEST, payload)) => serde_json::from_slice(&payload)
             .map(Some)
-            .map_err(io::Error::other),
-        Some((tag, _)) => Err(io::Error::other(format!("no request is tagged {tag}"))),
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+        Some((tag, _)) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("no request is tagged {tag}"),
+        )),
     }
 }
 

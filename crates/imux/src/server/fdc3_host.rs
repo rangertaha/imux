@@ -824,10 +824,19 @@ impl super::Session {
         }
     }
 
+    /// Whether any pane is on a channel.
+    fn on_a_channel(&self) -> bool {
+        let panes = self.manager.all_panes();
+        panes
+            .iter()
+            .any(|id| self.manager.pane_channel(*id).is_some())
+    }
+
     /// Each turn: the panes put on a channel or taken off since the last
     /// moved there in the agent too (told the channel's newest context,
     /// as FDC3's joining does), and, while a raise waits, what ran out
-    /// timed out. While the session handles intents, the desktop-wide
+    /// timed out. While the session handles intents, or a pane is on a
+    /// channel, the desktop-wide
     /// agent kept up to date (`fdc3_cross`). A turn with none of these
     /// does no more than look.
     pub(super) fn fdc3_channel_changes(&mut self) {
@@ -839,6 +848,9 @@ impl super::Session {
         }
         if self.fdc3.daemon.wants() {
             self.fdc3_handlers_kept(now);
+        } else if self.fdc3.daemon.due(now) && self.on_a_channel() {
+            // What it broadcasts reaches the panes that only listen.
+            self.fdc3_daemon_connect(now);
         }
         self.fdc3_ask_next();
         let changes = self.manager.take_channel_changes();

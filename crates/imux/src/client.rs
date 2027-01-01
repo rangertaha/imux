@@ -81,6 +81,12 @@ impl Drop for Raw {
             Show
         );
         let _ = disable_raw_mode();
+        // What was just written may be dropped with the rest by what ends a
+        // stuck client ([`end_when_stuck`]), which then writes it itself.
+        #[cfg(unix)]
+        if ENDING.load(Ordering::Acquire) {
+            std::thread::sleep(STUCK);
+        }
     }
 }
 
@@ -799,6 +805,10 @@ fn stopped() -> &'static Arc<AtomicBool> {
 #[cfg(unix)]
 const STUCK: Duration = Duration::from_secs(2);
 
+/// Set as a stuck client's end begins.
+#[cfg(unix)]
+static ENDING: AtomicBool = AtomicBool::new(false);
+
 /// Ends a client asked to that is still here [`STUCK`] later: held by a
 /// terminal that takes no more output (one stopped with Ctrl+S, a link
 /// that hangs), it would stay for ever.
@@ -811,6 +821,7 @@ fn end_when_stuck() {
     let _ = imux_kernel::process::thread(move || {
         if signals.forever().next().is_some() {
             std::thread::sleep(STUCK);
+            ENDING.store(true, Ordering::Release);
             put_back_unread();
             let _ = terminal::disable_raw_mode();
             std::process::exit(1);
@@ -838,7 +849,13 @@ fn put_back_unread() {
         Show
     );
     let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let Ok(tty) = rustix::fs::open("/dev/tty", flags, Mode::empty()) else {
+    // Its own output, opened anew so that only this does not block, where
+    // the system gives it; `/dev/tty` is none to a program with no
+    // controlling terminal.
+    let own = rustix::termios::isatty(io::stdout())
+        .then(|| rustix::fs::open("/proc/self/fd/1", flags, Mode::empty()).ok())
+        .flatten();
+    let Some(tty) = own.or_else(|| rustix::fs::open("/dev/tty", flags, Mode::empty()).ok()) else {
         return;
     };
     // The write that is stuck holds the terminal, and is not woken by the

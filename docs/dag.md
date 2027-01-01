@@ -78,7 +78,9 @@ run. Tasks joined by pipes start together: each opens at a gate,
 the pipes connect, and the gates open once every reader listens, so
 nothing is lost; a task cannot need one it is piped to, nor a cycle run
 through pipes. A task piped from `stdout` or `stderr` has them apart (stderr shown
-in red in its pane); a task fed by a pipe does not echo its input.
+in red in its pane); a task fed by a pipe does not echo its input. A task on a
+node has only its `output`, its terminal there: it goes to a file or a channel,
+not to another task's `input`.
 
 The tasks' panes open beside each other as stacked cards named by their
 tasks; a task that fails skips what needs it, and the run exits 1. Each

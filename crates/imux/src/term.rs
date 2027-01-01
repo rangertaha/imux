@@ -329,6 +329,8 @@ impl Spawn {
             self.ask |= self.gate || (self.note.is_none() && self.done_twice());
             self.gate = false;
             self.restore_gated = false;
+            self.keeper = None;
+            self.brought_back = false;
         }
         self
     }
@@ -1131,6 +1133,9 @@ struct Copy {
     cursor: At,
     /// Where the selection began, while there is one.
     anchor: Option<At>,
+    /// The selection dropped, all its lines gone from the scrollback: what
+    /// copies it next says so, never another line taken for it.
+    lost: bool,
     /// The selection takes whole lines.
     lines: bool,
     /// The last search.
@@ -1549,6 +1554,11 @@ impl Terminal {
         let lines = isize::try_from(moved).unwrap_or(isize::MAX);
         let back = |line: isize| line.saturating_sub(lines).max(first);
         let at = self.copy.cursor;
+        let gone = |line: isize| line.saturating_sub(lines) < first;
+        if self.copy.anchor.is_some_and(|anchor| gone(anchor.line)) && gone(at.line) {
+            self.copy.anchor = None;
+            self.copy.lost = true;
+        }
         self.put_cursor(At {
             line: back(at.line),
             ..at
@@ -1584,6 +1594,7 @@ impl Terminal {
     /// Moves the cursor to `at`, kept to the lines there are, the view
     /// following it.
     fn move_to(&mut self, at: At) {
+        self.copy.lost = false;
         let (first, last) = {
             let mut parser = self.shared.parser();
             let lines = Lines::new(&mut parser);
@@ -1647,6 +1658,16 @@ impl Terminal {
         }
     }
 
+    /// Whether the selection went from the scrollback before it was copied,
+    /// said once.
+    fn lost(&mut self, pane: &mut PaneCtx<'_>) -> bool {
+        let lost = std::mem::take(&mut self.copy.lost);
+        if lost {
+            pane.say("not copied: the selection went from the scrollback");
+        }
+        lost
+    }
+
     /// Copies the selection (the cursor's line when there is none) and
     /// leaves copy mode: to the clipboard and a new paste buffer.
     fn copy(&mut self, whole_line: bool, pane: &mut PaneCtx<'_>) -> Outcome {
@@ -1657,6 +1678,9 @@ impl Terminal {
             };
             shown.between(anchor, copy.cursor, lines)
         });
+        if !whole_line && self.lost(pane) {
+            return Outcome::Handled;
+        }
         let back = self.leave_copy(pane);
         if text.is_empty() {
             return back;
@@ -1688,6 +1712,9 @@ impl Terminal {
                 .map_or((copy.cursor, true), |anchor| (anchor, copy.lines));
             shown.between(anchor, copy.cursor, lines)
         });
+        if self.lost(pane) {
+            return Outcome::Handled;
+        }
         let back = self.leave_copy(pane);
         let kept = self.shell.typed().snippet(Some(self.id), &text, now_ms());
         match kept {
@@ -5657,6 +5684,9 @@ mod tests {
         // Who keeps it is known only once it is back.
         assert!(!kept.brought_back && back.brought_back, "{back:?}");
         assert_eq!(back.keeper.as_deref(), Some("dag"));
+        // Undone alone, it is the person's: no extension's to close.
+        let alone = back.alone(Some(&serde_json::json!({ ALONE: true })));
+        assert!(!alone.brought_back && alone.keeper.is_none(), "{alone:?}");
     }
 
     #[test]
@@ -6938,6 +6968,34 @@ mod tests {
         assert_eq!(selected(&mut pane), "b\nc\n", "grown");
         pane.resize(5, 20);
         assert_eq!(selected(&mut pane), "b\nc\n", "shrunk");
+    }
+
+    #[test]
+    fn a_selection_gone_from_the_scrollback_is_dropped() {
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        pane.resize(5, 20);
+        pane.sync();
+        pane.scrolling = true;
+        let feed = |pane: &Terminal, lines: usize| {
+            let mut parser = pane.shared.parser();
+            for n in 0..lines {
+                parser.process(format!("{n}\r\n").as_bytes());
+            }
+        };
+        feed(&pane, 20);
+        pane.sync();
+        pane.copy.anchor = Some(At { line: -3, col: 0 });
+        pane.copy.cursor = At { line: -2, col: 0 };
+        feed(&pane, 10);
+        pane.sync();
+        assert!(pane.copy.anchor.is_some() && !pane.copy.lost, "still there");
+        feed(&pane, 200_000);
+        pane.sync();
+        assert!(pane.copy.anchor.is_none() && pane.copy.lost);
+        pane.move_to(At { line: 0, col: 0 });
+        assert!(!pane.copy.lost, "a move starts anew");
     }
 
     #[test]
