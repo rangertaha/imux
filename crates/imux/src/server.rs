@@ -3466,6 +3466,10 @@ impl Session {
         if !self.manager.paste_into(pane, text) {
             return Err("no pane here takes a paste".to_owned());
         }
+        // Not taken (its program has ended): said, never as pasted.
+        if let Some(why) = self.manager.take_failure() {
+            return Err(why);
+        }
         if Some(pane) == focused {
             self.command("mode input")?;
         }

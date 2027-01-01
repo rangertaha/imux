@@ -105,6 +105,11 @@ impl Reader {
     /// What it used: read on from where the last read stopped, in the
     /// files of session `session` under Claude Code's folder `dir`.
     pub fn update(&mut self, dir: &Path, session: &str) -> Tokens {
+        self.read_on(dir, session, false)
+    }
+
+    /// [`Reader::update`]; `last`, a line with no end to it is read too.
+    fn read_on(&mut self, dir: &Path, session: &str, last: bool) -> Tokens {
         if self.closed {
             return self.tokens;
         }
@@ -122,7 +127,7 @@ impl Reader {
         };
         for file in files {
             let from = self.read.get(&file).copied().unwrap_or(0);
-            let (lines, to) = new_lines(&file, from);
+            let (lines, to) = new_lines(&file, from, last);
             self.read.insert(file, to);
             for line in lines.lines() {
                 if let Some((id, tokens)) = message_usage(line) {
@@ -147,7 +152,7 @@ impl Reader {
     /// more is written, and it is never looked for again (one that never
     /// wrote a file included).
     pub fn close(&mut self, dir: &Path, session: &str) -> Tokens {
-        let tokens = self.update(dir, session);
+        let tokens = self.read_on(dir, session, true);
         self.closed = true;
         tokens
     }
@@ -194,8 +199,9 @@ fn project_files(project: &Path, session: &str) -> Vec<PathBuf> {
 }
 
 /// The whole lines file `file` has past byte `from`, and where they end:
-/// a line still being written is left for the next read.
-fn new_lines(file: &Path, from: u64) -> (String, u64) {
+/// a line still being written is left for the next read, when there is
+/// one (not `last`).
+fn new_lines(file: &Path, from: u64, last: bool) -> (String, u64) {
     let Ok(mut opened) = std::fs::File::open(file) else {
         return (String::new(), from);
     };
@@ -209,10 +215,10 @@ fn new_lines(file: &Path, from: u64) -> (String, u64) {
     if opened.read_to_end(&mut bytes).is_err() {
         return (String::new(), from);
     }
-    let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n') else {
-        return (String::new(), from);
-    };
-    bytes.truncate(end + 1);
+    if !last {
+        let end = bytes.iter().rposition(|&byte| byte == b'\n');
+        bytes.truncate(end.map_or(0, |end| end + 1));
+    }
     let to = from + bytes.len() as u64;
     (String::from_utf8_lossy(&bytes).into_owned(), to)
 }
@@ -363,7 +369,8 @@ mod tests {
         // Closed: read once more, then never again.
         let Ok(()) = std::fs::write(
             project.join("s1.jsonl"),
-            format!("{}{}", reply("m1", 1, 1, 0, 0), reply("m2", 3, 0, 0, 0)),
+            // The last line with no end to it.
+            format!("{}{}", reply("m1", 1, 1, 0, 0), reply("m2", 3, 0, 0, 0)).trim_end(),
         ) else {
             panic!("written");
         };

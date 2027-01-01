@@ -247,6 +247,10 @@ version may break things).
 
 ### Fixed
 
+- A history entry put back into a pane whose program has ended is refused, as typing there is. It said it was pasted
+- `pane edit`, `clear`, `buffers`, `blocks` and `scroll` refuse words after them. `pane edit -p 1; kill` edited and left the rest out unsaid
+- A folder named with `%+` and a digit opens new panes in it, where its shell sends the name as it is
+- Agents: the last line of a transcript counts without an end to it
 - A pane opened by a command (`imux open`, `popup`, `exec`) has its own size from the start. Its program was told 80 columns by 24 rows first, and one that looks once laid itself out for that
 - `set editor X; pane edit` on one line opens X, and two on one line open each its own
 - `set` drops the `\` a replaced line's comment ended in, and no longer takes the next line of the config into the comment

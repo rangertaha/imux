@@ -38,6 +38,9 @@ const CWD_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// again: `:!` runs there, and the host asks for it often.
 const HOST_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// A terminal's commands that take nothing after them.
+const WITHOUT_WORDS: [&str; 5] = ["edit", "clear", "buffers", "blocks", "scroll"];
+
 /// The pane's modes: the first takes every key, the second is copy mode.
 const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
@@ -4570,6 +4573,12 @@ impl Component for Terminal {
             self.sync();
         }
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        // What takes nothing after it: more words are not left out unsaid
+        // (a `; kill` meant for the line, the rest of which is the pane's).
+        if WITHOUT_WORDS.contains(&word) && !rest.trim().is_empty() {
+            pane.fail(format!("{word} takes nothing after it: {}", rest.trim()));
+            return Outcome::Handled;
+        }
         match word {
             "iterm" => self.iterm_command(rest, pane),
             "blocks" => return self.blocks_command(pane),

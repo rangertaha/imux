@@ -46,6 +46,8 @@ fn unescape(bytes: &[u8], cut: bool) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && let Some(hex) = bytes.get(i + 1..i + 3)
+            // Two digits: `+5` reads as a number too.
+            && hex.iter().all(u8::is_ascii_hexdigit)
             && let Ok(hex) = std::str::from_utf8(hex)
             && let Ok(byte) = u8::from_str_radix(hex, 16)
         {
@@ -233,6 +235,7 @@ mod tests {
         // A path keeps its `%`, as an OSC 7 hook that never encodes sends it.
         assert_eq!(unescape(b"/tmp/50%", false), "/tmp/50%");
         assert_eq!(unescape(b"/tmp/x%4", false), "/tmp/x%4");
+        assert_eq!(unescape(b"/tmp/50%+5x", false), "/tmp/50%+5x");
     }
 
     fn osc(raw: &str) -> Option<Osc> {

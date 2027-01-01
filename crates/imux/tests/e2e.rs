@@ -9322,7 +9322,7 @@ fn an_editor_set_on_the_line_is_the_one_opened() {
     }
     let edit = |name: &str| {
         let editor = session.dir.join(name);
-        format!("set editor sh {}; pane edit -p 1", editor.display())
+        format!("set editor sh {}; pane edit", editor.display())
     };
     let ran = session.imux(&[
         "cmd",
@@ -9334,6 +9334,29 @@ fn an_editor_set_on_the_line_is_the_one_opened() {
     wait_for("both editors", || {
         made("one").exists() && made("two").exists()
     });
+}
+
+/// A line put back into a pane whose program has ended is refused, as
+/// typing there is, and words after a command that takes none are said.
+#[test]
+fn what_a_pane_cannot_take_is_said() {
+    let session = Session::start("not-taken");
+    let _client = Attached::to(&session, 30, 100);
+    let opened = session.call("pane.open", r#"{"command":["true"],"hold":true}"#);
+    let pane = opened["pane"].as_u64().unwrap();
+    let kept = session.call("input.snippet", r#"{"text":"echo hi"}"#);
+    let id = kept["id"].as_i64().unwrap();
+    wait_for("it refused", || {
+        let asked = format!(r#"{{"id":{id},"pane":{pane}}}"#);
+        let said = session.imux(&["call", "-t", "not-taken", "input.replay", &asked]);
+        String::from_utf8_lossy(&said.stderr).contains("its program has ended")
+    });
+    let said = session.imux(&["cmd", "-t", "not-taken", "pane edit -p 1; kill"]);
+    let why = String::from_utf8_lossy(&said.stderr);
+    assert!(
+        !said.status.success() && why.contains("edit takes nothing after it"),
+        "{said:?}"
+    );
 }
 
 /// `:chat TEXT` says the text whole, a comma or `;` in it no other
