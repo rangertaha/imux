@@ -99,8 +99,8 @@ const INPUT: &str = "input";
 /// `note [TITLE]`: a new note, in the editor; `note open ID`, `note
 /// delete ID`.
 const NOTE: &str = "note";
-/// What a pane's `edit` leaves the session to do ([`Session::edit_held`]):
-/// not a command to type, and nothing when it is.
+/// What a pane's `edit` leaves the session to do, a token after it
+/// ([`Session::edit_held`]): not a command to type, and nothing when it is.
 pub(crate) const EDIT: &str = "edit-scrollback";
 /// `notes`: the notes found, their titles and the one on beside them.
 const NOTES: &str = "notes";
@@ -2582,7 +2582,7 @@ impl Session {
         match line.trim() {
             line if line.split_whitespace().next() == Some(INSTRUMENT) => self.instrument(line),
             line if line.split_whitespace().next() == Some(SETTING) => self.keep_setting(line),
-            EDIT => self.edit_held(by.is_some()),
+            line if line.starts_with(EDIT) => self.edit_held(line, by.is_some()),
             DETACH => {
                 let ids: Vec<u64> = match by {
                     Some(id) => vec![id],
@@ -4460,17 +4460,19 @@ impl Session {
         off
     }
 
-    /// The scrollbacks a `pane edit` wrote to a file, each opened in the
-    /// editor the config names now (a `set editor` before it on its line
-    /// taken), typed into when a person asked (`typed`).
-    fn edit_held(&mut self, typed: bool) {
-        for held in self.shell.take_edits() {
-            let saved = held.saved(&self.shell.editor());
-            if let Some(pane) = self.manager.open_saved(term::NAME, &saved)
-                && typed
-            {
-                let _ = self.manager.type_into(pane);
-            }
+    /// `line`, [`EDIT`] and a token: the scrollback a `pane edit` wrote to
+    /// a file and holds by that token, opened in the editor the config names now (a `set editor`
+    /// before it on its line taken), typed into when a person asked
+    /// (`typed`).
+    fn edit_held(&mut self, line: &str, typed: bool) {
+        let token = line[EDIT.len()..].trim().parse().ok();
+        let edit = token.and_then(|owns| self.shell.take_edit(owns));
+        let Some(edit) = edit else { return };
+        let saved = edit.saved(&self.shell.editor());
+        if let Some(pane) = self.manager.open_saved(term::NAME, &saved)
+            && typed
+        {
+            let _ = self.manager.type_into(pane);
         }
     }
 

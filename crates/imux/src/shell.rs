@@ -569,9 +569,11 @@ impl Shell {
             .push(edit);
     }
 
-    /// The edits held, the oldest first.
-    pub(crate) fn take_edits(&self) -> Vec<Edit> {
-        std::mem::take(&mut *self.edits.lock().unwrap_or_else(PoisonError::into_inner))
+    /// The edit held whose pane takes its file by token `owns`.
+    pub(crate) fn take_edit(&self, owns: u64) -> Option<Edit> {
+        let mut edits = self.edits.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = edits.iter().position(|edit| edit.owns == owns)?;
+        Some(edits.remove(at))
     }
 
     /// Holds file `path`, made for a pane to come: the token that pane

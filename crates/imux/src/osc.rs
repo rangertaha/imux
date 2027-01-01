@@ -35,18 +35,18 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-/// `%20` and the like decoded, as a `file://` URL has them.
-/// `path` (or a command line) percent-decoded. A command line (`cut`: one a shell sent may
+/// `path` (or a command line) percent-decoded, `%20` and the like as a
+/// `file://` URL has them. A command line (`cut`: one a shell sent may
 /// reach the terminal's cap, [`MOST_BYTES`]) loses an escape or a character
 /// cut short at its end; a path keeps a `%` it holds as it is (OSC 7
 /// hooks that never encode: `/tmp/50%`).
-fn unescape(path: &str, cut: bool) -> String {
-    let bytes = path.as_bytes();
+fn unescape(bytes: &[u8], cut: bool) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && let Some(hex) = path.get(i + 1..i + 3)
+            && let Some(hex) = bytes.get(i + 1..i + 3)
+            && let Ok(hex) = std::str::from_utf8(hex)
             && let Ok(byte) = u8::from_str_radix(hex, 16)
         {
             out.push(byte);
@@ -123,10 +123,10 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
             // `cmdline_url=` with the command percent-encoded, or
             // `cmdline=` with it as it is (a `;` in it splits it too).
             let cmdline = rest.iter().enumerate().find_map(|(at, part)| {
-                let part = String::from_utf8_lossy(part);
-                if let Some(url) = part.strip_prefix("cmdline_url=") {
+                if let Some(url) = part.strip_prefix(b"cmdline_url=") {
                     Some(unescape(url, true))
                 } else {
+                    let part = String::from_utf8_lossy(part);
                     part.strip_prefix("cmdline=").map(|first| {
                         std::iter::once(first.to_owned())
                             .chain(
@@ -163,7 +163,7 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
             let rest = url.strip_prefix("file://")?;
             // The host, then the path.
             let path = &rest[rest.find('/')?..];
-            Some(Osc::Cwd(PathBuf::from(unescape(path, false))))
+            Some(Osc::Cwd(PathBuf::from(unescape(path.as_bytes(), false))))
         }
         [b"777", b"notify", title, body @ ..] => {
             let text = told(params, body);
@@ -225,14 +225,14 @@ mod tests {
 
     #[test]
     fn an_escape_cut_short_at_the_end_is_left_out() {
-        assert_eq!(unescape("make%20all%2", true), "make all");
-        assert_eq!(unescape("a%", true), "a");
+        assert_eq!(unescape(b"make%20all%2", true), "make all");
+        assert_eq!(unescape(b"a%", true), "a");
         // é is %C3%A9: its first byte alone is no character.
-        assert_eq!(unescape("caf%C3", true), "caf");
-        assert_eq!(unescape("caf%C3%A9 %41", true), "café A");
+        assert_eq!(unescape(b"caf%C3", true), "caf");
+        assert_eq!(unescape(b"caf%C3%A9 %41", true), "café A");
         // A path keeps its `%`, as an OSC 7 hook that never encodes sends it.
-        assert_eq!(unescape("/tmp/50%", false), "/tmp/50%");
-        assert_eq!(unescape("/tmp/x%4", false), "/tmp/x%4");
+        assert_eq!(unescape(b"/tmp/50%", false), "/tmp/50%");
+        assert_eq!(unescape(b"/tmp/x%4", false), "/tmp/x%4");
     }
 
     fn osc(raw: &str) -> Option<Osc> {
@@ -350,6 +350,9 @@ mod tests {
         assert_eq!(parse_read(&format!("7;file://box/tmp/a{semis}")), None);
         let long = "a".repeat(MOST_BYTES);
         assert_eq!(parse_read(&format!("7;file://box/tmp/{long}")), None);
+        // A command line cut inside a character as it is: the part left out.
+        let cut = parse(&[b"133", b"C", b"cmdline_url=echo \xe6\x97\xa5\xe6\x97"]);
+        assert_eq!(cut, Some(Osc::Started(Some("echo 日".to_owned()))));
         // Under the caps: taken as before.
         assert_eq!(
             parse_read("7;file://box/tmp/a;b"),

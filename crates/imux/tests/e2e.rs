@@ -9315,6 +9315,25 @@ fn an_editor_set_on_the_line_is_the_one_opened() {
         wait_for("its editor", || made.exists());
         session.imux(&["cmd", "-t", "edit-set", "kill"]);
     }
+    // Two on one line, each its own.
+    let made = |name: &str| session.dir.join(format!("made-{name}"));
+    for name in ["one", "two"] {
+        std::fs::remove_file(made(name)).unwrap();
+    }
+    let edit = |name: &str| {
+        let editor = session.dir.join(name);
+        format!("set editor sh {}; pane edit -p 1", editor.display())
+    };
+    let ran = session.imux(&[
+        "cmd",
+        "-t",
+        "edit-set",
+        &format!("{}; {}", edit("two"), edit("one")),
+    ]);
+    assert!(ran.status.success(), "{ran:?}");
+    wait_for("both editors", || {
+        made("one").exists() && made("two").exists()
+    });
 }
 
 /// `:chat TEXT` says the text whole, a comma or `;` in it no other

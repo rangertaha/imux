@@ -2147,7 +2147,7 @@ impl Terminal {
         // it once what came before on this line is done.
         self.shell
             .hold_edit(crate::shell::Edit { shown, owns, name });
-        Outcome::Host(crate::server::EDIT.to_owned())
+        Outcome::Host(format!("{} {owns}", crate::server::EDIT))
     }
 
     /// Reads `offset` lines back, as far as there are. In copy mode the
