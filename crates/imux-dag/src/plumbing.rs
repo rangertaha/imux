@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -357,9 +357,14 @@ impl Plumbing {
         }
     }
 
-    /// `imux stream` on `target`'s pane `pane`, stream `name`.
-    fn stream(imux: &Path, target: Option<&str>, pane: u32, name: &str, send: bool) -> Command {
-        let mut command = imux_kernel::stream::Streams::new(imux, target).command(pane, name, send);
+    /// `imux stream` on pane `pane`'s stream `name`.
+    fn stream(
+        streams: &imux_kernel::stream::Streams,
+        pane: u32,
+        name: &str,
+        send: bool,
+    ) -> Command {
+        let mut command = streams.command(pane, name, send);
         // Not in the terminal's group: a Ctrl+C there stops the tasks, and
         // these carry what they write as they end.
         imux_kernel::process::own_group(&mut command);
@@ -370,8 +375,7 @@ impl Plumbing {
     /// task's): its writer.
     fn open(
         &mut self,
-        imux: &Path,
-        target: Option<&str>,
+        streams: &imux_kernel::stream::Streams,
         to: &End,
         end: Option<&(u32, String)>,
         lost: &Arc<Mutex<Vec<String>>>,
@@ -393,12 +397,12 @@ impl Plumbing {
                 false,
             ),
             (End::Task { .. }, Some((pane, stream))) => {
-                let mut child = Self::stream(imux, target, *pane, stream, true)
+                let mut child = Self::stream(streams, *pane, stream, true)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .spawn()
-                    .map_err(|err| format!("{}: {err}", imux.display()))?;
+                    .map_err(|err| format!("{}: {err}", streams.imux().display()))?;
                 let stdin = child.stdin.take().ok_or("no way into the pipe")?;
                 if let Some(said) = child.stderr.take() {
                     imux_kernel::process::thread(move || {
@@ -437,8 +441,7 @@ impl Plumbing {
     /// another source feeding it (joined), or opened anew.
     fn joined(
         &mut self,
-        imux: &Path,
-        target: Option<&str>,
+        streams: &imux_kernel::stream::Streams,
         to: &End,
         end: Option<&(u32, String)>,
         kept: &Kept,
@@ -453,7 +456,7 @@ impl Plumbing {
         {
             return Ok(sink);
         }
-        let sink = Arc::new(self.open(imux, target, to, end, &kept.lost)?);
+        let sink = Arc::new(self.open(streams, to, end, &kept.lost)?);
         open.insert(key, Arc::downgrade(&sink));
         Ok(sink)
     }
@@ -479,8 +482,7 @@ impl Plumbing {
     /// task tried again from what it carried then (`kept`), and ends it.
     pub(crate) fn connect(
         &mut self,
-        imux: &Path,
-        target: Option<&str>,
+        streams: &imux_kernel::stream::Streams,
         pipes: &[Pipe],
         panes: &HashMap<String, u32>,
         states: &BTreeMap<String, State>,
@@ -508,7 +510,7 @@ impl Plumbing {
                 _ => None,
             };
             if !targets.contains_key(&pipe.to) {
-                let sink = self.joined(imux, target, &pipe.to, target_end.as_ref(), kept)?;
+                let sink = self.joined(streams, &pipe.to, target_end.as_ref(), kept)?;
                 targets.insert(pipe.to.clone(), sink);
             }
             if let Some(sink) = targets.get(&pipe.to) {
@@ -564,11 +566,11 @@ impl Plumbing {
                 "output" | "stdout" | "stderr" => format!("{stream}:wait"),
                 _ => stream,
             };
-            let mut reader = Self::stream(imux, target, source, &all, false)
+            let mut reader = Self::stream(streams, source, &all, false)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .spawn()
-                .map_err(|err| format!("{}: {err}", imux.display()))?;
+                .map_err(|err| format!("{}: {err}", streams.imux().display()))?;
             let out = reader.stdout.take().ok_or("no way out of the pipe")?;
             self.children.push(reader);
             let filter = pipe.filter.clone();
@@ -737,7 +739,13 @@ mod tests {
             let states = run.states().clone();
             let kept = Kept::default();
             let mut plumbing = Plumbing::default();
-            let connected = plumbing.connect(&imux, None, &plan.pipes, &ends, &states, &kept);
+            let connected = plumbing.connect(
+                &imux_kernel::stream::Streams::new(&imux, None),
+                &plan.pipes,
+                &ends,
+                &states,
+                &kept,
+            );
             assert_eq!(connected, Ok(()));
             plumbing.settle(&states);
             plumbing.finish(std::time::Duration::from_secs(2), &states);

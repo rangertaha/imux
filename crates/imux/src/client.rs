@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::cursor::{SetCursorStyle, Show};
 use ratatui::crossterm::event::{
@@ -304,12 +304,17 @@ pub(crate) fn control_waiting(
 /// an older imux does, to a request it does not know.
 pub(crate) const NO_ANSWER: &str = "the session gave no answer";
 
+/// How long a session renamed meanwhile is looked for again.
+pub(crate) const MOVED: Duration = Duration::from_secs(2);
+
 /// Connects this program's stdin and stdout to stream `name` of pane
 /// `pane` in the session at `socket`, until either side ends: what the
 /// stream sends is written out, what is read in is sent (not to the
-/// streams that are only read).
+/// streams that are only read). The session's id, `id`, given, it is found
+/// by that, and again when a rename moved its socket meanwhile.
 pub(crate) fn stream(
     socket: &Path,
+    id: Option<&str>,
     pane: Option<u32>,
     name: &str,
     send: bool,
@@ -318,17 +323,23 @@ pub(crate) fn stream(
     if send && crate::streams::read_only(name) {
         return Err(format!("{name} is only read: nothing can be sent to it"));
     }
-    let (mut stream, reply) = ask(
-        socket,
-        &held(Request::Stream {
-            pane,
-            name: name.to_owned(),
-            terminal: None,
-            send,
-        }),
-        None,
-    )
-    .map_err(|err| absent(socket, &err))?;
+    let request = held(Request::Stream {
+        pane,
+        name: name.to_owned(),
+        terminal: None,
+        send,
+    });
+    let since = Instant::now();
+    let (mut stream, reply) = loop {
+        let now = id.and_then(crate::paths::socket_of_id);
+        let at = now.as_deref().unwrap_or(socket);
+        match ask(at, &request, None) {
+            Err(_) if now.is_some() && !at.exists() && since.elapsed() < MOVED => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            reached => break reached.map_err(|err| absent(at, &err))?,
+        }
+    };
     let hello = match reply {
         Ok(Some(Reply::Control(Ok(hello)))) => hello,
         Ok(Some(Reply::Control(Err(why)))) => return Err(why),

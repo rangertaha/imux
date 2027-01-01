@@ -382,6 +382,9 @@ enum Command {
         /// Says so on stderr once it is open
         #[arg(long, hide = true)]
         say_open: bool,
+        /// The session by its id, which a rename never changes
+        #[arg(long, hide = true)]
+        session_id: Option<String>,
         /// The stream
         stream: String,
     },
@@ -2125,6 +2128,23 @@ fn list_services(dir: &Path, name: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// `imux stream`: stdin and stdout connected to a pane's stream.
+fn one_stream(dir: &Path, command: Command) -> Result<(), String> {
+    let Command::Stream {
+        at,
+        send,
+        say_open,
+        session_id,
+        stream,
+    } = command
+    else {
+        return Ok(());
+    };
+    let (socket, pane) = at.found(dir)?;
+    let id = session_id.as_deref();
+    client::stream(&socket, id, pane, &stream, send, say_open)
+}
+
 /// Prints a pane's streams.
 fn list_streams(dir: &Path, at: At) -> Result<(), String> {
     let (socket, pane) = at.found(dir)?;
@@ -2393,15 +2413,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             println!("{}", opened["pane"]);
             Ok(())
         }
-        Command::Stream {
-            at,
-            send,
-            say_open,
-            stream,
-        } => {
-            let (socket, pane) = at.found(dir)?;
-            client::stream(&socket, pane, &stream, send, say_open)
-        }
+        command @ Command::Stream { .. } => one_stream(dir, command),
         Command::Streams { at } => list_streams(dir, at),
         Command::Services { name } => list_services(dir, name),
         Command::Views { name } => list_views(dir, name),

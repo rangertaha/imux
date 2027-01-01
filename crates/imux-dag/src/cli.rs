@@ -245,10 +245,14 @@ impl Run {
 
     /// Opens pane `pane`'s gate: its program runs.
     fn open_gate(&mut self, pane: u32) -> Result<(), String> {
-        let imux = self.imux.clone();
-        by_name(&mut self.session, &mut self.target, |target| {
-            imux_kernel::stream::Streams::new(&imux, target).open_gate(pane)
-        })
+        self.streams().open_gate(pane)
+    }
+
+    /// The session's streams, found by its id: each is reached by a program
+    /// of its own, and a rename meanwhile fails none.
+    fn streams(&mut self) -> imux_kernel::stream::Streams {
+        imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref())
+            .of_id(session_id(&mut self.session))
     }
 
     /// Opens task `name`'s pane (its program waiting at a gate, when
@@ -578,13 +582,10 @@ impl Run {
             })
             .cloned()
             .collect();
+        let streams = self.streams();
         let states = self.scheduler.states();
-        let plumbing = by_name(&mut self.session, &mut self.target, |target| {
-            let mut plumbing = plumbing::Plumbing::default();
-            plumbing
-                .connect(&self.imux, target, &pipes, &ends, states, &self.kept)
-                .map(|()| plumbing)
-        })?;
+        let mut plumbing = plumbing::Plumbing::default();
+        plumbing.connect(&streams, &pipes, &ends, states, &self.kept)?;
         self.plumbing.push(plumbing);
         // Every gate waited at, every source read, before any opens.
         let mut sources: HashMap<u32, Vec<String>> = HashMap::new();
@@ -634,10 +635,7 @@ impl Run {
             "\x1b[1mApprove task {name}?\x1b[0m\r\n\r\n  {question}\r\n\r\n  \x1b[7m y \x1b[0m yes, start it   \x1b[7m n \x1b[0m no, fail it\r\n"
         );
         // A question no one can read is not asked: its pane goes.
-        let imux = self.imux.clone();
-        let fed = by_name(&mut self.session, &mut self.target, |target| {
-            imux_kernel::stream::Streams::new(&imux, target).send(pane, "feed", text.as_bytes())
-        });
+        let fed = self.streams().send(pane, "feed", text.as_bytes());
         if let Err(err) = fed {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
             return Err(err);
@@ -1305,27 +1303,6 @@ fn run_plan_recorded(
     result
 }
 
-/// `reach` done with the session's name as the run knows it (`target`),
-/// and once more with its name now, when that failed and the session was
-/// renamed meanwhile: a rename the run has not heard of yet (it comes as
-/// an event, `session.renamed`) never fails what it does.
-fn by_name<T>(
-    session: &mut Session,
-    target: &mut Option<String>,
-    mut reach: impl FnMut(Option<&str>) -> Result<T, String>,
-) -> Result<T, String> {
-    match reach(target.as_deref()) {
-        Err(err) => match session.name_now() {
-            Some(name) if target.as_deref() != Some(name.as_str()) => {
-                *target = Some(name);
-                reach(target.as_deref())
-            }
-            _ => Err(err),
-        },
-        done => done,
-    }
-}
-
 /// How long a run that failed waits to see whether the session went: a
 /// call refused as the session dies comes before its connection is seen
 /// to end.
@@ -1634,6 +1611,11 @@ fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
         };
         let _ = std::fs::remove_file(runs.dir().join(format!("{name}.lock")));
         forget_record(&slot);
+        if record.is_null() {
+            said.push(format!(
+                "dag: {name} failed: its record is damaged, tasks it left may run on"
+            ));
+        }
         let (Some(run), Some(plan)) = (record["run"].as_str(), record["plan"].as_str()) else {
             continue;
         };
@@ -1650,15 +1632,7 @@ fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
         if record["over"] == true {
             continue;
         }
-        // Its questions: no one is left to hear their answers.
-        for (title, pane) in record["asking"].as_object().into_iter().flatten() {
-            if listed
-                .iter()
-                .any(|listed| listed["pane"] == *pane && listed["title"] == title.as_str())
-            {
-                let _ = session.call("pane.close", json!({ "pane": pane }));
-            }
-        }
+        close_questions(session, &record, &listed);
         let named = record_panes(&record);
         let tasks = record["running"]
             .as_object()
@@ -1707,6 +1681,19 @@ fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
     }
     close_forgotten(session, &live);
     said
+}
+
+/// Closes the panes `record`'s run asked its questions in: no one is left
+/// to hear their answers.
+fn close_questions(session: &mut Session, record: &Value, listed: &[&Value]) {
+    for (title, pane) in record["asking"].as_object().into_iter().flatten() {
+        if listed
+            .iter()
+            .any(|listed| listed["pane"] == *pane && listed["title"] == title.as_str())
+        {
+            let _ = session.call("pane.close", json!({ "pane": pane }));
+        }
+    }
 }
 
 /// Closes the tasks' panes the saved layout brought back that no run
@@ -1801,14 +1788,15 @@ fn forget_record(slot: &Slot) {
     }
 }
 
-/// The run record in `slot`: nothing in it when it is no record, none
-/// when it could not be read (a locked keychain), and is left as it is.
+/// The run record in `slot`: an empty one when there is none, null when it
+/// is no record (damaged), none when it could not be read (a locked
+/// keychain), and is left as it is.
 fn read_record(slot: &Slot) -> Option<Value> {
     match slot.read() {
-        Ok(text) => Some(
-            text.and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default(),
-        ),
+        Ok(text) => Some(text.map_or_else(
+            || json!({}),
+            |text| serde_json::from_str(&text).unwrap_or_default(),
+        )),
         Err(err) => {
             imux_kernel::complain!("imux dag: a run's record: {err}");
             None

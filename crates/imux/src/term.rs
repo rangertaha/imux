@@ -1532,7 +1532,9 @@ impl Terminal {
             self.resets = resets;
             self.scrolled = scrolled;
             self.offset = now;
-            self.copy.anchor = None;
+            if self.copy.anchor.take().is_some() {
+                self.copy.lost = true;
+            }
             return (first, last);
         }
         // Up by the rows pushed, down by the rows a taller screen pulled
@@ -1559,11 +1561,16 @@ impl Terminal {
             self.copy.anchor = None;
             self.copy.lost = true;
         }
+        // An end whose line is gone is at the start of what is left.
+        let cut = self.copy.anchor.is_some() && gone(at.line);
         self.put_cursor(At {
             line: back(at.line),
-            ..at
+            col: if cut { 0 } else { at.col },
         });
         if let Some(anchor) = &mut self.copy.anchor {
+            if gone(anchor.line) {
+                anchor.col = 0;
+            }
             anchor.line = back(anchor.line);
         }
         // And so does the view: reading at the live screen, it stays on
@@ -4238,6 +4245,7 @@ impl Component for Terminal {
                 }
             }
             "select" | "select-lines" => {
+                self.copy.lost = false;
                 let lines = act.action == "select-lines";
                 if self.copy.anchor.is_some() && self.copy.lines == lines {
                     self.copy.anchor = None;
@@ -6996,6 +7004,26 @@ mod tests {
         assert!(pane.copy.anchor.is_none() && pane.copy.lost);
         pane.move_to(At { line: 0, col: 0 });
         assert!(!pane.copy.lost, "a move starts anew");
+        // One end gone: at the start of the first line left.
+        let first = {
+            let mut parser = pane.shared.parser();
+            Lines::new(&mut parser).first()
+        };
+        pane.copy.anchor = Some(At {
+            line: first,
+            col: 4,
+        });
+        pane.copy.cursor = At { line: 1, col: 2 };
+        feed(&pane, 2);
+        pane.sync();
+        assert_eq!(
+            pane.copy.anchor,
+            Some(At {
+                line: first,
+                col: 0
+            })
+        );
+        assert_eq!(pane.copy.cursor.col, 2);
     }
 
     #[test]
@@ -7013,6 +7041,7 @@ mod tests {
             pane.shared.parser().process(switch);
             pane.sync();
             assert_eq!(pane.copy.anchor, None, "{switch:?}");
+            assert!(pane.copy.lost, "{switch:?}: said, as it is copied");
         }
     }
 

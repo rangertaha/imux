@@ -26,9 +26,6 @@ fn here() -> Option<(PathBuf, u64)> {
     Some((socket, terminal))
 }
 
-/// How long a session renamed meanwhile is looked for again.
-const MOVED: Duration = Duration::from_secs(2);
-
 /// Stream `name` of the terminal `here` is, for writing or reading. The
 /// session renamed between its socket found and reached (its socket
 /// moved, no more where it was) is found again: its task never fails for
@@ -42,7 +39,7 @@ fn stream_of(
     let mut at = here.clone();
     loop {
         match client::terminal_stream(&at.0, at.1, name, send) {
-            Err(_) if !at.0.exists() && since.elapsed() < MOVED => {
+            Err(_) if !at.0.exists() && since.elapsed() < client::MOVED => {
                 std::thread::sleep(Duration::from_millis(20));
                 if let Some(now) = self::here() {
                     at = now;

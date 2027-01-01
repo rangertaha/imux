@@ -4024,6 +4024,14 @@ impl Node {
                 };
                 counts.take(peer, most).map(|going| (lets, going))
             })
+            .inspect_err(|_| {
+                // A take refused: the connection it was for is closed, never
+                // left for the next one's take, which would be behind by one
+                // from then on.
+                if method == "forward.take" {
+                    let _ = self.forwarding.ports.take(&peer.to_string(), listener);
+                }
+            })
             .and_then(|(lets, going)| {
                 // A connection that came to this peer's port, its oldest
                 // waiting: none, or another's, refused.

@@ -247,6 +247,10 @@ version may break things).
 
 ### Fixed
 
+- `mesh forward -R`: a connection the other side refuses to hand over (its rate limit, say) is closed at once. It was left waiting, and every later one was served only when the next came
+- `dag`: a session renamed as a piped task starts no longer fails the plan with "streams were not connected in time"
+- Copy mode: a selection dropped as the screen is cleared or another shown is said, not another line copied; a selection partly gone from the scrollback copies its first line whole
+- `dag`: a run left with a damaged record is said
 - Panes on an FDC3 channel that only listen hear the desktop's broadcasts again
   once the session or the desktop agent was started again.
 - Copying a selection all of whose lines had gone from the scrollback copied

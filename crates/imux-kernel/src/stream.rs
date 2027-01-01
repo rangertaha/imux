@@ -46,6 +46,7 @@ impl Read {
 pub struct Streams {
     imux: PathBuf,
     target: Option<String>,
+    id: Option<String>,
 }
 
 impl Streams {
@@ -55,7 +56,22 @@ impl Streams {
         Self {
             imux: imux.to_path_buf(),
             target: target.map(str::to_owned),
+            id: None,
         }
+    }
+
+    /// The session found by its id, `id`, which a rename never changes, and
+    /// by its name only where it did not say where it is.
+    #[must_use]
+    pub fn of_id(mut self, id: Option<String>) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// The `imux` program they are reached with.
+    #[must_use]
+    pub fn imux(&self) -> &Path {
+        &self.imux
     }
 
     /// `imux stream` on pane `pane`'s stream `name`: reading it, or
@@ -69,6 +85,9 @@ impl Streams {
         }
         if let Some(target) = &self.target {
             command.arg(format!("--target={target}"));
+        }
+        if let Some(id) = &self.id {
+            command.arg(format!("--session-id={id}"));
         }
         command.args(["-p", &pane.to_string(), name]);
         command
