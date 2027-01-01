@@ -100,11 +100,11 @@ impl Drop for Served {
 }
 
 /// What a request's head says: its method, whether it may ask, and how
-/// long its body is.
-fn head(input: &mut impl std::io::BufRead, wanted: &str) -> Option<(String, bool, u64)> {
+/// long its body is, when it says.
+fn head(input: &mut impl std::io::BufRead, wanted: &str) -> Option<(String, bool, Option<u64>)> {
     let mut line = Vec::new();
     let mut method = None;
-    let (mut allowed, mut length) = (false, 0);
+    let (mut allowed, mut length) = (false, None);
     for _ in 0..MOST_LINES {
         if imux_kernel::read::line(input, &mut line, MOST_LINE).ok()? != Some(true) {
             return None;
@@ -119,7 +119,7 @@ fn head(input: &mut impl std::io::BufRead, wanted: &str) -> Option<(String, bool
             if name.eq_ignore_ascii_case("authorization") {
                 allowed = value == wanted;
             } else if name.eq_ignore_ascii_case("content-length") {
-                length = value.parse().ok()?;
+                length = Some(value.parse().ok()?);
             }
         }
     }
@@ -139,8 +139,13 @@ fn answer(stream: &TcpStream, wanted: &str, records: &Records) -> std::io::Resul
                 Ok(None) => ("404 Not Found", String::new()),
                 Err(why) => ("500 Internal Server Error", why),
             },
-            "POST" if length > MOST_STATE => ("413 Content Too Large", String::new()),
+            "POST" if length.is_some_and(|length| length > MOST_STATE) => {
+                ("413 Content Too Large", String::new())
+            }
+            // Without its length, nothing says it came whole.
+            "POST" if length.is_none() => ("411 Length Required", String::new()),
             "POST" => {
+                let length = length.unwrap_or_default();
                 let mut state = String::new();
                 input.take(length).read_to_string(&mut state)?;
                 // Cut short, it is not kept over a whole one.

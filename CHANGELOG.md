@@ -247,6 +247,12 @@ version may break things).
 
 ### Fixed
 
+- A pane opened by a command (`imux open`, `popup`, `exec`) has its own size from the start. Its program was told 80 columns by 24 rows first, and one that looks once laid itself out for that
+- `set editor X; pane edit` on one line opens X
+- `set` drops the `\` a replaced line's comment ended in, and no longer takes the next line of the config into the comment
+- The input history keeps command lines up to 16,000 bytes whole. Those past about 1,000 were cut
+- Agents: what a message used is counted whole when its first line said only a part
+- `cloud`: a state sent without its length is refused, not kept as an empty one
 - `pane edit` opens the editor the config names now: one just set or reloaded was used only a second later
 - A drag still going on as the screen is cleared, or another shown, chooses nothing of the new one, in copy mode and in an iterm, and says so. It copied the lines that took its place
 - iterm: `o` on a block says why its output could not be paged

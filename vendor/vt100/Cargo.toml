@@ -45,7 +45,7 @@ repository = "https://github.com/rangertaha/imux"
 default = ["std"]
 # imux's patch: vte without its `std`, which keeps an OSC string in a
 # Vec without limit (an OSC never ended grows without end); without it,
-# 1024 bytes at most.
+# `parser::OSC_BYTES` at most.
 std = []
 
 [lib]

@@ -110,7 +110,8 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **vte without `std`** (`Cargo.toml`): vt100's `std` no longer turns
   on vte's, which keeps an OSC string in a `Vec` without limit (`ESC ]
   0 ;` never ended grew the process by all that followed); without it
-  vte keeps 1024 bytes at most.
+  vte keeps `OSC_BYTES` at most (`Parser`), 16 KiB: its own 1024 is
+  less than a long command line takes percent-encoded.
 - **Each screen saves its own attributes with the cursor**
   (`Grid::save_cursor`): `ESC 7` on the alternate screen no longer
   overwrites what entering it (`CSI ? 1049 h`) saved for the main one.

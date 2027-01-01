@@ -234,7 +234,9 @@ fn one_interrupted_is_finished_by_the_next() {
     std::fs::remove_file(fake.0.join("no-session")).unwrap();
     assert_eq!(fake.relays().len(), 3);
     // Gone all the same: no other command makes it again.
-    assert!(!fake.cloud(&["list"]).unwrap().contains("uk"));
+    // By its name: a relay's random id may hold any two letters.
+    let listed = fake.cloud(&["list"]).unwrap();
+    assert!(!listed.lines().any(|line| line.starts_with("uk ")));
     fake.cloud(&["remove", "uk"]).unwrap();
     assert_eq!(fake.relays().len(), 2);
     assert!(fake.cloud(&["remove", "uk"]).is_err(), "told already");

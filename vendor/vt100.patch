@@ -1,6 +1,6 @@
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/Cargo.toml vt100/Cargo.toml
---- a/vt100/Cargo.toml	2026-12-31 16:08:42.631317313 -0500
-+++ vt100/Cargo.toml	2026-12-31 16:12:08.963397168 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/Cargo.toml vt100/Cargo.toml
+--- a/vt100/Cargo.toml	2027-01-01 01:37:48.212730504 -0500
++++ vt100/Cargo.toml	2027-01-01 01:37:48.221002493 -0500
 @@ -12,7 +12,7 @@
  [package]
  edition = "2024"
@@ -31,14 +31,14 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 -std = ["vte/std"]
 +# imux's patch: vte without its `std`, which keeps an OSC string in a
 +# Vec without limit (an OSC never ended grows without end); without it,
-+# 1024 bytes at most.
++# `parser::OSC_BYTES` at most.
 +std = []
  
  [lib]
  name = "vt100"
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/attrs.rs vt100/src/attrs.rs
---- a/vt100/src/attrs.rs	2026-12-31 16:08:42.632070504 -0500
-+++ vt100/src/attrs.rs	2026-12-31 16:12:08.963622923 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/attrs.rs vt100/src/attrs.rs
+--- a/vt100/src/attrs.rs	2027-01-01 01:37:48.212847292 -0500
++++ vt100/src/attrs.rs	2027-01-01 01:37:48.221249524 -0500
 @@ -21,6 +21,8 @@
  const TEXT_MODE_ITALIC: u8 = 0b0000_0100;
  const TEXT_MODE_UNDERLINE: u8 = 0b0000_1000;
@@ -110,9 +110,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
          attrs.write_fmt(writer)
      }
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/callbacks.rs vt100/src/callbacks.rs
---- a/vt100/src/callbacks.rs	2026-12-31 16:08:42.632283031 -0500
-+++ vt100/src/callbacks.rs	2026-12-31 16:12:08.963650819 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/callbacks.rs vt100/src/callbacks.rs
+--- a/vt100/src/callbacks.rs	2027-01-01 01:37:48.212909478 -0500
++++ vt100/src/callbacks.rs	2027-01-01 01:37:48.221279128 -0500
 @@ -15,25 +15,14 @@
      fn resize(&mut self, _: &mut crate::Screen, _request: (u16, u16)) {}
      /// This callback is called when the terminal requests the window title
@@ -155,9 +155,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  }
  
  impl Callbacks for () {}
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/capture.rs vt100/src/capture.rs
---- a/vt100/src/capture.rs	2026-12-31 16:08:42.632403248 -0500
-+++ vt100/src/capture.rs	2026-12-31 16:12:08.963677322 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/capture.rs vt100/src/capture.rs
+--- a/vt100/src/capture.rs	2027-01-01 01:37:48.212972828 -0500
++++ vt100/src/capture.rs	2027-01-01 01:37:48.221307132 -0500
 @@ -105,21 +105,19 @@
      fn next(&mut self) -> Option<Self::Item> {
          while !self.capture.is_empty() {
@@ -224,9 +224,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      BasicFormattedRows {
          capture: Some(capture),
          width: screen_width,
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/cell.rs vt100/src/cell.rs
---- a/vt100/src/cell.rs	2026-12-31 16:08:42.632523453 -0500
-+++ vt100/src/cell.rs	2026-12-31 16:12:08.963831532 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/cell.rs vt100/src/cell.rs
+--- a/vt100/src/cell.rs	2027-01-01 01:37:48.213044931 -0500
++++ vt100/src/cell.rs	2027-01-01 01:37:48.221472319 -0500
 @@ -53,6 +53,17 @@
          self.attrs = a;
      }
@@ -258,9 +258,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      /// Returns whether the cell should be rendered with the inverse text
      /// attribute.
      #[must_use]
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/grid.rs vt100/src/grid.rs
---- a/vt100/src/grid.rs	2026-12-31 16:08:42.632657937 -0500
-+++ vt100/src/grid.rs	2026-12-31 16:12:08.963589738 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/grid.rs vt100/src/grid.rs
+--- a/vt100/src/grid.rs	2027-01-01 01:37:48.213159173 -0500
++++ vt100/src/grid.rs	2027-01-01 01:37:48.221214345 -0500
 @@ -6,12 +6,21 @@
      size: Size,
      pos: Pos,
@@ -1027,16 +1027,18 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      pub fn rows(self) -> u16 {
          self.rows.get()
      }
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/lib.rs vt100/src/lib.rs
---- a/vt100/src/lib.rs	2026-12-31 16:08:42.632765324 -0500
-+++ vt100/src/lib.rs	2026-12-31 16:12:08.963761466 -0500
-@@ -66,6 +66,420 @@
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/lib.rs vt100/src/lib.rs
+--- a/vt100/src/lib.rs	2027-01-01 01:37:48.213476186 -0500
++++ vt100/src/lib.rs	2027-01-01 01:37:48.221367268 -0500
+@@ -65,7 +65,422 @@
+ pub use attrs::Color;
  pub use callbacks::Callbacks;
  pub use cell::Cell;
- pub use parser::Parser;
+-pub use parser::Parser;
 -pub use screen::{
 -    CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
 -};
++pub use parser::{OSC_BYTES, Parser};
 +pub use screen::{CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen};
 +
 +#[cfg(test)]
@@ -1233,10 +1235,10 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        }
 +    }
 +
-+    /// An OSC string is kept to 1024 bytes, `std` or not: one never
++    /// An OSC string is kept to `OSC_BYTES`, `std` or not: one never
 +    /// ended (`ESC ] 0 ;` then output for ever) cannot grow the parser.
 +    #[test]
-+    fn an_osc_string_is_kept_to_1024_bytes() {
++    fn an_osc_string_is_kept_to_its_bound() {
 +        struct Title(usize);
 +        impl crate::Callbacks for Title {
 +            fn set_window_title(&mut self, _: &mut crate::Screen, title: &[u8]) {
@@ -1254,7 +1256,8 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +            parser.process(&[b'y'; 1024]);
 +        }
 +        parser.process(b"\x07");
-+        assert!(parser.callbacks().0 <= 1024, "{}", parser.callbacks().0);
++        let kept = parser.callbacks().0;
++        assert!(kept > 1024 && kept <= crate::OSC_BYTES, "{kept}");
 +    }
 +
 +    /// RI above the scroll region moves up, and scrolls nothing.
@@ -1454,13 +1457,19 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        assert_eq!(screen.main_cursor_position(), (2, 1));
 +    }
 +}
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/parser.rs vt100/src/parser.rs
---- a/vt100/src/parser.rs	2026-12-31 16:08:42.632907001 -0500
-+++ vt100/src/parser.rs	2026-12-31 16:12:08.963703071 -0500
-@@ -2,30 +2,49 @@
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/parser.rs vt100/src/parser.rs
+--- a/vt100/src/parser.rs	2027-01-01 01:37:48.213549416 -0500
++++ vt100/src/parser.rs	2027-01-01 01:37:48.221334349 -0500
+@@ -1,31 +1,54 @@
++/// The most bytes kept of an OSC string (imux's patch: vte's own is 1024, less
++/// than a long command line takes percent-encoded).
++pub const OSC_BYTES: usize = 16 * 1024;
++
+ /// A parser for terminal output which produces an in-memory representation of
  /// the terminal contents.
  pub struct Parser<CB: crate::Callbacks = ()> {
-     parser: vte::Parser,
+-    parser: vte::Parser,
++    parser: vte::Parser<OSC_BYTES>,
 +    /// The first bytes of a character cut at the end of what was read
 +    /// last, kept for the rest (imux's patch): vte, given it in two,
 +    /// loses an ASCII character after it that another cut or whole one
@@ -1517,7 +1526,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
  
      /// Creates a new terminal parser of the given size and with the given
      /// amount of scrollback.
-@@ -49,12 +68,11 @@
+@@ -49,12 +72,11 @@
          scrollback_capacity: usize,
          callbacks: CB,
      ) -> Self {
@@ -1528,12 +1537,13 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
 +        let screen =
 +            crate::screen::Screen::new(crate::grid::Size { rows, cols }, scrollback_capacity);
          Self {
-             parser: vte::Parser::new(),
+-            parser: vte::Parser::new(),
++            parser: vte::Parser::new_with_size(),
 +            cut: alloc::vec::Vec::new(),
              screen: crate::screen::WrappedScreen { screen, callbacks },
          }
      }
-@@ -62,7 +80,16 @@
+@@ -62,7 +84,16 @@
      /// Processes the contents of the given byte string, and updates the
      /// in-memory terminal state.
      pub fn process(&mut self, bytes: &[u8]) {
@@ -1551,7 +1561,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      }
  
      /// Resizes the terminal.
-@@ -105,11 +132,7 @@
+@@ -105,11 +136,7 @@
      /// might be mirroring.
      ///
      /// [`on_scroll`]: crate::Callbacks::on_scroll
@@ -1564,7 +1574,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.screen.set_size_with_cb(rows, cols);
      }
  
-@@ -141,9 +164,7 @@
+@@ -141,9 +168,7 @@
  
      /// Returns mutable references to both the [screen](Self::screen_mut) and
      /// [callbacks](Self::callbacks_mut).
@@ -1575,7 +1585,7 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          (&mut self.screen.screen, &mut self.screen.callbacks)
      }
  }
-@@ -174,10 +195,7 @@
+@@ -174,10 +199,7 @@
  
  #[cfg(feature = "embedded-io")]
  impl embedded_io::Write for Parser {
@@ -1587,9 +1597,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
          self.process(buf);
          Ok(buf.len())
      }
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/perform.rs vt100/src/perform.rs
---- a/vt100/src/perform.rs	2026-12-31 16:08:42.633056799 -0500
-+++ vt100/src/perform.rs	2026-12-31 16:12:08.963554913 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/perform.rs vt100/src/perform.rs
+--- a/vt100/src/perform.rs	2027-01-01 01:37:48.213636296 -0500
++++ vt100/src/perform.rs	2027-01-01 01:37:48.221176907 -0500
 @@ -1,15 +1,16 @@
  use alloc::vec::Vec;
  
@@ -1828,9 +1838,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      let mut iter = params.iter();
      let top = iter.next().map_or(0, |x| *x.first().unwrap_or(&0));
      let top = if top == 0 { 1 } else { top };
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/row.rs vt100/src/row.rs
---- a/vt100/src/row.rs	2026-12-31 16:08:42.633309808 -0500
-+++ vt100/src/row.rs	2026-12-31 16:12:08.963800302 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/row.rs vt100/src/row.rs
+--- a/vt100/src/row.rs	2027-01-01 01:37:48.213832934 -0500
++++ vt100/src/row.rs	2027-01-01 01:37:48.221439702 -0500
 @@ -1,10 +1,38 @@
  use crate::term::BufWrite as _;
 -use alloc::{string::String, vec::Vec};
@@ -2494,9 +2504,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
      fn erase_wide_cell_in_one_column_row_does_not_underflow() {
          let attrs = crate::attrs::Attrs::default();
          let mut row = Row::new(1);
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/screen.rs vt100/src/screen.rs
---- a/vt100/src/screen.rs	2026-12-31 16:08:42.633519997 -0500
-+++ vt100/src/screen.rs	2026-12-31 16:12:08.963476182 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/screen.rs vt100/src/screen.rs
+--- a/vt100/src/screen.rs	2027-01-01 01:37:48.214086442 -0500
++++ vt100/src/screen.rs	2027-01-01 01:37:48.221091489 -0500
 @@ -7,6 +7,29 @@
  const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
  const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
@@ -3775,9 +3785,9 @@ diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo
                  [n] if (90..=97).contains(n) => {
                      screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 82);
                  }
-diff '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/term.rs vt100/src/term.rs
---- a/vt100/src/term.rs	2026-12-31 16:08:42.633623077 -0500
-+++ vt100/src/term.rs	2026-12-31 16:12:08.963730342 -0500
+diff --color '--color=never' -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x README.md a/vt100/src/term.rs vt100/src/term.rs
+--- a/vt100/src/term.rs	2027-01-01 01:37:48.214478682 -0500
++++ vt100/src/term.rs	2027-01-01 01:37:48.221404107 -0500
 @@ -2,10 +2,7 @@
  use alloc::string::String;
  

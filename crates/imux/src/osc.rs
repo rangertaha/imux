@@ -37,7 +37,7 @@ fn text(bytes: &[u8]) -> String {
 
 /// `%20` and the like decoded, as a `file://` URL has them.
 /// `path` (or a command line) percent-decoded. A command line (`cut`: one a shell sent may
-/// reach the terminal's 1024-byte cap) loses an escape or a character
+/// reach the terminal's cap, [`MOST_BYTES`]) loses an escape or a character
 /// cut short at its end; a path keeps a `%` it holds as it is (OSC 7
 /// hooks that never encode: `/tmp/50%`).
 fn unescape(path: &str, cut: bool) -> String {
@@ -53,7 +53,7 @@ fn unescape(path: &str, cut: bool) -> String {
             i += 3;
             continue;
         }
-        // An escape cut short at the end (the terminal keeps 1024 bytes of
+        // An escape cut short at the end (the terminal keeps so much of
         // one): left out, not shown as `%2`.
         if cut && bytes[i] == b'%' && bytes.len() - i < 3 {
             break;
@@ -75,9 +75,12 @@ fn unescape(path: &str, cut: bool) -> String {
 /// `MAX_OSC_PARAMS`): what came after the sixteenth `;` is dropped.
 const MOST_PARTS: usize = 16;
 
-/// The most bytes it keeps of one, the `;`s left out (vte's
-/// `MAX_OSC_RAW`, without its `std`): the rest is dropped.
-const MOST_BYTES: usize = 1024;
+/// The most bytes it keeps of one, the `;`s left out: the rest is dropped.
+const MOST_BYTES: usize = vt100::OSC_BYTES;
+
+/// The most bytes of a title, or of a notice's text or title, kept: shown
+/// in a line, and sent to every client.
+pub(crate) const MOST_SHOWN: usize = 1024;
 
 /// Whether the escape whose parameters are `params` may have been cut
 /// short by the parser, at [`MOST_PARTS`] parts or [`MOST_BYTES`] bytes:
@@ -165,9 +168,11 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
         [b"777", b"notify", title, body @ ..] => {
             let text = told(params, body);
             // Nothing told, nothing posted (as OSC 9's empty text).
-            (!text.trim().is_empty()).then(|| Osc::Notify {
-                title: Some(self::text(title)).filter(|title| !title.is_empty()),
-                text,
+            (!text.trim().is_empty()).then(|| {
+                let mut title = self::text(title);
+                title.truncate(title.floor_char_boundary(MOST_SHOWN));
+                let title = Some(title).filter(|title| !title.is_empty());
+                Osc::Notify { title, text }
             })
         }
         [b"9", b"4", state, rest @ ..] => {
@@ -206,7 +211,9 @@ fn told(params: &[&[u8]], body: &[&[u8]]) -> String {
         .map(|part| text(part))
         .collect::<Vec<_>>()
         .join(";");
-    if may_be_cut(params) {
+    let whole = told.len();
+    told.truncate(told.floor_char_boundary(MOST_SHOWN));
+    if told.len() < whole || may_be_cut(params) {
         told.push('…');
     }
     told
@@ -327,8 +334,8 @@ mod tests {
         std::mem::take(&mut parser.callbacks_mut().0)
     }
 
-    /// The terminal's parser keeps sixteen parts of an escape (and 1024
-    /// bytes): a folder with more `;`s than that is cut short, and never
+    /// The terminal's parser keeps sixteen parts of an escape (and
+    /// [`MOST_BYTES`]): a folder with more `;`s than that is cut short, and never
     /// taken for the folder; a notice cut short says so.
     #[test]
     fn an_escape_cut_short_by_the_terminal_is_never_taken_whole() {

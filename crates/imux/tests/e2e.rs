@@ -9273,6 +9273,50 @@ fn an_editor_with_no_room_leaves_no_file() {
     assert!(said.contains("room"), "{refused:?}");
 }
 
+/// A program asking how big its pane is as it starts is told the size of
+/// its place, however the pane was opened: never 24 by 80 first.
+#[test]
+fn a_program_started_by_a_command_has_its_size_from_the_start() {
+    let session = Session::start("size-first");
+    let client = Attached::to(&session, 30, 120);
+    client.shows("the session", |shown| shown.contains('1'));
+    for turn in 0..6 {
+        let file = session.dir.join(format!("size-{turn}"));
+        let asks = format!(
+            "stty size > {0}.part; mv {0}.part {0}; sleep 30",
+            file.display()
+        );
+        let how = if turn % 2 == 0 { "open" } else { "popup" };
+        let opened = session.imux(&[how, "-t", "size-first", "--", "sh", "-c", &asks]);
+        assert!(opened.status.success(), "{opened:?}");
+        wait_for("its size", || file.exists());
+        let size = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !size.trim().is_empty() && size.trim() != "24 80",
+            "{how}: {size}"
+        );
+        session.imux(&["cmd", "-t", "size-first", "kill"]);
+    }
+}
+
+/// `set editor X; pane edit` on one line opens X, each time.
+#[test]
+fn an_editor_set_on_the_line_is_the_one_opened() {
+    let session = Session::start("edit-set");
+    let _client = Attached::to(&session, 30, 100);
+    for name in ["one", "two", "one"] {
+        let made = session.dir.join(format!("made-{name}"));
+        let _ = std::fs::remove_file(&made);
+        let editor = session.dir.join(name);
+        std::fs::write(&editor, format!("touch {}; sleep 30\n", made.display())).unwrap();
+        let line = format!("set editor sh {}; pane edit", editor.display());
+        let ran = session.imux(&["cmd", "-t", "edit-set", &line]);
+        assert!(ran.status.success(), "{ran:?}");
+        wait_for("its editor", || made.exists());
+        session.imux(&["cmd", "-t", "edit-set", "kill"]);
+    }
+}
+
 /// `:chat TEXT` says the text whole, a comma or `;` in it no other
 /// command.
 #[test]

@@ -65,7 +65,7 @@ mod term;
 pub use attrs::Color;
 pub use callbacks::Callbacks;
 pub use cell::Cell;
-pub use parser::Parser;
+pub use parser::{OSC_BYTES, Parser};
 pub use screen::{CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen};
 
 #[cfg(test)]
@@ -262,10 +262,10 @@ mod imux_tests {
         }
     }
 
-    /// An OSC string is kept to 1024 bytes, `std` or not: one never
+    /// An OSC string is kept to `OSC_BYTES`, `std` or not: one never
     /// ended (`ESC ] 0 ;` then output for ever) cannot grow the parser.
     #[test]
-    fn an_osc_string_is_kept_to_1024_bytes() {
+    fn an_osc_string_is_kept_to_its_bound() {
         struct Title(usize);
         impl crate::Callbacks for Title {
             fn set_window_title(&mut self, _: &mut crate::Screen, title: &[u8]) {
@@ -283,7 +283,8 @@ mod imux_tests {
             parser.process(&[b'y'; 1024]);
         }
         parser.process(b"\x07");
-        assert!(parser.callbacks().0 <= 1024, "{}", parser.callbacks().0);
+        let kept = parser.callbacks().0;
+        assert!(kept > 1024 && kept <= crate::OSC_BYTES, "{kept}");
     }
 
     /// RI above the scroll region moves up, and scrolls nothing.

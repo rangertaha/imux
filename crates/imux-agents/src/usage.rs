@@ -6,9 +6,9 @@
 //! place of `~/.claude`), and the agents a session starts beside it, in
 //! `SESSION/subagents/*.jsonl`. Each reply is a line with its message's
 //! `usage`; a reply of several parts is several lines of the same
-//! message `id` and the same usage, counted once.
+//! message `id`, counted once: the most any of them says.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -44,6 +44,16 @@ impl Tokens {
             .saturating_add(self.output)
             .saturating_add(self.cache_write)
             .saturating_add(self.cache_read)
+    }
+
+    /// What these are more than `before`, by kind.
+    const fn past(&self, before: &Self) -> Self {
+        Self {
+            input: self.input.saturating_sub(before.input),
+            output: self.output.saturating_sub(before.output),
+            cache_write: self.cache_write.saturating_sub(before.cache_write),
+            cache_read: self.cache_read.saturating_sub(before.cache_read),
+        }
     }
 
     /// As `agent.list` says it.
@@ -82,7 +92,7 @@ pub struct Reader {
     /// Each file read, and how far.
     read: BTreeMap<PathBuf, u64>,
     /// The messages counted.
-    seen: BTreeSet<String>,
+    seen: BTreeMap<String, Tokens>,
     tokens: Tokens,
     /// The project folder the session's own file was found in: looked in
     /// alone from then on, never every project again.
@@ -115,10 +125,12 @@ impl Reader {
             let (lines, to) = new_lines(&file, from);
             self.read.insert(file, to);
             for line in lines.lines() {
-                if let Some((id, tokens)) = message_usage(line)
-                    && self.seen.insert(id)
-                {
-                    self.tokens.add(&tokens);
+                if let Some((id, tokens)) = message_usage(line) {
+                    // Said again, a part of it written so far: what it says
+                    // more than before.
+                    let before = self.seen.entry(id).or_default();
+                    self.tokens.add(&tokens.past(before));
+                    before.add(&tokens.past(before));
                 }
             }
         }
@@ -277,11 +289,12 @@ mod tests {
             panic!("the folders");
         };
         let file = project.join("s1.jsonl");
-        // One reply in two parts (one message), a line not a reply, and
+        // One reply in two parts (one message, the first said as it began),
+        // a line not a reply, and
         // half a line still being written.
         let text = format!(
             "{}{}{{\"type\":\"user\"}}\n{}",
-            reply("m1", 2, 10, 100, 1000),
+            reply("m1", 2, 1, 100, 1000),
             reply("m1", 2, 10, 100, 1000),
             "{\"type\":\"assist"
         );

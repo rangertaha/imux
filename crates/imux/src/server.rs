@@ -99,6 +99,9 @@ const INPUT: &str = "input";
 /// `note [TITLE]`: a new note, in the editor; `note open ID`, `note
 /// delete ID`.
 const NOTE: &str = "note";
+/// What a pane's `edit` leaves the session to do ([`Session::edit_held`]):
+/// not a command to type, and nothing when it is.
+pub(crate) const EDIT: &str = "edit-scrollback";
 /// `notes`: the notes found, their titles and the one on beside them.
 const NOTES: &str = "notes";
 /// `chat`: the chat's pane, opened or gone to.
@@ -2579,6 +2582,7 @@ impl Session {
         match line.trim() {
             line if line.split_whitespace().next() == Some(INSTRUMENT) => self.instrument(line),
             line if line.split_whitespace().next() == Some(SETTING) => self.keep_setting(line),
+            EDIT => self.edit_held(by.is_some()),
             DETACH => {
                 let ids: Vec<u64> = match by {
                     Some(id) => vec![id],
@@ -4454,6 +4458,20 @@ impl Session {
                 .say(format!("the {name} is switched off (service {name} off)"));
         }
         off
+    }
+
+    /// The scrollbacks a `pane edit` wrote to a file, each opened in the
+    /// editor the config names now (a `set editor` before it on its line
+    /// taken), typed into when a person asked (`typed`).
+    fn edit_held(&mut self, typed: bool) {
+        for held in self.shell.take_edits() {
+            let saved = held.saved(&self.shell.editor());
+            if let Some(pane) = self.manager.open_saved(term::NAME, &saved)
+                && typed
+            {
+                let _ = self.manager.type_into(pane);
+            }
+        }
     }
 
     /// `setting NAME VALUE` (`:set` ran): the line written into the
@@ -7315,6 +7333,37 @@ impl Session {
         true
     }
 
+    /// The terminals just opened given the size of the place they have,
+    /// before their programs have asked for it: the view laid out at once,
+    /// not at the next frame. Left as they are with no client, which alone
+    /// says how big the screen is.
+    fn size_new(&mut self) {
+        let full = self.areas.get(&self.active).copied();
+        let sized = full.filter(|_| !self.clients.is_empty());
+        self.shell
+            .sizes_new
+            .store(sized.is_some(), Ordering::Relaxed);
+        if !self.shell.opened_new() {
+            return;
+        }
+        if let Some(full) = sized {
+            self.lay_out(full);
+        }
+        self.shell.go_on_new();
+    }
+
+    /// The view laid out in `full`, each pane given its size, drawn on no
+    /// screen.
+    fn lay_out(&mut self, full: Rect) {
+        let sizing = self.sizing();
+        self.manager.set_sizing(Some(sizing));
+        // A bug in what it shows is said as the screen is drawn.
+        let _ = guarded(|| {
+            let mut whole = ratatui::buffer::Buffer::empty(full);
+            let _ = self.manager.render(full, &mut whole);
+        });
+    }
+
     /// Draws the screen for every client whose writer is ready for a
     /// frame; one too far behind is let go. Whether one was passed over,
     /// to be drawn for once it is ready.
@@ -9302,6 +9351,7 @@ fn take_waiting(
         changed |= msg.changes_the_screen();
         let phase = session.metrics.phases.start(msg.phase());
         session.handle(msg);
+        session.size_new();
         session.metrics.phases.add(phase);
     }
     // Output whose wake did not fit in a full queue.
@@ -9374,6 +9424,7 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
             session.watch();
             session.sweep();
             session.take_fed();
+            session.size_new();
             session.metrics.phases.add(phase);
         }
         dirty |= session.clock_turn(&mut next_minute);
@@ -9413,6 +9464,7 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
         let turn = i3tui_tiles::trace::span("imux.turn");
         let heard = take_waiting(&mut session, first, &inbox, &data_waiting);
         let turned = session.turn_end(&shell, &mut profiled_at);
+        session.size_new();
         dirty |= heard || turned;
         // Only what came in, or what the turn changed, changes the layout:
         // a session left alone is not serialised again.
@@ -10251,7 +10303,10 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
         } else if !placed {
             // The comment after it, from the space before its `#`: what
             // the value was for still said beside the new one.
-            let comment = kept[i3tui_tiles::uncommented(kept).len()..].trim_end();
+            // One that went on goes on no more: what it went on to is gone.
+            let comment = kept[i3tui_tiles::uncommented(kept).len()..]
+                .trim_end_matches('\\')
+                .trim_end();
             out.push(format!("{indent}{line}{comment}"));
             placed = true;
         } else {
@@ -10403,6 +10458,14 @@ mod setting_tests {
         assert_eq!(
             with_setting_line("bindsym $mod+b exec a \\\n", "lines", "edge"),
             "bindsym $mod+b exec a \\\n\nlines edge\n"
+        );
+        assert_eq!(
+            with_setting_line(
+                "lines none # why \\\n  and more\nhints on\n",
+                "lines",
+                "edge"
+            ),
+            "lines edge # why\nhints on\n"
         );
         assert_eq!(
             with_setting_line("theme tron\r\n", "lines", "edge"),

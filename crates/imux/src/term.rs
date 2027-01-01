@@ -406,6 +406,7 @@ struct MarkedAt {
 impl Events {
     /// The program's title is now `title`.
     fn retitle(&mut self, title: &str) {
+        let title = &title[..title.floor_char_boundary(crate::osc::MOST_SHOWN)];
         if self.title.as_deref() != Some(title) {
             self.title = Some(title.to_owned());
             self.titled = true;
@@ -1202,6 +1203,7 @@ impl Terminal {
             format!("{}: {err}", spawn.program())
         })?;
         let pid = child.process_id();
+        shell.hold_new(pid);
         // The program holds the other end now: its output ends when it
         // (and whatever it started on the terminal) has gone.
         drop(pair.slave);
@@ -2134,26 +2136,18 @@ impl Terminal {
             pane.fail(format!("edit: {}: {err}", path.display()));
             return Outcome::Handled;
         }
-        let editor = self.shell.editor();
         // The file is the editor's pane's: removed when that pane goes,
         // however it goes (its editor quit, the pane closed, the session
         // ended), never left to a line its program may not reach.
         let shown = path.display().to_string();
         let owns = self.shell.hold_scratch(scratch);
-        let command = if cfg!(windows) {
-            crate::shell::script(&format!("{editor} \"{shown}\""))
-        } else {
-            let mut command = crate::shell::script(&format!("{editor} \"$1\""));
-            command.extend(["sh".to_owned(), shown]);
-            command
-        };
         // Named as the note's editor is; typed into, as it is.
         let name = format!("scrollback · {}", self.title());
-        Outcome::Open {
-            component: NAME.to_owned(),
-            saved: serde_json::json!({ "command": command, "owns": owns, "name": name }),
-            typed: true,
-        }
+        // Opened by the session, which has the editor as the config says
+        // it once what came before on this line is done.
+        self.shell
+            .hold_edit(crate::shell::Edit { shown, owns, name });
+        Outcome::Host(crate::server::EDIT.to_owned())
     }
 
     /// Reads `offset` lines back, as far as there are. In copy mode the
@@ -8054,20 +8048,16 @@ mod edge_tests {
 
     #[test]
     fn a_title_however_long_is_held_to_a_bound() {
-        // vte keeps at most 1024 bytes of an OSC string (`std` off): a
-        // title never ended cannot grow the server without end.
-        struct Longest(usize);
-        impl vt100::Callbacks for Longest {
-            fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
-                self.0 = self.0.max(title.len());
-            }
-        }
+        // vte keeps no more than `OSC_BYTES` of an OSC string (`std` off),
+        // so one never ended cannot grow the server without end; a title
+        // is held to less.
         let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
-        let mut parser = vt100::Parser::new_with_callbacks(size(2), size(4), 0, Longest(0));
+        let events = super::Events::default();
+        let mut parser = vt100::Parser::new_with_callbacks(size(2), size(4), 0, events);
         parser.process(b"\x1b]2;");
         parser.process("A".repeat(1 << 20).as_bytes());
         parser.process(b"\x07");
-        let longest = parser.callbacks().0;
-        assert!(longest > 0 && longest <= 1024, "{longest}");
+        let longest = parser.callbacks().title.as_ref().map_or(0, String::len);
+        assert_eq!(longest, crate::osc::MOST_SHOWN);
     }
 }

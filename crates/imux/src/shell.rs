@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
 
 use i3tui_data::waker::Waker;
@@ -122,6 +122,15 @@ const RECALL_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 /// The session's side of its terminals.
 #[derive(Default)]
 pub(crate) struct Shell {
+    /// The terminals opened from now on are given their place's size at
+    /// once ([`Self::hold_new`]): a client is there to say how big it is.
+    pub(crate) sizes_new: AtomicBool,
+    /// A terminal was opened, its size not that of its place yet.
+    unsized_new: AtomicBool,
+    /// Their programs, stopped until they have it.
+    held_new: Mutex<Vec<u32>>,
+    /// The scrollbacks to open in the editor.
+    edits: Mutex<Vec<Edit>>,
     /// Wakes the session's loop.
     pub(crate) waker: Waker,
     /// What the person typed and pasted into the terminals, and the
@@ -245,6 +254,55 @@ impl Shell {
         for thread in all {
             let _ = thread.join();
         }
+    }
+}
+
+/// What a program held is told.
+#[derive(Clone, Copy)]
+enum Held {
+    Stop,
+    GoOn,
+}
+
+/// Program `pid` told `what`; false where it cannot be.
+#[cfg(unix)]
+fn signalled(pid: u32, what: Held) -> bool {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = match what {
+        Held::Stop => Signal::STOP,
+        Held::GoOn => Signal::CONT,
+    };
+    i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .is_some_and(|pid| kill_process(pid, signal).is_ok())
+}
+
+#[cfg(not(unix))]
+const fn signalled(_: u32, _: Held) -> bool {
+    false
+}
+
+/// A pane's scrollback to open in the editor: the file it was written to
+/// (`shown`), the token its pane takes that by, and the pane's name.
+#[derive(Debug)]
+pub(crate) struct Edit {
+    pub(crate) shown: String,
+    pub(crate) owns: u64,
+    pub(crate) name: String,
+}
+
+impl Edit {
+    /// The saved state of the pane that runs `editor` on it.
+    pub(crate) fn saved(self, editor: &str) -> serde_json::Value {
+        let command = if cfg!(windows) {
+            script(&format!("{editor} \"{}\"", self.shown))
+        } else {
+            let mut command = script(&format!("{editor} \"$1\""));
+            command.extend(["sh".to_owned(), self.shown]);
+            command
+        };
+        serde_json::json!({ "command": command, "owns": self.owns, "name": self.name })
     }
 }
 
@@ -473,6 +531,47 @@ impl Shell {
             let said: &[u8] = if now { b"\x1b[I" } else { b"\x1b[O" };
             let _ = writer.write_all(said).and_then(|()| writer.flush());
         }
+    }
+
+    /// Program `pid`, just started in a terminal not of its place's size
+    /// yet, stopped until it is ([`Self::go_on_new`]): one that asks how
+    /// big it is as it starts is never told another size.
+    pub(crate) fn hold_new(&self, pid: Option<u32>) {
+        if !self.sizes_new.load(Ordering::Relaxed) {
+            return;
+        }
+        self.unsized_new.store(true, Ordering::Relaxed);
+        if let Some(pid) = pid.filter(|pid| signalled(*pid, Held::Stop)) {
+            let mut held = self.held_new.lock().unwrap_or_else(PoisonError::into_inner);
+            held.push(pid);
+        }
+    }
+
+    /// Whether a terminal was opened since this was last asked, to be
+    /// given its place's size.
+    pub(crate) fn opened_new(&self) -> bool {
+        self.unsized_new.swap(false, Ordering::Relaxed)
+    }
+
+    /// The programs held ([`Self::hold_new`]) go on.
+    pub(crate) fn go_on_new(&self) {
+        let mut held = self.held_new.lock().unwrap_or_else(PoisonError::into_inner);
+        for pid in held.drain(..) {
+            signalled(pid, Held::GoOn);
+        }
+    }
+
+    /// Holds `edit` for the session to open.
+    pub(crate) fn hold_edit(&self, edit: Edit) {
+        self.edits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(edit);
+    }
+
+    /// The edits held, the oldest first.
+    pub(crate) fn take_edits(&self) -> Vec<Edit> {
+        std::mem::take(&mut *self.edits.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Holds file `path`, made for a pane to come: the token that pane

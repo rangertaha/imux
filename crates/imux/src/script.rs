@@ -7001,7 +7001,7 @@ mod tests {
             }
         "#);
         let most = usize::try_from(RUNS.burst).unwrap_or(usize::MAX);
-        for _ in 0..most + 50 {
+        for _ in 0..most * 2 {
             heard("noise", &serde_json::json!({}));
             emit("focus", "a pane");
         }
@@ -7011,10 +7011,11 @@ mod tests {
                 .filter(|action| matches!(action, Action::Say(said) if said == text))
                 .count()
         };
-        // The burst, and the few that came back as it ran.
+        // The burst, and those that came back as it ran: more of them the
+        // busier the machine, never all.
         for text in ["heard", "focus"] {
             let ran = count(text);
-            assert!((most..most + 50).contains(&ran), "{text}: {ran}");
+            assert!((most..most * 2).contains(&ran), "{text}: {ran}");
         }
         let errors = take_errors();
         assert_eq!(

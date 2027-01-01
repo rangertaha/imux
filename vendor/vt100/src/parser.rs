@@ -1,7 +1,11 @@
+/// The most bytes kept of an OSC string (imux's patch: vte's own is 1024, less
+/// than a long command line takes percent-encoded).
+pub const OSC_BYTES: usize = 16 * 1024;
+
 /// A parser for terminal output which produces an in-memory representation of
 /// the terminal contents.
 pub struct Parser<CB: crate::Callbacks = ()> {
-    parser: vte::Parser,
+    parser: vte::Parser<OSC_BYTES>,
     /// The first bytes of a character cut at the end of what was read
     /// last, kept for the rest (imux's patch): vte, given it in two,
     /// loses an ASCII character after it that another cut or whole one
@@ -71,7 +75,7 @@ impl<CB: crate::Callbacks> Parser<CB> {
         let screen =
             crate::screen::Screen::new(crate::grid::Size { rows, cols }, scrollback_capacity);
         Self {
-            parser: vte::Parser::new(),
+            parser: vte::Parser::new_with_size(),
             cut: alloc::vec::Vec::new(),
             screen: crate::screen::WrappedScreen { screen, callbacks },
         }
