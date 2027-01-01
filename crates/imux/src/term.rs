@@ -1080,6 +1080,8 @@ pub(crate) struct Terminal {
     /// Where the mouse last went down in it, a cell of its inside (the
     /// gutter's too): a drag selects from there.
     press: Option<(At, u64)>,
+    /// The screen's numbering it went down in, as in `resets`.
+    press_in: (u64, u64, bool),
     /// The line numbers' gutter's width, as last drawn: the mouse's
     /// cells are the pane's inside's, the screen's start right of it.
     gutter: u16,
@@ -1252,6 +1254,7 @@ impl Terminal {
             resets: (0, 0, false),
             copy: Copy::default(),
             press: None,
+            press_in: (0, 0, false),
             gutter: 0,
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
@@ -1458,6 +1461,16 @@ impl Terminal {
         self.select_cells(cell, how);
     }
 
+    /// The button went down on `cell`: kept, for a drag from it.
+    fn pressed_at(&mut self, cell: ratatui::layout::Position) {
+        let (scrolled, numbering) = {
+            let parser = self.shared.parser();
+            (parser.screen().scrolled(), numbering(&parser))
+        };
+        self.press = Some((self.at_cell(cell), scrolled));
+        self.press_in = numbering;
+    }
+
     /// The line and column a drag went down on, wherever output moved
     /// that line since.
     fn pressed(&self) -> Option<At> {
@@ -1487,6 +1500,12 @@ impl Terminal {
         // What a Shift+click would move the end of is gone: said as it is
         // copied, never begun anew from wherever the cursor was put.
         if self.copy.lost && how == Pick::Extend {
+            return;
+        }
+        // Nor is the line a drag went down on there any more, once the
+        // screen was made anew or the other shown.
+        if how == Pick::Drag && self.press.is_some() && self.press_in != self.resets {
+            self.copy.lost = true;
             return;
         }
         if self.copy.anchor.is_none() {
@@ -1530,10 +1549,9 @@ impl Terminal {
     fn follow_lines(&mut self) -> (isize, isize) {
         let (now, scrolled, (first, last), resets) = {
             let mut parser = self.shared.parser();
-            let reset = parser.callbacks().resets;
+            let resets = numbering(&parser);
             let screen = parser.screen();
             let (now, scrolled) = (screen.scrollback(), screen.scrolled());
-            let resets = (reset, screen.epoch(), screen.alternate_screen());
             let lines = Lines::new(&mut parser);
             (now, scrolled, (lines.first(), lines.last()), resets)
         };
@@ -4429,8 +4447,7 @@ impl Component for Terminal {
         if self.iterm_click(at) {
             return Outcome::Handled;
         }
-        let scrolled = self.shared.parser().screen().scrolled();
-        self.press = Some((self.at_cell(at), scrolled));
+        self.pressed_at(at);
         if !self.scrolling {
             return Outcome::Ignored;
         }
@@ -5052,6 +5069,15 @@ impl i3tui_tiles::ChooserSource for Buffers {
             .parse::<i3tui_tiles::Command>()
             .map_or(Outcome::Handled, Outcome::Run)
     }
+}
+
+/// How `parser`'s screen numbers its lines now: its resets
+/// ([`Events::resets`]), its epoch and whether the alternate screen shows.
+/// A place kept in another numbering means nothing in this one.
+fn numbering(parser: &vt100::Parser<Events>) -> (u64, u64, bool) {
+    let screen = parser.screen();
+    let resets = parser.callbacks().resets;
+    (resets, screen.epoch(), screen.alternate_screen())
 }
 
 /// The pane command that shows output `line` in copy mode ([`reveal_said`]
@@ -6829,8 +6855,7 @@ mod tests {
         from: ratatui::layout::Position,
         to: ratatui::layout::Position,
     ) {
-        let scrolled = pane.shared.parser().screen().scrolled();
-        pane.press = Some((pane.at_cell(from), scrolled));
+        pane.pressed_at(from);
         pane.select_cells(to, Pick::Drag);
     }
 
@@ -6845,14 +6870,36 @@ mod tests {
             .process(b"\x1b[2J\x1b[Hone\r\ntwo\r\nthree");
         pane.sync();
         let cell = |x, y| ratatui::layout::Position::new(x, y);
-        let scrolled = pane.shared.parser().screen().scrolled();
-        pane.press = Some((pane.at_cell(cell(0, 1)), scrolled));
+        pane.pressed_at(cell(0, 1));
         pane.shared.parser().process(b"\r\nfour\r\nfive");
         pane.sync();
         pane.scrolling = true;
         pane.select_cells(cell(1, 2), Pick::Drag);
         let anchor = pane.copy.anchor.map_or(isize::MIN, |at| at.line);
         assert_eq!(pane.line(anchor).text().0.trim_end(), "two");
+    }
+
+    #[test]
+    fn a_drag_over_a_screen_cleared_since_its_press_selects_nothing() {
+        for clear in [&b"\x1b[H\x1b[2J\x1b[3J"[..], b"\x1bc", b"\x1b[?1049h"] {
+            let Some(mut pane) = sleeping() else {
+                return;
+            };
+            pane.resize(3, 20);
+            pane.shared.parser().process(b"one\r\ntwo\r\nthree\r\nfour");
+            pane.sync();
+            pane.scrolling = true;
+            let cell = |x, y| ratatui::layout::Position::new(x, y);
+            pane.pressed_at(cell(0, 1));
+            pane.shared.parser().process(clear);
+            pane.shared.parser().process(b"new\r\nlines\r\n");
+            pane.select_cells(cell(2, 0), Pick::Drag);
+            pane.select_cells(cell(3, 0), Pick::Drag);
+            assert!(pane.copy.anchor.is_none() && pane.copy.lost, "{clear:?}");
+            // The next drag is its own.
+            dragged(&mut pane, cell(0, 0), cell(2, 0));
+            assert!(pane.copy.anchor.is_some() && !pane.copy.lost, "{clear:?}");
+        }
     }
 
     #[test]

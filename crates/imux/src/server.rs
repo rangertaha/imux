@@ -2956,9 +2956,7 @@ impl Session {
             return;
         }
         self.notes_at = Instant::now();
-        self.shell
-            .set_editor(self.manager.config().editor.as_deref());
-        share_iterm_editor(self.manager.config(), &self.shell);
+        share_editors(self.manager.config(), &self.shell);
         // The changes only: a store reads every note when it comes
         // (note.list whole), so no one else is told them all again.
         self.notes_found();
@@ -3011,8 +3009,7 @@ impl Session {
             .read(id)
             .map_or_else(|_| "new note".to_owned(), |note| note.title);
         // As the config has it now, not as last looked at.
-        self.shell
-            .set_editor(self.manager.config().editor.as_deref());
+        share_editors(self.manager.config(), &self.shell);
         let editor = self.shell.editor();
         let shown = path.display().to_string();
         let command = if cfg!(windows) {
@@ -3921,6 +3918,7 @@ impl Session {
             .set_starting_channels(config.starting_channels());
         self.fdc3_deliver(effects, None, Instant::now());
         self.manager.set_config(config);
+        share_editors(self.manager.config(), &self.shell);
         // Its keys said again, as they are now.
         self.tutor = None;
         // The panes on a channel no longer there leave it; one that never
@@ -4462,6 +4460,9 @@ impl Session {
     /// config file, in place of the setting's own line there or at its
     /// end, then the file read again (the watch told it is read).
     fn keep_setting(&mut self, line: &str) {
+        // For what the same line does next (`set editor vi; pane edit`),
+        // kept in a file or not.
+        share_editors(self.manager.config(), &self.shell);
         let Some((name, value)) = line
             .trim()
             .strip_prefix(SETTING)
@@ -8325,7 +8326,7 @@ fn added_lines(
         .plain_shells
         .store(own.off.iter().any(|off| off == HOOKS), Ordering::Relaxed);
     share_mesh_proxy(own.mesh_proxy.as_deref(), shell);
-    share_iterm_editor(config, shell);
+    share_editors(config, shell);
     refused
 }
 
@@ -8353,10 +8354,11 @@ fn share_mesh_proxy(at: Option<&str>, shell: &Shell) {
     }
 }
 
-/// The config's `iterm_editor`, put where the iterms opened from now on
-/// read it: as it is read (at the start, before the first pane, and at
-/// a reload), and each second after a `:set`.
-fn share_iterm_editor(config: &i3tui_tiles::Config, shell: &Shell) {
+/// The config's `editor` and `iterm_editor`, put where the panes opened
+/// from now on read them: as the config is read (at the start, before the
+/// first pane, and at a reload), at a `:set`, and each second.
+fn share_editors(config: &i3tui_tiles::Config, shell: &Shell) {
+    shell.set_editor(config.editor.as_deref());
     shell.iterm_shell_editor.store(
         config.iterm_editor.as_deref() == Some("shell"),
         Ordering::Relaxed,
@@ -10257,6 +10259,10 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
         }
     }
     if !placed {
+        // On a line of its own, never the rest of a last one left open.
+        if goes_on {
+            out.push(String::new());
+        }
         out.push(line);
     }
     let mut written = format!("{mark}{}", out.join(end));
@@ -10393,6 +10399,10 @@ mod setting_tests {
         assert_eq!(
             with_setting_line("theme tron\r\nhints on\r\n", "hints", "off"),
             "theme tron\r\nhints off\r\n"
+        );
+        assert_eq!(
+            with_setting_line("bindsym $mod+b exec a \\\n", "lines", "edge"),
+            "bindsym $mod+b exec a \\\n\nlines edge\n"
         );
         assert_eq!(
             with_setting_line("theme tron\r\n", "lines", "edge"),

@@ -247,6 +247,10 @@ version may break things).
 
 ### Fixed
 
+- `pane edit` opens the editor the config names now: one just set or reloaded was used only a second later
+- A drag still going on as the screen is cleared, or another shown, chooses nothing of the new one, in copy mode and in an iterm, and says so. It copied the lines that took its place
+- iterm: `o` on a block says why its output could not be paged
+- `set` keeps its line apart from a config's last line that ends in `\`
 - iterm: a drag copies every line it went over. Those that went by between two drawings, as the wheel turned fast or output came at once, were left out of the copy
 - iterm: `Shift+click` copies what it chooses, as a drag does
 - Copy mode: a drag whose first line left the scrollback copies the first line left whole, and a `Shift+click` after the selection went begins none elsewhere
