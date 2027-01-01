@@ -236,6 +236,13 @@ pub fn command(profile: &Profile, prompt: &str, args: &[String]) -> Vec<String> 
     out
 }
 
+/// Whether `profile` has no place for `prompt`, so the agent starts
+/// without it: a command of its own may leave `{prompt}` out.
+#[must_use]
+pub fn drops(profile: &Profile, prompt: &str) -> bool {
+    !prompt.is_empty() && !profile.command.iter().any(|word| word.contains("{prompt}"))
+}
+
 /// The most bytes one word of a command may have (Linux's
 /// `MAX_ARG_STRLEN`, its end included): a longer one is refused by the
 /// system when the program starts.
@@ -1068,6 +1075,9 @@ mod tests {
             command(&own(&["my-agent", "--task={prompt}"]), "", &[]),
             ["my-agent"]
         );
+        assert!(drops(&own(&["my-agent"]), "fix"));
+        assert!(!drops(&own(&["my-agent"]), ""));
+        assert!(!drops(&own(&["my-agent", "--task={prompt}"]), "fix"));
         assert_eq!(
             command(&own(&["my-agent"]), "fix", &args),
             ["my-agent", "--max-turns", "20"]

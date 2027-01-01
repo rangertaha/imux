@@ -811,10 +811,47 @@ fn end_when_stuck() {
     let _ = imux_kernel::process::thread(move || {
         if signals.forever().next().is_some() {
             std::thread::sleep(STUCK);
+            put_back_unread();
             let _ = terminal::disable_raw_mode();
             std::process::exit(1);
         }
     });
+}
+
+/// Tells a terminal that takes no output what [`Raw`] tells it as it goes:
+/// what waits to be read is dropped to make room, and nothing here blocks.
+/// Begun with a cancel, as what was dropped may have been cut in the
+/// middle of a sequence.
+#[cfg(unix)]
+fn put_back_unread() {
+    use rustix::fs::{Mode, OFlags};
+    let mut reset = vec![0x18];
+    let _ = execute!(
+        reset,
+        PopKeyboardEnhancementFlags,
+        ResetColor,
+        DisableFocusChange,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        SetCursorStyle::DefaultUserShape,
+        Show
+    );
+    let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let Ok(tty) = rustix::fs::open("/dev/tty", flags, Mode::empty()) else {
+        return;
+    };
+    // The write that is stuck holds the terminal, and is not woken by the
+    // room made: a signal, heard already, has it look again.
+    for _ in 0..50 {
+        let _ = rustix::termios::tcflush(&tty, rustix::termios::QueueSelector::OFlush);
+        let _ =
+            rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM);
+        if rustix::io::write(&tty, &reset).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Refuses a session to be started and shown here when this is no

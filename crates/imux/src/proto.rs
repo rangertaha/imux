@@ -196,6 +196,9 @@ pub(crate) enum Control {
         /// opens or closes it); else it comes back running its program.
         #[serde(default)]
         restore_gated: bool,
+        /// The extension that opens or closes it then.
+        #[serde(default)]
+        keeper: Option<String>,
         /// Its terminal does not echo its input (fed by a program).
         #[serde(default)]
         no_echo: bool,

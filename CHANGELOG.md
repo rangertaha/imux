@@ -247,6 +247,19 @@ version may break things).
 
 ### Fixed
 
+- A session killed just after a plan's task ended or was tried again, or an agent
+  was removed, could bring its pane back from the saved layout waiting at its
+  gate for ever. The dag and agents extensions close such a pane as they start.
+- A client whose terminal took no more output left the alternate screen, mouse
+  and focus reports on as a signal ended it.
+- `imux fleet tag` and `add --tag` took tags no selector can give (`a+b`, an empty
+  one).
+- `agent.answer` typed into the pane of an agent that had ended, and said it
+  was answered: it is refused now. `agent.stop` leaves such a pane alone.
+- A pane made smaller than its least size kept it only in the view shown when
+  the session was restored.
+- An agent started by a command with no `{prompt}` was not given its prompt,
+  and nothing said so: `agent.spawn` answers with a `warning` now.
 - What a pane wrote just as the store began to archive it could be missing from
   the archive.
 - A plugin answering an `agent.` or a `perf.` method is left out, and said. It

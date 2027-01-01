@@ -238,6 +238,12 @@ fn an_agent_works_in_its_worktree_waits_is_answered_and_its_diff_is_kept() {
         .call("agent.answer", r#"{"agent":"tidy","text":"y"}"#)
         .unwrap();
     session.wait_for("tidy", "done");
+    // Ended, it takes no answer, and is stopped already.
+    let refused = session
+        .call("agent.answer", r#"{"agent":"tidy","text":"y"}"#)
+        .unwrap_err();
+    assert!(refused.contains("has ended"), "{refused}");
+    session.call("agent.stop", r#"{"agent":"tidy"}"#).unwrap();
     let result = session.call("agent.result", r#"{"agent":"tidy"}"#).unwrap();
     assert!(
         result["changes"]["diff"]

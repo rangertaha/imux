@@ -68,7 +68,7 @@ enum Change {
         #[arg(long, requires = "pod")]
         container: Option<String>,
         /// A tag (again for more)
-        #[arg(long = "tag")]
+        #[arg(long = "tag", value_parser = crate::a_tag)]
         tags: Vec<String>,
         /// An option of the program reaching it (again for more): `-p`, `2222`
         #[arg(long = "option", allow_hyphen_values = true)]
@@ -77,7 +77,7 @@ enum Change {
     /// Adds tags to a node
     Tag {
         node: String,
-        #[arg(required = true)]
+        #[arg(required = true, value_parser = crate::a_tag)]
         tags: Vec<String>,
     },
     /// Takes tags from a node

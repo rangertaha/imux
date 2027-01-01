@@ -443,6 +443,8 @@ fn shareable_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneStat
             saved.remove("ask");
             saved.remove("gate");
             saved.remove("restore_gated");
+            saved.remove("keeper");
+            saved.remove("brought_back");
             saved.remove(term::ALONE);
         }
     }
@@ -465,6 +467,8 @@ fn ungated_panes<'a>(panes: impl Iterator<Item = &'a mut i3tui_tiles::PaneState>
             saved.remove("ask");
             saved.remove("gate");
             saved.remove("restore_gated");
+            saved.remove("keeper");
+            saved.remove("brought_back");
             saved.remove(term::ALONE);
         }
     }
@@ -4829,6 +4833,7 @@ impl Session {
                 split,
                 gate,
                 restore_gated,
+                keeper,
                 no_echo,
                 size,
                 kind,
@@ -4843,6 +4848,8 @@ impl Session {
                     split,
                     gate,
                     restore_gated,
+                    keeper,
+                    brought_back: false,
                     no_echo,
                     size,
                     ask: false,
@@ -5659,6 +5666,12 @@ impl Session {
             .views
             .iter()
             .map(|(name, view)| (name.clone(), view.arrangement()))
+            .collect();
+        state.views_sized = self
+            .views
+            .iter()
+            .map(|(name, view)| (name.clone(), view.sizes()))
+            .filter(|(_, sizes)| !sizes.is_empty())
             .collect();
         // Shown by a view, itself or by a place showing it.
         let places = state.places.clone();
@@ -8474,6 +8487,7 @@ fn home_short(dir: &str) -> String {
 fn restore(session: &mut Session, mut state: i3tui_tiles::State) {
     ask_first(&mut state);
     let views = state.views.clone();
+    let sized = std::mem::take(&mut state.views_sized);
     let view = state.view.clone();
     let home = state.home.clone();
     match session.manager.restore(state) {
@@ -8486,7 +8500,10 @@ fn restore(session: &mut Session, mut state: i3tui_tiles::State) {
                 session.home = home;
             }
             for (name, tree) in views {
-                let view = session.manager.view_of(tree);
+                let mut view = session.manager.view_of(tree);
+                if let Some(sizes) = sized.get(&name) {
+                    view.set_sizes(sizes);
+                }
                 session.views.insert(name, view);
             }
             // The panes made, not those saved: what could not be is said.

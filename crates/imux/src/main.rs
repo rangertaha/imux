@@ -1817,6 +1817,7 @@ fn open(
             split: false,
             gate: false,
             restore_gated: false,
+            keeper: None,
             no_echo: false,
             size: None,
             kind: None,

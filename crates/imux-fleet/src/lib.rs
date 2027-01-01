@@ -447,6 +447,17 @@ pub fn split_selector(line: &str) -> (&str, &str) {
     (line, "")
 }
 
+/// Tag `tag` to give a node, one `tag:` can name: a selector splits tags
+/// on `+`, trims each and takes its quotes off.
+pub fn a_tag(tag: &str) -> Result<String, String> {
+    if tag.is_empty() || unquoted(tag) != tag || tag.contains('+') {
+        return Err(
+            "not a tag a selector can give (empty, a +, quotes or spaces around it)".into(),
+        );
+    }
+    Ok(tag.to_owned())
+}
+
 /// A name or a tag as a selector gives it: trimmed, and out of the
 /// double quotes it may be written in (`"my host"`).
 #[must_use]
@@ -1656,6 +1667,14 @@ mod tests {
         let fleet = Fleet::read(FLEET).unwrap_or_default();
         let words = fleet.reach("web1", None, false).unwrap_or_default();
         assert_eq!(words[words.len() - 2..], ["--", "deploy@web1"]);
+    }
+
+    #[test]
+    fn a_tag_no_selector_can_give_is_refused() {
+        for tag in ["", " web", "web ", "a+b", "\"web\""] {
+            assert!(a_tag(tag).is_err(), "{tag:?}");
+        }
+        assert_eq!(a_tag("eu west"), Ok("eu west".to_owned()));
     }
 
     #[test]

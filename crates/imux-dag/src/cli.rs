@@ -342,6 +342,7 @@ impl Run {
             // ([`finish_left`]); one of a run that keeps no record comes
             // back running its task, nothing being there to open its gate.
             "restore_gated": gated && self.record.is_some(),
+            "keeper": "dag",
             "no_echo": fed,
             // No room: the session makes it as tabs, the first task's
             // pane too (see `open_with_room`).
@@ -1602,9 +1603,6 @@ fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
     };
     let mut said = Vec::new();
     remove_bare_locks(&runs.dir(), &recorded);
-    if recorded.is_empty() {
-        return said;
-    }
     // Not known, they are never taken for gone: the runs are left for the
     // next dag extension.
     let panes = match session.call("pane.list", json!({})) {
@@ -1707,7 +1705,28 @@ fn finish_left(session: &mut Session, runs: &Runs) -> Vec<String> {
         );
         said.push(format!("dag: {plan} failed: {ENDED_MID_RUN}"));
     }
+    close_forgotten(session, &live);
     said
+}
+
+/// Closes the tasks' panes the saved layout brought back that no run
+/// still running names (`live`): one whose task had ended, or was tried
+/// again, just before the session was killed, its record gone on without
+/// it. Nothing would ever open its gate.
+fn close_forgotten(session: &mut Session, live: &BTreeSet<u64>) {
+    let Ok(panes) = session.call("pane.list", json!({})) else {
+        return;
+    };
+    for listed in panes.as_array().into_iter().flatten() {
+        let status = &listed["status"];
+        if status["gate_keeper"] == "dag"
+            && status["exited"] == false
+            && let Some(pane) = listed["pane"].as_u64()
+            && !live.contains(&pane)
+        {
+            let _ = session.call("pane.close", json!({ "pane": pane }));
+        }
+    }
 }
 
 /// The kept panes run record `record` names (`kept`, by task) that are

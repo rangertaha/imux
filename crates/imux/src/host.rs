@@ -384,6 +384,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
             split: flag("split")?,
             gate: flag("gate")?,
             restore_gated: flag("restore_gated")?,
+            keeper: text("keeper")?,
             no_echo: flag("no_echo")?,
             size: params::given(params, "size", crate::term::SIZE, crate::term::size_of)?,
             kind: text("kind")?,

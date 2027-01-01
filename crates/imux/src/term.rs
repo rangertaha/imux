@@ -147,6 +147,10 @@ pub(crate) struct Spawn {
     /// opens or closes it. Without it, a gated pane brought back runs its
     /// program at once, nothing being there to open its gate.
     pub(crate) restore_gated: bool,
+    /// The extension that opens or closes it then (`dag`, `agents`).
+    pub(crate) keeper: Option<String>,
+    /// It came back from the session's saved layout, at its gate.
+    pub(crate) brought_back: bool,
     /// It asks before its command runs: a pane brought back with its
     /// session ([`crate::wrap::ask`]).
     pub(crate) ask: bool,
@@ -220,6 +224,11 @@ impl Spawn {
             split: flag("split"),
             gate: flag("gate"),
             restore_gated: flag("restore_gated"),
+            keeper: saved
+                .get("keeper")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            brought_back: flag("brought_back"),
             ask: flag("ask"),
             no_echo: flag("no_echo"),
             size: saved.get("size").and_then(size_of),
@@ -263,6 +272,12 @@ impl Spawn {
             saved.insert("gate".to_owned(), true.into());
             if self.restore_gated {
                 saved.insert("restore_gated".to_owned(), true.into());
+                if let Some(keeper) = &self.keeper {
+                    saved.insert("keeper".to_owned(), keeper.clone().into());
+                }
+                if self.brought_back {
+                    saved.insert("brought_back".to_owned(), true.into());
+                }
             }
         }
         if self.ask {
@@ -301,6 +316,7 @@ impl Spawn {
         if !spawn.restore_gated {
             spawn.gate = false;
         }
+        spawn.brought_back = spawn.gate;
         spawn
     }
 
@@ -4738,6 +4754,9 @@ impl Component for Terminal {
             "exited": self.shared.exited.load(Ordering::Relaxed),
             "exit_code": *self.shared.code.lock().unwrap_or_else(PoisonError::into_inner),
             "hold": self.spawn.hold,
+            // Brought back at its gate: the extension that opens or
+            // closes it.
+            "gate_keeper": self.spawn.keeper.as_ref().filter(|_| self.spawn.brought_back),
             "copy_mode": self.scrolling,
             // Whether its program asked for bracketed paste: text put
             // back is put whole only then (a line's end in it unbracketed
@@ -5630,10 +5649,14 @@ mod tests {
         // dag's and agents': waits still, for what keeps its record.
         let kept = Spawn {
             restore_gated: true,
+            keeper: Some("dag".to_owned()),
             ..gated
         };
         let back = Spawn::from_saved(Some(&kept.to_restore().to_saved()));
         assert!(back.gate && back.restore_gated, "{back:?}");
+        // Who keeps it is known only once it is back.
+        assert!(!kept.brought_back && back.brought_back, "{back:?}");
+        assert_eq!(back.keeper.as_deref(), Some("dag"));
     }
 
     #[test]

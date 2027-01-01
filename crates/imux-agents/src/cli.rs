@@ -438,6 +438,7 @@ impl Agents {
             _ => None,
         };
         let mut run = command(&profile, &prompt, &args);
+        let unprompted = crate::drops(&profile, &prompt);
         if run.is_empty() {
             return Err("nothing to run".to_owned());
         }
@@ -555,6 +556,7 @@ impl Agents {
             agent: name,
             pane,
             worktree: worktree.map(|(path, _, _)| path.display().to_string()),
+            unprompted,
         })
     }
 
@@ -597,6 +599,10 @@ impl Agents {
     /// weighed on the screen it goes to.
     fn answer(&mut self, params: &Value) -> Result<Value, String> {
         let (name, agent) = self.agent(params)?;
+        // Its pane may be a person's by now, or close at a key.
+        if agent.exit.is_some() {
+            return Err(format!("{name} has ended: nothing waits for an answer"));
+        }
         if agent.state == State::NeedsPerson {
             return Err(format!(
                 "{name} waits for a person ({}): answer it in pane {}",
@@ -646,6 +652,7 @@ impl Agents {
                 // Brought back by its session, it waits at its gate still:
                 // this extension opens it, or closes it (the agent ended).
                 "restore_gated": true,
+                "keeper": "agents",
                 "env": { "IMUX_AGENT": name },
             }),
         )?;
@@ -890,6 +897,10 @@ impl Agents {
             "agent.stop" => {
                 let (name, agent) = self.agent(params)?;
                 let pane = agent.pane;
+                // Ended already: as asked, and its pane left as it is.
+                if agent.exit.is_some() {
+                    return Ok(json!({ "agent": name }));
+                }
                 self.session
                     .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }))?;
                 // Not at its gate yet: never let run.
@@ -1172,6 +1183,25 @@ impl Agents {
         }
     }
 
+    /// The panes among `listed` the saved layout brought back of agents
+    /// removed since it was saved: no record names them, and nothing else
+    /// would close them.
+    fn forgotten(&self, listed: &[Value]) -> Vec<Gated> {
+        listed
+            .iter()
+            .filter(|listed| {
+                listed["status"]["gate_keeper"] == "agents" && listed["status"]["exited"] == false
+            })
+            .filter_map(|listed| u32::try_from(listed["pane"].as_u64()?).ok())
+            .filter(|pane| self.known.values().all(|agent| agent.pane != *pane))
+            .map(|pane| Gated {
+                pane,
+                run: false,
+                heard: false,
+            })
+            .collect()
+    }
+
     /// Takes on the agents an earlier agents extension of this session
     /// left (stopped, killed): those its record names whose pane is
     /// still there, the same pane (its number and its title as
@@ -1285,6 +1315,9 @@ impl Agents {
                     still: None,
                 },
             );
+        }
+        if self.record.is_some() {
+            gated.extend(self.forgotten(&listed));
         }
         self.let_run(gated);
         // What was not taken (its pane gone) is forgotten.
@@ -1725,19 +1758,34 @@ struct Spawned {
     pane: u32,
     /// Its worktree's folder, if it has one.
     worktree: Option<String>,
+    /// Its command has no `{prompt}`, and it was started without the one
+    /// given.
+    unprompted: bool,
 }
+
+/// Said of an agent started without its prompt.
+const UNPROMPTED: &str = "its command has no {prompt}: it was started without the prompt";
 
 impl Spawned {
     /// As `agent.spawn` answers.
     fn to_value(&self) -> Value {
-        json!({ "agent": self.agent, "pane": self.pane, "worktree": self.worktree })
+        let mut value =
+            json!({ "agent": self.agent, "pane": self.pane, "worktree": self.worktree });
+        if self.unprompted {
+            value["warning"] = json!(UNPROMPTED);
+        }
+        value
     }
 }
 
 impl std::fmt::Display for Spawned {
     /// As `:agent` says it: `agent claude-1 in pane 3`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "agent {} in pane {}", self.agent, self.pane)
+        write!(f, "agent {} in pane {}", self.agent, self.pane)?;
+        if self.unprompted {
+            write!(f, " ({UNPROMPTED})")?;
+        }
+        Ok(())
     }
 }
 
@@ -1894,12 +1942,19 @@ mod tests {
             agent: "claude-1".to_owned(),
             pane: 3,
             worktree: None,
+            unprompted: false,
         };
         assert_eq!(spawned.to_string(), "agent claude-1 in pane 3");
         assert_eq!(
             spawned.to_value(),
             json!({ "agent": "claude-1", "pane": 3, "worktree": null })
         );
+        let spawned = Spawned {
+            unprompted: true,
+            ..spawned
+        };
+        assert_eq!(spawned.to_value()["warning"], UNPROMPTED);
+        assert!(spawned.to_string().ends_with("without the prompt)"));
     }
     #[test]
     fn other_sessions_records_long_left_are_removed() {

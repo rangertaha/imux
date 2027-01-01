@@ -180,11 +180,11 @@ operator. Call them with `imux call`, a service, or the MCP tools.
 
 | method | parameters | answer |
 |---|---|---|
-| `agent.spawn` | `prompt`, `cli`, `command`, `waiting`, `args`, `cwd`, `node`, `name`, `worktree` | `{agent, pane, worktree}` |
+| `agent.spawn` | `prompt`, `cli`, `command`, `waiting`, `args`, `cwd`, `node`, `name`, `worktree` | `{agent, pane, worktree}`, with `warning` when its command has no `{prompt}` and a prompt was given |
 | `agent.list` | none | a list of agents (below) |
 | `agent.read` | `agent`, `scrollback` (default 200) | what its pane shows, as `pane.read` answers |
-| `agent.answer` | `agent`, `text`, `enter` (default true) | `{agent}` |
-| `agent.stop` | `agent` | `{agent}`; Ctrl+C sent to its pane |
+| `agent.answer` | `agent`, `text`, `enter` (default true) | `{agent}`; an error once it has ended |
+| `agent.stop` | `agent` | `{agent}`; Ctrl+C sent to its pane, nothing once it has ended |
 | `agent.result` | `agent` | `{agent, output, changes}` |
 | `agent.remove` | `agent`, `delete_worktree` | `{agent}`, with `warning` when its worktree could not be removed |
 | `command.agent` | the command line's words | `:agent PROMPT` |
@@ -195,7 +195,7 @@ operator. Call them with `imux call`, a service, or the MCP tools.
 |---|---|
 | `prompt` | what the agent is to do |
 | `cli` | a profile: `claude` (the default), `codex`, `aider`, `gemini`, or one of the settings' |
-| `command` | a program of your own instead of a profile; `{prompt}` is replaced. Its `cli` is `command` unless named. |
+| `command` | a program of your own instead of a profile; `{prompt}` is replaced, and with none the agent starts without the prompt. Its `cli` is `command` unless named. |
 | `waiting` | with `command`: text on its last lines when it waits |
 | `args` | more arguments for the CLI, put before the prompt's place |
 | `cwd` | the repository or folder it works in; the extension's own folder when left out |
@@ -348,6 +348,7 @@ talk to a session.
 | `ESCALATE_ALWAYS` | `["git push", "rm -rf"]` |
 | `built_in(name)` | the built-in profile `name` |
 | `command(profile, prompt, args)` | the words that start a profile on a prompt, as described above |
+| `drops(profile, prompt)` | whether the profile has no place for a prompt given |
 | `check_words(run, prompt)` | refuses a word over `MOST_WORD` (128 KiB less one byte) |
 | `duration(text)` | `90s`, `30m`, `2h` or seconds, as imux reads durations everywhere |
 | `State` | `Working`, `Waiting`, `NeedsPerson`, `Done`, `Failed`; `name()` gives the word events use |
